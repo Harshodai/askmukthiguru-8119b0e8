@@ -1,4 +1,13 @@
-from scripts.ops.faculty_readiness_gate import validate_first_person_response
+import importlib.util
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ops" / "faculty_readiness_gate.py"
+spec = importlib.util.spec_from_file_location("faculty_readiness_gate", SCRIPT)
+assert spec is not None and spec.loader is not None
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+
+validate_first_person_response = gate.validate_first_person_response
 
 
 def _citation(text="A verified teaching."):

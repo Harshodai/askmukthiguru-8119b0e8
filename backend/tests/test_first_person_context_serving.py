@@ -377,7 +377,6 @@ def test_local_editorial_set_selects_multiple_gated_video_contexts(monkeypatch):
 
 
 def _make_editorial_join_result(answer_text: str) -> FirstPersonPipelineResult:
-
     citations = [
         {"verbatim_text": "Verified first source teaching."},
         {"verbatim_text": "Verified second source teaching."},
@@ -471,15 +470,6 @@ def test_editorial_set_conflict_is_returned_as_weak_non_direct_evidence(monkeypa
     monkeypatch.setattr(settings, "first_person_context_harness_enabled", True)
     monkeypatch.setattr(settings, "first_person_editorial_set_selection_enabled", True)
     monkeypatch.setattr(settings, "first_person_answerability_check_enabled", False)
-    monkeypatch.setattr(settings, "first_person_relevance_gate_enabled", True)
-
-    def _passing_join_evaluator(*args, **kwargs):
-        scores_out = kwargs.get("scores_out")
-        if scores_out is not None:
-            scores_out.append(3)
-        return 0
-
-    monkeypatch.setattr("services.first_person_pipeline._relevance_select", _passing_join_evaluator)
     krishnaji_text = (
         "Love is freedom from fear, and this openness shows itself in attention, relationship, "
         "and the whole movement of living together."
@@ -605,7 +595,7 @@ def test_editorial_selection_map_disambiguates_duplicate_span_ids():
         "vARTudIEq30",
         "_GEMrEWCiXw",
     }
-    assert combined.answer_text == " ".join(
+    assert combined.answer_text == "\n\n".join(
         citation["verbatim_text"] for citation in combined.citations
     )
 

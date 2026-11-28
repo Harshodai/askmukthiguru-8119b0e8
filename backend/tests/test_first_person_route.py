@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.dependencies import get_container_async
 from app.main import app
+from domain.evidence_contract import EvidenceCandidate
 from services.embedding_service import EmbeddingService
 from services.first_person_pipeline import FirstPersonPipelineResult
 
@@ -129,12 +130,27 @@ def test_route_missing_collection_is_503():
         app.dependency_overrides.pop(get_container_async, None)
 
 
-@pytest.mark.parametrize("withdrawn", [False, True])
-def test_first_person_route_rechecks_canonical_citations(monkeypatch, withdrawn):
+@pytest.mark.parametrize("evidence_status", ["legacy", "active", "withdrawn"])
+def test_first_person_route_rechecks_canonical_citations(monkeypatch, evidence_status):
     from unittest.mock import AsyncMock
 
-    monkeypatch.setattr(settings, "canonical_chat_local_enabled", withdrawn)
-    resolve = AsyncMock(return_value={})
+    governed = evidence_status != "legacy"
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", governed)
+    evidence_id = "registered-passage"
+    text = "Suffering is resistance to what is."
+    evidence = EvidenceCandidate(
+        evidence_id=evidence_id,
+        source_id="vid1",
+        source_url="https://youtube.com/watch?v=vid1",
+        teacher_id="preethaji",
+        speaker_verified=True,
+        text=text,
+        start_time=10,
+        end_time=15,
+        retrieval_source="fixture",
+        rights_status="licensed",
+    )
+    resolve = AsyncMock(return_value={evidence_id: evidence} if evidence_status == "active" else {})
     monkeypatch.setattr("services.chat_evidence.resolve_active_candidates", resolve)
     mock_embedding = create_autospec(EmbeddingService, instance=True)
 
@@ -152,11 +168,15 @@ def test_first_person_route_rechecks_canonical_citations(monkeypatch, withdrawn)
         with patch("app.api.first_person.FirstPersonPipeline") as mock_pipeline_cls:
             mock_pipeline = mock_pipeline_cls.return_value
             mock_pipeline.execute.return_value = FirstPersonPipelineResult(
-                answer_text="Suffering is resistance to what is.",
+                answer_text=text,
                 citations=[
                     {
                         "video_id": "vid1",
-                        **({"evidence_id": "withdrawn-passage"} if withdrawn else {}),
+                        **(
+                            {"evidence_id": evidence_id, "source_version": evidence.source_version}
+                            if governed
+                            else {}
+                        ),
                         "start_ms": 10000,
                         "end_ms": 15000,
                         "timestamp_seconds": 10,
@@ -183,13 +203,17 @@ def test_first_person_route_rechecks_canonical_citations(monkeypatch, withdrawn)
             )
         assert resp.status_code == 200
         data = resp.json()
-        if withdrawn:
+        if governed:
+            resolve.assert_awaited_once_with([evidence_id])
+        else:
+            resolve.assert_not_awaited()
+        if evidence_status == "withdrawn":
             assert data["status"] == "abstained"
             assert data["citations"] == []
-            assert "Suffering is resistance" not in data["answer_text"]
-            resolve.assert_awaited_once_with(["withdrawn-passage"])
+            assert text not in data["answer_text"]
             return
         assert data["status"] == "success"
+        assert data["answer_text"] == text
         assert data["is_direct_answer"] is True
         assert len(data["citations"]) == 1
         assert data["citations"][0]["speaker"] == "Sri Preethaji"
