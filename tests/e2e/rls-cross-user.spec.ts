@@ -241,7 +241,7 @@ async function signInViaUI(page: Page, email: string, password: string): Promise
     // Sign in click; decide it (and the cookie banner) like a seeker would.
     await dismissSafetyDisclaimer(page);
     await dismissCookieBanner(page);
-    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     // A first sign-in shows the language step on /auth before redirecting; choose the
     // default like a seeker would so the redirect to /chat can happen.
     const languageHeading = page.getByRole('heading', { name: /choose your language/i });

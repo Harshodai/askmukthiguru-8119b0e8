@@ -191,14 +191,16 @@ async def test_job_routes_enforce_ownership():
         assert exc.value.status_code == 404, fn.__name__
 
 
-def test_concept_graph_requires_admin():
+@pytest.mark.asyncio
+async def test_concept_graph_requires_admin():
     from app.api.chat import get_concept_graph
 
     assert _requires_supabase_user(get_concept_graph), (
         "REGRESSION: /admin/concept-graph must require auth."
     )
-    src = inspect.getsource(get_concept_graph)
-    assert "is_superuser" in src, "/admin/concept-graph must enforce is_superuser."
+    with pytest.raises(HTTPException) as denied:
+        await get_concept_graph(container=MagicMock(), user={"id": "ordinary-user"})
+    assert denied.value.status_code == 403
 
 
 def test_circuit_breaker_endpoints_admin_only():

@@ -126,7 +126,7 @@ def test_qdrant_adapter_normalizes_book_and_video_hits(monkeypatch):
     assert results[1].teacher_id == "krishnaji"
 
 
-def test_memgraph_adapter_enforces_rights_at_store_boundary():
+def test_memgraph_adapter_returns_discovery_pointers():
     class _FakeSession:
         def __enter__(self):
             return self
@@ -136,23 +136,16 @@ def test_memgraph_adapter_enforces_rights_at_store_boundary():
 
         def run(self, cypher, **params):
             assert "rights_status = 'licensed'" in cypher
+            assert params["tenant_id"] == "oneness"
             return [
                 {
                     "evidence_id": "ev-licensed",
-                    "video_id": "vid12345678",
+                    "source_id": "registered-source",
+                    "source_version": "3",
+                    "source_hash": "a" * 64,
                     "guru_id": "preethaji",
-                    "verbatim_text": "Peace is your true nature.",
-                    "start_ms": 5000,
-                    "end_ms": 15000,
-                    "rights_status": "licensed",
-                    "matched_concepts": ["Beautiful State"],
-                },
-                {
-                    "evidence_id": "ev-unverified-leak",
-                    "video_id": "vid99999999",
-                    "guru_id": "preethaji",
-                    "verbatim_text": "Should never pass.",
-                    "rights_status": "unverified",
+                    "verbatim_text": "This must stay in the graph.",
+                    "paths": [{"seed": "Beautiful State"}],
                 },
             ]
 
@@ -161,8 +154,14 @@ def test_memgraph_adapter_enforces_rights_at_store_boundary():
             return _FakeSession()
 
     adapter = MemgraphEvidenceAdapter(_FakeDriver(), tenant_id="oneness")
-    cands = adapter.discover_by_concepts(["Beautiful State"], limit=5)
-    assert [c.evidence_id for c in cands] == ["ev-licensed"]
+    [pointer] = adapter.discover_by_concepts(["Beautiful State"], limit=5)
+    assert pointer.evidence_id == "ev-licensed"
+    assert pointer.source_id == "registered-source"
+    assert pointer.source_version == "3"
+    assert pointer.provenance["discovery_only"] is True
+    assert pointer.text == ""
+    assert pointer.retrieval_score is None
+    assert not pointer.speaker_verified
 
 
 def test_okf_adapter_quarantines_unverified_and_filters_generic_tags():

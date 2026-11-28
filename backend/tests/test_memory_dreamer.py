@@ -18,9 +18,10 @@ from services.canonical_memory.dreamer import MemoryDreamer
 class FakeSupabaseClient:
     """In-memory mock for Supabase tables used by MemoryDreamer."""
 
-    def __init__(self, memories: list[dict], transcripts: list[dict]):
+    def __init__(self, memories: list[dict], transcripts: list[dict], conversations: list[dict]):
         self._memories = {m["id"]: dict(m) for m in memories}
         self._transcripts = list(transcripts)
+        self._conversations = {c["id"]: dict(c) for c in conversations}
         self._snapshots = []
         self._audit_events = []
         self._core_memories = {}
@@ -130,15 +131,22 @@ class FakeTableQuery:
                     if match:
                         res.append(dict(m))
                 return FakeResult(res)
-            elif self._table in ("messages", "conversations"):
+            elif self._table in ("chat_messages", "conversations"):
                 res = []
-                for t in self._client._transcripts:
-                    match = True
-                    for k, v in self._filters.items():
-                        if t.get(k) != v:
-                            match = False
-                    if match:
-                        res.append(dict(t))
+                rows = (
+                    self._client._transcripts
+                    if self._table == "chat_messages"
+                    else self._client._conversations.values()
+                )
+                for row in rows:
+                    parent = self._client._conversations.get(row.get("conversation_id"), {})
+                    values = {
+                        **row,
+                        "conversations.user_id": parent.get("user_id"),
+                        "conversations.tenant_id": parent.get("tenant_id"),
+                    }
+                    if all(values.get(key) == value for key, value in self._filters.items()):
+                        res.append(dict(row))
                 return FakeResult(res)
             elif self._table == "canonical_memory_compaction_snapshots":
                 return FakeResult(list(self._client._snapshots))
@@ -275,7 +283,12 @@ def seeded_client(test_user_id):
         },
     ]
 
-    return FakeSupabaseClient(memories=memories, transcripts=transcripts)
+    conversations = [
+        {"id": cid, "user_id": test_user_id, "tenant_id": "oneness"} for cid in ("conv-1", "conv-2")
+    ]
+    return FakeSupabaseClient(
+        memories=memories, transcripts=transcripts, conversations=conversations
+    )
 
 
 @pytest.mark.asyncio

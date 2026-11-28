@@ -408,7 +408,7 @@ class TestContextEngineerContradictionIntegration:
 class TestGenerateAnswerMetadataPropagation:
     """Test generate_answer propagates contradiction resolution into route_metadata and evaluation_trace."""
 
-    async def test_generate_answer_propagates_conflict_metadata(self):
+    async def test_generate_answer_propagates_conflict_metadata(self, monkeypatch):
         """generate_answer output contains contradiction metadata in route_metadata and evaluation_trace."""
         canonical_doc = {
             "title": "The Four Sacred Secrets",
@@ -439,17 +439,23 @@ class TestGenerateAnswerMetadataPropagation:
         mock_llm.generate.return_value = (
             "The Four Sacred Secrets brings inner peace [Source: The Four Sacred Secrets]."
         )
+        monkeypatch.setattr("rag.nodes.generation.settings.use_dspy", False)
 
         with (
             patch("rag.nodes._services._ollama", mock_llm),
-            patch("rag.nodes._services._sarvam_cloud", mock_llm),
+            patch("rag.nodes._services._llm_gateway", None),
             patch(
-                "rag.nodes.utils._generation_route",
+                "services.gateways.anthropic_gateway.AnthropicGateway.from_settings",
+                return_value=None,
+            ),
+            patch(
+                "rag.nodes.generation._generation_route",
                 return_value={"model": "test", "_route_metadata": {}},
             ),
         ):
             output = await generate_answer(state)
 
+        mock_llm.generate.assert_awaited_once()
         assert output["contradiction_detected"] is True
         assert output["contradiction_resolved_via"] == "authority_hierarchy"
         assert output["chosen_authority_rank"] == 1

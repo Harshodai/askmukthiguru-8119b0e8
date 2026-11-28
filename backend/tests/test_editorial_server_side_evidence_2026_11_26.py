@@ -7,13 +7,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
 
 import app.api.editorial as editorial_api
 import services.evidence_adapters.qdrant_adapter as qa
 from domain.evidence_contract import ClaimVerificationReport, EvidenceCandidate
 from services.editorial.editorial_service import EditorialIntelligenceService, ScriptBlock
 from services.evidence_adapters.qdrant_adapter import QdrantEvidenceAdapter
+from services.evidence_governance import EvidenceGovernanceUnavailable
 from services.guru_registry import get_gurus
 
 TEXT = "Be still and know."
@@ -163,23 +163,80 @@ def _fresh_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(editorial_api, "_EDITORIAL_SINGLETON", None)
 
 
-def test_no_qdrant_client_gives_503(_fresh_singleton: None) -> None:
-    req = editorial_api.FactCheckRequest(blocks=[_quote(["e1"])])
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(editorial_api.fact_check_script(req, _admin={}, container=_container(None)))
-    assert exc.value.status_code == 503
+def test_registry_unavailable_gives_503(
+    _fresh_singleton: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    async def unavailable(_: list[str]) -> dict[str, EvidenceCandidate]:
+        raise EvidenceGovernanceUnavailable("Registry unavailable")
+
+    monkeypatch.setattr(editorial_api, "resolve_active_candidates", unavailable)
+    app = FastAPI()
+    app.include_router(editorial_api.router)
+    app.dependency_overrides[editorial_api._require_admin] = lambda: {"sub": "editor"}
+    app.dependency_overrides[editorial_api.get_container_async] = lambda: _container(None)
+    response = TestClient(app).post(
+        "/api/editorial/fact-check", json={"blocks": [_quote(["e1"]).model_dump()]}
+    )
+    assert response.status_code == 503
 
 
 def test_api_client_pool_with_altered_text_cannot_verify(
     _fresh_singleton: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(qa, "source_is_authoritatively_licensed", lambda **_: True)
-    client = _FakeQdrant({"source_span_id": [_pt("p1", _payload(source_span_id="e1"))]}, [])
+    async def resolve(ids: list[str]) -> dict[str, EvidenceCandidate]:
+        assert ids == ["e1"]
+        return {"e1": _ev().model_copy(update={"retrieval_source": "canonical"})}
+
+    monkeypatch.setattr(editorial_api, "resolve_active_candidates", resolve)
     altered = "Altered words the teacher never said."
     req = editorial_api.FactCheckRequest(
         blocks=[_quote(["e1"], text=altered)], evidence_pool=[_ev("e1", text=altered)]
     )
-    out = asyncio.run(editorial_api.fact_check_script(req, _admin={}, container=_container(client)))
+    out = asyncio.run(editorial_api.fact_check_script(req, _admin={}, container=_container(None)))
     assert out["passed"] is False
     assert out["mappings"][0]["verification_status"] == "unverifiable"
     assert out["evidence_pool_trust"] == "server"
+
+
+def test_quote_and_teacher_must_match_same_canonical_span() -> None:
+    named = _ev("teacher", text="Other words.").model_copy(update={"surrounding_context": TEXT})
+    quote = _ev("quote", teacher=T2)
+    svc = _svc({"teacher": named, "quote": quote})
+    result = svc.fact_check_blocks([_quote(["teacher", "quote"])])
+    assert _status(result) == "quote_mismatch"
+
+
+def test_revocation_blocks_approval_and_publication() -> None:
+    from services.editorial.editorial_service import EditorialApprovalError
+
+    records = {"e1": _ev()}
+    service = _svc(records)
+    project = service.create_project(title="Title", topic="Stillness", author_id="author")
+    script = service.build_verified_script(
+        title="Title", topic="Stillness", blocks=[_quote(["e1"])]
+    )
+    service.attach_script(project.project_id, script, actor_id="author")
+    records.clear()
+    with pytest.raises(EditorialApprovalError, match="changed since attachment"):
+        service.approve_project(project.project_id, reviewer_id="reviewer")
+    records["e1"] = _ev()
+    service.approve_project(project.project_id, reviewer_id="reviewer")
+    records.clear()
+    with pytest.raises(EditorialApprovalError, match="changed after approval"):
+        service.publish_project(project.project_id, publisher_id="reviewer")
+    assert service.get_project(project.project_id).status == "approved"
+
+
+def test_opportunities_do_not_read_private_queries(_fresh_singleton: None) -> None:
+    class NoTelemetryReads:
+        def table(self, name: str) -> None:
+            pytest.fail(f"Unexpected telemetry query: {name}")
+
+    container = SimpleNamespace(telemetry_sink=SimpleNamespace(client=NoTelemetryReads()))
+    result = asyncio.run(
+        editorial_api.discover_content_opportunities(_admin={}, container=container)
+    )
+    assert result == {"opportunities": []}

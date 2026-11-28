@@ -1,0 +1,21 @@
+# Both clusters are isolated from the application stack and host network.
+x-postgres: &postgres
+  image: postgres:16-alpine
+  network_mode: none
+  environment:
+    POSTGRES_HOST_AUTH_METHOD: trust
+  tmpfs: [/var/lib/postgresql/data]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+    interval: 1s
+    timeout: 3s
+    retries: 45
+
+services:
+  backup-source:
+    <<: *postgres
+    volumes:
+      - ../../../supabase/migrations:/migrations:ro
+      - ./evidence_fixture_bootstrap.sql:/docker-entrypoint-initdb.d/01-evidence.sql:ro
+  restore-target:
+    <<: *postgres

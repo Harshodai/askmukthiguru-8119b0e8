@@ -11,6 +11,8 @@ Covers all 6 mandatory acceptance categories:
 
 from __future__ import annotations
 
+from threading import Event
+
 import pytest
 
 from domain.evidence_contract import (
@@ -117,6 +119,31 @@ class _StubOKF:
         return list(self._items)
 
 
+def test_slow_graph_leaves_time_for_canonical_vector_verification():
+    release_graph = Event()
+    item = _cand("registered-passage")
+
+    class SlowGraph(_StubMemgraph):
+        def discover_by_concepts(self, concepts, **kwargs):
+            release_graph.wait(timeout=5)
+            return []
+
+    harness = UnifiedEvidenceHarness(
+        qdrant_adapter=_StubQdrant([item]),
+        memgraph_adapter=SlowGraph([]),
+        resolve_candidates=lambda ids: {item.evidence_id: item},
+        config=HarnessConfig(store_timeout_s=0.9),
+    )
+    try:
+        result = harness.retrieve_and_verify(
+            query="Reflection", query_dense=[1, 0], research_mode=True
+        )
+        assert [row.evidence_id for row in result.evidence_items] == [item.evidence_id]
+        assert "memgraph:TimeoutError" in result.degraded_stores
+    finally:
+        release_graph.set()
+
+
 def test_part13_teaching_retrieval_and_asymmetric_comparison():
     love_quote = _cand(
         "ev-love-1",
@@ -137,6 +164,9 @@ def test_part13_teaching_retrieval_and_asymmetric_comparison():
         text="Attachment is clinging to an image of permanence.",
     )
     harness = UnifiedEvidenceHarness(
+        resolve_candidates=lambda ids: {
+            c.evidence_id: c for c in (love_quote, fear_quote, attach_quote) if c.evidence_id in ids
+        },
         qdrant_adapter=_StubQdrant([love_quote, fear_quote, attach_quote]),
         memgraph_adapter=_StubMemgraph(
             [],
@@ -211,6 +241,8 @@ def test_part13_evidence_integrity_checks():
         [cand],
     )
     assert ok_rep.passed is True
+    case_change = ok_rep.mappings[0].model_copy(update={"claim_text": rec.original_text.lower()})
+    assert not verifier.verify_claims([case_change], [cand]).passed
 
     # Separate stale-version source so both misattribution AND outdated_version trigger independently
     src2, _ = reg.register_and_ingest(
@@ -301,6 +333,9 @@ def test_part13_cross_source_reasoning_and_deduplication():
     )
 
     harness = UnifiedEvidenceHarness(
+        resolve_candidates=lambda ids: {
+            c.evidence_id: c for c in (qd_item, vid_item) if c.evidence_id in ids
+        },
         qdrant_adapter=_StubQdrant([qd_item, vid_item]),
         memgraph_adapter=_StubMemgraph([mg_dup]),
         okf_adapter=_StubOKF([okf_dup]),
@@ -383,6 +418,7 @@ def test_part13_editorial_end_to_end_workflow_and_gates():
     )
     svc = EditorialIntelligenceService(
         search_fn=lambda topic, t, limit: [ev1],
+        evidence_resolver=lambda ids: {ev1.evidence_id: ev1} if ev1.evidence_id in ids else {},
         seeker_demand_fn=lambda: [{"topic": "inner peace", "query_count": 90, "abstain_rate": 0.5}],
         ingestion_status_fn=lambda: {"books_indexed": False},
     )
@@ -415,7 +451,6 @@ def test_part13_editorial_end_to_end_workflow_and_gates():
                 evidence_ids=[ev1.evidence_id],
             )
         ],
-        trusted_evidence=dossier.evidence_items,
     )
     proj = svc.attach_script(proj.project_id, bad_script)
     with pytest.raises(EditorialApprovalError):
@@ -437,7 +472,6 @@ def test_part13_editorial_end_to_end_workflow_and_gates():
                 evidence_ids=[ev1.evidence_id],
             ),
         ],
-        trusted_evidence=dossier.evidence_items,
     )
     proj = svc.attach_script(proj.project_id, good_script)
     with pytest.raises(EditorialApprovalError):

@@ -1,0 +1,53 @@
+# Override for synthetic editorial rendering. Requires compose.evidence.yml.
+services:
+  media-redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "PING"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  media-gateway:
+    image: nginx:alpine
+    volumes:
+      - ./editorial_media_gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/rest/v1/"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    depends_on: [editorial-integration-rest]
+  media-worker:
+    image: backend-backend:latest
+    entrypoint: [python, -m, celery, -A, celery_config, worker]
+    command: ["--pool=solo", "--queues=editorial", "--loglevel=info"]
+    working_dir: /workspace/backend
+    environment: &media-env
+      CELERY_BROKER_URL: redis://media-redis:6379/5
+      SUPABASE_URL: http://media-gateway:8000
+      SUPABASE_KEY: disposable-test-key
+      OPENROUTER_API_KEY: disposable-test-key
+      EDITORIAL_MEDIA_ROOT: /media
+      IS_PRODUCTION: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes: &media-volumes
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+      - synthetic_media:/media
+    read_only: true
+    tmpfs: [/tmp]
+  media-tests:
+    image: backend-backend:latest
+    entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
+    command: [tests/integration/test_editorial_postgrest.py]
+    working_dir: /workspace/backend
+    environment:
+      <<: *media-env
+      EDITORIAL_DISPOSABLE_POSTGREST: "1"
+      EDITORIAL_TEST_MEDIA_WORKER: "1"
+    volumes: *media-volumes
+    read_only: true
+    tmpfs: [/tmp]
+volumes:
+  synthetic_media:

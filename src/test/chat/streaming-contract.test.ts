@@ -78,7 +78,7 @@ describe('T1-18 (UX-005): Stream contract tests', () => {
     fetchWithRetryMock.mockResolvedValue(
       sseResponse(
         'data: {"token":"verbatim chunk"}\n\n' +
-        'event: done\ndata: {"intent":"QUERY","citations":[{"id":"c1","title":"Wisdom","url":"https://youtube.com/watch?v=abc"}],"safety_notices":[]}\n\n' +
+        'event: done\ndata: {"intent":"QUERY","citations":[{"id":"c1","evidence_id":"passage-1","title":"Wisdom","url":"https://youtube.com/watch?v=abc"}],"safety_notices":[]}\n\n' +
         'event: final\ndata: "Final authoritative text."\n\n' +
         'data: [DONE]\n\n'
       ),
@@ -97,7 +97,11 @@ describe('T1-18 (UX-005): Stream contract tests', () => {
     expect(chunks[doneIndex]).toMatchObject({
       type: 'done',
       intent: 'QUERY',
-      citations: expect.arrayContaining([expect.objectContaining({ title: 'Wisdom', url: 'https://youtube.com/watch?v=abc' })]),
+      citations: expect.arrayContaining([expect.objectContaining({
+        evidenceId: 'passage-1',
+        title: 'Wisdom',
+        url: 'https://youtube.com/watch?v=abc',
+      })]),
     });
   });
 

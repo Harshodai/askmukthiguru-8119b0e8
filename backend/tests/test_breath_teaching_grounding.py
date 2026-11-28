@@ -49,6 +49,12 @@ async def test_breath_teaching_uses_verified_clip_and_never_generates_fallback(m
     pipeline.execute.side_effect = [
         pipeline_result,
         SimpleNamespace(status="abstained", is_direct_answer=False, citations=[], latency_ms=2.0),
+        SimpleNamespace(
+            status="success",
+            is_direct_answer=True,
+            citations=[_citation(quote, evidence_id="withdrawn-passage")],
+            latency_ms=2.0,
+        ),
     ]
     monkeypatch.setattr(first_person_api, "_pipeline", lambda *args, **kwargs: pipeline)
     monkeypatch.setattr(first_person_api, "_english_query", AsyncMock(side_effect=lambda q, c: q))
@@ -90,6 +96,13 @@ async def test_breath_teaching_uses_verified_clip_and_never_generates_fallback(m
     assert exc.value.status_code == 503
     assert pipeline.execute.call_count == 2
     assert embedding.encode_single_full_async.await_count == 2
+
+    resolve = AsyncMock(return_value={})
+    monkeypatch.setattr("services.chat_evidence.resolve_active_candidates", resolve)
+    with pytest.raises(HTTPException) as exc:
+        await handler(request, "serene_mind", {"id": "user-1"}, container)
+    assert exc.value.status_code == 503
+    resolve.assert_awaited_once_with(["withdrawn-passage"])
 
 
 @pytest.mark.asyncio

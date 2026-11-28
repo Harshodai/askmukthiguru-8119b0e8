@@ -1,0 +1,144 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ../../../supabase/migrations:/migrations:ro
+      - ./evidence_fixture_bootstrap.sql:/docker-entrypoint-initdb.d/01-evidence.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  editorial-integration-rest:
+    image: postgrest/postgrest:v14.3
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://postgres:postgres@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: service_role
+      PGRST_JWT_SECRET: disposable-conversation-history-fixture-secret
+
+  media-gateway:
+    image: nginx:alpine
+    depends_on:
+      editorial-integration-rest:
+        condition: service_started
+    volumes:
+      - ./editorial_media_gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8000/rest/v1/"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+
+  memgraph:
+    image: memgraph/memgraph-mage:latest@sha256:97383094cd266c1091e69ead8db91e162b0feb356cae438dd0422ce8559d514f
+    command: ["--also-log-to-stderr=true", "--bolt-port=7687"]
+
+  media-redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+
+  media-worker:
+    image: backend-backend:latest
+    depends_on:
+      media-redis:
+        condition: service_healthy
+      media-gateway:
+        condition: service_healthy
+    environment:
+      CELERY_BROKER_URL: redis://media-redis:6379/5
+      SUPABASE_URL: http://media-gateway:8000
+      SUPABASE_KEY: disposable-test-key
+      PYTHONPATH: /workspace/backend
+      EDITORIAL_MEDIA_ROOT: /media
+      IS_PRODUCTION: "false"
+      JWT_SECRET: disposable-editorial-live-jwt-secret
+      OPENROUTER_API_KEY: disposable-test-key
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/.env:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - live_media:/media
+    working_dir: /workspace/backend
+    command:
+      [
+        "celery",
+        "-A",
+        "celery_config",
+        "worker",
+        "--queues=editorial",
+        "--concurrency=1",
+        "--loglevel=info",
+      ]
+
+  editorial-api:
+    image: backend-backend:latest
+    depends_on:
+      db:
+        condition: service_healthy
+      media-gateway:
+        condition: service_healthy
+      media-redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      memgraph:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${EDITORIAL_LIVE_API_PORT:-18421}:8000"
+    networks:
+      - default
+      - browser
+    environment:
+      CELERY_BROKER_URL: redis://media-redis:6379/5
+      SUPABASE_URL: ${EDITORIAL_LIVE_SUPABASE_URL:-http://host.docker.internal:54321}
+      SUPABASE_KEY: ${EDITORIAL_LIVE_SUPABASE_ANON_KEY:?EDITORIAL_LIVE_SUPABASE_ANON_KEY is required}
+      EDITORIAL_LIVE_POSTGREST_URL: http://editorial-integration-rest:3000
+      EDITORIAL_LIVE_QDRANT_URL: http://qdrant:6333
+      EDITORIAL_LIVE_MEMGRAPH_URI: bolt://memgraph:7687
+      CANONICAL_EVIDENCE_COLLECTION: governed_evidence_editorial_live
+      CANONICAL_EVIDENCE_OKF_PROJECTION_ENABLED: "true"
+      DEFAULT_CORPUS_ID: editorial-live
+      DEFAULT_TENANT_ID: oneness
+      EDITORIAL_MEDIA_ROOT: /media
+      PYTHONPATH: /workspace/backend
+      IS_PRODUCTION: "false"
+      JWT_SECRET: disposable-editorial-live-jwt-secret
+      OPENROUTER_API_KEY: disposable-test-key
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/.env:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - live_media:/media
+    working_dir: /workspace/backend
+    entrypoint: ["bash", "-lc"]
+    command:
+      - >-
+        mkdir -p /media/sources /media/artifacts &&
+        chmod -R 0777 /media &&
+        exec uvicorn tests.integration.editorial_live_app:app --host 0.0.0.0 --port 8000
+
+volumes:
+  live_media:
+
+networks:
+  default:
+    internal: true
+  browser: {}

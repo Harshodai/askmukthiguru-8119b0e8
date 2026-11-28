@@ -7,8 +7,10 @@ no data at all — the reason the audit's cost section could not be answered.
 """
 
 import inspect
+from unittest.mock import Mock
 
 from app.services.job_queue import JobQueueService
+from services.tenant_context import TenantContext
 
 
 class _Acc:
@@ -44,11 +46,19 @@ def test_accounting_failure_cannot_fail_the_job():
     svc._record_job_cost(_Acc(10, 20, 0.001), None, False)
 
 
-def test_usage_is_logged_for_a_real_job(caplog):
+def test_usage_is_logged_for_a_real_job(caplog, monkeypatch):
     import logging
 
     svc = JobQueueService.__new__(JobQueueService)
-    with caplog.at_level(logging.INFO):
-        svc._record_job_cost(_Acc(100, 200, 0.0025), {"user_id": "u", "session_id": "s"}, False)
+    tracker = Mock()
+    monkeypatch.setattr("services.cost_tracker.get_cost_tracker", lambda: tracker)
+    with caplog.at_level(logging.INFO), TenantContext.scope("worker"):
+        svc._record_job_cost(
+            _Acc(100, 200, 0.0025),
+            {"user": {"id": "u", "tenant_id": "seeker-tenant"}},
+            False,
+        )
     assert "CHAT_COST" in caplog.text
     assert "tokens_in=100" in caplog.text
+    assert tracker.record.call_args.kwargs["tenant_id"] == "seeker-tenant"
+    assert tracker.record.call_args.kwargs["user_id"] == "u"

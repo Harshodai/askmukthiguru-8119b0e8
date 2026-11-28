@@ -749,8 +749,8 @@ def test_chat_engine_coalesce_key_scoped_by_release_id():
     set_release_manifest(m2)
     k2 = engine._build_coalesce_key("What is meditation?", "user_1", "sess_1", None, "en")
 
-    assert "rag:v3:rel-A:pol-1:" in k1
-    assert "rag:v3:rel-B:pol-1:" in k2
+    assert "rag:v4:rel-A:pol-1:" in k1
+    assert "rag:v4:rel-B:pol-1:" in k2
     assert k1 != k2
 
     set_release_manifest(None)

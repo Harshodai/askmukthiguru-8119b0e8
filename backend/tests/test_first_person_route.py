@@ -38,6 +38,7 @@ def _enable_route(monkeypatch):
 
 def test_first_person_route_disabled_by_mode(monkeypatch):
     monkeypatch.setattr(settings, "first_person_mode", "disabled")
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: None)
     resp = client.post("/api/first-person/query", json={"query": "What is suffering?"})
     assert resp.status_code == 404
     assert "disabled" in resp.json()["detail"]
@@ -46,6 +47,7 @@ def test_first_person_route_disabled_by_mode(monkeypatch):
 def test_first_person_route_disabled_by_flag(monkeypatch):
     """(g) flag off -> 404, even when first_person_mode is enabled."""
     monkeypatch.setattr(settings, "first_person_route_enabled", False)
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: None)
     resp = client.post("/api/first-person/query", json={"query": "What is suffering?"})
     assert resp.status_code == 404
 
@@ -127,7 +129,13 @@ def test_route_missing_collection_is_503():
         app.dependency_overrides.pop(get_container_async, None)
 
 
-def test_first_person_route_success():
+@pytest.mark.parametrize("withdrawn", [False, True])
+def test_first_person_route_rechecks_canonical_citations(monkeypatch, withdrawn):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", withdrawn)
+    resolve = AsyncMock(return_value={})
+    monkeypatch.setattr("services.chat_evidence.resolve_active_candidates", resolve)
     mock_embedding = create_autospec(EmbeddingService, instance=True)
 
     async def _encode(_text):
@@ -148,6 +156,7 @@ def test_first_person_route_success():
                 citations=[
                     {
                         "video_id": "vid1",
+                        **({"evidence_id": "withdrawn-passage"} if withdrawn else {}),
                         "start_ms": 10000,
                         "end_ms": 15000,
                         "timestamp_seconds": 10,
@@ -174,6 +183,12 @@ def test_first_person_route_success():
             )
         assert resp.status_code == 200
         data = resp.json()
+        if withdrawn:
+            assert data["status"] == "abstained"
+            assert data["citations"] == []
+            assert "Suffering is resistance" not in data["answer_text"]
+            resolve.assert_awaited_once_with(["withdrawn-passage"])
+            return
         assert data["status"] == "success"
         assert data["is_direct_answer"] is True
         assert len(data["citations"]) == 1

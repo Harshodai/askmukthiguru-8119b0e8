@@ -16,8 +16,15 @@ import {
   type Message,
 } from '@/lib/chatStorage';
 
+import { captureChatHistoryScope, scopedChatKey } from '@/lib/chatHistoryScope';
+
+const guestKey = (key: string) => scopedChatKey({
+  key: 'guest', userId: null, tenantId: null, token: null, generation: 0, signal: new AbortController().signal,
+}, key);
+
 describe('chatStorage', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await captureChatHistoryScope();
     localStorage.clear();
     setIncognitoMode(false);
   });
@@ -98,13 +105,13 @@ describe('chatStorage', () => {
         { id: '11111111-1111-4111-8111-111111111111', startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), preview: 'Normal', messageCount: 0, messages: [] },
         { id: '22222222-2222-4222-8222-222222222222', startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), preview: 'Temp', messageCount: 0, messages: [], isTemporary: true }
       ];
-      localStorage.setItem('askmukthiguru_conversations', JSON.stringify(convs));
-      localStorage.setItem('askmukthiguru_current_conversation', '22222222-2222-4222-8222-222222222222');
+      localStorage.setItem(guestKey('askmukthiguru_conversations'), JSON.stringify(convs));
+      localStorage.setItem(guestKey('askmukthiguru_current_conversation'), '22222222-2222-4222-8222-222222222222');
       const loaded = await loadConversations();
       expect(loaded).toHaveLength(1);
       expect(loaded[0].id).toBe('11111111-1111-4111-8111-111111111111');
-      expect(JSON.parse(localStorage.getItem('askmukthiguru_conversations')!)).toEqual([convs[0]]);
-      expect(localStorage.getItem('askmukthiguru_current_conversation')).toBeNull();
+      expect(JSON.parse(localStorage.getItem(guestKey('askmukthiguru_conversations'))!)).toEqual([convs[0]]);
+      expect(localStorage.getItem(guestKey('askmukthiguru_current_conversation'))).toBeNull();
     });
 
     it('saves and loads conversations', async () => {
@@ -135,14 +142,14 @@ describe('chatStorage', () => {
       await saveConversation(temporary);
 
       expect(await loadConversations()).toEqual([]);
-      expect(localStorage.getItem('askmukthiguru_conversations')).toBeNull();
+      expect(localStorage.getItem(guestKey('askmukthiguru_conversations'))).toBeNull();
     });
 
     it('does not write legacy history while temporary mode is active', () => {
       setIncognitoMode(true);
       saveChatHistory([{ id: 'private-message', role: 'user', content: 'private', timestamp: new Date() }]);
 
-      expect(localStorage.getItem('askmukthiguru_chat_history')).toBeNull();
+      expect(localStorage.getItem(guestKey('askmukthiguru_chat_history'))).toBeNull();
     });
 
     it('keeps every local content store empty for a temporary conversation', async () => {
@@ -163,10 +170,10 @@ describe('chatStorage', () => {
       setIncognitoMode(false);
 
       expect(await loadConversations()).toEqual([]);
-      expect(localStorage.getItem('askmukthiguru_conversations')).toBeNull();
-      expect(localStorage.getItem('askmukthiguru_chat_history')).toBeNull();
-      expect(localStorage.getItem('askmukthiguru_feedback')).toBeNull();
-      expect(localStorage.getItem('askmukthiguru_current_conversation')).toBeNull();
+      expect(localStorage.getItem(guestKey('askmukthiguru_conversations'))).toBeNull();
+      expect(localStorage.getItem(guestKey('askmukthiguru_chat_history'))).toBeNull();
+      expect(localStorage.getItem(guestKey('askmukthiguru_feedback'))).toBeNull();
+      expect(localStorage.getItem(guestKey('askmukthiguru_current_conversation'))).toBeNull();
       setIncognitoMode(false);
     });
 
@@ -223,7 +230,7 @@ describe('chatStorage', () => {
       // 4. Persistence must be blocked by conversation.isTemporary
       const loaded = await loadConversations();
       expect(loaded).toEqual([]);
-      expect(localStorage.getItem('askmukthiguru_conversations')).toBeNull();
+      expect(localStorage.getItem(guestKey('askmukthiguru_conversations'))).toBeNull();
     });
 
     it('round-trips backend provenance metadata with a conversation', async () => {

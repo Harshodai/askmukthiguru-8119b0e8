@@ -29,6 +29,7 @@ describe('resolveChatCapabilities', () => {
         },
       }),
     ).toEqual({
+      comprehensionFeedback: false,
       sereneMind: false,
       guidedMeditation: true,
       textAttachments: false,
