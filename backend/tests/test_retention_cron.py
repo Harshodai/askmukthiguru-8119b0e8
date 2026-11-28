@@ -41,6 +41,14 @@ def _make_supabase(table_rows):
             stale = [r for r in rows if r[1] < cutoff]
             execute = SimpleNamespace(count=len(stale), data=stale)
             select_mock.lt.return_value.execute.return_value = execute
+
+            def in_side(col, batch):
+                in_mock = MagicMock()
+                matched = [r for r in rows if r[1] < cutoff] if col == "query_id" and batch else []
+                in_mock.execute.return_value = SimpleNamespace(count=len(matched), data=matched)
+                return in_mock
+
+            select_mock.in_.side_effect = in_side
             return select_mock
 
         def delete_side(*args, **kwargs):
@@ -101,9 +109,7 @@ def test_stale_telemetry_purged(_mock_settings_env):
 
     purged = cleanup_mod.cleanup_telemetry_logs(dry_run=True)
 
-    # retrieval_events is keyed to stale chat_queries and this generic fixture
-    # does not model the child-table .in_ query.
-    assert purged == 8
+    assert purged == 9
 
 
 def test_recent_telemetry_kept(_mock_settings_env):

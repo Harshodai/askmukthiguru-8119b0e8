@@ -44,9 +44,9 @@ TELEMETRY_RETENTION_DAYS = 90
 
 #: Postgres telemetry tables purged on each run when rows exceed retention days.
 TELEMETRY_TABLES = (
+    "retrieval_events",
     "chat_queries",
     "chat_responses",
-    "retrieval_events",
     "trace_spans",
     "trigger_events",
     "safety_events",
@@ -54,6 +54,53 @@ TELEMETRY_TABLES = (
     "token_usage",
     "router_decisions",
 )
+
+
+def _cleanup_retrieval_events(
+    supabase: Any, cutoff: str, dry_run: bool,
+) -> int:
+    """Purge retrieval rows through their parent query timestamp.
+
+    ``retrieval_events`` intentionally has no own timestamp; its foreign key to
+    ``chat_queries`` is ``ON DELETE CASCADE``.  Querying ``created_at`` on this
+    table made every Railway retention run report a partial failure.
+    """
+    parent_result = (
+        supabase.table("chat_queries")
+        .select("id")
+        .lt("created_at", cutoff)
+        .execute()
+    )
+    query_ids = []
+    for row in (parent_result.data or []):
+        query_id = row.get("id") if isinstance(row, dict) else row[0]
+        if query_id:
+            query_ids.append(query_id)
+    if not query_ids:
+        return 0
+
+    total = 0
+    for start in range(0, len(query_ids), 500):
+        batch = query_ids[start : start + 500]
+        if dry_run:
+            result = (
+                supabase.table("retrieval_events")
+                .select("id", count="exact")
+                .in_("query_id", batch)
+                .execute()
+            )
+            count = getattr(result, "count", 0)
+            total += count if isinstance(count, int) else len(result.data or [])
+        else:
+            result = (
+                supabase.table("retrieval_events")
+                .delete(count="exact", returning=ReturnMethod.minimal)
+                .in_("query_id", batch)
+                .execute()
+            )
+            count = getattr(result, "count", 0)
+            total += count if isinstance(count, int) else 0
+    return total
 
 
 def cleanup_redis_keys(dry_run: bool = False) -> int:
@@ -198,6 +245,11 @@ def cleanup_telemetry_logs(
         failed_tables: list[str] = []
         for table in TELEMETRY_TABLES:
             try:
+                if table == "retrieval_events":
+                    purged = _cleanup_retrieval_events(supabase, cutoff, dry_run)
+                    total += purged
+                    print(f"  Table '{table}': purged {purged} rows older than {days_retention} days.")
+                    continue
                 if dry_run:
                     count_result = (
                         supabase.table(table)

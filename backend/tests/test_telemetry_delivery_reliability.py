@@ -172,3 +172,53 @@ def test_worker_advances_and_trims_after_successful_trace_write():
         assert redis.trims == 1
 
     asyncio.run(run())
+
+
+def test_worker_keeps_item_pending_when_direct_write_raises_runtime_error():
+    async def run():
+        attempted = asyncio.Event()
+
+        class FakeRedis:
+            sets = []
+            trims = 0
+
+            async def get(self, _key):
+                return b"0-0"
+
+            async def xread(self, streams, count=None, block=None):
+                assert streams == {"telemetry:stream": "0-0"}
+                return [
+                    (
+                        b"telemetry:stream",
+                        [(b"1-0", {b"payload": json.dumps({"query_id": "trace-1"}).encode()})],
+                    )
+                ]
+
+            async def set(self, _key, value):
+                self.sets.append(value)
+
+            async def xtrim(self, *_args, **_kwargs):
+                self.trims += 1
+
+        redis = FakeRedis()
+
+        class RaisingSink:
+            client = object()
+
+            async def log_query_trace_direct(self, _payload):
+                attempted.set()
+                raise RuntimeError("boom during sanitize")
+
+        sink = RaisingSink()
+        sink.redis = redis
+        worker = TelemetryWorker(sink)
+        worker.running = True
+        task = asyncio.create_task(worker._loop())
+        await asyncio.wait_for(attempted.wait(), timeout=2)
+        task.cancel()
+        await task
+
+        assert redis.sets == []
+        assert redis.trims == 0
+
+    asyncio.run(run())

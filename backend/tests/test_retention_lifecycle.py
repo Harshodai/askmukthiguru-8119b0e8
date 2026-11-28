@@ -38,7 +38,13 @@ def test_telemetry_retention_pruning_success():
     mock_supabase = MagicMock()
     mock_delete_result = SimpleNamespace(count=15)
 
-    # Setup delete execution chain
+    # Setup delete and parent-query execution chains
+    (
+        mock_supabase.table.return_value.select.return_value.lt.return_value.execute.return_value
+    ) = SimpleNamespace(data=[{"id": "q-stale-1"}])
+    (
+        mock_supabase.table.return_value.delete.return_value.in_.return_value.execute.return_value
+    ) = mock_delete_result
     (
         mock_supabase.table.return_value.delete.return_value.lt.return_value.execute.return_value
     ) = mock_delete_result
@@ -51,9 +57,7 @@ def test_telemetry_retention_pruning_success():
             days_retention=90, dry_run=False, client=mock_supabase
         )
 
-    # retrieval_events has no created_at; this generic chain mock does not
-    # model its parent-query cleanup and therefore contributes zero here.
-    assert total_purged == 15 * (len(TELEMETRY_TABLES) - 1)
+    assert total_purged == 15 * len(TELEMETRY_TABLES)
     # Check that each table in TELEMETRY_TABLES was targeted
     called_tables = [c.args[0] for c in mock_supabase.table.call_args_list]
     for table in TELEMETRY_TABLES:
@@ -68,6 +72,9 @@ def test_telemetry_retention_dry_run_does_not_delete():
     (
         mock_supabase.table.return_value.select.return_value.lt.return_value.execute.return_value
     ) = mock_select_result
+    (
+        mock_supabase.table.return_value.select.return_value.in_.return_value.execute.return_value
+    ) = mock_select_result
 
     with (
         patch("supabase.create_client", return_value=mock_supabase),
@@ -75,9 +82,32 @@ def test_telemetry_retention_dry_run_does_not_delete():
     ):
         total_purged = cleanup_telemetry_logs(days_retention=90, dry_run=True, client=mock_supabase)
 
-    assert total_purged == 8 * (len(TELEMETRY_TABLES) - 1)
+    assert total_purged == 8 * len(TELEMETRY_TABLES)
     # Assert delete() was never invoked on any table
     mock_supabase.table.return_value.delete.assert_not_called()
+
+
+def test_telemetry_retention_purges_retrieval_events_by_parent_query_ids():
+    """retrieval_events uses stale chat_queries.id batches via .in_('query_id', ...)."""
+    from scripts.ops.cleanup_inactive_user_data import _cleanup_retrieval_events
+
+    mock_supabase = MagicMock()
+    stale_ids = [{"id": f"q-{i}"} for i in range(600)]
+    mock_supabase.table.return_value.select.return_value.lt.return_value.execute.return_value = (
+        SimpleNamespace(data=stale_ids)
+    )
+    mock_supabase.table.return_value.delete.return_value.in_.return_value.execute.side_effect = [
+        SimpleNamespace(count=500),
+        SimpleNamespace(count=100),
+    ]
+
+    purged = _cleanup_retrieval_events(mock_supabase, "2026-01-01T00:00:00", dry_run=False)
+
+    assert purged == 600
+    in_calls = mock_supabase.table.return_value.delete.return_value.in_.call_args_list
+    assert len(in_calls) == 2
+    assert in_calls[0].args == ("query_id", [f"q-{i}" for i in range(500)])
+    assert in_calls[1].args == ("query_id", [f"q-{i}" for i in range(500, 600)])
 
 
 def test_audit_records_retention_pruning(tmp_path: Path):

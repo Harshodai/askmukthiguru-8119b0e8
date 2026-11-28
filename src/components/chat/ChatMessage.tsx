@@ -572,7 +572,7 @@ export const GuruTeachingCard = ({
         <span className="text-[11px] font-semibold uppercase tracking-wider text-ojas-ink dark:text-ojas">
           {personalized
             ? t('chat.guruTeaching.personalizedLabel', 'Personalized reflection')
-            : t('chat.guruTeaching.label', 'Teaching')}
+            : t('chat.guruTeaching.label', 'Guru teaching · verbatim')}
         </span>
         <span
           title={
@@ -1498,7 +1498,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                         <div className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border border-ojas/20 bg-ojas/[0.06] px-2.5 py-2 text-xs">
                           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-foreground">
                             <EkamGoldenOrb className="w-3.5 h-3.5 text-ojas" />
-                            <span className="truncate">{t('chat.personalizeTourTitle', 'Make this teaching personal')}</span>
+                            <span className="truncate">{t('chat.personalizeTourTitle', 'Tune this wisdom to your life')}</span>
                           </div>
                           <span id={`personalize-note-${message.id}`} className="text-[11px] text-muted-foreground" data-testid="personalize-note">
                             {t('chat.personalizeNote', 'Uses only memories you chose to save.')}
@@ -1510,14 +1510,14 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                             aria-describedby={`personalize-note-${message.id}`}
                             className="inline-flex shrink-0 items-center rounded-full bg-ojas px-3 py-1.5 font-semibold text-primary-foreground shadow-xs transition-transform active:scale-95 hover:bg-ojas-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
-                            <span>{t('chat.personalizeTeaching', 'Personalize')}</span>
+                            <span>{t('chat.personalizeTeaching', 'Personalize this teaching')}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => navigate('/profile?tab=memory')}
                             className="shrink-0 text-ojas-ink underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm font-medium"
                           >
-                            {t('chat.personalizeManage', 'Review saved')}
+                            {t('chat.personalizeManage', 'Review what is saved')}
                           </button>
                         </div>
                       )}

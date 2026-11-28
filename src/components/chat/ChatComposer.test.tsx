@@ -115,7 +115,8 @@ describe('ChatComposer keyboard behavior', () => {
   });
 
   it('shows a 2px focus ring at full ojas strength (NEW-A11Y-8, A11Y-15, WCAG 1.4.11)', () => {
-    renderComposer();
+    renderComposer({ 'data-testid': 'chat-composer' });
+    expect(screen.getByTestId('chat-composer')).toBeInTheDocument();
     const textarea = screen.getByRole('textbox', { name: /your message/i });
     expect(textarea.className).toContain('focus-visible:ring-2');
     expect(textarea.className).toContain('focus-visible:ring-ojas');

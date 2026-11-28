@@ -73,6 +73,7 @@ interface ChatComposerProps {
   onFocus: () => void;
   onBlur: () => void;
   onSlashCommand: (cmd: SlashCommandId) => void;
+  'data-testid'?: string;
 }
 
 function ChatComposerInner({
@@ -109,6 +110,7 @@ function ChatComposerInner({
   onFocus,
   onBlur,
   onSlashCommand,
+  'data-testid': dataTestId,
 }: ChatComposerProps) {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -208,6 +210,7 @@ function ChatComposerInner({
         onSubmit={handleFormSubmit}
         role="form"
         aria-label={t('chat.messageComposer')}
+        data-testid={dataTestId}
         className={`rounded-2xl border border-border/60 bg-card/95 transition-colors duration-200 overflow-visible ${
           inputFocused || isListening
             ? 'border-border/80 shadow-sm'
@@ -305,7 +308,7 @@ function ChatComposerInner({
             dir="auto"
             enterKeyHint="send"
             aria-label={t('chat.yourMessage') === 'chat.yourMessage' ? 'Your message' : t('chat.yourMessage')}
-            className="!flex-none min-h-12 max-h-[240px] w-full cursor-text bg-transparent border-none outline-none resize-none px-4 py-3 text-foreground placeholder:text-muted-foreground/60 text-[15px] leading-relaxed scrollbar-spiritual rounded-xl focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-0 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="!flex-none min-h-12 max-h-[240px] w-full cursor-text bg-transparent border-none outline-none resize-none px-4 py-3 text-foreground placeholder:text-muted-foreground/60 text-[15px] leading-relaxed scrollbar-spiritual rounded-xl focus-visible:ring-2 focus-visible:ring-ojas focus-visible:ring-offset-0 disabled:opacity-50 disabled:cursor-not-allowed"
             style={{
               scrollbarWidth: 'thin',
               scrollbarColor: 'hsl(var(--ojas-gold) / 0.5) transparent',
