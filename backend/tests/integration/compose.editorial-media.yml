@@ -36,7 +36,7 @@ services:
       - /dev/null:/workspace/.env:ro
       - synthetic_media:/media
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: [/tmp, /workspace/backend/data]
   media-tests:
     image: backend-backend:latest
     entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
@@ -48,6 +48,6 @@ services:
       EDITORIAL_TEST_MEDIA_WORKER: "1"
     volumes: *media-volumes
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: [/tmp, /workspace/backend/data]
 volumes:
   synthetic_media:

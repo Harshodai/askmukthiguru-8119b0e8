@@ -57,7 +57,7 @@ services:
       - ../../..:/workspace:ro
       - /dev/null:/workspace/backend/.env:ro
       - /dev/null:/workspace/.env:ro
-    tmpfs: [/tmp]
+    tmpfs: [/tmp, /workspace/backend/data]
     depends_on:
       editorial-integration-rest:
         condition: service_started
