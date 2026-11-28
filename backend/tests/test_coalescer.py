@@ -83,6 +83,27 @@ async def test_coalesced_chat_rechecks_governed_evidence_after_withdrawal(
 
 
 @pytest.mark.asyncio
+async def test_current_evidence_preserves_official_web_lane_without_bypassing_teaching(monkeypatch):
+    from services import chat_evidence
+
+    monkeypatch.setattr(chat_evidence.settings, "canonical_chat_local_enabled", True)
+    resolve = AsyncMock(return_value={})
+    monkeypatch.setattr(chat_evidence, "resolve_active_candidates", resolve)
+    official = {
+        "intent": "LIVE_LOGISTICS",
+        "verification": {"method": "official_live_web_results", "passed": True},
+        "citations": [{"source_url": "https://example.invalid/event"}],
+    }
+
+    assert await chat_evidence.pipeline_evidence_current(official)
+    assert not await chat_evidence.pipeline_evidence_current({**official, "intent": "QUERY"})
+    assert not await chat_evidence.pipeline_evidence_current(
+        {**official, "citations": [{"evidence_id": "withdrawn-span"}]}
+    )
+    resolve.assert_awaited_once_with(["withdrawn-span"])
+
+
+@pytest.mark.asyncio
 async def test_in_memory_coalescer_cancellation_shield():
     """When the first caller of _InMemoryCoalescer is cancelled, the shared task must continue
     running and the second caller must receive the completed result (AMK-A-003)."""

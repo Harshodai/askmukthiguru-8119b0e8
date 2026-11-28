@@ -92,7 +92,21 @@ async def response_evidence_current(payload: dict) -> bool:
     related = payload.get("related_clips") or []
     if not isinstance(citations, list) or not isinstance(related, list):
         return False
-    return await citations_current(citations) and await citations_current(related, verbatim=True)
+    verification = payload.get("verification")
+    official_web_result = (
+        payload.get("intent") == "LIVE_LOGISTICS"
+        and isinstance(verification, dict)
+        and verification.get("method") == "official_live_web_results"
+        and verification.get("passed") is True
+        and all(
+            isinstance(citation, (dict, str))
+            and not (isinstance(citation, dict) and citation.get("evidence_id"))
+            for citation in citations
+        )
+    )
+    return (official_web_result or await citations_current(citations)) and await citations_current(
+        related, verbatim=True
+    )
 
 
 class TeachingEvidenceUnavailable(RuntimeError):
@@ -115,6 +129,8 @@ async def pipeline_evidence_current(result) -> bool:
     return await response_evidence_current(
         {
             "citations": getattr(result, "citations", None),
+            "intent": getattr(result, "intent", None),
+            "verification": getattr(result, "verification", None),
             "related_clips": metadata.get("related_clips") if isinstance(metadata, dict) else None,
         }
     )
