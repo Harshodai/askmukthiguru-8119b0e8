@@ -69,13 +69,17 @@ async def test_coalesced_chat_rechecks_governed_evidence_after_withdrawal(
     fresh_result = PipelineResult(final_answer="No current evidence")
     run = AsyncMock(side_effect=[warm_result, fresh_result, warm_result])
     coalescer = _InMemoryCoalescer()
-    resolve = chat_evidence.run_with_current_coalesced_evidence
+    resolve = chat_evidence.run_with_current_teaching_evidence
 
     assert await resolve(coalescer, "same-turn", run) is warm_result
     active = False
     assert await resolve(coalescer, "same-turn", run) is fresh_result
-    with pytest.raises(chat_evidence.StaleCoalescedEvidence):
+    with pytest.raises(chat_evidence.TeachingEvidenceUnavailable):
         await resolve(coalescer, "same-turn", run)
+    fresh_run = AsyncMock(return_value=warm_result)
+    with pytest.raises(chat_evidence.TeachingEvidenceUnavailable):
+        await resolve(None, "same-turn", fresh_run)
+    fresh_run.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -50,7 +50,7 @@ from app.release_manifest import get_release_manifest
 from app.sanitization import sanitize_log_input
 from app.schemas import ChatRequest
 from rag.memory import normalize_session_id
-from services.chat_evidence import StaleCoalescedEvidence, run_with_current_coalesced_evidence
+from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
 from services.seeker.consent import requires_current_learning_state
 from services.tenant_context import TenantContext
 
@@ -294,17 +294,16 @@ class ChatEngine:
                 is_benchmark=is_benchmark,
             )
 
+        bypass_reuse = (
+            chat_request.incognito
+            or chat_request.cache_bypass
+            or requires_current_learning_state(user_id)
+        )
         try:
-            pipeline_result = (
-                await _run()
-                if chat_request.incognito
-                or chat_request.cache_bypass
-                or requires_current_learning_state(user_id)
-                else await run_with_current_coalesced_evidence(
-                    self._get_coalescer(), coalesce_key, _run
-                )
+            pipeline_result = await run_with_current_teaching_evidence(
+                None if bypass_reuse else self._get_coalescer(), coalesce_key, _run
             )
-        except StaleCoalescedEvidence as exc:
+        except TeachingEvidenceUnavailable as exc:
             raise HTTPException(
                 status_code=409, detail="The teaching evidence is no longer available."
             ) from exc

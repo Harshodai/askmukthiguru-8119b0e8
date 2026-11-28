@@ -30,7 +30,7 @@ from app.schemas.compliance_provenance import AIProvenanceManifest
 from app.security_utils import is_benchmark_request
 from app.telemetry_sink import QueryTrace
 from rag.memory import normalize_session_id
-from services.chat_evidence import StaleCoalescedEvidence, run_with_current_coalesced_evidence
+from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
 from services.seeker.consent import requires_current_learning_state
 from services.tenant_context import TenantContext, get_tenant_id_from_user
 
@@ -98,17 +98,16 @@ class ChatRequestOrchestrator:
                 job_id=job_id,
             )
 
+        bypass_reuse = (
+            chat_body.incognito
+            or chat_body.cache_bypass
+            or requires_current_learning_state(user_id)
+        )
         try:
-            result = (
-                await _run_pipeline()
-                if chat_body.incognito
-                or chat_body.cache_bypass
-                or requires_current_learning_state(user_id)
-                else await run_with_current_coalesced_evidence(
-                    _coalescer, _coalesce_key, _run_pipeline
-                )
+            result = await run_with_current_teaching_evidence(
+                None if bypass_reuse else _coalescer, _coalesce_key, _run_pipeline
             )
-        except StaleCoalescedEvidence as exc:
+        except TeachingEvidenceUnavailable as exc:
             raise HTTPException(
                 status_code=409, detail="The teaching evidence is no longer available."
             ) from exc

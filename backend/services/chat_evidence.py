@@ -95,8 +95,8 @@ async def response_evidence_current(payload: dict) -> bool:
     return await citations_current(citations) and await citations_current(related, verbatim=True)
 
 
-class StaleCoalescedEvidence(RuntimeError):
-    """A fresh retry also failed to establish current evidence."""
+class TeachingEvidenceUnavailable(RuntimeError):
+    """Current evidence could not be established before serving the answer."""
 
 
 _ChatResult = TypeVar("_ChatResult")
@@ -120,18 +120,23 @@ async def pipeline_evidence_current(result) -> bool:
     )
 
 
-async def run_with_current_coalesced_evidence(
-    coalescer: _EvidenceCoalescer,
+async def run_with_current_teaching_evidence(
+    coalescer: _EvidenceCoalescer | None,
     key: str,
     run: Callable[[], Awaitable[_ChatResult]],
 ) -> _ChatResult:
-    """Recheck shared answers in the current tenant and bypass stale reuse on retry."""
+    """Authorize delivery in the active tenant and bypass stale reuse on retry."""
+    if coalescer is None:
+        fresh = await run()
+        if not await pipeline_evidence_current(fresh):
+            raise TeachingEvidenceUnavailable
+        return fresh
     result: _ChatResult = await coalescer.get_or_run(key, run)
     if await pipeline_evidence_current(result):
         return result
     refreshed = await run()
     if not await pipeline_evidence_current(refreshed):
-        raise StaleCoalescedEvidence
+        raise TeachingEvidenceUnavailable
     return refreshed
 
 
