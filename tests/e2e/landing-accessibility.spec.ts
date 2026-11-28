@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { dismissCookieBanner, dismissSafetyDisclaimer } from './support';
 
 const seriousOrCritical = ['serious', 'critical'];
 
@@ -31,6 +32,8 @@ test.describe('landing accessibility', () => {
 
   test('interactive product demo action has an accessible dialog', async ({ page }) => {
     await page.goto('/');
+    await dismissSafetyDisclaimer(page);
+    await dismissCookieBanner(page);
     await waitForSettledLanding(page);
     await page.getByRole('button', { name: /see how askmukthiguru works/i }).first().click();
 
