@@ -148,11 +148,7 @@ def test_caption_timing_intake_survives_storage_clipped_boundaries_correction_an
     assert intake_a["spans"][0]["coverage"] == "partial"
 
     # Intake path 2: SRT cues covering [500..1250] of span B, leaving [1250..2000] uncovered.
-    srt_b = (
-        "1\n"
-        "00:00:00,500 --> 00:00:01,250\n"
-        "Rest as the witness\n"
-    )
+    srt_b = "1\n00:00:00,500 --> 00:00:01,250\nRest as the witness\n"
     rel_b, intake_b = register_timed_caption_source(
         store,
         corpus_id=settings.default_corpus_id,

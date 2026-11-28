@@ -87,9 +87,7 @@ def cmd_seed() -> dict[str, object]:
         "EDITORIAL_LIVE_POSTGREST_URL", "http://editorial-integration-rest:3000"
     ).rstrip("/")
     qdrant_url = os.environ.get("EDITORIAL_LIVE_QDRANT_URL", "http://qdrant:6333").rstrip("/")
-    collection = os.environ.get(
-        "CANONICAL_EVIDENCE_COLLECTION", "governed_evidence_editorial_live"
-    )
+    collection = os.environ.get("CANONICAL_EVIDENCE_COLLECTION", "governed_evidence_editorial_live")
     corpus_id = os.environ.get("DEFAULT_CORPUS_ID", "editorial-live")
     tenant_id = os.environ.get("DEFAULT_TENANT_ID", "oneness")
     media_root = Path(os.environ.get("EDITORIAL_MEDIA_ROOT", "/media"))

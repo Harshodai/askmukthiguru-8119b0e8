@@ -51,9 +51,7 @@ def create_live_app() -> FastAPI:
     editorial._EDITORIAL_SINGLETON = None
 
     qdrant_client = QdrantClient(url=qdrant_url)
-    memgraph_driver = (
-        GraphDatabase.driver(memgraph_uri, auth=("", "")) if memgraph_uri else None
-    )
+    memgraph_driver = GraphDatabase.driver(memgraph_uri, auth=("", "")) if memgraph_uri else None
 
     live_container = SimpleNamespace(
         embedding=_DeterministicLiveEmbedder(),
