@@ -247,6 +247,52 @@ def test_unified_harness_abstains_and_surfaces_or_qualifies_source_disagreement(
     )
 
 
+@pytest.mark.asyncio
+async def test_governed_conflict_replaces_single_sided_draft_with_two_cited_excerpts():
+    from rag.nodes.generation import format_final_answer
+
+    docs = [
+        {
+            "evidence_id": f"evidence-{index}",
+            "source_id": f"source-{index}",
+            "source_url": f"https://example.invalid/source-{index}",
+            "source_version": "1",
+            "content_hash": content_sha256(text),
+            "title": f"Source {index}",
+            "text": text,
+            "knowledge_source": "canonical_registry",
+            "domain_rights_status": "licensed",
+            "speaker_verified": False,
+        }
+        for index, text in enumerate(
+            ("Practice helps with focus.", "Practice does not help with focus.")
+        )
+    ]
+    state = {
+        "intent": "QUERY",
+        "question": "Does practice help with focus?",
+        "answer": "The teachers agree that practice helps with focus.",
+        "verification_context_docs": docs,
+        "evaluation_trace": {
+            "potential_source_conflicts": [
+                {
+                    "evidence_a": "evidence-0",
+                    "evidence_b": "evidence-1",
+                    "reason": "explicit_polarity_difference",
+                }
+            ]
+        },
+    }
+    answer = await format_final_answer(state)
+    assert answer["grounding_state"] == "abstained"
+    assert not answer["verification"]["passed"]
+    assert "sources may disagree" in answer["final_answer"]
+    assert "Practice helps with focus." in answer["final_answer"]
+    assert "Practice does not help with focus." in answer["final_answer"]
+    assert "The teachers agree" not in answer["final_answer"]
+    assert [c["evidence_id"] for c in answer["citations"]] == ["evidence-0", "evidence-1"]
+
+
 def test_legacy_contradiction_resolver_prefers_canonical_rank_and_records_conflict():
     """Confirm rag contradiction_resolver detects and resolves Rank 1 vs Rank 3 conflicts."""
     docs, meta = resolve_contradictions(

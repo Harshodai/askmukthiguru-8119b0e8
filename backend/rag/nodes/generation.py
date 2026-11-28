@@ -4741,6 +4741,56 @@ def _label_synthesis(answer: str, state: GraphState, final_citations: list | Non
 @trace_rag_node("format_final_answer")
 @log_metrics
 @_enforce_attribution_floor
+def _governed_conflict_excerpts(state: GraphState) -> tuple[str, list[dict]] | None:
+    """Keep a supported polarity conflict visible without choosing a source's side."""
+    from rag.nodes.citation_extractor import _canonical_fields
+
+    trace = state.get("evaluation_trace") or {}
+    conflicts = trace.get("potential_source_conflicts") or []
+    if not conflicts:
+        return None
+    docs = {
+        doc["evidence_id"]: doc
+        for doc in state.get("verification_context_docs") or []
+        if doc.get("knowledge_source") == "canonical_registry"
+        and doc.get("domain_rights_status") == "licensed"
+        and doc.get("evidence_id")
+        and doc.get("source_id")
+        and doc.get("source_version")
+        and doc.get("content_hash")
+    }
+    for conflict in conflicts:
+        evidence_a, evidence_b = conflict.get("evidence_a"), conflict.get("evidence_b")
+        if (
+            conflict.get("reason") != "explicit_polarity_difference"
+            or evidence_a not in docs
+            or evidence_b not in docs
+        ):
+            continue
+        left, right = docs[evidence_a], docs[evidence_b]
+        if left["source_id"] == right["source_id"]:
+            continue
+        pair = [left, right]
+        partial = _grounded_partial_answer(
+            pair, question=state.get("question") or "", require_overlap=True
+        )
+        if partial is None or len(partial[1]) != 2:
+            continue
+
+        excerpts, urls = partial
+        clean = _sanitize_citations(urls, docs=pair)
+        if len(clean) != 2:
+            continue
+        for citation, doc in zip(clean, pair, strict=True):
+            citation.update(_canonical_fields(doc))
+        return (
+            "These sources may disagree on this point. Here is what each passage says."
+            + excerpts.removeprefix(voice_register.PARTIAL_EVIDENCE_PREFACE),
+            clean,
+        )
+    return None
+
+
 async def format_final_answer(state: GraphState, config: Optional[RunnableConfig] = None) -> dict:
     """Format the final response based on pipeline results."""
     await emit_status(config, "Finalizing your response...")
@@ -4760,6 +4810,30 @@ async def format_final_answer(state: GraphState, config: Optional[RunnableConfig
     if intent == "?":
         intent = "CASUAL"
     answer = strip_cot(answer)
+
+    if intent in {"QUERY", "FACTUAL", "TEACHING"} and not state.get("general_knowledge_mode"):
+        conflict = _governed_conflict_excerpts(state)
+        if conflict:
+            excerpts, conflict_citations = conflict
+            return {
+                "final_answer": scrub(excerpts),
+                "citations": conflict_citations,
+                "intent": intent,
+                "route_decision": "grounded_partial_evidence",
+                "_needs_retry": False,
+                "is_faithful": False,
+                "grounding_state": "abstained",
+                "verification": {
+                    "passed": False,
+                    "method": "grounded_partial_evidence",
+                    "details": "Two present source passages have opposite wording.",
+                    "partial": True,
+                    "citations_verified": True,
+                },
+                "faithfulness_score": 0.0,
+                "confidence_score": 0.0,
+                "citations_verified": True,
+            }
 
     # L-OUTPUT-SANITY-1: an answer that is garbage or a provider-outage notice must
     # never leave as "passed". Runs before every route below (abstention, soft-pass).
