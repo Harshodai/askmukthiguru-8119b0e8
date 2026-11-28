@@ -185,7 +185,8 @@ async function signInAdminWithTotp(page: Page, account: AdminAccount): Promise<v
   await page.waitForURL(/\/auth\/mfa/, { timeout: 15_000 });
   await page.locator('#mfa-code').fill(generateTotp(account.totpSecret));
   await page.getByRole('button', { name: /verify/i }).click();
-  await page.waitForURL(/\/admin\/editorial/, { timeout: 15_000 });
+  await page.waitForURL(/\/admin\/editorial/, { timeout: 15_000, waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('heading', { name: 'Editorial Intelligence Workbench' })).toBeVisible({ timeout: 15_000 });
 }
 
 const test = base.extend<{
@@ -430,7 +431,7 @@ test.describe('Editorial Authenticated Acceptance', () => {
     // Reviewer attempts approval with stale script_id -> 422 revision mismatch
     await reviewerPage.getByLabel(/reviewer notes/i).fill('Attempting approval on stale revision.');
     await reviewerPage.getByRole('button', { name: /approve attached script/i }).click();
-    await expect(reviewerPage.getByText(/422|revision|failed/i)).toBeVisible({ timeout: 5_000 });
+    await expect(reviewerPage.getByRole('alert').filter({ hasText: /422|revision|failed/i })).toBeVisible({ timeout: 5_000 });
 
     // Reviewer reloads projects to fetch current script_id and approves
     await reviewerPage.getByRole('button', { name: /load projects/i }).click();
