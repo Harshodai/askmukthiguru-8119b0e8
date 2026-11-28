@@ -30,6 +30,8 @@ from app.schemas.compliance_provenance import AIProvenanceManifest
 from app.security_utils import is_benchmark_request
 from app.telemetry_sink import QueryTrace
 from rag.memory import normalize_session_id
+from services.seeker.consent import requires_current_learning_state
+from services.tenant_context import TenantContext, get_tenant_id_from_user
 
 logger = logging.getLogger(__name__)
 
@@ -73,14 +75,15 @@ class ChatRequestOrchestrator:
 
         is_benchmark = is_benchmark_request(request)
 
-        # Coalesce identical concurrent RAG pipelines (e.g. double-submit) to avoid
-        # redundant LLM calls. Scoped to user+session so two different users never
-        # share a personalized result, and hashed with sha256 (not hash()) since
-        # hash() is randomized per-process and would break cross-pod dedup.
+        # Deduplicate concurrent turns within the same tenant, user and session.
         assistant_tag = assistant_slug or "default"
         _msg_digest = hashlib.sha256(user_msg.encode("utf-8")).hexdigest()[:16]
         _manifest = get_release_manifest()
-        _coalesce_key = f"rag:v3:{_manifest.release_id}:{_manifest.policy_version}:{preferred_lang}:{assistant_tag}:{user_id}:{session_id}:{_msg_digest}"
+        tenant_digest = hashlib.sha256(TenantContext.get().encode()).hexdigest()[:16]
+        _coalesce_key = (
+            f"rag:v4:{_manifest.release_id}:{_manifest.policy_version}:{tenant_digest}:"
+            f"{preferred_lang}:{assistant_tag}:{user_id}:{session_id}:{_msg_digest}"
+        )
 
         async def _run_pipeline():
             return await self.coordinator.execute(
@@ -98,6 +101,8 @@ class ChatRequestOrchestrator:
             result = (
                 await _run_pipeline()
                 if chat_body.incognito
+                or chat_body.cache_bypass
+                or requires_current_learning_state(user_id)
                 else await _coalescer.get_or_run(_coalesce_key, _run_pipeline)
             )
         except TimeoutError:
@@ -297,10 +302,21 @@ async def queue_worker_factory(
 
     Reconstructs orchestrator state from serialized request_data.
     """
+    user = request_data.get("user") or {}
+    with TenantContext.scope(
+        get_tenant_id_from_user(user),
+        email=user.get("email") or "",
+        user_id=user.get("id") or "",
+    ):
+        return await _execute_queued_chat_job(request_data, is_stream, job_id, user)
+
+
+async def _execute_queued_chat_job(
+    request_data: dict, is_stream: bool, job_id: str, user: dict
+) -> dict:
     from app.dependencies import get_container
 
     container = get_container()
-    user = request_data.get("user", {})
     chat_body = chat_request_from_job(request_data)
     # Reservation made atomically at the endpoint gate; committed on success
     # (claim) and released when the job fails or is cancelled.
@@ -561,9 +577,26 @@ def _coerce_citations(citations) -> list[dict]:
     if not citations:
         return []
     out: list[dict] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str | None]] = set()
     for c in citations:
+        canonical = {}
         if isinstance(c, dict):
+            if isinstance(c.get("evidence_id"), str) and c["evidence_id"]:
+                canonical = {
+                    field: c[field]
+                    for field in (
+                        "evidence_id",
+                        "source_version",
+                        "teacher_id",
+                        "chapter",
+                        "page_number",
+                        "content_hash",
+                        "is_verbatim",
+                        "start_ms",
+                        "end_ms",
+                    )
+                    if c.get(field) is not None
+                }
             source_url = c.get("source_url")
             url = c.get("url")
             title = c.get("title")
@@ -615,9 +648,12 @@ def _coerce_citations(citations) -> list[dict]:
             text_snippet = None
             transcript_status = None
             asr_artifacts = None
-        if not valid_url or valid_url in seen:
+        if not valid_url:
             continue
-        seen.add(valid_url)
+        key = (valid_url, canonical.get("evidence_id"))
+        if key in seen:
+            continue
+        seen.add(key)
         out.append(
             {
                 "url": valid_url,
@@ -629,6 +665,7 @@ def _coerce_citations(citations) -> list[dict]:
                 "text_snippet": text_snippet,
                 "transcript_status": transcript_status,
                 "asr_artifacts": asr_artifacts,
+                **canonical,
             }
         )
     return out

@@ -57,6 +57,8 @@ celery_app = Celery(
         "tasks.ingest_tasks",
         "tasks.layered_memory_tasks",
         "tasks.memory_outbox_tasks",
+        "tasks.evidence_outbox_tasks",
+        "tasks.editorial_media_tasks",
         "tasks.okf_extract_tasks",
         "tasks.okf_compile_tasks",
         "tasks.cancel_flow_tasks",
@@ -109,6 +111,14 @@ celery_app.conf.update(
             "task": "tasks.memory_outbox_tasks.drain_memory_outbox",
             "schedule": 60.0,
         },
+        "drain-evidence-outbox": {
+            "task": "tasks.evidence_outbox_tasks.drain_evidence_outbox",
+            "schedule": 60.0,
+        },
+        "drain-editorial-render": {
+            "task": "tasks.editorial_media_tasks.drain_editorial_render",
+            "schedule": 30.0,
+        },
         "prune-semantic-cache": {
             "task": "tasks.cache_maintenance_tasks.prune_semantic_cache",
             "schedule": 3600.0,  # hourly -- semantic_cache_ttl is 7 days, no need to run more often
@@ -139,6 +149,7 @@ task_queues = (
     Queue("ingestion", Exchange("ingestion"), routing_key="ingestion"),
     Queue("okf", Exchange("ingestion"), routing_key="okf"),
     Queue("memory", Exchange("memory"), routing_key="memory"),
+    Queue("editorial", Exchange("editorial"), routing_key="editorial"),
 )
 
 celery_app.conf.task_queues = task_queues
@@ -151,7 +162,9 @@ celery_app.conf.task_routes = {
     "tasks.ingest_tasks.sweep_stale_ingest_jobs": {"queue": "ingestion"},
     "tasks.okf_compile_tasks.compile_okf_index": {"queue": "okf"},
     "tasks.okf_extract_tasks.extract_okf_entries": {"queue": "okf"},
+    "tasks.editorial_media_tasks.drain_editorial_render": {"queue": "editorial"},
     "tasks.memory_outbox_tasks.drain_memory_outbox": {"queue": "memory"},
+    "tasks.evidence_outbox_tasks.drain_evidence_outbox": {"queue": "ingestion"},
     "tasks.layered_memory_tasks.process_batched_memories": {"queue": "memory"},
     "tasks.whatsapp_tasks.process_whatsapp_turn_task": {"queue": "memory"},
     "tasks.celery_metrics.beat_heartbeat": {"queue": "memory"},

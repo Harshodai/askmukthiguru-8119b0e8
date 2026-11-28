@@ -1,0 +1,568 @@
+"""Durable editorial rendering from canonical, locally licensed media assets."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from typing import Any
+from uuid import UUID
+
+from postgrest.exceptions import APIError
+
+from services.editorial.media_captions import (
+    build_caption_bundle,
+    verify_caption_manifest,
+    write_caption_artifacts,
+)
+from services.video_composition import (
+    CompositionManifest,
+    MediaSegment,
+    build_ffmpeg_concat_args,
+)
+
+logger = logging.getLogger(__name__)
+_SHA256 = re.compile(r"^[a-f0-9]{64}$")
+_PUBLIC_JOB_FIELDS = (
+    "id",
+    "script_id",
+    "evidence_id",
+    "job_kind",
+    "sequence_digest",
+    "segment_count",
+    "state",
+    "attempts",
+    "failure_code",
+    "caption_status",
+    "caption_cue_count",
+)
+
+
+class MediaRenderUnavailable(RuntimeError):
+    """The render store or configured local storage is unavailable."""
+
+
+class MediaRenderDenied(ValueError):
+    """The project, evidence or use grant does not authorize this operation."""
+
+
+def editorial_media_root() -> Path:
+    configured = os.environ.get("EDITORIAL_MEDIA_ROOT", "")
+    root = Path(configured)
+    if not configured or not root.is_absolute() or not root.is_dir():
+        raise MediaRenderUnavailable("Editorial media storage is unavailable.")
+    return root
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _artifact_path(root: Path, job: dict[str, Any], token: str) -> Path:
+    return root / "artifacts" / str(UUID(job["id"])) / f"{UUID(token)}.mp4"
+
+
+def _caption_vtt_path(root: Path, job: dict[str, Any], token: str) -> Path:
+    return root / "artifacts" / str(UUID(job["id"])) / f"{UUID(token)}.vtt"
+
+
+def _caption_manifest_path(root: Path, job: dict[str, Any], token: str) -> Path:
+    return root / "artifacts" / str(UUID(job["id"])) / f"{UUID(token)}.captions.json"
+
+
+def _with_output_offsets(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cursor = 0
+    enriched: list[dict[str, Any]] = []
+    for seg in segments:
+        start_ms = int(seg["start_time_ms"])
+        end_ms = int(seg["end_time_ms"])
+        dur_ms = end_ms - start_ms
+        enriched.append(
+            {
+                "position": seg["position"],
+                "evidence_id": seg["evidence_id"],
+                "start_time_ms": start_ms,
+                "end_time_ms": end_ms,
+                "duration_ms": dur_ms,
+                "output_start_ms": cursor,
+                "output_end_ms": cursor + dur_ms,
+            }
+        )
+        cursor += dur_ms
+    return enriched
+
+
+def _public_job(
+    job: dict[str, Any], segments: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    out = {field: job.get(field) for field in _PUBLIC_JOB_FIELDS}
+    if segments is not None:
+        out["segments"] = _with_output_offsets(segments)
+    elif job.get("segments") is not None:
+        out["segments"] = _with_output_offsets(list(job["segments"]))
+    else:
+        out["segments"] = []
+    return out
+
+
+class EditorialMediaStore:
+    def __init__(self, client: Any) -> None:
+        if client is None:
+            raise MediaRenderUnavailable("Editorial media database is unavailable.")
+        self._client = client
+
+    @staticmethod
+    def _execute(request: Any) -> Any:
+        try:
+            return request.execute().data
+        except APIError as exc:
+            if exc.code == "22023":
+                raise MediaRenderDenied(
+                    "Current script, exact quote, or media grant unavailable."
+                ) from exc
+            raise MediaRenderUnavailable("Editorial media database request failed.") from exc
+        except Exception as exc:
+            raise MediaRenderUnavailable("Editorial media database is unavailable.") from exc
+
+    def enqueue(
+        self, *, project: str, tenant: str, corpus: str, evidence: str, script: str, actor: str
+    ) -> dict[str, Any]:
+        result = self._execute(
+            self._client.rpc(
+                "enqueue_editorial_render",
+                {
+                    "p_project": project,
+                    "p_tenant": tenant,
+                    "p_corpus": corpus,
+                    "p_script": script,
+                    "p_evidence": evidence,
+                    "p_actor": actor,
+                },
+            )
+        )
+        if isinstance(result, list) and len(result) == 1:
+            result = result[0]
+        return _public_job(result)
+
+    def enqueue_sequence(
+        self,
+        *,
+        project: str,
+        tenant: str,
+        corpus: str,
+        script: str,
+        segments: list[dict[str, Any]],
+        actor: str,
+    ) -> dict[str, Any]:
+        result = self._execute(
+            self._client.rpc(
+                "enqueue_editorial_render_sequence",
+                {
+                    "p_project": project,
+                    "p_tenant": tenant,
+                    "p_corpus": corpus,
+                    "p_script": script,
+                    "p_segments": segments,
+                    "p_actor": actor,
+                },
+            )
+        )
+        if isinstance(result, list) and len(result) == 1:
+            result = result[0]
+        return _public_job(result)
+
+    def _job_segments(self, job_id: str) -> list[dict[str, Any]]:
+        rows = self._execute(
+            self._client.table("editorial_media_job_segments")
+            .select("position,evidence_id,start_time_ms,end_time_ms")
+            .eq("job_id", job_id)
+            .order("position")
+        )
+        return list(rows or [])
+
+    def list_jobs(self, project: str, tenant: str) -> list[dict[str, Any]]:
+        rows = self._execute(
+            self._client.table("editorial_media_jobs")
+            .select(",".join(_PUBLIC_JOB_FIELDS))
+            .eq("project_id", project)
+            .eq("tenant_id", tenant)
+            .order("created_at", desc=True)
+            .limit(50)
+        )
+        jobs: list[dict[str, Any]] = []
+        for row in rows:
+            segs = self._job_segments(row["id"]) if row.get("job_kind") == "sequence" else []
+            jobs.append(_public_job(row, segs))
+        return jobs
+
+    def get_job(self, project: str, tenant: str, job_id: str) -> dict[str, Any] | None:
+        rows = self._execute(
+            self._client.table("editorial_media_jobs")
+            .select("*")
+            .eq("project_id", project)
+            .eq("tenant_id", tenant)
+            .eq("id", job_id)
+            .limit(1)
+        )
+        if not rows:
+            return None
+        job = rows[0]
+        if job.get("job_kind") == "sequence":
+            job = {**job, "segments": self._job_segments(job["id"])}
+        return job
+
+    def resolve(self, job: dict[str, Any], use: str) -> dict[str, Any] | None:
+        if job.get("job_kind") == "sequence":
+            segs = self._job_segments(job["id"])
+            if len(segs) < 2:
+                return None
+            payload = [
+                {
+                    "evidence_id": seg["evidence_id"],
+                    "start_time_ms": seg["start_time_ms"],
+                    "end_time_ms": seg["end_time_ms"],
+                }
+                for seg in segs
+            ]
+            return self._execute(
+                self._client.rpc(
+                    "resolve_editorial_render_sequence",
+                    {
+                        "p_project": job["project_id"],
+                        "p_tenant": job["tenant_id"],
+                        "p_corpus": job["corpus_id"],
+                        "p_script": job["script_id"],
+                        "p_segments": payload,
+                        "p_use": use,
+                    },
+                )
+            )
+        return self._execute(
+            self._client.rpc(
+                "resolve_editorial_render_input",
+                {
+                    "p_project": job["project_id"],
+                    "p_tenant": job["tenant_id"],
+                    "p_corpus": job["corpus_id"],
+                    "p_script": job["script_id"],
+                    "p_evidence": job["evidence_id"],
+                    "p_use": use,
+                },
+            )
+        )
+
+    def claim(self) -> dict[str, Any] | None:
+        rows = self._execute(self._client.rpc("claim_editorial_render", {}))
+        return rows[0] if rows else None
+
+    def finish(
+        self,
+        job: dict[str, Any],
+        *,
+        digest: str | None = None,
+        failure: str | None = None,
+        caption_digest: str | None = None,
+        caption_status: str | None = None,
+        caption_cue_count: int | None = None,
+    ) -> bool:
+        params: dict[str, Any] = {
+            "p_job": job["id"],
+            "p_token": job["delivery_token"],
+            "p_artifact_sha": digest,
+            "p_failure": failure,
+        }
+        if caption_digest is not None:
+            params["p_caption_sha"] = caption_digest
+        if caption_status is not None:
+            params["p_caption_status"] = caption_status
+        if caption_cue_count is not None:
+            params["p_caption_cue_count"] = caption_cue_count
+        return self._execute(self._client.rpc("finish_editorial_render", params)) is True
+
+    def _authorize_preview(self, job: dict[str, Any], root: Path) -> tuple[dict[str, Any], Path]:
+        if job["state"] != "completed":
+            raise MediaRenderDenied("The render is not complete.")
+        source = self.resolve(job, "preview")
+        if job.get("job_kind") == "sequence":
+            valid = bool(source and source.get("sequence_digest") == job.get("sequence_digest"))
+        else:
+            valid = bool(source and source.get("asset_sha256") == job.get("asset_sha256"))
+        if not valid or source is None:
+            raise MediaRenderDenied(
+                "The current project revision or media preview grant is unavailable."
+            )
+        path = _artifact_path(root, job, job["artifact_token"])
+        try:
+            available = _sha256(path) == job["artifact_sha256"]
+        except OSError:
+            available = False
+        if not available:
+            raise MediaRenderUnavailable("The stored video could not be verified.")
+        return source, path
+
+    def authorized_artifact(self, job: dict[str, Any], root: Path) -> Path:
+        _, path = self._authorize_preview(job, root)
+        return path
+
+    def authorized_captions(self, job: dict[str, Any], root: Path) -> tuple[Path, dict[str, Any]]:
+        source, _ = self._authorize_preview(job, root)
+        vtt_path = _caption_vtt_path(root, job, job["artifact_token"])
+        manifest_path = _caption_manifest_path(root, job, job["artifact_token"])
+        try:
+            vtt_sha = _sha256(vtt_path)
+            if job.get("caption_sha256") and vtt_sha != job["caption_sha256"]:
+                raise MediaRenderUnavailable("The stored captions could not be verified.")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise MediaRenderUnavailable("The stored captions could not be verified.") from exc
+        if not isinstance(manifest, dict) or not verify_caption_manifest(manifest, job, source):
+            raise MediaRenderUnavailable("The stored captions could not be verified.")
+        if manifest.get("vtt_sha256") != vtt_sha:
+            raise MediaRenderUnavailable("The stored captions could not be verified.")
+        return vtt_path, manifest
+
+    def retention_states(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
+        results: dict[str, dict[str, Any]] = {}
+        for offset in range(0, len(job_ids), 500):
+            batch = job_ids[offset : offset + 500]
+            rows = self._execute(
+                self._client.rpc("editorial_media_job_retention_state", {"p_job_ids": batch})
+            )
+            for row in rows or []:
+                if isinstance(row, dict) and row.get("id"):
+                    results[str(row["id"])] = row
+        return results
+
+
+def _validate_render(path: Path, seconds: float, *, sequence: bool) -> None:
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-of",
+            "json",
+            "-show_streams",
+            "-show_format",
+            str(path),
+        ],
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+    metadata = json.loads(probe.stdout)
+    streams = {stream["codec_type"]: stream for stream in metadata["streams"]}
+    if (
+        streams.get("video", {}).get("codec_name") != "h264"
+        or streams.get("audio", {}).get("codec_name") != "aac"
+    ):
+        raise ValueError("Rendered audio and video streams were not verified")
+    for stream_type in ("video", "audio"):
+        stream_dur = float(streams[stream_type]["duration"])
+        if not math.isfinite(stream_dur) or stream_dur <= 0:
+            raise ValueError(f"Rendered {stream_type} stream has invalid duration")
+        # A fractional video frame and AAC packet can straddle the last edit.
+        if sequence and abs(stream_dur - seconds) > 0.065:
+            raise ValueError(f"Rendered {stream_type} stream does not match the edit timeline")
+    actual = float(metadata["format"]["duration"])
+    if not math.isfinite(actual) or abs(actual - seconds) > 0.15:
+        raise ValueError("Rendered duration was not verified")
+
+
+def _snapshot_verified_source(
+    sha: str,
+    byte_size: int,
+    media_root: Path,
+    build: Path,
+    cache: dict[str, Path],
+    *,
+    deadline: float,
+) -> Path:
+    if sha in cache:
+        if cache[sha].stat().st_size != byte_size:
+            raise ValueError("Registered source size changed")
+        return cache[sha]
+    if not _SHA256.fullmatch(sha):
+        raise ValueError("Invalid registered source digest")
+    source_path = media_root / "sources" / f"{sha}.mp4"
+    if source_path.is_symlink() or source_path.stat().st_size != byte_size:
+        raise ValueError("Registered source size changed")
+    snapshot = build / f"source-{sha}.mp4"
+    # FFmpeg reads a private verified copy, even if a source is replaced during the render.
+    digest = hashlib.sha256()
+    copied = 0
+    with source_path.open("rb") as source, snapshot.open("xb") as target:
+        while chunk := source.read(1024 * 1024):
+            copied += len(chunk)
+            if copied > byte_size or monotonic() >= deadline:
+                raise ValueError("Registered source exceeded the staging budget")
+            target.write(chunk)
+            digest.update(chunk)
+    if copied != byte_size or digest.hexdigest() != sha:
+        raise ValueError("Registered source checksum changed")
+    cache[sha] = snapshot
+    return snapshot
+
+
+def _render_segments(
+    segments: list[MediaSegment], build: Path, artifact: Path, job_id: str, title: str
+) -> str:
+    manifest = CompositionManifest(
+        composition_id=job_id,
+        query="",
+        title=title,
+        segments=segments,
+        modality="stitched_mp4",
+        video_resolution=(1280, 720),
+    )
+    output = build / "clip.mp4"
+    cmd = build_ffmpeg_concat_args(manifest, str(output))
+    cmd[1:1] = [
+        "-nostdin",
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-filter_complex_threads",
+        "1",
+    ]
+    cmd[-1:-1] = ["-threads", "2", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+    subprocess.run(cmd, check=True, capture_output=True, timeout=175)
+    expected_seconds = sum(seg.duration_ms for seg in segments) / 1000.0
+    _validate_render(output, expected_seconds, sequence=len(segments) > 1)
+    with output.open("rb") as handle:
+        os.fsync(handle.fileno())
+    digest = _sha256(output)
+    output.replace(artifact)
+    dir_fd = os.open(artifact.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+    return digest
+
+
+def _render_clip(source: dict[str, Any], media_root: Path, artifact: Path, job_id: str) -> str:
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f"render-{artifact.stem}-", dir=artifact.parent) as build_dir:
+        build = Path(build_dir)
+        snapshot = _snapshot_verified_source(
+            source["asset_sha256"],
+            int(source["byte_size"]),
+            media_root,
+            build,
+            {},
+            deadline=monotonic() + 35,
+        )
+        start_ms = round(float(source["start_time"]) * 1000)
+        end_ms = round(float(source["end_time"]) * 1000)
+        segment = MediaSegment(
+            clip_id=source["evidence_id"],
+            video_id=source["source_id"],
+            source_url=str(snapshot),
+            start_ms=start_ms,
+            end_ms=end_ms,
+            speaker=source["teacher_id"],
+            verbatim_text=source["text"],
+            speaker_verified=True,
+            rights_cleared=True,
+            guru_id=source["teacher_id"],
+        )
+        return _render_segments([segment], build, artifact, job_id, "Editorial clip")
+
+
+def _render_sequence(
+    sequence: dict[str, Any], media_root: Path, artifact: Path, job_id: str
+) -> str:
+    raw_segments = sequence.get("segments") or []
+    if not 2 <= len(raw_segments) <= 16:
+        raise ValueError("Multi-clip sequence requires two to sixteen segments")
+    asset_sizes = {item["asset_sha256"]: int(item["byte_size"]) for item in raw_segments}
+    if sum(asset_sizes.values()) > 1024**3:
+        raise ValueError("Sequence assets exceeded the staging byte limit")
+    deadline = monotonic() + 35
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f"render-{artifact.stem}-", dir=artifact.parent) as build_dir:
+        build = Path(build_dir)
+        cache: dict[str, Path] = {}
+        segments: list[MediaSegment] = []
+        for idx, item in enumerate(raw_segments):
+            snapshot = _snapshot_verified_source(
+                item["asset_sha256"],
+                int(item["byte_size"]),
+                media_root,
+                build,
+                cache,
+                deadline=deadline,
+            )
+            segments.append(
+                MediaSegment(
+                    clip_id=f"{item['evidence_id']}#{idx}",
+                    video_id=item["source_id"],
+                    source_url=str(snapshot),
+                    start_ms=int(item["start_time_ms"]),
+                    end_ms=int(item["end_time_ms"]),
+                    speaker=item["teacher_id"],
+                    verbatim_text=item["text"],
+                    speaker_verified=True,
+                    rights_cleared=True,
+                    guru_id=item["teacher_id"],
+                )
+            )
+        return _render_segments(segments, build, artifact, job_id, "Editorial sequence")
+
+
+def run_one_render(store: EditorialMediaStore, root: Path) -> str:
+    job = store.claim()
+    if job is None:
+        return "idle"
+    source = store.resolve(job, "render")
+    is_sequence = job.get("job_kind") == "sequence"
+    if is_sequence:
+        valid = bool(source and source.get("sequence_digest") == job.get("sequence_digest"))
+    else:
+        valid = bool(source and source.get("asset_sha256") == job.get("asset_sha256"))
+    if not valid:
+        store.finish(job, failure="source_changed")
+        return "invalidated"
+    artifact = _artifact_path(root, job, job["delivery_token"])
+    vtt_path = _caption_vtt_path(root, job, job["delivery_token"])
+    manifest_path = _caption_manifest_path(root, job, job["delivery_token"])
+    try:
+        digest = (
+            _render_sequence(source, root, artifact, job["id"])
+            if is_sequence
+            else _render_clip(source, root, artifact, job["id"])
+        )
+        caption_bundle = build_caption_bundle(job, source)
+        caption_digest = write_caption_artifacts(caption_bundle, vtt_path, manifest_path)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        logger.warning("Editorial render %s failed: %s", job["id"], type(exc).__name__)
+        artifact.unlink(missing_ok=True)
+        vtt_path.unlink(missing_ok=True)
+        manifest_path.unlink(missing_ok=True)
+        store.finish(job, failure="artifact_validation_failed")
+        return "retry_or_failed"
+
+    # A timeout from PostgREST may occur after the database committed. Keep the
+    # file on unknown results so a successfully committed job remains readable.
+    if store.finish(
+        job,
+        digest=digest,
+        caption_digest=caption_digest,
+        caption_status=caption_bundle["caption_status"],
+        caption_cue_count=caption_bundle["cue_count"],
+    ):
+        return "completed"
+    artifact.unlink(missing_ok=True)
+    vtt_path.unlink(missing_ok=True)
+    manifest_path.unlink(missing_ok=True)
+    return "invalidated"

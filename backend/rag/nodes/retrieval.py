@@ -1752,6 +1752,31 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
         teacher_id=state.get("teacher_id"),
         required_rights_status=("licensed" if settings.require_licensed_domain_reads else None),
     )
+    if (settings.is_production or settings.canonical_chat_local_enabled) and not state.get(
+        "general_knowledge_mode"
+    ):
+        from services.chat_evidence import retrieve_teaching_documents
+
+        question = state.get("rewritten_query") or state["question"]
+        docs, trace = await retrieve_teaching_documents(
+            question, scope, state.get("knowledge_tags") or [], budget_s=lane_budget_ms / 1000
+        )
+        docs, _ = filter_blocked_sources(_screen_prompt_injection(docs))
+        await emit_teaching_preview(config, docs)
+        return {
+            "documents": docs,
+            "raw_documents": docs,
+            "relevant_docs": docs,
+            "selected_docs": docs,
+            "verification_context_docs": docs,
+            "query_tier": query_tier,
+            "retrieval_lane": retrieval_lane,
+            "lane_budget_ms": lane_budget_ms,
+            "lane_budget_consumed_ms": round((time.perf_counter() - retrieval_started) * 1000, 1),
+            "retrieval_queries": [question],
+            "evaluation_trace": _trace_update(state, **trace),
+        }
+
     if (
         intent == "GUIDED_TOUR"
         and scope.tenant_id == settings.default_tenant_id

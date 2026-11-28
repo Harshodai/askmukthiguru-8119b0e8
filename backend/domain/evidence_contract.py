@@ -136,6 +136,8 @@ class EvidenceCandidate(BaseModel):
     retrieval_score: float | None = None
     rrf_score: float | None = None
     rerank_score: float | None = None
+    retrieval_lanes: list[str] = Field(default_factory=list)
+    # Compatibility field for existing clients. These values are lane names.
     corroborating_sources: list[str] = Field(default_factory=list)
     source_version: str = "1"
     verification_status: str = "unverified"
@@ -165,6 +167,7 @@ class ClaimEvidenceMapping(BaseModel):
     epistemic_category: EpistemicCategory
     teacher_attributed: str | None = None
     evidence_ids: list[str] = Field(default_factory=list)
+    supporting_source_ids: list[str] = Field(default_factory=list)
     verification_status: Literal[
         "verified",
         "unsupported",

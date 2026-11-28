@@ -1,0 +1,209 @@
+"""Fresh release checks for teaching passages at chat and cache boundaries."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from urllib.parse import parse_qs, urlsplit
+
+from app.config import settings
+from domain.evidence_contract import EvidenceCandidate
+from services.evidence_governance import EvidenceGovernanceUnavailable, resolve_active_candidates
+from services.guru_registry import label_for
+
+logger = logging.getLogger(__name__)
+
+
+def _same_source(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    # First-person cards add a playback time to the canonical watch URL.
+    a, b = urlsplit(left), urlsplit(right)
+    if {a.hostname, b.hostname} <= {"youtube.com", "www.youtube.com"}:
+        if a.scheme == b.scheme == "https" and a.path == b.path == "/watch":
+            a_ids, b_ids = parse_qs(a.query).get("v"), parse_qs(b.query).get("v")
+            return bool(a_ids and len(a_ids) == 1 and a_ids == b_ids)
+    return False
+
+
+def _current(citation: dict, record: EvidenceCandidate, *, verbatim: bool) -> bool:
+    if (
+        record.rights_status != "licensed"
+        or citation.get("source_version") != record.source_version
+        or not _same_source(
+            citation.get("source_url") or citation.get("url", ""), record.source_url
+        )
+    ):
+        return False
+    if not verbatim:
+        if (
+            citation.get("teacher_id") != record.teacher_id
+            or citation.get("speaker_verified") is not record.speaker_verified
+        ):
+            return False
+        return citation.get("content_hash") == record.content_hash and bool(record.content_hash)
+    return (
+        record.speaker_verified is True
+        and bool(record.teacher_id)
+        and citation.get("teacher_id") == record.teacher_id
+        and citation.get("speaker") == label_for(record.teacher_id)
+        and citation.get("verbatim_text", citation.get("text_snippet")) == record.text
+        and record.start_time is not None
+        and record.end_time is not None
+        and citation.get("start_ms") == round(record.start_time * 1000)
+        and citation.get("end_ms") == round(record.end_time * 1000)
+    )
+
+
+async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
+    """Check an entire set in one read. Partial validation cannot authorize an assembled answer."""
+    if not citations:
+        return True
+    # Non-production legacy corpora predate the registry. A governed row always
+    # undergoes verification, even in local review. Production has no legacy fallback.
+    if not (settings.is_production or settings.canonical_chat_local_enabled) and not any(
+        isinstance(c, dict) and c.get("evidence_id") for c in citations
+    ):
+        return all(isinstance(c, (dict, str)) for c in citations)
+    if not all(isinstance(c, dict) for c in citations):
+        return False
+    ids = [c.get("evidence_id") for c in citations]
+    if not all(isinstance(eid, str) and eid.strip() for eid in ids):
+        return False
+    try:
+        records = await asyncio.wait_for(resolve_active_candidates(ids), timeout=3.0)
+        return all(
+            eid in records
+            and _current(c, records[eid], verbatim=verbatim or c.get("is_verbatim") is True)
+            for c, eid in zip(citations, ids, strict=True)
+        )
+    except (EvidenceGovernanceUnavailable, TimeoutError, ValueError, TypeError):
+        logger.warning("Canonical citation validation unavailable")
+        return False
+
+
+async def queued_evidence_current(payload: dict, user: dict) -> bool:
+    from services.tenant_context import TenantContext, get_tenant_id_from_user
+
+    citations = payload.get("citations") or []
+    related = payload.get("related_clips") or []
+    if not isinstance(citations, list) or not isinstance(related, list):
+        return False
+    with TenantContext.scope(get_tenant_id_from_user(user), user_id=user.get("id")):
+        return await citations_current(citations) and await citations_current(
+            related, verbatim=True
+        )
+
+
+async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget_s):
+    """Run the shared retrieval harness with the authenticated chat scope."""
+    from app.dependencies import get_container
+    from app.telemetry_db import _get_client
+    from services.evidence_adapters import (
+        MemgraphEvidenceAdapter,
+        QdrantEvidenceAdapter,
+    )
+    from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
+    from services.qdrant.utils import QdrantUtils
+    from services.tenant_context import TenantContext
+    from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
+
+    container = get_container()
+    deadline = asyncio.get_running_loop().time() + budget_s
+    degraded = []
+    try:
+        embedding = await asyncio.wait_for(
+            container.embedding.encode_single_full_async(question), timeout=budget_s
+        )
+        dense = list(embedding["dense"])
+        sparse = QdrantUtils.sparse_dict_to_vector(embedding.get("sparse") or {}).model_dump()
+    except (
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        TimeoutError,
+        OSError,
+    ) as exc:
+        degraded.append(f"embedding:{type(exc).__name__}")
+        dense, sparse = [], None
+
+    def resolve(ids):
+        return asyncio.run(resolve_active_candidates(ids, corpus_id=scope.corpus_id))
+
+    collection = settings.canonical_evidence_collection
+    client = getattr(container, "qdrant_client", None)
+    driver = getattr(container, "memgraph_driver", None)
+    okf = None
+    if dense and settings.canonical_evidence_okf_projection_enabled:
+        db = await asyncio.to_thread(_get_client)
+        if db is not None:
+            okf = GovernedOKFEvidenceAdapter(
+                db, tenant_id=scope.tenant_id, corpus_id=scope.corpus_id
+            )
+    harness = UnifiedEvidenceHarness(
+        qdrant_adapter=QdrantEvidenceAdapter(
+            client, collection, tenant_id=scope.tenant_id, corpus_id=scope.corpus_id
+        )
+        if client is not None and collection
+        else None,
+        memgraph_adapter=MemgraphEvidenceAdapter(driver, tenant_id=scope.tenant_id)
+        if driver is not None
+        else None,
+        okf_adapter=okf,
+        resolve_candidates=resolve,
+        config=HarnessConfig(store_timeout_s=max(0, deadline - asyncio.get_running_loop().time())),
+    )
+    with TenantContext.scope(scope.tenant_id):
+        package = await asyncio.to_thread(
+            harness.retrieve_and_verify,
+            query=question,
+            query_dense=dense,
+            query_sparse=sparse,
+            teacher_scope=scope.teacher_id,
+        )
+    requested = {tag.lower().strip() for tag in knowledge_tags if isinstance(tag, str)}
+    documents = []
+    for item in package.evidence_items:
+        registered_tags = item.provenance.get("tags")
+        if not isinstance(registered_tags, list):
+            continue
+        tags = {tag.lower().strip() for tag in registered_tags if isinstance(tag, str)}
+        if ("sky" in tags and "sky" not in requested) or (
+            requested and not requested.intersection(tags)
+        ):
+            continue
+        documents.append(
+            {
+                "evidence_id": item.evidence_id,
+                "source_id": item.source_id,
+                "source_version": item.source_version,
+                "content_hash": item.content_hash,
+                "text": item.text,
+                "title": item.source_title,
+                "source_url": item.source_url,
+                "teacher_id": item.teacher_id,
+                "speaker": label_for(item.teacher_id) if item.speaker_verified else None,
+                "speaker_verified": item.speaker_verified,
+                "content_type": item.source_type,
+                "knowledge_source": "canonical_registry",
+                "domain_rights_status": item.rights_status,
+                "start_time": item.start_time,
+                "end_time": item.end_time,
+                "page_number": item.page_number,
+                "chapter": item.chapter,
+                "score": item.rrf_score,
+                "retrieval_lanes": item.retrieval_lanes,
+                "corroborating_sources": item.corroborating_sources,
+            }
+        )
+    trace = {
+        "retrieval_strategy": package.retrieval_strategy,
+        "degraded_stores": degraded + package.degraded_stores,
+        "abstain_reason": package.abstain_reason,
+        "retrieved_count": len(documents),
+    }
+    return documents, trace

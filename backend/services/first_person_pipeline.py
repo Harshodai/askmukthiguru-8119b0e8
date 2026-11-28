@@ -2654,6 +2654,11 @@ def _build_citation_dict(
     clip_url = f"https://www.youtube.com/watch?v={video_id}&t={start_sec}s"
     return {
         "point_id": clip.get("point_id"),
+        **(
+            {"evidence_id": clip["evidence_id"], "source_version": clip.get("source_version")}
+            if clip.get("evidence_id")
+            else {}
+        ),
         "video_id": video_id,
         "start_ms": clip["start_ms"],
         "end_ms": clip["end_ms"],
@@ -2990,23 +2995,16 @@ def _apply_memory_reranking(
     seen_clips = set(str(x) for x in (memory_signals.get("seen_clip_ids") or []))
     seen_videos = set(str(x) for x in (memory_signals.get("seen_video_ids") or []))
 
-    if not seen_clips and not seen_videos:
+    disliked = set(memory_signals.get("deprioritize_evidence_ids") or [])
+    if not (seen_clips or seen_videos or disliked):
         return clips
 
-    unseen: list[dict[str, Any]] = []
-    seen: list[dict[str, Any]] = []
-
-    for clip in clips:
+    def priority(clip: dict) -> tuple[bool, bool]:
         clip_id = str(clip.get("id") or clip.get("span_id") or clip.get("source_span_id") or "")
         video_id = str(clip.get("video_id") or clip.get("videoId") or "")
-        if (clip_id and clip_id in seen_clips) or (video_id and video_id in seen_videos):
-            seen.append(clip)
-        else:
-            unseen.append(clip)
+        return clip.get("evidence_id") in disliked, clip_id in seen_clips or video_id in seen_videos
 
-    if unseen:
-        return unseen + seen
-    return clips
+    return sorted(clips, key=priority)
 
 
 class FirstPersonPipeline(LegacyStoreServingMixin):
@@ -3477,12 +3475,14 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         reorder of the candidate pool, nothing dropped, every gate still runs. A context
         counts as seen when its video or any of its spans was served to this seeker.
         """
-        if not getattr(settings, "first_person_context_seen_rerank_enabled", False):
-            return contexts
         signals = memory_signals or {}
-        seen_videos = {str(v) for v in signals.get("seen_video_ids") or []}
-        seen_spans = {str(c) for c in signals.get("seen_clip_ids") or []}
-        if len(contexts) < 2 or not (seen_videos or seen_spans):
+        disliked = set(signals.get("deprioritize_evidence_ids") or [])
+        seen_enabled = getattr(settings, "first_person_context_seen_rerank_enabled", False)
+        if not (disliked or seen_enabled):
+            return contexts
+        seen_videos = set(signals.get("seen_video_ids") or ()) if seen_enabled else set()
+        seen_spans = set(signals.get("seen_clip_ids") or ()) if seen_enabled else set()
+        if len(contexts) < 2 or not (disliked or seen_videos or seen_spans):
             return contexts
 
         def _seen(ctx: Any) -> bool:
@@ -3493,7 +3493,14 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             }
             return video in seen_videos or bool(spans & seen_spans)
 
-        return [c for c in contexts if not _seen(c)] + [c for c in contexts if _seen(c)]
+        def priority(context: Any) -> tuple[bool, bool]:
+            prior = any(
+                getattr(span, "evidence_id", None) in disliked
+                for span in getattr(context, "spans", ())
+            )
+            return prior, _seen(context)
+
+        return sorted(contexts, key=priority)
 
     def _diversify_candidate_pool(self, contexts: list[Any]) -> list[Any]:
         """Cap how many candidates one video may contribute, MMR-ordered.
@@ -3920,6 +3927,11 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             # id (the lookup would 400 and silently disable the exact cache).
             "point_id": point_id_for_record(span.source_span_id),
             "source_span_id": span.source_span_id,
+            **(
+                {"evidence_id": span.evidence_id, "source_version": span.source_version}
+                if span.evidence_id
+                else {}
+            ),
             "source_asset_id": span.source_asset_id,
             "parent_unit_id": span.parent_unit_id,
             "source_span_index": span.source_span_index,
@@ -7120,7 +7132,9 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             # Distress calls must not read from or pollute the shared exact cache
             cache_bypass = True
         elif memory_signals and (
-            memory_signals.get("seen_video_ids") or memory_signals.get("seen_clip_ids")
+            memory_signals.get("seen_video_ids")
+            or memory_signals.get("seen_clip_ids")
+            or memory_signals.get("deprioritize_evidence_ids")
         ):
             # T6-02: Requests with returning-seeker memory signals bypass shared exact cache
             cache_bypass = True

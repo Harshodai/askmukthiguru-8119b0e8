@@ -251,7 +251,17 @@ class MemoryDreamer:
                 report.active_remaining = 0
                 return report
 
-            # Stage 1: Snapshot creation
+            transcripts = await self._load_transcripts_for_memories(memories, user_id)
+            if any(
+                (source := m.get("source_conversation_id") or m.get("source_message_id"))
+                and source not in transcripts
+                for m in memories
+            ):
+                report.error = "transcript_scope_unavailable"
+                report.active_remaining = len(memories)
+                return report
+
+            # Stage 1: Snapshot creation before modifying any memory.
             snapshot_id: Optional[str] = None
             if not dry_run:
                 snapshot_id = await self._create_snapshot(user_id, memories)
@@ -268,7 +278,6 @@ class MemoryDreamer:
                 report.snapshot_id = "dry-run-snapshot"
 
             # Stage 2: Transcript Grounding Audit
-            transcripts = await self._load_transcripts_for_memories(memories, user_id)
             evicted_ids: set[str] = set()
 
             for mem in memories:
@@ -519,7 +528,7 @@ class MemoryDreamer:
     async def _load_transcripts_for_memories(
         self, memories: list[dict], user_id: str
     ) -> dict[str, list[dict]]:
-        """Load conversation transcripts for all referenced conversation/message IDs."""
+        """Load scoped transcripts. An absent key means its scope could not be established."""
         conversation_ids = {
             m.get("source_conversation_id") for m in memories if m.get("source_conversation_id")
         }
@@ -531,68 +540,49 @@ class MemoryDreamer:
 
         transcripts: dict[str, list[dict]] = {}
 
-        # 1. Fetch from chat_messages by conversation_id
+        tenant_id = self._get_tenant_id()
+
+        def scoped_messages():
+            return (
+                self._db.table("chat_messages")
+                .select("id,conversation_id,role,content,created_at,conversations!inner()")
+                .eq("conversations.user_id", user_id)
+                .eq("conversations.tenant_id", tenant_id)
+            )
+
         for cid in conversation_ids:
             if not cid:
                 continue
-            msgs: list[dict] = []
             try:
+                parent = await asyncio.to_thread(
+                    self._db.table("conversations")
+                    .select("id")
+                    .eq("id", cid)
+                    .eq("user_id", user_id)
+                    .eq("tenant_id", tenant_id)
+                    .execute
+                )
+                if not parent.data:
+                    continue
                 res = await asyncio.to_thread(
-                    self._db.table("chat_messages")
-                    .select("id, conversation_id, role, content, created_at")
+                    scoped_messages()
                     .eq("conversation_id", cid)
                     .order("created_at", desc=False)
                     .execute
                 )
-                msgs = res.data if res and hasattr(res, "data") else []
+                transcripts[cid] = res.data
             except Exception:
-                msgs = []
+                logger.warning("Scoped conversation transcript lookup failed")
 
-            # Fallback to messages table if chat_messages returned nothing
-            if not msgs:
-                try:
-                    res_m = await asyncio.to_thread(
-                        self._db.table("messages")
-                        .select("id, conversation_id, role, content, created_at")
-                        .eq("conversation_id", cid)
-                        .order("created_at", desc=False)
-                        .execute
-                    )
-                    msgs = res_m.data if res_m and hasattr(res_m, "data") else []
-                except Exception:
-                    pass
-
-            transcripts[cid] = msgs
-
-        # 2. Fetch standalone message_ids
         for mid in message_ids:
             if not mid:
                 continue
-            msgs = []
             try:
-                res = await asyncio.to_thread(
-                    self._db.table("chat_messages")
-                    .select("id, conversation_id, role, content, created_at")
-                    .eq("id", mid)
-                    .limit(1)
-                    .execute
-                )
-                msgs = res.data if res and hasattr(res, "data") else []
+                res = await asyncio.to_thread(scoped_messages().eq("id", mid).limit(1).execute)
+                if res.data:
+                    transcripts[mid] = res.data
             except Exception:
-                msgs = []
-            if not msgs:
-                try:
-                    res_m = await asyncio.to_thread(
-                        self._db.table("messages")
-                        .select("id, conversation_id, role, content, created_at")
-                        .eq("id", mid)
-                        .limit(1)
-                        .execute
-                    )
-                    msgs = res_m.data if res_m and hasattr(res_m, "data") else []
-                except Exception:
-                    pass
-            transcripts[mid] = msgs
+                logger.warning("Scoped message transcript lookup failed")
 
         return transcripts
 

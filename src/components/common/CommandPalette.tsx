@@ -14,6 +14,7 @@ import { useSereneMind } from '@/components/common/SereneMindProvider';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
 import { Conversation, loadConversations } from '@/lib/chatStorage';
+import { useChatHistoryGeneration } from '@/lib/chatHistoryScope';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -29,6 +30,11 @@ const practiceIcon: Record<string, typeof Flame> = {
 };
 
 export const CommandPalette = ({ open, onOpenChange, onNavigate }: CommandPaletteProps) => {
+  const historyGeneration = useChatHistoryGeneration();
+  return <ScopedCommandPalette key={historyGeneration} open={open} onOpenChange={onOpenChange} onNavigate={onNavigate} />;
+};
+
+const ScopedCommandPalette = ({ open, onOpenChange, onNavigate }: CommandPaletteProps) => {
   const { t } = useTranslation();
   const { favorites, isFavorited } = useFavorites();
   const { open: openSereneMind } = useSereneMind();

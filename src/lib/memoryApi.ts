@@ -421,6 +421,16 @@ export const memoryApi = {
     if (!res.ok) throw new MemoryApiError(res.status === 401 ? "unauthorized" : "server_error", `Memory correction failed (${res.status}).`, res.status);
   },
 
+  async recordComprehension(evidenceId: string, signal: 'understood' | 'needs_example'): Promise<void> {
+    const session = await requireSession();
+    const res = await fetch(resolveMemoryEndpoint('/api/memory/comprehension-feedback'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ evidence_id: evidenceId, signal, incognito: false }),
+    });
+    if (!res.ok) throw new MemoryApiError('server_error', 'Learning feedback could not be saved.', res.status);
+  },
+
   /** Read the server-authoritative consent receipt for the signed-in user. */
   async hasConsent(): Promise<boolean> {
     const session = await requireSession();

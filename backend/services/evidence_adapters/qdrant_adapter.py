@@ -18,6 +18,7 @@ from qdrant_client.http.models import (
 )
 
 from domain.evidence_contract import EvidenceCandidate, content_sha256, make_source_id
+from services.evidence_adapters.qdrant_projection import GOVERNED_QDRANT_PREFIX
 from services.first_person_rights import source_is_authoritatively_licensed
 from services.guru_registry import neutral_voice_id
 
@@ -35,9 +36,28 @@ def _is_uuid(value: str) -> bool:
 class QdrantEvidenceAdapter:
     """Queries Qdrant collections and emits rights-gated EvidenceCandidate objects."""
 
-    def __init__(self, client: Any, collection_name: str) -> None:
+    def __init__(
+        self,
+        client: Any,
+        collection_name: str,
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+    ) -> None:
         self._client = client
         self._collection = collection_name
+        self._governed = collection_name.startswith(GOVERNED_QDRANT_PREFIX)
+        tenant = (tenant_id or "").strip()
+        corpus = (corpus_id or "").strip()
+        if self._governed and not (tenant and corpus):
+            raise ValueError("Governed evidence discovery requires an explicit tenant and corpus")
+        self._scope = {"tenant_id": tenant, "corpus_id": corpus} if self._governed else {}
+
+    def _scope_conditions(self) -> list[FieldCondition]:
+        return [
+            FieldCondition(key=key, match=MatchValue(value=value))
+            for key, value in self._scope.items()
+        ]
 
     def search(
         self,
@@ -54,8 +74,8 @@ class QdrantEvidenceAdapter:
         if self._client is None or not query_dense or limit <= 0:
             return []
 
-        must_conditions: list[FieldCondition] = []
-        if require_licensed:
+        must_conditions = self._scope_conditions()
+        if require_licensed or self._governed:
             must_conditions.append(
                 FieldCondition(key="domain_rights_status", match=MatchValue(value="licensed"))
             )
@@ -94,13 +114,18 @@ class QdrantEvidenceAdapter:
         for key in ("source_span_id", "evidence_id"):
             points, _ = self._client.scroll(
                 collection_name=self._collection,
-                scroll_filter=Filter(must=[FieldCondition(key=key, match=MatchAny(any=wanted))]),
+                scroll_filter=Filter(
+                    must=[
+                        *self._scope_conditions(),
+                        FieldCondition(key=key, match=MatchAny(any=wanted)),
+                    ]
+                ),
                 limit=len(wanted) * 2,
                 with_payload=True,
             )
             hits.extend(points)
         uuid_ids = [i for i in wanted if _is_uuid(i)]
-        if uuid_ids:
+        if uuid_ids and not self._governed:
             hits.extend(
                 self._client.retrieve(
                     collection_name=self._collection, ids=uuid_ids, with_payload=True
@@ -179,37 +204,45 @@ class QdrantEvidenceAdapter:
         out: list[EvidenceCandidate] = []
         for h in hits:
             pl = dict(getattr(h, "payload", None) or {})
-            text = str(pl.get("verbatim_text") or pl.get("text") or "").strip()
-            if not text:
+            text = str(pl.get("verbatim_text") or pl.get("text") or "")
+            if not self._governed:
+                text = text.strip()
+            if not text.strip() or any(pl.get(key) != value for key, value in self._scope.items()):
                 continue
             source_url = str(pl.get("source_url") or "")
             video_id = str(pl.get("video_id") or "")
             source_type = str(pl.get("source_type") or ("video" if video_id else "document"))
             rights_status = str(pl.get("domain_rights_status") or "unverified")
-            source_id = str(pl.get("source_asset_id") or "") or (
+            source_id = str(pl.get("source_id") or pl.get("source_asset_id") or "") or (
                 make_source_id(source_url)
                 if source_url
                 else make_source_id(video_id or str(getattr(h, "id", "")))
             )
 
-            if require_licensed and not source_is_authoritatively_licensed(
-                source_url=source_url,
-                video_id=video_id,
-                domain_rights_status=rights_status,
-                source_type=source_type,
-                source_id=source_id,
+            if self._governed and rights_status != "licensed":
+                continue
+            if (
+                require_licensed
+                and not self._governed
+                and not source_is_authoritatively_licensed(
+                    source_url=source_url,
+                    video_id=video_id,
+                    domain_rights_status=rights_status,
+                    source_type=source_type,
+                    source_id=source_id,
+                )
             ):
                 continue
 
             evidence_id = str(
-                pl.get("source_span_id") or pl.get("evidence_id") or getattr(h, "id", "")
+                pl.get("evidence_id") or pl.get("source_span_id") or getattr(h, "id", "")
             )
             start_ms = (
                 pl.get("start_ms") if pl.get("start_ms") is not None else pl.get("audio_start_ms")
             )
             end_ms = pl.get("end_ms") if pl.get("end_ms") is not None else pl.get("audio_end_ms")
             teacher_id = pl.get("guru_id") or pl.get("teacher_id")
-            speaker_verified = bool(pl.get("speaker_verified", False))
+            speaker_verified = pl.get("speaker_verified") is True
             page_num = pl.get("page_number")
             if page_num is None and isinstance(pl.get("page_range"), str):
                 head = pl["page_range"].split("-", 1)[0].strip()

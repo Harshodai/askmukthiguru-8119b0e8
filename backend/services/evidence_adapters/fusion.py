@@ -27,7 +27,7 @@ class EvidenceFusionEngine:
     """Fuses ranked lists from independent retrieval adapters via RRF with canonical ID deduplication.
 
     Invariant: an evidence unit returned by all three systems (Qdrant, Memgraph, OKF)
-    is merged into a single EvidenceCandidate with ``corroborating_sources`` populated,
+    is merged into a single EvidenceCandidate with ``retrieval_lanes`` populated,
     never counted as three independent sources.
     """
 
@@ -73,6 +73,7 @@ class EvidenceFusionEngine:
                 cand.model_copy(
                     update={
                         "rrf_score": round(rrf_scores[k], 6),
+                        "retrieval_lanes": list(sources_map[k]),
                         "corroborating_sources": list(sources_map[k]),
                     }
                 )

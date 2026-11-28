@@ -13,6 +13,8 @@ Invariants:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -26,9 +28,14 @@ from domain.evidence_contract import (
     EpistemicCategory,
     EvidenceCandidate,
 )
-from services.editorial.editorial_store import EditorialStore, InMemoryEditorialStore
+from services.editorial.editorial_store import (
+    EditorialStore,
+    EditorialStoreConflict,
+    InMemoryEditorialStore,
+)
 from services.evidence_adapters.claim_verifier import ClaimVerificationService
 from services.guru_registry import default_founders_label
+from services.tenant_context import TenantContext
 
 EditorialStage = Literal[
     "idea",
@@ -72,6 +79,7 @@ class ClipRecommendation(BaseModel):
     end_time: float | None = None
     page_number: int | None = None
     excerpt: str
+    retrieval_lanes: list[str] = Field(default_factory=list)
     corroborating_sources: list[str] = Field(default_factory=list)
 
 
@@ -80,9 +88,16 @@ class LaneResults(list):  # type: ignore[type-arg]
 
     lane_errors: list[str]
 
-    def __init__(self, items: Any = (), lane_errors: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        items: Any = (),
+        lane_errors: list[str] | None = None,
+        *,
+        concept_relationships: list[dict[str, Any]] | None = None,
+    ) -> None:
         super().__init__(items)
         self.lane_errors = list(lane_errors or [])
+        self.concept_relationships = concept_relationships or []
 
 
 class EditorialDossier(BaseModel):
@@ -126,7 +141,7 @@ class ScriptBlock(BaseModel):
     block_type: ScriptBlockType
     text: str
     teacher_attributed: str | None = None
-    evidence_ids: list[str] = Field(default_factory=list)
+    evidence_ids: list[str] = Field(default_factory=list, max_length=8)
     timestamp_ref: str | None = None
 
 
@@ -138,6 +153,8 @@ class EditorialScript(BaseModel):
     topic: str
     blocks: list[ScriptBlock]
     verification: ClaimVerificationReport
+    evidence_digest: str | None = None
+    evidence_revision: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class EditorialBrief(BaseModel):
@@ -183,6 +200,7 @@ class EditorialProject(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     project_id: str
+    tenant_id: str = Field(default_factory=TenantContext.get)
     title: str
     topic: str
     objective: str = ""
@@ -196,6 +214,7 @@ class EditorialProject(BaseModel):
     approved_by: str | None = None
     approved_at: datetime | None = None
     approval_notes: str = ""
+    approved_script_id: str | None = None
     published_at: datetime | None = None
     audit_log: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -267,12 +286,15 @@ class EditorialIntelligenceService:
                     end_time=ev.end_time,
                     page_number=ev.page_number,
                     excerpt=ev.text[:400],
+                    retrieval_lanes=ev.retrieval_lanes,
                     corroborating_sources=ev.corroborating_sources,
                 )
             )
 
         graph_edges = (
-            self._concept_graph_fn(concepts[:6] or [topic]) if self._concept_graph_fn else []
+            self._concept_graph_fn(concepts[:6] or [topic])
+            if self._concept_graph_fn
+            else getattr(evidence, "concept_relationships", [])
         )
         angles: list[str] = []
         if "book" not in type_counts:
@@ -348,46 +370,26 @@ class EditorialIntelligenceService:
             )
         return opportunities
 
-    def _server_pool(
+    def _check_blocks(
         self,
         blocks: list[ScriptBlock],
         client_pool: list[EvidenceCandidate],
-        trusted: list[EvidenceCandidate],
-    ) -> tuple[list[EvidenceCandidate], dict[str, str]]:
-        """Build the evidence pool from server records only.
-
-        Client-supplied evidence never contributes text, teacher, source or speaker_verified:
-        a client item is only compared to the server record of the same id and, if it differs
-        (text and content hash), the id is reported as a conflict and left out of the pool.
-        """
-        by_id = {e.evidence_id: e for e in trusted}
-        wanted = {i for b in blocks for i in b.evidence_ids} | {c.evidence_id for c in client_pool}
-        missing = [i for i in wanted if i not in by_id]
-        if missing and self._evidence_resolver is not None:
-            for key, ev in self._evidence_resolver(missing).items():
-                if key in wanted:
-                    by_id[key] = ev.model_copy(update={"evidence_id": key})
-        conflicts: dict[str, str] = {}
-        for c in client_pool:
-            rec = by_id.get(c.evidence_id)
-            if rec is None:
-                conflicts[c.evidence_id] = "client-supplied evidence id not found on the server"
-            elif c.text != rec.text and not (c.content_hash and c.content_hash == rec.content_hash):
-                conflicts[c.evidence_id] = (
-                    "client-supplied evidence does not match the server record"
-                )
-        pool = [e for i, e in by_id.items() if i not in conflicts]
-        return pool, conflicts
-
-    def fact_check_blocks(
-        self,
-        blocks: list[ScriptBlock],
-        evidence_pool: list[EvidenceCandidate] | None = None,
         *,
         expected_source_versions: dict[str, str] | None = None,
-        trusted_evidence: list[EvidenceCandidate] | None = None,
-    ) -> ClaimVerificationReport:
-        pool, conflicts = self._server_pool(blocks, evidence_pool or [], trusted_evidence or [])
+    ) -> tuple[ClaimVerificationReport, str, dict[str, dict[str, Any]]]:
+        wanted = sorted({evidence_id for block in blocks for evidence_id in block.evidence_ids})
+        records = self._evidence_resolver(wanted) if wanted and self._evidence_resolver else {}
+        by_id = {
+            key: records[key]
+            for key in wanted
+            if key in records and records[key].evidence_id == key
+        }
+        conflicts = {
+            item.evidence_id
+            for item in client_pool
+            if item.evidence_id in by_id and item.text != by_id[item.evidence_id].text
+        }
+        pool = [record for key, record in by_id.items() if key not in conflicts]
         claims = [
             ClaimEvidenceMapping(
                 claim_id=b.block_id,
@@ -403,11 +405,48 @@ class EditorialIntelligenceService:
             pool,
             expected_source_versions=expected_source_versions,
         )
-        if conflicts:
-            for m in report.mappings:
-                bad = [f"{i}: {conflicts[i]}" for i in m.evidence_ids if i in conflicts]
-                if bad:
-                    m.notes = f"{m.notes} Rejected client evidence: {'; '.join(bad)}".strip()
+        for mapping in report.mappings:
+            missing = set(mapping.evidence_ids) - by_id.keys()
+            mismatched = set(mapping.evidence_ids) & conflicts
+            if missing or mismatched:
+                if mapping.verification_status != "unverifiable":
+                    report.unsupported_count += 1
+                mapping.verification_status = "unverifiable"
+                mapping.supporting_source_ids = []
+                if missing:
+                    mapping.notes = "Referenced evidence is unavailable or inactive."
+                else:
+                    mapping.notes = "Client-supplied evidence does not match the server record."
+                report.passed = False
+                report.summary = "One or more claims reference unavailable or conflicting evidence."
+        if not blocks or len({block.block_id for block in blocks}) != len(blocks):
+            report.passed = False
+            report.summary = "A script requires at least one block and unique block IDs."
+        digest = hashlib.sha256()
+        for record in pool:
+            digest.update(
+                json.dumps(record.model_dump(mode="json"), sort_keys=True).encode("utf-8")
+            )
+        revision = {
+            record.evidence_id: {
+                "teacher_id": record.teacher_id,
+                "speaker_evidence_ref": record.provenance.get("speaker_evidence_ref"),
+                "rights_basis_ref": record.provenance.get("rights_basis_ref"),
+            }
+            for record in pool
+        }
+        return report, digest.hexdigest(), revision
+
+    def fact_check_blocks(
+        self,
+        blocks: list[ScriptBlock],
+        evidence_pool: list[EvidenceCandidate] | None = None,
+        *,
+        expected_source_versions: dict[str, str] | None = None,
+    ) -> ClaimVerificationReport:
+        report, _, _ = self._check_blocks(
+            blocks, evidence_pool or [], expected_source_versions=expected_source_versions
+        )
         return report
 
     def build_verified_script(
@@ -417,15 +456,16 @@ class EditorialIntelligenceService:
         topic: str,
         blocks: list[ScriptBlock],
         evidence_pool: list[EvidenceCandidate] | None = None,
-        trusted_evidence: list[EvidenceCandidate] | None = None,
     ) -> EditorialScript:
-        report = self.fact_check_blocks(blocks, evidence_pool, trusted_evidence=trusted_evidence)
+        report, digest, revision = self._check_blocks(blocks, evidence_pool or [])
         return EditorialScript(
             script_id=str(uuid.uuid4()),
             title=title,
             topic=topic,
             blocks=blocks,
             verification=report,
+            evidence_digest=digest,
+            evidence_revision=revision,
         )
 
     # --- Project Workflow State Machine ---
@@ -451,8 +491,7 @@ class EditorialIntelligenceService:
         )
         entry = self._audit_entry("project_created", author, None, "idea", proj.created_at)
         proj = proj.model_copy(update={"audit_log": [entry]})
-        self._store.save(proj)
-        self._store.append_audit(proj.project_id, entry)
+        self._store.commit(proj, entry, previous=None)
         return proj
 
     def get_project(self, project_id: str) -> EditorialProject | None:
@@ -488,14 +527,22 @@ class EditorialIntelligenceService:
         **detail: Any,
     ) -> EditorialProject:
         """Apply a state transition, append an audit entry, persist. Store errors propagate."""
+        if event.endswith("_attached"):
+            updates = {
+                **updates,
+                "approved_by": None,
+                "approved_at": None,
+                "approval_notes": "",
+                "approved_script_id": None,
+                "published_at": None,
+            }
         now = datetime.now(UTC)
         to_state = updates.get("status", proj.status)
         entry = self._audit_entry(event, actor_id, proj.status, to_state, now, **detail)
         updated = proj.model_copy(
             update={**updates, "audit_log": [*proj.audit_log, entry], "updated_at": now}
         )
-        self._store.save(updated)
-        self._store.append_audit(proj.project_id, entry)
+        self._store.commit(updated, entry, previous=proj)
         return updated
 
     def generate_brief(
@@ -597,11 +644,48 @@ class EditorialIntelligenceService:
             outline_id=outline.outline_id,
         )
 
+    def attach_script_revision(
+        self,
+        project_id: str,
+        *,
+        title: str,
+        topic: str,
+        blocks: list[ScriptBlock],
+        evidence_pool: list[EvidenceCandidate],
+        actor_id: str,
+        expected_script_id: str | None = None,
+    ) -> EditorialProject:
+        proj = self._require_project(project_id)
+        if expected_script_id is not None and (
+            proj.script is None or proj.script.script_id != expected_script_id
+        ):
+            raise EditorialStoreConflict("The script has changed. Load the project again.")
+        script = self.build_verified_script(
+            title=title, topic=topic, blocks=blocks, evidence_pool=evidence_pool
+        )
+        return self._commit_script(proj, script, actor_id)
+
     def attach_script(
         self, project_id: str, script: EditorialScript, *, actor_id: str | None = None
     ) -> EditorialProject:
+        proj = self._require_project(project_id)
+        report, digest, revision = self._check_blocks(script.blocks, [])
+        if not script.verification.passed:
+            report = script.verification
+        script = script.model_copy(
+            update={
+                "verification": report,
+                "evidence_digest": digest,
+                "evidence_revision": revision,
+            }
+        )
+        return self._commit_script(proj, script, actor_id)
+
+    def _commit_script(
+        self, proj: EditorialProject, script: EditorialScript, actor_id: str | None
+    ) -> EditorialProject:
         return self._commit(
-            self._require_project(project_id),
+            proj,
             "script_attached",
             actor_id,
             {"script": script, "status": "review"},
@@ -609,7 +693,12 @@ class EditorialIntelligenceService:
         )
 
     def approve_project(
-        self, project_id: str, *, reviewer_id: str, notes: str = ""
+        self,
+        project_id: str,
+        *,
+        reviewer_id: str,
+        notes: str = "",
+        expected_script_id: str | None = None,
     ) -> EditorialProject:
         """Mandatory human approval gate — refuses if script or claim verification failed."""
         proj = self._require_project(project_id)
@@ -619,8 +708,12 @@ class EditorialIntelligenceService:
             raise EditorialApprovalError(
                 "Autonomous AI approval is forbidden; human reviewer required."
             )
-        if proj.script is None:
-            raise EditorialApprovalError("Cannot approve project without a claim-mapped script.")
+        if proj.status != "review" or proj.script is None:
+            raise EditorialApprovalError("Cannot approve project without a script in review.")
+        if expected_script_id is not None and proj.script.script_id != expected_script_id:
+            raise EditorialApprovalError(
+                "Script revision changed. Reload the project before approving."
+            )
         if not proj.script.verification.passed:
             raise EditorialApprovalError(
                 f"Cannot approve project with failing claim verification: {proj.script.verification.summary}"
@@ -642,6 +735,12 @@ class EditorialIntelligenceService:
                 "Approver must differ from the project's author and from anyone who attached "
                 "content to it; ask another reviewer to approve."
             )
+        report, digest, _ = self._check_blocks(proj.script.blocks, [])
+        if not report.passed or digest != proj.script.evidence_digest:
+            raise EditorialApprovalError(
+                "Evidence changed since attachment. Reattach the script for review."
+            )
+        script = proj.script.model_copy(update={"verification": report, "evidence_digest": digest})
         now = datetime.now(UTC)
         return self._commit(
             proj,
@@ -652,6 +751,8 @@ class EditorialIntelligenceService:
                 "approved_by": reviewer,
                 "approved_at": now,
                 "approval_notes": notes,
+                "script": script,
+                "approved_script_id": script.script_id,
             },
             reviewer_id=reviewer,
         )
@@ -659,10 +760,19 @@ class EditorialIntelligenceService:
     def publish_project(self, project_id: str, *, publisher_id: str) -> EditorialProject:
         """Refuse publication unless a human has approved a passing claim-verified script."""
         proj = self._require_project(project_id)
-        if proj.status != "approved" or not proj.approved_by:
+        if (
+            not _norm(publisher_id)
+            or proj.status != "approved"
+            or not proj.approved_by
+            or proj.script is None
+            or proj.approved_script_id != proj.script.script_id
+        ):
             raise EditorialApprovalError(
                 "Publication blocked: human editorial approval is mandatory before publishing."
             )
+        report, digest, _ = self._check_blocks(proj.script.blocks, [])
+        if not report.passed or digest != proj.script.evidence_digest:
+            raise EditorialApprovalError("Publication blocked: evidence changed after approval.")
         return self._commit(
             proj,
             "published",

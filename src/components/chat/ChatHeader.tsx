@@ -93,8 +93,8 @@ export const ChatHeader = ({
             )}
           </div>
         ) : (
-          <span className="flex items-center gap-2 font-serif font-semibold text-foreground text-sm ml-1 select-none" data-testid="chat-header-wordmark">
-            <span className="flex items-center gap-1.5 truncate">
+          <span className="flex items-center gap-1.5 sm:gap-2 min-w-0 font-serif font-semibold text-foreground text-sm ml-0.5 sm:ml-1 select-none" data-testid="chat-header-wordmark">
+            <span className="flex items-center gap-1.5 min-w-0 truncate">
               <span className="truncate">{t('nav.appName')}</span>
             </span>
             {isPersonalized && memoryActive != null && (
@@ -102,7 +102,7 @@ export const ChatHeader = ({
                 <button
                   type="button"
                   onClick={onOpenMemorySettings}
-                  className={`hidden sm:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors cursor-pointer hover:border-ojas/40 ${
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 sm:px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors cursor-pointer hover:border-ojas/40 ${
                     memoryActive
                       ? 'border-ojas/30 bg-ojas/10 text-ojas-ink dark:text-ojas hover:bg-ojas/15'
                       : 'border-border/60 bg-muted/40 text-muted-foreground hover:bg-muted/60'
@@ -111,16 +111,21 @@ export const ChatHeader = ({
                   aria-label={t('chat.memorySettings.badgeTitle', 'Spiritual Memory Settings')}
                   data-testid="personalization-badge"
                 >
-                  <Brain className={`w-3 h-3 ${memoryActive ? 'text-ojas' : 'text-muted-foreground'}`} />
-                  <span>{memoryActive ? t('chat.memoryActive', 'Memory Active') : t('chat.memoryPaused', 'Memory Paused')}</span>
+                  <Brain className={`w-3 h-3 shrink-0 ${memoryActive ? 'text-ojas' : 'text-muted-foreground'}`} />
+                  <span className="sm:hidden">
+                    {memoryActive ? t('chat.memorySettings.statusActive', 'Active') : t('chat.memorySettings.statusPaused', 'Paused')}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {memoryActive ? t('chat.memoryActive', 'Memory Active') : t('chat.memoryPaused', 'Memory Paused')}
+                  </span>
                 </button>
               ) : (
                 <span
-                  className="hidden sm:inline-flex items-center gap-1 rounded-full border border-ojas/20 bg-ojas/5 px-2 py-0.5 text-[10px] font-medium text-ojas-ink dark:text-ojas whitespace-nowrap"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-ojas/20 bg-ojas/5 px-1.5 sm:px-2 py-0.5 text-[10px] font-medium text-ojas-ink dark:text-ojas whitespace-nowrap"
                   title={t('chat.personalizedTitle')}
                   data-testid="personalization-badge"
                 >
-                  <Brain className="w-3 h-3" />
+                  <Brain className="w-3 h-3 shrink-0" />
                   {t('chat.personalized')}
                 </span>
               )

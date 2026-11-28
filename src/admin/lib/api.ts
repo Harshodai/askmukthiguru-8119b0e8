@@ -56,6 +56,11 @@ function guardMock(label: string): void {
 // T defaults to `any` so untyped callers keep the pre-generic behaviour (response.json() was `any`).
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function fetchWithAuth<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetchWithAuthResponse(path, options);
+  return (await response.json()) as T;
+}
+
+export async function fetchWithAuthResponse(path: string, options: RequestInit = {}): Promise<Response> {
   let { data: { session } } = await supabase.auth.getSession();
   if (session && session.expires_at && session.expires_at * 1000 < Date.now() + 60000) {
     try {
@@ -94,7 +99,7 @@ export async function fetchWithAuth<T = any>(path: string, options: RequestInit 
     throw new Error(detail || `API error: ${response.status} ${response.statusText}`);
   }
 
-  return (await response.json()) as T;
+  return response;
 }
 
 /* ── Wisdom Tips (teachings shown while answers generate) ────────────────── */

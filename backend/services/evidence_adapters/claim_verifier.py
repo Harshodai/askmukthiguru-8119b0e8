@@ -15,7 +15,7 @@ from domain.evidence_contract import (
 from services.guru_registry import get_gurus, label_for, shared_attribution
 
 _WS_RE = re.compile(r"\s+")
-_PUNCT_EDGE_RE = re.compile(r"^[\W_]+|[\W_]+$")
+_QUOTE_PAIRS = {'"': '"', "“": "”", "‘": "’"}
 
 
 @lru_cache(maxsize=1)
@@ -85,6 +85,7 @@ class ClaimVerificationService:
         outdated = 0
 
         for claim in claims:
+            claim = claim.model_copy(update={"supporting_source_ids": []})
             if (
                 claim.epistemic_category
                 in {
@@ -110,7 +111,7 @@ class ClaimVerificationService:
                 continue
 
             matched = [by_id[eid] for eid in claim.evidence_ids if eid in by_id]
-            if not matched:
+            if len(matched) != len(claim.evidence_ids):
                 unsupported += 1
                 results.append(
                     claim.model_copy(
@@ -170,13 +171,14 @@ class ClaimVerificationService:
                         )
                     )
                     continue
-                # Only Qdrant-sourced spans with a verified speaker can back an exact quote:
-                # OKF is LLM-extracted summary (CLAUDE.md invariant 12) and graph rows are not
-                # speaker-verified clips. Field used: EvidenceCandidate.speaker_verified is True.
+                # Canonical callers supply independently resolved spans. Legacy offline
+                # evaluations may still supply Qdrant fixtures through this service.
                 matched = [
                     ev
                     for ev in matched
-                    if ev.retrieval_source == "qdrant" and ev.speaker_verified is True
+                    if ev.retrieval_source in {"qdrant", "canonical", "canonical_registry"}
+                    and ev.speaker_verified is True
+                    and _canon_teacher(claim.teacher_attributed) == _canon_teacher(ev.teacher_id)
                 ]
                 if not matched:
                     quote_mismatch += 1
@@ -185,17 +187,22 @@ class ClaimVerificationService:
                             update={
                                 "verification_status": "quote_mismatch",
                                 "notes": (
-                                    "Exact quote requires a Qdrant span with a verified speaker; "
-                                    "OKF, Memgraph and unverified-speaker evidence are not verbatim."
+                                    "Exact quote requires source text from a verified speaker. "
+                                    "OKF and Memgraph can identify passages for canonical lookup."
                                 ),
                             }
                         )
                     )
                     continue
-                q_norm = _PUNCT_EDGE_RE.sub("", _norm(claim.claim_text))
-                if not q_norm or not any(
-                    q_norm in _norm(f"{ev.text} {ev.surrounding_context or ''}") for ev in matched
-                ):
+                quote = claim.claim_text.strip()
+                if quote and _QUOTE_PAIRS.get(quote[0]) == quote[-1]:
+                    quote = quote[1:-1].strip()
+                matches = [
+                    ev
+                    for ev in matched
+                    if quote and re.search(rf"(?<!\w){re.escape(quote)}(?!\w)", ev.text)
+                ]
+                if not matches:
                     quote_mismatch += 1
                     results.append(
                         claim.model_copy(
@@ -206,12 +213,44 @@ class ClaimVerificationService:
                         )
                     )
                     continue
+                licensed_sources = set()
+                for ev in matches:
+                    if ev.rights_status != "licensed" or ev.retrieval_source not in {
+                        "canonical",
+                        "canonical_registry",
+                    }:
+                        continue
+                    identity = ev.provenance.get("source_identity") or ev.source_id
+                    if isinstance(identity, str) and identity.strip():
+                        licensed_sources.add(identity.strip())
+                results.append(
+                    claim.model_copy(
+                        update={
+                            "verification_status": "verified",
+                            "supporting_source_ids": sorted(licensed_sources),
+                            "notes": "Exact quotation matched verified speaker evidence.",
+                        }
+                    )
+                )
+                continue
+
+            if claim.epistemic_category == EpistemicCategory.VERIFIED_CORRECTION:
+                unsupported += 1
+                results.append(
+                    claim.model_copy(
+                        update={
+                            "verification_status": "unverifiable",
+                            "notes": "A verified correction requires approved correction evidence.",
+                        }
+                    )
+                )
+                continue
 
             results.append(
                 claim.model_copy(
                     update={
-                        "verification_status": "verified",
-                        "notes": "Verified against canonical evidence.",
+                        "verification_status": "ai_labeled",
+                        "notes": "References were checked. Meaning and attribution require editorial review.",
                     }
                 )
             )
@@ -225,7 +264,11 @@ class ClaimVerificationService:
             quote_mismatch_count=quote_mismatch,
             outdated_version_count=outdated,
             summary=(
-                "All claims verified."
+                (
+                    "Checks passed. Labeled blocks require editorial review."
+                    if any(row.verification_status == "ai_labeled" for row in results)
+                    else "All claims verified."
+                )
                 if passed
                 else f"Failed: unsupported={unsupported}, misattributed={misattributed}, "
                 f"quote_mismatch={quote_mismatch}, outdated={outdated}"

@@ -120,6 +120,7 @@ export interface Citation {
   speakerId?: string;
   parentUnitId?: string;
   sourceSpanId?: string;
+  evidenceId?: string;
   sourceSpanIndex?: number;
   /** True only when this exact citation body is source-verbatim. */
   isVerbatim?: boolean;
@@ -241,6 +242,7 @@ export const normalizeCitations = (raw: unknown): Citation[] => {
               : undefined,
         speakerId: typeof c.speaker_id === 'string' ? c.speaker_id : typeof c.speakerId === 'string' ? c.speakerId : undefined,
         parentUnitId: typeof c.parent_unit_id === 'string' ? c.parent_unit_id : typeof c.parentUnitId === 'string' ? c.parentUnitId : undefined,
+        evidenceId: typeof c.evidence_id === 'string' ? c.evidence_id : typeof c.evidenceId === 'string' ? c.evidenceId : undefined,
         sourceSpanId: typeof c.source_span_id === 'string' ? c.source_span_id : typeof c.sourceSpanId === 'string' ? c.sourceSpanId : undefined,
         sourceSpanIndex: typeof (c.source_span_index ?? c.sourceSpanIndex) === 'number' && Number.isInteger(c.source_span_index ?? c.sourceSpanIndex) && Number(c.source_span_index ?? c.sourceSpanIndex) >= 0 ? Number(c.source_span_index ?? c.sourceSpanIndex) : undefined,
         isVerbatim: typeof verbatim === 'boolean' ? verbatim : undefined,

@@ -575,6 +575,14 @@ class JobQueueService:
             return None
         result_raw = await r.get(f"job:{job_id}:result")
         error_raw = await r.get(f"job:{job_id}:error")
+        # The admission snapshot already carries the authenticated identity,
+        # including for jobs queued before the tenant check was introduced.
+        from services.tenant_context import get_tenant_id_from_user
+
+        try:
+            request_data = json.loads(meta.get("request_data") or "{}")
+        except (TypeError, ValueError):
+            request_data = None
         return {
             "job_id": job_id,
             "status": meta.get("status", "unknown"),
@@ -582,6 +590,11 @@ class JobQueueService:
             "started_at": self._safe_float(meta.get("started_at")),
             "completed_at": self._safe_float(meta.get("completed_at")),
             "user_id": meta.get("user_id", ""),
+            "tenant_id": (
+                get_tenant_id_from_user(request_data.get("user"))
+                if isinstance(request_data, dict)
+                else None
+            ),
             "result": json.loads(result_raw) if result_raw else None,
             "error": error_raw,
         }
@@ -739,8 +752,9 @@ class JobQueueService:
             if not accumulator or (accumulator.tokens_in <= 0 and accumulator.tokens_out <= 0):
                 return
             from services.cost_tracker import get_cost_tracker
-            from services.tenant_context import TenantContext
+            from services.tenant_context import get_tenant_id_from_user
 
+            user = request_data.get("user") or {}
             tracked_cost = accumulator.cost_usd + accumulator.estimated_cost_usd
             endpoint = "/api/chat/stream" if is_stream else "/api/chat"
             logger.info(
@@ -752,8 +766,8 @@ class JobQueueService:
                 tracked_cost,
             )
             get_cost_tracker().record(
-                tenant_id=TenantContext.get(),
-                user_id=str(request_data.get("user_id") or "anonymous"),
+                tenant_id=get_tenant_id_from_user(user),
+                user_id=str(user.get("id") or request_data.get("user_id") or "anonymous"),
                 session_id=str(request_data.get("session_id") or ""),
                 model=accumulator.model,
                 provider=accumulator.provider,

@@ -2,7 +2,6 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { LANGUAGES } from '@/components/chat/LanguageSelector';
 import { supabase } from '@/integrations/supabase/client';
 import { BACKEND_URL } from '@/lib/backendUrl';
-import { getAnonSessionToken } from '@/lib/chat/anonSession';
 
 // Build BCP-47 lookup from the canonical LANGUAGES list (22 Indic + English).
 const languageCodeMap: Record<string, string> = LANGUAGES.reduce(
@@ -74,6 +73,7 @@ interface UseSpeechRecognitionReturn {
   interimTranscript: string;
   isListening: boolean;
   isSupported: boolean;
+  transportMode: 'streaming' | 'recording';
   error: string | null;
   startListening: () => void;
   stopListening: () => void;
@@ -98,6 +98,7 @@ export const useSpeechRecognition = (
   const [isListening, setIsListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSupported, setIsSupported] = useState(false);
+  const [transportMode, setTransportMode] = useState<'streaming' | 'recording'>(useSarvam ? 'recording' : 'streaming');
 
   // Native SpeechRecognition refs
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -124,11 +125,10 @@ export const useSpeechRecognition = (
   // Handle support check and native SpeechRecognition creation
   useEffect(() => {
     if (useSarvam) {
+      setTransportMode('recording');
       const supported = !!(navigator.mediaDevices && window.MediaRecorder);
       setIsSupported(supported);
-      if (!supported) {
-        setError('Audio recording is not supported in this browser');
-      }
+      setError(supported ? null : 'Audio recording is not supported in this browser');
       return;
     }
 
@@ -139,6 +139,7 @@ export const useSpeechRecognition = (
       const mediaSupported = !!(navigator.mediaDevices && window.MediaRecorder);
       if (mediaSupported) {
         useSarvamRef.current = true;
+        setTransportMode('recording');
         setIsSupported(true);
         setError(null);
         return;
@@ -148,6 +149,7 @@ export const useSpeechRecognition = (
       return;
     }
 
+    setTransportMode('streaming');
     setIsSupported(true);
     const recognition = new SpeechRecognitionAPI();
 
@@ -288,15 +290,12 @@ export const useSpeechRecognition = (
               detectedLang = data?.language_code || targetLang;
             } catch (edgeErr) {
               console.warn('[STT] Edge function failed, trying backend STT endpoint fallback:', edgeErr);
-              // Authenticate anonymous user before calling /api/speech/stt
               const { data: sessionData } = await supabase.auth.getSession();
               const token = sessionData?.session?.access_token;
-              // If no token, obtain one via anonymous auth flow
-              const authToken = token || (await getAnonSessionToken());
               const backendUrl = BACKEND_URL || '';
               const resp = await fetch(`${backendUrl}/api/speech/stt`, {
                 method: 'POST',
-                headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
                 body: formData,
               });
               if (!resp.ok) {
@@ -403,6 +402,7 @@ export const useSpeechRecognition = (
     interimTranscript,
     isListening,
     isSupported,
+    transportMode,
     error,
     clearError,
     startListening,

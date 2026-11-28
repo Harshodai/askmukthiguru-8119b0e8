@@ -1,6 +1,7 @@
 import { getCurrentConfig } from './config';
 import { publishQuota } from './quotaEvents';
 import { getAccessToken, refreshAccessToken } from './auth';
+import { assertCurrentChatHistoryScope, scopedChatAccessToken, type ChatHistoryScope } from '../chatHistoryScope';
 import { getAnonSessionToken, refreshAnonSessionToken } from './anonSession';
 import { isAnonTokenRejected } from './anonRejected';
 import { buildAssistantContext } from './assistant';
@@ -80,8 +81,10 @@ export async function* sendMessageStreaming(
   languageOverride?: string,
   personalizeTeaching?: PersonalizeTeachingRef,
   streamTimeoutMs: number = DEFAULT_STREAM_TIMEOUT_MS,
+  historyScope?: ChatHistoryScope,
 ): AsyncGenerator<StreamChunk> {
   const { provider, endpoint } = getCurrentConfig();
+  signal ??= historyScope?.signal;
 
   // Streaming only works for the custom backend with SSE support
   if (provider !== 'custom' || !endpoint) {
@@ -95,7 +98,8 @@ export async function* sendMessageStreaming(
 
   // M5: anonymous users must echo a server-signed token, not a
   // client-asserted conversation id (backend rejects unsigned ids).
-  let effectiveSessionId = (await getAnonSessionToken()) ?? sessionId;
+  const capturedToken = historyScope ? scopedChatAccessToken(historyScope) : undefined;
+  let effectiveSessionId = ((!historyScope || !capturedToken) && await getAnonSessionToken()) || sessionId;
 
   const buildBody = () => JSON.stringify({
     // The backend owns the system prompt; never send a client-side one.
@@ -121,8 +125,9 @@ export async function* sendMessageStreaming(
     ...buildAssistantContext(),
   });
 
-  const doFetch = (tok: string | undefined) =>
-    fetchWithRetry(streamEndpoint, {
+  const doFetch = (tok: string | undefined) => {
+    assertCurrentChatHistoryScope(historyScope);
+    return fetchWithRetry(streamEndpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -131,8 +136,9 @@ export async function* sendMessageStreaming(
       },
       body: buildBody(),
     }, 3, signal);
+  };
 
-  let token = await getAccessToken();
+  let token = historyScope ? capturedToken : await getAccessToken();
 
   const startMs = Date.now();
   let response = await doFetch(token);
@@ -151,7 +157,7 @@ export async function* sendMessageStreaming(
   // Auto-retry on 401 with a refreshed token (mirrors non-stream path)
   if (response.status === 401 && token) {
     const refreshed = await refreshAccessToken();
-    if (refreshed) {
+    if (refreshed && (!historyScope || refreshed === scopedChatAccessToken(historyScope))) {
       token = refreshed;
       response = await doFetch(token);
     }
@@ -160,6 +166,7 @@ export async function* sendMessageStreaming(
   // Queue integration: 202 Accepted → connect to job SSE stream
   if (response.status === 202) {
     const jobData = await response.json();
+    assertCurrentChatHistoryScope(historyScope);
     const jobId = jobData.job_id;
     if (!jobId) {
       const err = new Error('Queue returned 202 but no job_id');
@@ -182,6 +189,7 @@ export async function* sendMessageStreaming(
     const baseUrl = endpoint.replace(/\/api\/chat\/?$/, '');
     const rawStreamUrl = jobData.stream_url || `/api/chat/stream/${jobId}`;
     const streamUrl = /^https?:\/\//.test(rawStreamUrl) ? rawStreamUrl : `${baseUrl}${rawStreamUrl}`;
+    assertCurrentChatHistoryScope(historyScope);
     response = await fetch(streamUrl, {
       method: 'GET',
       headers: {

@@ -35,7 +35,7 @@ from app.memory_consent import require_active_memory_consent
 from app.sanitization import sanitize_log_input
 from services.auth_service import get_current_user_from_supabase
 from services.cache.invalidation import invalidate_user_exact_cache
-from services.tenant_context import TenantContext, set_tenant_from_request
+from services.tenant_context import TenantContext, get_tenant_id_from_user, set_tenant_from_request
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +149,7 @@ class GDPRExportResponse(BaseModel):
     consent_receipts: list[dict[str, Any]]
     audit_events: list[dict[str, Any]]
     total_memories: int
+    comprehension_signals: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SeekerDashboardResponse(BaseModel):
@@ -984,7 +985,7 @@ async def get_canonical_consent(
     try:
         receipt = await outbox.active_consent(
             user_id=user["id"],
-            tenant_id=TenantContext.get(),
+            tenant_id=get_tenant_id_from_user(user),
         )
     except Exception:
         logger.exception(
@@ -1014,7 +1015,7 @@ async def export_canonical_memories(
     """
     db = await _get_supabase(container)
     user_id = user["id"]
-    tenant_id = TenantContext.get()
+    tenant_id = get_tenant_id_from_user(user)
     now = datetime.now(UTC).isoformat()
 
     try:
@@ -1082,7 +1083,10 @@ async def export_canonical_memories(
                 "created_at": str(e.get("created_at", "")),
             }
 
+        from services.seeker.consent import export_comprehension_signals
+
         return GDPRExportResponse(
+            comprehension_signals=await export_comprehension_signals(db, user_id, tenant_id),
             user_id=user_id,
             exported_at=now,
             memories=[_sanitize_mem(m) for m in memories],

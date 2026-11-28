@@ -296,6 +296,15 @@ class Citation(BaseModel):
 
     url: str = Field(..., description="Absolute HTTP(S) source URL")
     title: Optional[str] = Field(None, description="Real source title, when known")
+    evidence_id: Optional[str] = Field(None, description="Canonical passage identifier")
+    source_version: Optional[str] = Field(None, description="Revision of the cited source")
+    teacher_id: Optional[str] = Field(None, description="Verified teacher identifier, when known")
+    chapter: Optional[str] = Field(None, description="Chapter containing the cited passage")
+    page_number: Optional[int] = Field(None, description="Page containing the cited passage")
+    content_hash: Optional[str] = Field(None, description="Checksum of the canonical passage")
+    is_verbatim: Optional[bool] = Field(None, description="Whether the passage is quoted verbatim")
+    start_ms: Optional[int] = Field(None, description="Passage start in milliseconds")
+    end_ms: Optional[int] = Field(None, description="Passage end in milliseconds")
     chunk_provenance: Optional[str] = Field(
         None,
         description=(
@@ -308,11 +317,7 @@ class Citation(BaseModel):
     speaker: Optional[str] = Field(None, description="Speaker attribution for the source chunk")
     speaker_verified: Optional[bool] = Field(
         None,
-        description=(
-            "True only when the source payload marks the speaker as verified. "
-            "No ingestion stage sets this yet (voice verification is not wired into "
-            "ingest/pipeline.py), so it is currently always None or False."
-        ),
+        description="Whether the source passage carries a verified speaker attribution.",
     )
     timestamp_seconds: Optional[float] = Field(
         None,

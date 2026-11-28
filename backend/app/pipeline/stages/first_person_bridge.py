@@ -63,6 +63,7 @@ from services.first_person_rights import source_is_authoritatively_licensed
 from services.seeker.consent import (
     SIGNAL_ERRORS,
     active_consent_receipt_id,
+    comprehension_diversity_signals,
     record_comprehension_signal,
 )
 from services.user_profile_service import _is_persistable_user_id
@@ -1153,7 +1154,9 @@ class FirstPersonBridgeStage(Stage):
             if isinstance(check, dict) and check.get("blocked"):
                 continue
             kept.append(clip)
-        return kept or None
+        from services.chat_evidence import citations_current
+
+        return (kept or None) if await citations_current(kept, verbatim=True) else None
 
     async def _bridge(self, ctx: PipelineContext) -> PipelineResult | None:
         query = str(getattr(ctx, "user_msg", "") or "").strip()
@@ -1553,6 +1556,11 @@ class FirstPersonBridgeStage(Stage):
                     else [],
                 }
 
+        feedback_ids = await comprehension_diversity_signals(ctx, container)
+        if feedback_ids:
+            memory_signals = {**(memory_signals or {}), "deprioritize_evidence_ids": feedback_ids}
+            ctx.cache_bypass = True
+
         pipeline = _fp_pipeline(container)
         from services.first_person_pipeline import serve_first_person
 
@@ -1761,7 +1769,14 @@ class FirstPersonBridgeStage(Stage):
             if getattr(settings, "first_person_grounded_synthesis_enabled", False):
                 raw_citations = getattr(result, "citations", None)
                 eligible_cits = _eligible_citations(raw_citations)
-                if eligible_cits and hasattr(ctx, "state") and isinstance(ctx.state, dict):
+                from services.chat_evidence import citations_current
+
+                if (
+                    eligible_cits
+                    and await citations_current(eligible_cits, verbatim=True)
+                    and hasattr(ctx, "state")
+                    and isinstance(ctx.state, dict)
+                ):
                     ctx.state["first_person_related_clips"] = eligible_cits
             logger.debug(
                 "[FirstPersonBridge] No direct answer (status=%s, posture=%s); GraphStage runs.",
@@ -1790,6 +1805,17 @@ class FirstPersonBridgeStage(Stage):
                 compassion=distress_compassion,
                 related=related,
                 error=getattr(result, "error", None),
+            )
+
+        from services.chat_evidence import citations_current
+
+        if not await citations_current(citations, verbatim=True):
+            return await self._abstain(
+                ctx,
+                status,
+                boundaries,
+                compassion=distress_compassion,
+                reason="canonical_evidence_unavailable",
             )
 
         # Faculty dual-mode: when not a direct answer and LLM fallback is enabled, pass

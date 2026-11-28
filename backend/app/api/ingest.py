@@ -145,9 +145,15 @@ async def ingest_endpoint(
         )
 
     from ingest.youtube_loader import is_playlist_url
+    from services.tenant_context import get_tenant_id_from_user
 
     tags = list({t.strip().lower() for t in ingest_body.tags if t and t.strip()})
     tags = tags or ["general"]
+    tenant_kwargs = (
+        {"tenant_id": get_tenant_id_from_user(user)}
+        if is_yt and settings.canonical_evidence_timed_caption_intake_enabled
+        else {}
+    )
 
     if is_yt and is_playlist_url(url):
         job_id = None
@@ -173,6 +179,8 @@ async def ingest_endpoint(
 
         # Pass job_id as Celery task_id so /ingest/status/{task_id} can match ingest_jobs.id
         dispatch_kwargs = {"task_id": job_id} if job_id else {}
+        if tenant_kwargs:
+            dispatch_kwargs["kwargs"] = tenant_kwargs
         ingest_playlist.apply_async(
             args=[url, "en", tags, job_id, ingest_body.max_accuracy], **dispatch_kwargs
         )
@@ -210,7 +218,7 @@ async def ingest_endpoint(
     dispatch_kwargs = {"task_id": job_id} if job_id else {}
     orchestrate_ingestion.apply_async(
         args=[url, "en", None, job_id, tags],
-        kwargs={"max_accuracy": ingest_body.max_accuracy},
+        kwargs={"max_accuracy": ingest_body.max_accuracy, **tenant_kwargs},
         **dispatch_kwargs,
     )
 
@@ -282,9 +290,13 @@ async def ingest_raw_text_endpoint(
 
     import unicodedata
 
-    text = (body.text or "").replace("\x00", "")
-    text = unicodedata.normalize("NFC", text).strip()
-    if not text:
+    governed = settings.canonical_evidence_document_intake_enabled and not body.qdrant_collection
+    text = body.text or ""
+    if not governed:
+        text = unicodedata.normalize("NFC", text.replace("\x00", "")).strip()
+    if governed and "\x00" in text:
+        raise HTTPException(status_code=400, detail="text cannot contain NUL")
+    if not text.strip():
         raise HTTPException(status_code=400, detail="text cannot be empty")
     if len(text) > MAX_RAW_TEXT_CHARS:
         raise HTTPException(
@@ -309,7 +321,7 @@ async def ingest_raw_text_endpoint(
         # collection. Needs supabase/migrations/20260823130000_... applied;
         # falls back to the old source_url-only behavior until it is, so this
         # doesn't break ingestion if the migration hasn't run yet.
-        if body.idempotency_key:
+        if body.idempotency_key and not governed:
             try:
                 existing = (
                     container.supabase_client.table("ingest_jobs")
@@ -353,7 +365,7 @@ async def ingest_raw_text_endpoint(
                 "source_url": source_url,
                 "status": "pending",
                 "progress_pct": 0,
-                "idempotency_key": body.idempotency_key,
+                "idempotency_key": body.idempotency_key if not governed else None,
             }
             try:
                 resp = (
@@ -372,9 +384,15 @@ async def ingest_raw_text_endpoint(
     from tasks.ingest_tasks import ingest_document_task
 
     dispatch_kwargs = {"task_id": job_id} if job_id else {}
+    task_kwargs = {"qdrant_collection": body.qdrant_collection}
+    if governed:
+        from services.tenant_context import get_tenant_id_from_user
+
+        task_kwargs["tenant_id"] = get_tenant_id_from_user(user)
+
     ingest_document_task.apply_async(
         args=[text, source_url, title, tag_list, body.max_accuracy, job_id, speaker],
-        kwargs={"qdrant_collection": body.qdrant_collection},
+        kwargs=task_kwargs,
         **dispatch_kwargs,
     )
 

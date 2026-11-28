@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Lightbulb, MessageSquarePlus, User, X } from 'lucide-react';
 import { submitFeedbackToBackend } from '@/lib/chat';
 import { saveFeedback, isIncognitoMode } from '@/lib/chatStorage';
+import { getCachedChatHistoryScope, isCurrentChatHistoryScope, useChatHistoryGeneration } from '@/lib/chatHistoryScope';
 
 interface InlineActionsProps {
   messageContent: string;
@@ -71,6 +72,8 @@ const FEEDBACK_TAG_FALLBACKS: Record<(typeof FEEDBACK_TAG_KEYS)[number], string>
 
 export function EngagementCard({ messageId, messageContent, queryText, disabled, qualityMetadata }: EngagementCardProps) {
   const { t } = useTranslation();
+  useChatHistoryGeneration();
+  const historyScope = getCachedChatHistoryScope();
   const [submitted, setSubmitted] = useState<EngagementChoice | null>(null);
   const [showRefine, setShowRefine] = useState(false);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -89,6 +92,7 @@ export function EngagementCard({ messageId, messageContent, queryText, disabled,
     // the query/answer pair off-device). Still show the "thanks" state so
     // the control doesn't look broken.
     if (!isIncognitoMode()) {
+      if (!historyScope || !isCurrentChatHistoryScope(historyScope)) return;
       setSending(true);
       setSendError(null);
       try {
@@ -102,15 +106,18 @@ export function EngagementCard({ messageId, messageContent, queryText, disabled,
             feedback_tags: tags,
             feedback_choice: choice,
           },
-        });
+        }, { historyScope });
       } catch (err) {
         // Never show "thanks" for feedback the server did not store.
         const status = (err as { status?: number } | null)?.status;
-        setSendError(status === 401 || status === 403 ? 'signIn' : 'failed');
+        if (isCurrentChatHistoryScope(historyScope)) {
+          setSendError(status === 401 || status === 403 ? 'signIn' : 'failed');
+        }
         setSending(false);
         return;
       }
       setSending(false);
+      if (!isCurrentChatHistoryScope(historyScope)) return;
       saveFeedback(messageId, {
         vote: choice === 'yes' ? 'up' : 'down',
         tags,

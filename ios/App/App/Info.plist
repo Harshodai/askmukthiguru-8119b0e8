@@ -33,6 +33,10 @@
 			<string>com.askmukthiguru.app</string>
 		</dict>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AskMukthiGuru uses the microphone for optional voice questions and voice conversation.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>AskMukthiGuru uses speech recognition to transcribe your spoken questions.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIBackgroundModes</key>

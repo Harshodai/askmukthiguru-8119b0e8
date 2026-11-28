@@ -18,7 +18,7 @@ import { SereneMindProvider } from "@/components/common/SereneMindProvider";
 import { ThemeProvider } from "@/components/common/ThemeProvider";
 import { PushPermissionPrompt } from "@/components/common/PushPermissionPrompt";
 import { PushNotificationsManager } from "@/components/common/PushNotificationsManager";
-import { purgeConversationsByAge, getRetentionDays } from "@/lib/chatStorage";
+import { purgeConversationsByAge } from "@/lib/chatStorage";
 import { trackPageview, captureFeatureError } from "@/lib/sentry";
 
 // Pages
@@ -231,7 +231,7 @@ const ScrollToTop = () => {
 const App = () => {
   useEffect(() => {
     const runPurge = () => {
-      purgeConversationsByAge(getRetentionDays()).catch((err) => {
+      purgeConversationsByAge().catch((err) => {
         captureFeatureError(err, 'chat', { action: 'purgeConversationsByAge' });
       });
     };

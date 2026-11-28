@@ -54,6 +54,10 @@ def build_capability_manifest(container: Any) -> dict[str, Any]:
             "chat_generation": _state(True, getattr(container, "ollama", None) is not None),
             "retrieval": _state(True, vector_available and embedding_available),
             "knowledge_graph": _state(settings.knowledge_graph_query_enabled, graph_available),
+            "comprehension_feedback": _state(
+                settings.seeker_comprehension_recovery_enabled,
+                getattr(container, "memory_outbox", None) is not None,
+            ),
             "memory_write": _state(settings.feature_memory_write),
             "live_information": _state(
                 settings.web_search_enabled, getattr(container, "web_search", None) is not None

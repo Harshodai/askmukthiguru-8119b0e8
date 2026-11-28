@@ -462,12 +462,7 @@ class CanonicalEvidenceRegistry:
         """Verify an index candidate against the canonical ledger (detects revocations & stale versions)."""
         rec = self._records.get(cand.evidence_id)
         if rec is None:
-            return (
-                cand.rights_status == "licensed",
-                "external_index_unregistered"
-                if cand.rights_status == "licensed"
-                else "unregistered_unverified",
-            )
+            return False, "unregistered_evidence"
         if rec.rights_status == "revoked" or rec.verification_status == VerificationStatus.REVOKED:
             return False, "source_revoked"
         if rec.rights_status != "licensed":
