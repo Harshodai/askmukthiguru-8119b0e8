@@ -57,7 +57,9 @@ TELEMETRY_TABLES = (
 
 
 def _cleanup_retrieval_events(
-    supabase: Any, cutoff: str, dry_run: bool,
+    supabase: Any,
+    cutoff: str,
+    dry_run: bool,
 ) -> int:
     """Purge retrieval rows through their parent query timestamp.
 
@@ -65,14 +67,9 @@ def _cleanup_retrieval_events(
     ``chat_queries`` is ``ON DELETE CASCADE``.  Querying ``created_at`` on this
     table made every Railway retention run report a partial failure.
     """
-    parent_result = (
-        supabase.table("chat_queries")
-        .select("id")
-        .lt("created_at", cutoff)
-        .execute()
-    )
+    parent_result = supabase.table("chat_queries").select("id").lt("created_at", cutoff).execute()
     query_ids = []
-    for row in (parent_result.data or []):
+    for row in parent_result.data or []:
         query_id = row.get("id") if isinstance(row, dict) else row[0]
         if query_id:
             query_ids.append(query_id)
@@ -248,7 +245,9 @@ def cleanup_telemetry_logs(
                 if table == "retrieval_events":
                     purged = _cleanup_retrieval_events(supabase, cutoff, dry_run)
                     total += purged
-                    print(f"  Table '{table}': purged {purged} rows older than {days_retention} days.")
+                    print(
+                        f"  Table '{table}': purged {purged} rows older than {days_retention} days."
+                    )
                     continue
                 if dry_run:
                     count_result = (

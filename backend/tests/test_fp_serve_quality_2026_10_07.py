@@ -46,6 +46,10 @@ _ARTIFACT_TEXT = (
     "You must first see yourself yourself, and seek Seek the truth of your own inner "
     "state before you blame anyone around you for your suffering."
 )
+_SERVABLE_ARTIFACT_TEXT = (
+    "When you look at relationships, you must first see yourself yourself, and seek Seek "
+    "the truth of your own inner state before you blame anyone around you for your suffering."
+)
 _CLEAN_TEXT = (
     "Suffering arises when we resist what is. The moment you stop resisting, "
     "something shifts within you, not an escape, but a recognition. That "
@@ -120,7 +124,7 @@ def test_content_quality_gate_never_writes_to_the_clip(text):
     "text",
     [
         _CLEAN_TEXT,
-        _ARTIFACT_TEXT,
+        _SERVABLE_ARTIFACT_TEXT,
         (
             "The beautiful state is not something you achieve after years of effort. "
             "It is your natural state when you are no longer caught in the obsessive "
@@ -130,6 +134,10 @@ def test_content_quality_gate_never_writes_to_the_clip(text):
 )
 def test_content_quality_gate_keeps_clean_verbatim_teachings(text):
     assert _passes_content_quality_gate(_clip(text), gate_enabled=True) is True
+
+
+def test_content_quality_gate_rejects_asr_restart_artifact():
+    assert _passes_content_quality_gate(_clip(_ARTIFACT_TEXT), gate_enabled=True) is False
 
 
 # -- 2. transcript_status label ------------------------------------------------
@@ -153,11 +161,11 @@ def test_asr_repetition_detector(text, expected):
 
 
 def test_fp_route_labels_artifact_clip_auto_transcript():
-    res = _serve(_clip(_ARTIFACT_TEXT, caption_status="manual_caption"))
+    res = _serve(_clip(_SERVABLE_ARTIFACT_TEXT, caption_status="manual_caption"))
     assert res.citations, res.status
     cit = res.citations[0]
     assert cit["transcript_status"] == "auto_transcript"
-    assert cit["asr_artifacts"] == ["relationships", "yourself", "seek"]
+    assert cit["asr_artifacts"] == ["yourself", "seek"]
     # stored caption provenance is passed through untouched
     assert cit["caption_status"] == "manual_caption"
 
@@ -189,17 +197,17 @@ def _chat_route_citations(res):
 
 
 def test_chat_route_carries_transcript_status():
-    res = _serve(_clip(_ARTIFACT_TEXT, caption_status="manual_caption"))
+    res = _serve(_clip(_SERVABLE_ARTIFACT_TEXT, caption_status="manual_caption"))
     dumped = _chat_route_citations(res)
     assert dumped[0]["transcript_status"] == "auto_transcript"
-    assert dumped[0]["asr_artifacts"] == ["relationships", "yourself", "seek"]
+    assert dumped[0]["asr_artifacts"] == ["yourself", "seek"]
 
 
 def test_chat_engine_and_stream_serializers_carry_transcript_status():
     from app.chat_engine import ChatEngine
     from app.orchestrator import _stream_done_metadata
 
-    res = _serve(_clip(_ARTIFACT_TEXT))
+    res = _serve(_clip(_SERVABLE_ARTIFACT_TEXT))
     engine_out = ChatEngine._coerce_citations(res.citations)
     assert engine_out[0]["transcript_status"] == "auto_transcript"
 
@@ -228,7 +236,7 @@ def test_non_first_person_chat_citation_has_no_transcript_label():
 @pytest.mark.parametrize(
     "text",
     [
-        _ARTIFACT_TEXT,
+        _SERVABLE_ARTIFACT_TEXT,
         _CLEAN_TEXT,
         # non-ASCII bytes (curly quotes, em dash) must survive untouched
         "When you say \u201cI am suffering\u201d \u2014 notice who is saying it. "

@@ -33,9 +33,9 @@ jobs:
       JWT_SECRET: ci-throwaway-jwt-secret-not-for-any-real-env
       CORS_ORIGINS: http://localhost:8080
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: 'pip'
@@ -190,7 +190,7 @@ jobs:
 
       - name: Upload load reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nightly-load-reports
           path: /tmp/locust-*.json
@@ -207,7 +207,7 @@ jobs:
 
       - name: Upload backend logs
         if: always() && steps.boot.outputs.booted == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nightly-load-backend-logs
           path: /tmp/backend-ci.log

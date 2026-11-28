@@ -72,5 +72,5 @@ def test_workflow_is_staging_scoped_and_uploads_evidence() -> None:
     assert "verify_migration_rollback.sh" in source
     assert "staging_red_team.sh" in source
     assert "verify_retrieval_gate.sh" in source
-    assert "actions/upload-artifact@v4" in source
+    assert "actions/upload-artifact@v6" in source
     assert "production Supabase" not in source

@@ -496,6 +496,11 @@ def llm(monkeypatch):
         sarvam_cloud=None,
     )
     nodes._lettuce_detect = MagicMock()
+    monkeypatch.setattr(gen._services, "_llm_gateway", None)
+    monkeypatch.setattr(gen._services, "_ollama", mock)
+    # Prevent background ContainerBuilder graph-warming threads from an earlier
+    # TestClient(app) test from overwriting the mocked services mid-test.
+    monkeypatch.setattr(gen._services, "init_services", lambda *a, **k: None)
     from app.config import settings as app_settings
     from services.gateways.anthropic_gateway import AnthropicGatewayError
 

@@ -31,6 +31,7 @@ def test_recent_traces_raises_when_database_query_fails(monkeypatch):
     with pytest.raises(TelemetryBackendError, match="storage unavailable"):
         asyncio.run(telemetry_db.get_recent_traces())
 
+
 def test_query_trace_raises_when_database_client_is_missing(monkeypatch):
     monkeypatch.setattr(telemetry_db, "_get_client", lambda: None)
     with pytest.raises(TelemetryBackendError, match="storage unavailable"):

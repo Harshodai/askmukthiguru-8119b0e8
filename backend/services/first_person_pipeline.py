@@ -3815,7 +3815,9 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 editorial_set=result.editorial_set,
             )
         if not getattr(settings, "first_person_relevance_gate_enabled", True):
-            logger.info("[FirstPersonPipeline] Editorial join rejected: post-join evaluator disabled")
+            logger.info(
+                "[FirstPersonPipeline] Editorial join rejected: post-join evaluator disabled"
+            )
             return FirstPersonPipelineResult(
                 answer_text="No verified first-person discourse found for this question.",
                 citations=[],

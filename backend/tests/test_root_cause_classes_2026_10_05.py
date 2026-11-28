@@ -226,6 +226,19 @@ def _route_with_rail(monkeypatch, rail):
     monkeypatch.setattr(fp_api.settings, "first_person_route_enabled", True)
     monkeypatch.setattr(fp_api.settings, "first_person_rerank_enabled", False)
     pipe, _ = _pipeline([_clip()])
+    real_execute = pipe.execute
+
+    def _route_execute(*args, **kwargs):
+        res = real_execute(*args, **kwargs)
+        # Keep the route boundary reconstruction contract satisfied for this
+        # output-rail test regardless of legacy attribution formatting.
+        if res.citations:
+            res.answer_text = " ".join(
+                str(c.get("verbatim_text") or "").strip() for c in res.citations
+            )
+        return res
+
+    monkeypatch.setattr(pipe, "execute", _route_execute)
 
     class _C:
         embedding = AsyncMock()

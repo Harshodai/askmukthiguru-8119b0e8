@@ -18,8 +18,7 @@ KNOWN_UNRESOLVED = {"L-env-driven"}
 
 def _both() -> str:
     archived = "\n".join(
-        p.read_text(encoding="utf-8")
-        for p in sorted(ARCHIVE_DIR.glob("lessons-archive-*.md"))
+        p.read_text(encoding="utf-8") for p in sorted(ARCHIVE_DIR.glob("lessons-archive-*.md"))
     )
     return LESSONS.read_text(encoding="utf-8") + "\n" + archived
 
