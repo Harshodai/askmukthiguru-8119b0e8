@@ -4,15 +4,15 @@ The local matrix below applies to the pre-reconciliation worktree. The independe
 
 ## Readiness and critical path
 
-- **Technical merge NO-GO.** Live GitHub main was verified as `5367ee6ca2ded64f24f20870e44eb72830ad97b5` (PR #126), 46 commits ahead of the original `c667beec2` base. The private preservation commit is `85ca520cd3fdee44a7c18d405306f3fcab7a24ed`. Initial reconciliation identified 28 overlapping files and 11 textual conflicts. Exact-candidate gates and independent review remain necessary.
-- **Railway staging PRE_STAGING.** A read-only inspection found only the `production` environment in the resilient-embrace project. At the refreshed inspection the app and cron worker were on `5a24453434db`. Both deploy attempts for `5367ee6ca` were skipped. The app and all three backing stores were online. Railway reported zero failures or issues across five services in the last 24 hours. App and worker lacked durable media mounts and governed evidence variables. No production changes were made.
+- **Technical merge NO-GO.** GitHub main was reverified at `bbfc627124924e01e679ff89c9d169badbf9e007` (PR #127). The isolated candidate initially reconciled `5367ee6ca` with 28 overlaps and 11 textual conflicts. The new upstream delta touches 25 files and adds two textual conflicts. Preserve upstream first-person source-only behavior and authenticated admin requests, then rerun exact-revision gates. The private preservation commit is `85ca520cd3fdee44a7c18d405306f3fcab7a24ed`.
+- **Railway pre-release candidate requires validation.** The existing `production`-named environment is the pre-release target. The latest read-only deployment lookup returned SUCCESS for both app and worker on `bbfc62712492`. Verify the goal candidate's configuration, migrations, queues, durable shared media access, smoke and rollback. [P]
 - **Production NO_GO.** Required source rights, span attribution, safety and clinical review, native-language and devices, gold labels, hosted recovery and production authorization are incomplete. [H]
 
 | Ordered checkpoint | Estimate | Confidence and assumptions |
 |---|---:|---|
 | Preserve shared edits and upstream tip, isolate replay, produce reviewable commits | 4–12 engineering hours | Medium. One integration lead with parallel read-only review. Conflicts in startup, chat, queue and first-person are likely. |
 | Run exact-revision lint/build/security, bounded backend batches, migrations, frontend and local journeys | 1–3 engineering days after candidate | Medium-low. About 15,653 collected backend cases in prior checkout. Prior aggregate runs showed failures and exit 137. An interrupted batch stays incomplete. |
-| Prepare approved Railway staging cutover and validate health, workers, grants, restore and rollback | 1–3 engineering days after merge candidate and isolated resources | Low. Requires staging authorization, budget, backing stores, eligible source subset and rollback target. No production operation is part of this estimate. |
+| Prepare approved Railway staging cutover and validate health, workers, grants, restore and rollback | 1–3 engineering days after merge candidate and isolated resources | Low. Requires authorization for changes to the existing pre-release target, durable media architecture, eligible sources and a rollback target. No production operation is part of this estimate. |
 | Complete approved-corpus evaluation and external gates | 2–6+ weeks after reviewers, approved data and devices are available | Low. No committed date. Engineering can prepare packets and fixture runs in parallel. |
 
 ## §26 acceptance matrix
@@ -215,3 +215,4 @@ The Antigravity ledger applies to `1f4ed657487ba261243343a54d1d7308054b5549`. It
 [R]: IMPLEMENTATION_MASTER_REGISTER.md
 [S]: IMPLEMENTATION_MASTER_REGISTER.md
 [T]: ../../.github/workflows
+[P]: RAILWAY_PRE_RELEASE_CHECKLIST_2026-11-28.md
