@@ -326,8 +326,10 @@ def test_non_english_query_is_embedded_in_english_and_both_forms_reach_pipeline(
 def test_non_english_request_never_adds_generated_teaching_gloss():
     translation = _FakeTranslation()
     resp, _, _ = _route_with(translation, {"query": "What is love?", "language": "hi"})
-    cit = resp.json()["citations"][0]
-    assert cit["verbatim_text"] == "Love is a state within you."
+    assert resp.status_code == 200
+    body = resp.json()
+    cit = body["citations"][0]
+    assert body["answer_text"] == cit["verbatim_text"] == "Love is a state within you."
     assert "translated_text" not in cit
     assert "translated_language" not in cit
 
