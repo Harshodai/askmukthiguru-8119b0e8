@@ -572,7 +572,7 @@ export const GuruTeachingCard = ({
         <span className="text-[11px] font-semibold uppercase tracking-wider text-ojas-ink dark:text-ojas">
           {personalized
             ? t('chat.guruTeaching.personalizedLabel', 'Personalized reflection')
-            : t('chat.guruTeaching.label', 'Guru teaching · verbatim')}
+            : t('chat.guruTeaching.label', 'Teaching')}
         </span>
         <span
           title={
@@ -1495,32 +1495,30 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                         />
                       )}
                       {personalizeRef && !isAlreadyPersonalized && (
-                        <div className="mb-3.5 flex flex-col gap-1.5 rounded-xl border border-ojas/25 bg-gradient-to-r from-ojas/10 via-background/90 to-ojas/5 p-2.5 sm:p-3 shadow-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                              <EkamGoldenOrb className="w-3.5 h-3.5 text-ojas" />
-                              <span>{t('chat.personalizeTourTitle', 'Tune this wisdom to your life')}</span>
-                            </div>
-                            <button
-                              type="button"
-                              data-testid="personalize-teaching"
-                              onClick={() => onPersonalizeTeaching?.(personalizeRef)}
-                              aria-describedby={`personalize-note-${message.id}`}
-                              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-ojas to-ojas-light text-primary-foreground font-semibold px-3.5 py-1.5 text-xs shadow-xs transition-transform active:scale-95 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                              <span>{t('chat.personalizeTeaching', 'Personalize this teaching')}</span>
-                            </button>
+                        <div className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border border-ojas/20 bg-ojas/[0.06] px-2.5 py-2 text-xs">
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-foreground">
+                            <EkamGoldenOrb className="w-3.5 h-3.5 text-ojas" />
+                            <span className="truncate">{t('chat.personalizeTourTitle', 'Make this teaching personal')}</span>
                           </div>
-                          <p id={`personalize-note-${message.id}`} className="text-[11px] text-muted-foreground m-0" data-testid="personalize-note">
-                            {t('chat.personalizeNote', 'Uses only memories you chose to save.')}{' '}
-                            <button
-                              type="button"
-                              onClick={() => navigate('/profile?tab=memory')}
-                              className="text-ojas-ink underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm font-medium"
-                            >
-                              {t('chat.personalizeManage', 'Review what is saved')}
-                            </button>
-                          </p>
+                          <span id={`personalize-note-${message.id}`} className="text-[11px] text-muted-foreground" data-testid="personalize-note">
+                            {t('chat.personalizeNote', 'Uses only memories you chose to save.')}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="personalize-teaching"
+                            onClick={() => onPersonalizeTeaching?.(personalizeRef)}
+                            aria-describedby={`personalize-note-${message.id}`}
+                            className="inline-flex shrink-0 items-center rounded-full bg-ojas px-3 py-1.5 font-semibold text-primary-foreground shadow-xs transition-transform active:scale-95 hover:bg-ojas-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <span>{t('chat.personalizeTeaching', 'Personalize')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => navigate('/profile?tab=memory')}
+                            className="shrink-0 text-ojas-ink underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm font-medium"
+                          >
+                            {t('chat.personalizeManage', 'Review saved')}
+                          </button>
                         </div>
                       )}
                       {editorialSet && (
