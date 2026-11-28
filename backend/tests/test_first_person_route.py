@@ -198,7 +198,8 @@ def test_first_person_route_rechecks_canonical_citations(monkeypatch, withdrawn)
         app.dependency_overrides.pop(get_container_async, None)
 
 
-def test_first_person_route_rejects_empty_query():
+def test_first_person_route_rejects_empty_query(monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: None)
     resp = client.post("/api/first-person/query", json={"query": ""})
     assert resp.status_code == 422  # Pydantic validation error
 
