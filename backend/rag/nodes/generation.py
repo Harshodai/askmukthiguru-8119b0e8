@@ -4738,9 +4738,6 @@ def _label_synthesis(answer: str, state: GraphState, final_citations: list | Non
     return f"{answer.rstrip()}\n\n{SYNTHESIS_LABEL}"
 
 
-@trace_rag_node("format_final_answer")
-@log_metrics
-@_enforce_attribution_floor
 def _governed_conflict_excerpts(state: GraphState) -> tuple[str, list[dict]] | None:
     """Keep a supported polarity conflict visible without choosing a source's side."""
     from rag.nodes.citation_extractor import _canonical_fields
@@ -4791,6 +4788,9 @@ def _governed_conflict_excerpts(state: GraphState) -> tuple[str, list[dict]] | N
     return None
 
 
+@trace_rag_node("format_final_answer")
+@log_metrics
+@_enforce_attribution_floor
 async def format_final_answer(state: GraphState, config: Optional[RunnableConfig] = None) -> dict:
     """Format the final response based on pipeline results."""
     await emit_status(config, "Finalizing your response...")
