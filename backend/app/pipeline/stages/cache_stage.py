@@ -21,7 +21,7 @@ from app.pipeline.stages.distress_stage import has_crisis_keywords
 from app.release_manifest import get_release_manifest
 from app.route_taxonomy import RoutingProvenance, record_routing_decision
 from app.routing_primitives import is_deterministic_greeting
-from services.chat_evidence import citations_current
+from services.chat_evidence import citations_current, response_evidence_current
 from services.hot_cache import hot_cache
 from services.seeker.consent import requires_current_learning_state
 
@@ -487,8 +487,14 @@ class CacheCheckStage(Stage):
                     )
                     cached = None
 
-        if cached is not None and not await citations_current(cached.get("citations") or []):
-            return None
+        if cached is not None:
+            cached_route = cached.get("route_metadata") or {}
+            if not isinstance(cached_route, dict):
+                return None
+            if not await response_evidence_current(cached) or not await response_evidence_current(
+                cached_route
+            ):
+                return None
 
         if cached is not None:
             REQUEST_COUNT.labels(status="cache_hit").inc()

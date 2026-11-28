@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -25,7 +26,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from domain.evidence_contract import (
     ClaimEvidenceMapping,
     ClaimVerificationReport,
-    EpistemicCategory,
     EvidenceCandidate,
 )
 from services.canonical_evidence_registry import CanonicalEvidenceRegistry
@@ -89,6 +89,36 @@ def _resolve_canonical(ids: list[str]) -> dict[str, EvidenceCandidate]:
     return asyncio.run(resolve_active_candidates(ids))
 
 
+_EXPLICIT_NEGATION = re.compile(r"\b(?:does|do|did)\s+not\s+([a-z]+)\b")
+_WORDS = re.compile(r"[a-z]+")
+
+
+def _explicit_polarity_conflicts(items: list[EvidenceCandidate]) -> list[dict[str, str]]:
+    """Flag narrow textual oppositions for review without judging their truth."""
+    positive: dict[tuple[str, ...], list[EvidenceCandidate]] = {}
+    negative: list[tuple[tuple[str, ...], EvidenceCandidate]] = []
+    for item in items:
+        text = item.text.casefold()
+        negation = _EXPLICIT_NEGATION.search(text)
+        if negation is None:
+            positive.setdefault(tuple(_WORDS.findall(text)), []).append(item)
+            continue
+        verb = negation.group(1)
+        for replacement in (verb, f"{verb}s"):
+            surface = text[: negation.start()] + replacement + text[negation.end() :]
+            negative.append((tuple(_WORDS.findall(surface)), item))
+    return [
+        {
+            "evidence_a": left.evidence_id,
+            "evidence_b": right.evidence_id,
+            "reason": "explicit_polarity_difference",
+        }
+        for surface, left in negative
+        for right in positive.get(surface, [])
+        if left.source_id != right.source_id
+    ]
+
+
 class EpistemicResponsePackage(BaseModel):
     """Structured output preserving strict separation between Evidence, Interpretation, Synthesis & Application."""
 
@@ -101,6 +131,7 @@ class EpistemicResponsePackage(BaseModel):
     evidence_items: list[EvidenceCandidate] = Field(default_factory=list)
     interpretations: list[dict[str, Any]] = Field(default_factory=list)
     syntheses: list[dict[str, Any]] = Field(default_factory=list)
+    source_discovery: dict[str, Any] = Field(default_factory=dict)
     applications: list[dict[str, Any]] = Field(default_factory=list)
     concept_relationships: list[dict[str, Any]] = Field(default_factory=list)
     claim_verification: ClaimVerificationReport | None = None
@@ -396,10 +427,16 @@ class UnifiedEvidenceHarness:
         trace.append(f"verify:kept={len(verified_items)},rejected={len(rejected)}")
 
         if not verified_items:
+            unconfigured = set()
+            if self._memgraph is None:
+                unconfigured.add("memgraph:unavailable")
+            if self._okf is None:
+                unconfigured.add("okf:unavailable")
+            failed = any(lane not in unconfigured for lane in degraded)
             return EpistemicResponsePackage(
                 query=query,
                 status="abstained",
-                abstain_reason="no_verified_evidence" if not degraded else "stores_unavailable",
+                abstain_reason="stores_unavailable" if failed else "no_verified_evidence",
                 retrieval_strategy=plan.strategy,
                 degraded_stores=degraded,
                 rejected_stale_or_revoked=rejected,
@@ -429,25 +466,25 @@ class UnifiedEvidenceHarness:
                     trace=trace,
                 )
 
-        # Strictly separate cross-source synthesis metadata from verbatim teacher evidence
-        syntheses: list[dict[str, Any]] = []
-        distinct_sources = {ev.source_id for ev in verified_items}
+        # Discovery records distinct source identities without inferring consensus.
+        distinct_sources = {ev.source_id for ev in verified_items if ev.source_id}
+        discovery: dict[str, Any] = {}
         if len(distinct_sources) >= 2:
-            syntheses.append(
-                {
-                    "epistemic_category": EpistemicCategory.SYNTHESIS.value,
-                    "label": "CROSS_SOURCE_SYNTHESIS",
-                    "supporting_evidence_ids": [ev.evidence_id for ev in verified_items[:5]],
-                    "distinct_source_count": len(distinct_sources),
-                }
-            )
+            discovery = {
+                "label": "MULTIPLE_SOURCES_FOUND",
+                "evidence_ids": [ev.evidence_id for ev in verified_items],
+                "distinct_source_count": len(distinct_sources),
+            }
+            conflicts = _explicit_polarity_conflicts(verified_items)
+            if conflicts:
+                discovery["potential_conflicts"] = conflicts
 
         return EpistemicResponsePackage(
             query=query,
             status="answered",
             retrieval_strategy=plan.strategy,
             evidence_items=verified_items,
-            syntheses=syntheses,
+            source_discovery=discovery,
             concept_relationships=concept_edges,
             claim_verification=claim_report,
             degraded_stores=degraded,

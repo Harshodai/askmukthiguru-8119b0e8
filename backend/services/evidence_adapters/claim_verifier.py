@@ -29,7 +29,7 @@ def _teacher_aliases() -> dict[str, set[str]]:
         aliases[g.id] = {g.id, label, label.replace(" ", "_"), label.replace(" ", "-"), stem}
     primary, shared_ids = shared_attribution()
     if primary:
-        labels = [label_for(i).lower() for i in shared_ids if label_for(i)]
+        labels = [label.lower() for i in shared_ids if (label := label_for(i))]
         aliases[primary] = {
             primary,
             " & ".join(labels),
@@ -118,6 +118,26 @@ class ClaimVerificationService:
                         update={
                             "verification_status": "unverifiable",
                             "notes": "Referenced evidence_id(s) not found in verified pool.",
+                        }
+                    )
+                )
+                continue
+
+            if any(
+                ev.rights_status in {"revoked", "quarantined", "excluded", "denied"}
+                or ev.verification_status in {"revoked", "quarantined"}
+                or (
+                    ev.retrieval_source in {"canonical", "canonical_registry"}
+                    and ev.rights_status != "licensed"
+                )
+                for ev in matched
+            ):
+                unsupported += 1
+                results.append(
+                    claim.model_copy(
+                        update={
+                            "verification_status": "unverifiable",
+                            "notes": "Referenced evidence must hold active licensed rights.",
                         }
                     )
                 )
@@ -220,7 +240,7 @@ class ClaimVerificationService:
                         "canonical_registry",
                     }:
                         continue
-                    identity = ev.provenance.get("source_identity") or ev.source_id
+                    identity = ev.source_id
                     if isinstance(identity, str) and identity.strip():
                         licensed_sources.add(identity.strip())
                 results.append(

@@ -350,7 +350,8 @@ def test_part13_cross_source_reasoning_and_deduplication():
     assert eids.count(same_id) == 1
     merged_cross = next(ev for ev in pkg.evidence_items if ev.evidence_id == same_id)
     assert set(merged_cross.corroborating_sources) == {"qdrant", "memgraph", "okf"}
-    assert pkg.syntheses and pkg.syntheses[0]["epistemic_category"] == "synthesis"
+    assert not pkg.syntheses
+    assert pkg.source_discovery["distinct_source_count"] >= 2
 
 
 def test_part13_seeker_intelligence_recovery_and_isolation():

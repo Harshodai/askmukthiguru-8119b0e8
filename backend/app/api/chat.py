@@ -1407,6 +1407,23 @@ async def chat_stream_poll(
     governed_stream = settings.is_production or settings.canonical_chat_local_enabled
     from services.chat_evidence import queued_evidence_current
 
+    def _has_governed_evidence(data: str | None) -> bool:
+        if not data:
+            return False
+        try:
+            metadata = json.loads(data)
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(metadata, dict):
+            return False
+        for key in ("citations", "related_clips"):
+            items = metadata.get(key)
+            if isinstance(items, list) and any(
+                isinstance(item, dict) and item.get("evidence_id") for item in items
+            ):
+                return True
+        return False
+
     async def _done_evidence_current(data: str | None) -> bool:
         if data is None:
             return False
@@ -1501,9 +1518,10 @@ async def chat_stream_poll(
                                     # to /api/chat (two jobs, two quota units).
                                     last_done_data = str(dat)
                                     done_seen_at = time.time()
-                                if evt == "final" and governed_stream:
+                                if evt == "final":
                                     # A reconnect can start after done. Validate the
-                                    # preceding metadata before replaying any answer text.
+                                    # preceding metadata before replaying any answer text
+                                    # whenever governed mode or governed evidence IDs exist.
                                     metadata = last_done_data
                                     if metadata is None:
                                         try:
@@ -1522,7 +1540,9 @@ async def chat_stream_poll(
                                             and preceding.get("event") == "done"
                                         ):
                                             metadata = preceding.get("data")
-                                    if not await _done_evidence_current(metadata):
+                                    if (
+                                        governed_stream or _has_governed_evidence(metadata)
+                                    ) and not await _done_evidence_current(metadata):
                                         yield f"{event_id}event: error\ndata: Teaching response unavailable\n\n"
                                         return
                                 if governed_stream and evt not in {"done", "final", "status"}:

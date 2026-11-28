@@ -84,17 +84,20 @@ async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
         return False
 
 
-async def queued_evidence_current(payload: dict, user: dict) -> bool:
-    from services.tenant_context import TenantContext, get_tenant_id_from_user
-
+async def response_evidence_current(payload: dict) -> bool:
+    """Validate primary and related evidence in the caller's verified tenant scope."""
     citations = payload.get("citations") or []
     related = payload.get("related_clips") or []
     if not isinstance(citations, list) or not isinstance(related, list):
         return False
+    return await citations_current(citations) and await citations_current(related, verbatim=True)
+
+
+async def queued_evidence_current(payload: dict, user: dict) -> bool:
+    from services.tenant_context import TenantContext, get_tenant_id_from_user
+
     with TenantContext.scope(get_tenant_id_from_user(user), user_id=user.get("id")):
-        return await citations_current(citations) and await citations_current(
-            related, verbatim=True
-        )
+        return await response_evidence_current(payload)
 
 
 async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget_s):
@@ -169,9 +172,12 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
     documents = []
     for item in package.evidence_items:
         registered_tags = item.provenance.get("tags")
-        if not isinstance(registered_tags, list):
+        if isinstance(registered_tags, list):
+            tags = {tag.lower().strip() for tag in registered_tags if isinstance(tag, str)}
+        elif requested:
             continue
-        tags = {tag.lower().strip() for tag in registered_tags if isinstance(tag, str)}
+        else:
+            tags = set()
         if ("sky" in tags and "sky" not in requested) or (
             requested and not requested.intersection(tags)
         ):

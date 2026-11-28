@@ -768,8 +768,9 @@ def _stream_done_metadata(result) -> dict:
         {
             "citations": _coerce_citations(result.citations),
             "grounding_state": grounding_state_for(result),
-            "release_manifest": getattr(result, "release_manifest", None)
-            or get_release_manifest().to_dict(),
+            "release_manifest": to_public_manifest_dict(
+                getattr(result, "release_manifest", None)
+            ).model_dump(),
             "provenance_manifest": _provenance_manifest_for_result(result),
             "related_clips": list(
                 (getattr(result, "route_metadata", None) or {}).get("related_clips") or []

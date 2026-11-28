@@ -22,7 +22,7 @@ from app.dependencies import ServiceContainer
 from app.log_safe import q_tag
 from app.orchestrator import _stream_done_metadata
 from app.pipeline import PipelineCoordinator
-from app.release_manifest import get_release_manifest
+from app.release_manifest import to_public_manifest_dict
 from app.sanitization import sanitize_log_input
 from app.schemas import ChatRequest
 from app.security_utils import is_benchmark_request
@@ -375,8 +375,9 @@ class ChatStreamRequestOrchestrator:
                         "blocked": True,
                         "block_reason": result.block_reason,
                         "intent": result.intent,
-                        "release_manifest": getattr(result, "release_manifest", None)
-                        or get_release_manifest().to_dict(),
+                        "release_manifest": to_public_manifest_dict(
+                            getattr(result, "release_manifest", None)
+                        ).model_dump(),
                     }
                 )
                 yield _sse_event("done", meta)

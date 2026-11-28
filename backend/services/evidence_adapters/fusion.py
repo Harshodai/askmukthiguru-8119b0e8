@@ -83,6 +83,18 @@ class EvidenceFusionEngine:
     @staticmethod
     def _merge_pair(primary: EvidenceCandidate, incoming: EvidenceCandidate) -> EvidenceCandidate:
         """Preserve the highest-authority verification/provenance fields across corroborating systems."""
+        if primary.source_id != incoming.source_id:
+            return primary
+        if primary.source_version != incoming.source_version:
+            primary_version = primary.source_version.split(".")
+            incoming_version = incoming.source_version.split(".")
+            if all(
+                part.isascii() and part.isdecimal() and len(part) <= 12
+                for part in [*primary_version, *incoming_version]
+            ):
+                if tuple(map(int, incoming_version)) > tuple(map(int, primary_version)):
+                    return incoming
+            return primary
         prefer_incoming = (not primary.speaker_verified and incoming.speaker_verified) or (
             primary.retrieval_source != "qdrant" and incoming.retrieval_source == "qdrant"
         )
