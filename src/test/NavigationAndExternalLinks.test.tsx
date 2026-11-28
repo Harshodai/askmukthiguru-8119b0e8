@@ -84,6 +84,11 @@ describe('Navbar updates', () => {
     expect(screen.getByTestId('navbar-ekam-button')).toBeInTheDocument();
     expect(screen.getByTestId('navbar-ekam-button')).toHaveAttribute('href', 'https://www.ekam.org');
 
+    expect(screen.getByRole('link', { name: /meet the gurus/i })).toHaveAttribute('href', '/#gurus');
+    expect(screen.getByRole('link', { name: /how it works/i })).toHaveAttribute('href', '/#how-it-works');
+    expect(screen.getByRole('link', { name: /^practices$/i })).toHaveAttribute('href', '/#practices');
+    expect(screen.getByRole('link', { name: /^wisdom$/i })).toHaveAttribute('href', '/#wisdom');
+
     // Assert WhatsApp button is removed from landing page navbar (both desktop and mobile)
     expect(screen.queryByTestId('navbar-whatsapp-button')).not.toBeInTheDocument();
     expect(screen.queryByTestId('navbar-mobile-whatsapp-button')).not.toBeInTheDocument();
@@ -116,5 +121,6 @@ describe('Footer external Ekam link', () => {
     expect(ekamLink).toHaveAttribute('href', 'https://www.ekam.org');
     expect(ekamLink).toHaveAttribute('target', '_blank');
     expect(ekamLink).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.getByRole('link', { name: /^about$/i })).toHaveAttribute('href', '/#gurus');
   });
 });

@@ -1,5 +1,11 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Nov 29, 2026 — Published frontend verification is a separate release gate
+### L-PUBLISHED-BUNDLE-1 (2026-11-29). A correct repository render does not prove the live web app has that render.
+- **What:** the branch and its focused regression test render a composer for loaded conversations, while the authenticated published `lovable.app` conversation showed the transcript with no textbox or send control. The live page was on an older published bundle and could not be repaired by source-only validation.
+- **Rule:** for user-facing frontend fixes, verify the exact published asset/build after publication; record source-test evidence and live-browser evidence separately, and do not call a stale published surface fixed.
+- **Verification:** authenticated browser checks reproduced the missing populated-thread composer; the new populated-conversation test passed locally. No production deployment was performed.
+
 ## Nov 29, 2026 — Production infrastructure failures must fail bounded, not open
 ### L-RATE-LIMITER-FAIL-CLOSED-1 (2026-11-29). A connected Redis client can fail after startup, so the async exception path must not return an unconditional allow.
 - **What:** Railway logs showed async Redis timeouts followed by `degrading to allow`. That bypassed the bounded process-local limiter even though the startup path already had one.
@@ -10,6 +16,11 @@
 - **What:** production rejected canonical-memory audit inserts because the dreamer emitted actor `dreamer`, while the live schema allows `user`, `system`, `admin`, `resolver`, and `consolidator`; `dream_all` also assumed every returned row was a mapping.
 - **Rule:** use `system` for dreamer-owned audit events unless the schema is deliberately migrated, and reject malformed rows before calling `.get` or indexing fields.
 - **Verification:** focused dreamer tests and the actor-constraint contract test pass under Python 3.12; no remote migration or data write was performed.
+
+### L-TELEMETRY-FAILURE-VISIBILITY-1 (2026-11-29). A missing trace is not proof that there were no queries.
+- **What:** the admin trace read returned an empty list when Supabase was absent or a query failed; the Redis telemetry consumer advanced and trimmed its cursor even when the sink suppressed a write failure.
+- **Rule:** trace reads raise `TelemetryBackendError` on storage failure and admin trace views return 503; the Redis cursor advances and trims only after the sink explicitly confirms persistence. Failed writes remain pending for retry.
+- **Verification:** fake-backed regressions cover missing/failed trace reads, sink write failure, cursor/trim behavior; production still needs a post-deploy trace readback. Other aggregate admin telemetry helpers retain separate empty/zero fallbacks and are not covered by this change.
 
 ## Nov 29, 2026 — Cross-video first-person joins require a final source-only quality gate
 ### L-POST-JOIN-EVALUATOR-1 (2026-11-29). Individually valid clips are not enough: a composite answer must be checked after deterministic assembly.

@@ -4,6 +4,12 @@
 
 **Scope:** everything shown to a user — chat, TTS/audio, Knowledge Graph, profile, landing, meditation, admin, i18n, accessibility, error states. Not scoped to a feature; ruthless across all of it.
 
+### Faculty-readiness follow-up — 2026-11-29
+
+- **Populated chat composer:** the repository-side layout hardening is present (`min-h-0` on the message scroll region plus a shrink-protected sticky composer) and is covered by a regression test that loads a two-message conversation. The authenticated published bundle still omitted the composer, so this remains an **unpublished release blocker**, not a closed production issue.
+- **Practices/Profile navigation:** authenticated browser checks reached `/practices`, `/profile?tab=profile`, and the public landing anchors from the relevant surfaces. No source change is warranted from the observed flows; retain published-build smoke coverage when the frontend is released.
+- **Admin telemetry:** branch remediation now exposes storage failures as errors/503s and keeps failed Redis telemetry writes pending. Aggregate KPI/zero-state fallbacks and post-deploy trace readback remain separate follow-up work.
+
 ## Severity legend
 
 - 🔴 **P0** — user sees something fake, broken, or off-brand right now, OR a stated product promise (privacy, "the gurus' voice") is contradicted.
@@ -273,6 +279,7 @@ The current release adds an ephemeral extraction MVP at `POST /api/chat/upload` 
 
 ## Technical Debt / Follow-ups
 
+- **Added 2026-11-29 (faculty-readiness audit)**: the published chat page showed no composer in a populated thread while the blank-chat view and current source provide one; compare the Lovable-published bundle with the branch and verify after publication. The admin last-hour query view and Overview both showed zero telemetry, including after one authorized production test question. The branch now keeps failed Redis telemetry writes pending and surfaces trace-storage failures as 503, but those changes are not deployed; complete a post-deploy user-question/admin-trace readback before faculty use. Other aggregate telemetry helpers still have empty/zero fallbacks.
 - **Added 2026-11-14 (independent review, E-series)**: three follow-ups from `docs/analysis/ENGINEERING_READINESS_AUDIT_2026-11-13.md` §8. (a) **Rights vocabulary is split** — the citation ledger now admits `cleared|unverified|licensed|revoked` while the client writes the first two and the rights register/Qdrant payload uses `licensed`; nothing joins them, so one decision is needed (`T-E12`). (b) **`20261114-graded-7` is an invalid run**, not a failed one; the fingerprint producer now exists (`scripts/ops/collection_fingerprint.py`) but a valid re-run still needs spend (`T-E10`). (c) **The graded overlay has no `/app/transcripts`** (`volumes: !override`), so transcript-file fallbacks do not exist in a graded stack — now documented in the overlay itself (`T-E11`).
 - **Added 2026-11-14**: the citation-ledger migrations (`20261107000000`, `20261107000001`, `20261113000000`, `20261114000000`) are applied **locally only**. No hosted project has them, so the owner-scoped RLS fix and the provenance defaults are not in force anywhere outside local Docker. Owner action: apply through the dashboard SQL editor or `npx supabase db push` in a release window.
 

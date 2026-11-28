@@ -43,7 +43,7 @@ export const Footer = forwardRef<HTMLElement>((_, ref) => {
             <Link to="/guides/ai-spiritual-companion" className="text-caption hover:text-foreground transition-colors">
               {t('nav.aiMeditationGuide')}
             </Link>
-            <a href="#gurus" className="text-caption hover:text-foreground transition-colors">
+            <a href="/#gurus" className="text-caption hover:text-foreground transition-colors">
               {t('nav.about')}
             </a>
             <a

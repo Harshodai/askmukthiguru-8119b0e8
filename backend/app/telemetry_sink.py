@@ -318,14 +318,14 @@ class SupabaseTelemetrySink:
                 scrubbed[key] = SupabaseTelemetrySink._scrub_value(value, PIIScrubber.scrub)
         return scrubbed
 
-    async def log_query_trace_direct(self, payload_dict: dict) -> None:
+    async def log_query_trace_direct(self, payload_dict: dict) -> bool:
         """
         Asynchronously write telemetry data into all relevant Supabase tables.
         This runs in an executor to avoid blocking the main async loop.
         """
         if not self.client:
             logger.debug("SupabaseTelemetrySink is disabled, skipping log.")
-            return
+            return False
 
         # Normalize the payload through the shared sanitizer before unpacking,
         # so direct callers and replayed records scrub query/response text.
@@ -565,6 +565,7 @@ class SupabaseTelemetrySink:
                 logger.info(
                     f"Successfully logged query trace {query_id} to Supabase via Telemetry Sink."
                 )
+                return True
             except Exception as e:
                 TELEMETRY_SINK_WRITES.labels(outcome="error").inc()
                 self._consecutive_write_failures += 1
@@ -578,6 +579,7 @@ class SupabaseTelemetrySink:
                         self._consecutive_write_failures,
                         e,
                     )
+                return False
 
         # Run in executor. asyncio.to_thread (not raw loop.run_in_executor)
         # is required here -- found 2026-09-18 ruthless audit (AMK-F-002):
@@ -586,7 +588,7 @@ class SupabaseTelemetrySink:
         # was silently absent from every log line do_inserts emits on
         # failure, making a telemetry write error unattributable to any
         # request. to_thread copies the context, run_in_executor does not.
-        await asyncio.to_thread(do_inserts)
+        return await asyncio.to_thread(do_inserts)
 
 
 def _stream_id_key(stream_id: str | bytes) -> tuple[int, int]:
@@ -659,30 +661,59 @@ class TelemetryWorker:
                     {"telemetry:stream": last_id}, count=10, block=block_ms
                 )
                 if streams:
+                    write_failed = False
+                    batch_processed = False
                     for _, messages in streams:
                         for msg_id, data in messages:
                             payload_str = data.get(b"payload")
                             if payload_str:
                                 try:
                                     payload = json.loads(payload_str.decode("utf-8"))
-                                    # Insert directly to Supabase via direct method
-                                    await self.sink.log_query_trace_direct(payload)
                                 except Exception as parse_err:
                                     logger.error(
                                         f"Worker failed to process telemetry message {msg_id}: {parse_err}"
                                     )
+                                else:
+                                    try:
+                                        # A failed write must remain at the head of the
+                                        # unacknowledged stream range for a later retry.
+                                        persisted = await self.sink.log_query_trace_direct(payload)
+                                    except Exception as write_err:
+                                        logger.error(
+                                            "Worker failed to persist telemetry message %s: %s",
+                                            msg_id,
+                                            write_err,
+                                        )
+                                        persisted = False
+                                    if persisted is not True:
+                                        logger.warning(
+                                            "Telemetry message %s remains pending after write failure",
+                                            msg_id,
+                                        )
+                                        write_failed = True
+                                        break
 
                             # Update last processed ID
+                            if write_failed:
+                                break
                             last_id = (
                                 msg_id.decode("utf-8") if isinstance(msg_id, bytes) else msg_id
                             )
                             cursor = await _advance_stream_cursor(
                                 self.sink.redis, "telemetry:stream:last_id", last_id
                             )
-                            # Auto-prune stream to prevent infinite Redis memory growth
-                            await self.sink.redis.xtrim(
-                                "telemetry:stream", maxlen=1000, approximate=True
-                            )
+                            batch_processed = True
+                        if write_failed:
+                            break
+                    if write_failed:
+                        await asyncio.sleep(5)
+                        continue
+                    if batch_processed:
+                        # Do not trim until every item returned in this batch has
+                        # been handled; otherwise a later failed item could be lost.
+                        await self.sink.redis.xtrim(
+                            "telemetry:stream", maxlen=1000, approximate=True
+                        )
                 elif time.monotonic() - read_started < 0.1:
                     # A "blocking" read that returned at once (server ignored BLOCK, test
                     # double): never spin.
