@@ -123,8 +123,22 @@ def test_editorial_http_lifecycle_with_durable_governed_evidence(
             "/api/editorial/projects", json={"title": "Stillness", "topic": "Stillness"}
         )
         assert created.status_code == 201, created.text
+        assert created.json()["script_evidence_status"] == "no_script"
         project_id = created.json()["project_id"]
         path = f"/api/editorial/projects/{project_id}"
+        service = editorial._EDITORIAL_SINGLETON
+        assert service is not None
+        resolver = service._evidence_resolver
+        assert resolver is not None
+        # The dossier fixture reuses the real scoped resolver without needing vector retrieval.
+        monkeypatch.setattr(
+            service, "_search_fn", lambda *args: list(resolver([evidence_id]).values())
+        )
+        researched = http.post(f"{path}/dossier", json={"topic": "Stillness"})
+        assert researched.status_code == 200, researched.text
+        assert researched.json()["dossier_evidence_status"] == "saved_snapshot"
+        dossier = researched.json()["dossier"]
+        assert [item["evidence_id"] for item in dossier["evidence_items"]] == [evidence_id]
         script_payload = {
             "title": "Stillness",
             "topic": "Stillness",
@@ -165,12 +179,23 @@ def test_editorial_http_lifecycle_with_durable_governed_evidence(
         assert approved.json()["approved_by"] == reviewer
         assert [event["event"] for event in approved.json()["audit_log"]] == [
             "project_created",
+            "dossier_attached",
             "script_attached",
             "human_approved",
         ]
         published = http.post(f"{path}/publish")
         assert published.status_code == 200, published.text
         assert published.json()["status"] == "published"
+        for response in (http.get(path), http.get("/api/editorial/projects")):
+            assert response.status_code == 200, response.text
+            assert response.headers["Cache-Control"] == "no-store"
+            body = response.json()
+            project = (
+                next(p for p in body["projects"] if p["project_id"] == project_id)
+                if "projects" in body
+                else body
+            )
+            assert project["script_evidence_status"] == "eligible"
 
     with workbench(author) as http:
         revised = http.post(f"{path}/script", json=script_payload)
@@ -185,13 +210,27 @@ def test_editorial_http_lifecycle_with_durable_governed_evidence(
         request["script_id"] = revised_project["script"]["script_id"]
         approved = http.post(f"{path}/approve", json=request)
         assert approved.status_code == 200, approved.text
+        with monkeypatch.context() as outage:
+            outage.setattr(telemetry_db, "_get_client", lambda: None)
+            unavailable = http.get(path)
+            assert unavailable.status_code == 200, unavailable.text
+            assert unavailable.json()["script_evidence_status"] == "unavailable"
+
         client.rpc(
             "withdraw_evidence_release",
             {"p_release_id": release, "p_reason": "disposable withdrawal"},
         ).execute()
         denied = http.post(f"{path}/publish")
         assert denied.status_code == 422
-        assert http.get(path).json()["status"] == "approved"
+        detail = http.get(path).json()
+        assert detail["status"] == "approved"
+        assert detail["script_evidence_status"] == "ineligible"
+        assert detail["dossier_evidence_status"] == "saved_snapshot"
+        assert detail["dossier"] == dossier
+        assert detail["script"]["verification"]["passed"]
+        assert detail["approved_script_id"] == request["script_id"]
+        listed = http.get("/api/editorial/projects").json()["projects"]
+        assert next(p for p in listed if p["project_id"] == project_id) == detail
 
 
 def verify_media_render(

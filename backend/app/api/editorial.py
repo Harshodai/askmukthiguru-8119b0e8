@@ -19,6 +19,7 @@ from domain.evidence_contract import EvidenceCandidate
 from services.editorial.editorial_service import (
     EditorialApprovalError,
     EditorialIntelligenceService,
+    EditorialProject,
     LaneResults,
     ScriptBlock,
 )
@@ -252,14 +253,22 @@ async def fact_check_script(
     return {**report.model_dump(mode="json"), "evidence_pool_trust": "server"}
 
 
+async def _project_view(
+    svc: EditorialIntelligenceService, project: EditorialProject
+) -> dict[str, Any]:
+    return (await asyncio.to_thread(svc.project_read_views, [project]))[0]
+
+
 @router.get("/projects")
 async def list_editorial_projects(
+    response: Response,
     _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
     projects = await asyncio.to_thread(svc.list_projects)
-    return {"projects": [project.model_dump(mode="json") for project in projects]}
+    response.headers["Cache-Control"] = "no-store"
+    return {"projects": await asyncio.to_thread(svc.project_read_views, projects)}
 
 
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
@@ -277,12 +286,13 @@ async def create_editorial_project(
         target_format=body.target_format,
         author_id=_actor(_admin),
     )
-    return proj.model_dump(mode="json")
+    return await _project_view(svc, proj)
 
 
 @router.get("/projects/{project_id}")
 async def get_editorial_project(
     project_id: str,
+    response: Response,
     _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
@@ -290,7 +300,8 @@ async def get_editorial_project(
     proj = await asyncio.to_thread(svc.get_project, project_id)
     if proj is None:
         raise HTTPException(status_code=404, detail="Editorial project not found")
-    return proj.model_dump(mode="json")
+    response.headers["Cache-Control"] = "no-store"
+    return await _project_view(svc, proj)
 
 
 @router.post("/projects/{project_id}/script")
@@ -314,7 +325,7 @@ async def attach_editorial_script(
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Editorial project not found") from exc
-    out = updated.model_dump(mode="json")
+    out = await _project_view(svc, updated)
     out["evidence_pool_trust"] = "server"
     return out
 
@@ -339,7 +350,7 @@ async def build_and_attach_dossier(
     updated = await asyncio.to_thread(
         svc.attach_dossier, project_id, dossier, actor_id=_actor(_admin)
     )
-    return updated.model_dump(mode="json")
+    return await _project_view(svc, updated)
 
 
 @router.post("/projects/{project_id}/brief")
@@ -357,7 +368,7 @@ async def build_and_attach_brief(
     )
     brief = svc.generate_brief(dossier=dossier, target_format=proj.target_format)
     updated = await asyncio.to_thread(svc.attach_brief, project_id, brief, actor_id=_actor(_admin))
-    return updated.model_dump(mode="json")
+    return await _project_view(svc, updated)
 
 
 @router.post("/projects/{project_id}/outline")
@@ -377,7 +388,7 @@ async def build_and_attach_outline(
     updated = await asyncio.to_thread(
         svc.attach_outline, project_id, outline, actor_id=_actor(_admin)
     )
-    return updated.model_dump(mode="json")
+    return await _project_view(svc, updated)
 
 
 @router.post("/projects/{project_id}/approve")
@@ -397,7 +408,7 @@ async def approve_editorial_project(
             notes=body.notes,
             expected_script_id=body.script_id,
         )
-        return updated.model_dump(mode="json")
+        return await _project_view(svc, updated)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except EditorialApprovalError as exc:
@@ -414,7 +425,7 @@ async def publish_editorial_project(
     publisher = _actor(admin)
     try:
         updated = await asyncio.to_thread(svc.publish_project, project_id, publisher_id=publisher)
-        return updated.model_dump(mode="json")
+        return await _project_view(svc, updated)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except EditorialApprovalError as exc:

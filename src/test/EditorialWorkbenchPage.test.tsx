@@ -16,6 +16,7 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
   });
 
   it("populates script fields from research dossier selection and displays project/render revisions", async () => {
+    let evidenceStatus = "eligible";
     mockFetchWithAuth.mockImplementation(async (path: string) => {
       if (path === "/api/editorial/research") {
         return {
@@ -55,6 +56,7 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
               title: "Stillness Sequence",
               topic: "Stillness",
               status: "approved",
+              script_evidence_status: evidenceStatus,
               approved_by: "rev-1",
               approved_script_id: "scr-rev-9",
               script: {
@@ -125,5 +127,19 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
     expect(screen.getByRole("button", { name: /download vtt/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /download srt/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /download json/i })).toBeInTheDocument();
+    expect(screen.getByText("Script evidence is currently eligible.")).toBeInTheDocument();
+
+    evidenceStatus = "ineligible";
+    fireEvent.click(screen.getByRole("button", { name: /load projects/i }));
+    expect(await screen.findByText(/script evidence is ineligible/i)).toBeInTheDocument();
+    expect(screen.getByText(/saved verification: all claims verified/i)).toBeInTheDocument();
+    expect(screen.getByTestId("approved-script-revision")).toHaveTextContent("scr-rev-9");
+    expect(screen.queryByRole("button", { name: /mark project published/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /download mp4/i })).toBeNull();
+
+    evidenceStatus = "unavailable";
+    fireEvent.click(screen.getByRole("button", { name: /load projects/i }));
+    expect(await screen.findByText(/eligibility could not be confirmed/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /render clip/i })).toBeNull();
   });
 });

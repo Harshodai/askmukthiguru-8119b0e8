@@ -34,6 +34,7 @@ from services.editorial.editorial_store import (
     InMemoryEditorialStore,
 )
 from services.evidence_adapters.claim_verifier import ClaimVerificationService
+from services.evidence_governance import EvidenceGovernanceUnavailable
 from services.guru_registry import default_founders_label
 from services.tenant_context import TenantContext
 
@@ -380,9 +381,12 @@ class EditorialIntelligenceService:
         client_pool: list[EvidenceCandidate],
         *,
         expected_source_versions: dict[str, str] | None = None,
+        resolved_records: dict[str, EvidenceCandidate] | None = None,
     ) -> tuple[ClaimVerificationReport, str, dict[str, dict[str, Any]]]:
         wanted = sorted({evidence_id for block in blocks for evidence_id in block.evidence_ids})
-        records = self._evidence_resolver(wanted) if wanted and self._evidence_resolver else {}
+        records = resolved_records
+        if records is None:
+            records = self._evidence_resolver(wanted) if wanted and self._evidence_resolver else {}
         by_id = {
             key: records[key]
             for key in wanted
@@ -503,6 +507,54 @@ class EditorialIntelligenceService:
 
     def list_projects(self) -> list[EditorialProject]:
         return self._store.list()
+
+    def project_read_views(self, projects: list[EditorialProject]) -> list[dict[str, Any]]:
+        """Project stored history alongside a fresh canonical check of each saved script."""
+        scripts = [
+            project.script
+            for project in projects
+            if project.script
+            and project.script.verification.passed
+            and project.script.evidence_digest
+        ]
+        ids = sorted(
+            {
+                evidence_id
+                for script in scripts
+                for block in script.blocks
+                for evidence_id in block.evidence_ids
+            }
+        )
+        records: dict[str, EvidenceCandidate] | None = {}
+        if ids:
+            if self._evidence_resolver is None:
+                records = None
+            else:
+                try:
+                    for offset in range(0, len(ids), 256):
+                        records.update(self._evidence_resolver(ids[offset : offset + 256]))
+                except EvidenceGovernanceUnavailable:
+                    records = None
+        return [
+            {
+                **project.model_dump(mode="json"),
+                "script_evidence_status": self._script_evidence_status(project.script, records),
+                "dossier_evidence_status": "saved_snapshot" if project.dossier else None,
+            }
+            for project in projects
+        ]
+
+    def _script_evidence_status(
+        self, script: EditorialScript | None, records: dict[str, EvidenceCandidate] | None
+    ) -> Literal["no_script", "eligible", "ineligible", "unavailable"]:
+        if script is None:
+            return "no_script"
+        if not script.verification.passed:
+            return "ineligible"
+        if not script.evidence_digest or records is None:
+            return "unavailable"
+        report, digest, _ = self._check_blocks(script.blocks, [], resolved_records=records)
+        return "eligible" if report.passed and digest == script.evidence_digest else "ineligible"
 
     @staticmethod
     def _audit_entry(

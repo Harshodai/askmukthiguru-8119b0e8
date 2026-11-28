@@ -110,10 +110,16 @@ interface EditorialProject {
   status: string;
   approved_by?: string | null;
   approved_script_id?: string | null;
+  script_evidence_status: "no_script" | "eligible" | "ineligible" | "unavailable";
   dossier?: DossierResponse | null;
+  dossier_evidence_status?: "saved_snapshot" | null;
   script?: { script_id: string; blocks: ScriptBlock[]; verification: FactCheckResponse } | null;
   brief?: BriefSummary | null;
   outline?: { outline_id: string; sections: OutlineSectionSummary[] } | null;
+}
+
+function withUnavailableScriptEvidence(project: EditorialProject): EditorialProject {
+  return project.script ? { ...project, script_evidence_status: "unavailable" } : project;
 }
 
 export default function EditorialWorkbenchPage() {
@@ -122,6 +128,7 @@ export default function EditorialWorkbenchPage() {
   const [objective, setObjective] = useState("Create a deeply sourced 10-minute teaching exploration");
   const [teacherScope, setTeacherScope] = useState("");
   const [dossier, setDossier] = useState<DossierResponse | null>(null);
+  const [savedDossier, setSavedDossier] = useState(false);
   const [opportunities, setOpportunities] = useState<OpportunityItem[]>([]);
   const [scriptText, setScriptText] = useState("");
   const [blockType, setBlockType] = useState<ScriptBlock["block_type"]>("exact_quote");
@@ -151,6 +158,7 @@ export default function EditorialWorkbenchPage() {
         }),
       });
       setDossier(res);
+      setSavedDossier(false);
       if (res.lane_errors && res.lane_errors.length > 0) {
         setError(`Some evidence lanes failed: ${res.lane_errors.join("; ")}`);
       }
@@ -230,6 +238,7 @@ export default function EditorialWorkbenchPage() {
       if (researched.dossier) {
         const projectDossier = researched.dossier;
         setDossier(projectDossier);
+        setSavedDossier(true);
         setSelectedEvidenceId((current) => projectDossier.evidence_items.some(
           (item) => item.evidence_id === current,
         ) ? current : (projectDossier.evidence_items[0]?.evidence_id ?? ""));
@@ -302,6 +311,8 @@ export default function EditorialWorkbenchPage() {
         (project) => project.project_id === current?.project_id
       ) ?? null);
     } catch (e) {
+      setProjects((current) => current.map(withUnavailableScriptEvidence));
+      setActiveProject((current) => current && withUnavailableScriptEvidence(current));
       setError(e instanceof Error ? e.message : "Failed to load editorial projects");
     } finally {
       setLoading(false);
@@ -449,6 +460,8 @@ export default function EditorialWorkbenchPage() {
     }
   };
 
+  const evidenceStatus = activeProject?.script_evidence_status;
+  const scriptEligible = evidenceStatus === "eligible";
   const activeProjectId = activeProject?.project_id;
   const hasPendingRender = renders.some(
     (render) => render.state === "queued" || render.state === "rendering",
@@ -567,9 +580,10 @@ export default function EditorialWorkbenchPage() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Verified Evidence & Timestamps ({dossier.evidence_items.length})</CardTitle>
+                  <CardTitle className="text-base">{savedDossier ? "Saved Evidence & Timestamps" : "Verified Evidence & Timestamps"} ({dossier.evidence_items.length})</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 max-h-[420px] overflow-y-auto">
+                  {savedDossier && <p className="text-sm text-muted-foreground">Saved research snapshot. Source eligibility may have changed.</p>}
                   {Boolean(dossier.potential_conflicts?.length) && (
                     <div className="rounded-md border p-3 text-sm" role="note">
                       <p className="font-medium">Sources may disagree. Review both excerpts before making a claim.</p>
@@ -704,6 +718,7 @@ export default function EditorialWorkbenchPage() {
                       const project = projects.find((candidate) => candidate.project_id === event.target.value) ?? null;
                       setActiveProject(project);
                       setDossier(project?.dossier ?? null);
+                      setSavedDossier(project?.dossier_evidence_status === "saved_snapshot" || Boolean(project?.dossier));
                       setSelectedEvidenceId(project?.dossier?.evidence_items[0]?.evidence_id ?? "");
                       setApprovalNotes("");
                       setRenders([]);
@@ -714,7 +729,7 @@ export default function EditorialWorkbenchPage() {
                     <option value="">Choose a project</option>
                     {projects.map((project) => (
                       <option key={project.project_id} value={project.project_id}>
-                        {project.title} · {project.status}
+                        {project.title} · {project.status}{project.script && project.script_evidence_status !== "eligible" ? " (historical)" : ""}
                       </option>
                     ))}
                   </select>
@@ -724,8 +739,8 @@ export default function EditorialWorkbenchPage() {
                 <div className="rounded-md border p-3 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-medium">Project: {activeProject.title}</span>
-                    <Badge variant={activeProject.status === "approved" ? "default" : "secondary"}>
-                      {activeProject.status}
+                    <Badge variant={activeProject.status === "approved" && scriptEligible ? "default" : "secondary"}>
+                      {activeProject.status}{activeProject.script && !scriptEligible ? " (historical)" : ""}
                     </Badge>
                   </div>
                   {activeProject.script && (
@@ -740,7 +755,14 @@ export default function EditorialWorkbenchPage() {
                           </span>
                         )}
                       </div>
-                      <p>{activeProject.script.verification.summary}</p>
+                      <p role="status" className={scriptEligible ? "text-muted-foreground" : "font-medium"}>
+                        {scriptEligible
+                          ? "Script evidence is currently eligible."
+                          : evidenceStatus === "ineligible"
+                            ? "Script evidence is ineligible. Attach a verified revision to continue."
+                            : "Current script evidence eligibility could not be confirmed. Load projects to check again."}
+                      </p>
+                      <p className="text-muted-foreground">Saved verification: {activeProject.script.verification.summary}</p>
                       <ul className="space-y-2">
                         {activeProject.script.blocks.map((block) => (
                           <li key={block.block_id} className="rounded-md border p-2">
@@ -753,7 +775,7 @@ export default function EditorialWorkbenchPage() {
                       </ul>
                     </div>
                   )}
-                  {activeProject.status === "review" && activeProject.script?.verification.passed && (
+                  {activeProject.status === "review" && scriptEligible && (
                     <>
                       <p>A separate editor must approve this script.</p>
                       <Input
@@ -767,13 +789,13 @@ export default function EditorialWorkbenchPage() {
                       </Button>
                     </>
                   )}
-                  {activeProject.status === "approved" && (
+                  {activeProject.status === "approved" && scriptEligible && (
                     <Button onClick={() => transitionProject("publish")} disabled={loading}>
                       Mark Project Published
                     </Button>
                   )}
                   {(activeProject.status === "approved" || activeProject.status === "published") &&
-                    activeProject.script && (
+                    activeProject.script && scriptEligible && (
                       <div className="space-y-3">
                         <p>Render a clip or an ordered multi-clip sequence from approved exact quotes with licensed media assets.</p>
                         <div className="flex flex-wrap gap-2">

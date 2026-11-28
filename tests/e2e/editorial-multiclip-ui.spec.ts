@@ -187,6 +187,7 @@ test.describe('Editorial Workbench Multi-Clip UI', () => {
       topic: 'Stillness',
       status: 'approved',
       approved_by: 'reviewer-1',
+      script_evidence_status: 'eligible',
       script: {
         script_id: initialScriptId,
         blocks: [

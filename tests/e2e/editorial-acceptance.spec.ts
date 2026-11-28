@@ -259,6 +259,7 @@ test.describe('Editorial Authenticated Acceptance', () => {
         status: string;
         created_by: string;
         approved_by: string | null;
+        script_evidence_status: "no_script" | "eligible";
         script: { script_id: string; blocks: unknown[]; verification: { passed: boolean; unsupported_count: number; misattributed_count: number; quote_mismatch_count: number; summary: string } } | null;
       }
     >();
@@ -310,6 +311,7 @@ test.describe('Editorial Authenticated Acceptance', () => {
             status: 'idea',
             created_by: actorId,
             approved_by: null,
+            script_evidence_status: "no_script",
             script: null,
           };
           projectsDb.set(id, proj);
@@ -339,6 +341,7 @@ test.describe('Editorial Authenticated Acceptance', () => {
             };
             proj.status = 'review';
             proj.approved_by = null;
+            proj.script_evidence_status = "eligible";
           } else if (action === 'approve') {
             const body = route.request().postDataJSON() as { script_id?: string };
             if (actorId === proj.created_by) {
