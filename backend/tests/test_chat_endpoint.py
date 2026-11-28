@@ -144,20 +144,23 @@ def mock_get_container():
         "total_chunks": 100,
     }
 
-    # Mock Supabase client validating table, columns, and .eq() arguments
+    # Model a conversation whose tenant provenance has been verified by the database.
     def mock_table(table_name):
         query_mock = MagicMock()
         if table_name == "conversations":
 
             def select_fn(cols):
+                assert cols == "user_id,tenant_id"
                 sel_mock = MagicMock()
 
                 def eq_fn(field, val):
+                    assert field == "id"
                     eq_mock = MagicMock()
-                    if field == "id" and val == "test-session":
-                        eq_mock.execute.return_value.data = [{"user_id": "test-user-id"}]
-                    else:
-                        eq_mock.execute.return_value.data = []
+                    eq_mock.execute.return_value.data = (
+                        [{"user_id": "test-user-id", "tenant_id": "oneness"}]
+                        if val == "test-session"
+                        else []
+                    )
                     return eq_mock
 
                 sel_mock.eq = eq_fn
@@ -165,25 +168,11 @@ def mock_get_container():
 
             query_mock.select = select_fn
         elif table_name == "chat_messages":
-
-            def select_fn(*args, **kwargs):
-                sel_mock = MagicMock()
-
-                def eq_fn(field, val):
-                    eq_mock = MagicMock()
-
-                    def order_fn(sort_col, desc=False):
-                        ord_mock = MagicMock()
-                        ord_mock.execute.return_value.data = []
-                        return ord_mock
-
-                    eq_mock.order = order_fn
-                    return eq_mock
-
-                sel_mock.eq = eq_fn
-                return sel_mock
-
-            query_mock.select = select_fn
+            query = query_mock.select.return_value
+            query.eq.return_value = query
+            query.order.return_value = query
+            query.limit.return_value = query
+            query.execute.return_value.data = []
         return query_mock
 
     mock_supabase = MagicMock()
@@ -620,7 +609,9 @@ def test_chat_endpoint_unauthorized_conversation_owner():
 
             def eq_fn(field, val):
                 eq_mock = MagicMock()
-                eq_mock.execute.return_value.data = [{"user_id": "different-user-id"}]
+                eq_mock.execute.return_value.data = [
+                    {"user_id": "different-user-id", "tenant_id": "oneness"}
+                ]
                 return eq_mock
 
             sel_mock.eq = eq_fn

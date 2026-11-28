@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
 import { ChatMessage, isFirstPersonAbstainMessage } from '@/components/chat/ChatMessage';
+import { captureChatHistoryScope } from '@/lib/chatHistoryScope';
 import type { Message } from '@/lib/chatStorage';
 
 vi.mock('@/hooks/useProfile', () => ({
@@ -122,6 +123,7 @@ describe('ChatMessage (regression)', () => {
   });
 
   it('submits yes feedback immediately without a refine panel', async () => {
+    await captureChatHistoryScope();
     render(<ChatMessage message={makeGuruMessage()} isLastGuru />, { wrapper });
     fireEvent.click(screen.getByTestId('engagement-yes'));
     await waitFor(() => {
