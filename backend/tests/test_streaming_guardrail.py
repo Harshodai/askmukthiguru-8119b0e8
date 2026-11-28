@@ -263,12 +263,15 @@ async def test_direct_stream_sets_no_cache_and_no_buffering_headers():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("active", [False, True])
-async def test_direct_governed_sse_withholds_teaching_until_freshness_check(monkeypatch, active):
+@pytest.mark.parametrize("withdrawal", ["before_done", "after_done", None])
+async def test_direct_governed_sse_withholds_teaching_until_freshness_check(
+    monkeypatch, withdrawal
+):
     from app.stream_orchestrator import settings
     from services import chat_evidence
 
     monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    active = withdrawal != "before_done"
     monkeypatch.setattr(
         chat_evidence,
         "citations_current",
@@ -293,15 +296,18 @@ async def test_direct_governed_sse_withholds_teaching_until_freshness_check(monk
         request, ChatRequest(user_message="Teach me", messages=[]), MagicMock(), {"id": "u1"}
     )
 
-    transcript = "".join([event async for event in response.body_iterator])
+    events = []
+    async for event in response.body_iterator:
+        events.append(event)
+        if event.startswith("event: done") and withdrawal == "after_done":
+            active = False
+    transcript = "".join(events)
     assert "Still working" in transcript
     assert "Unverified" not in transcript
     assert "event: token" not in transcript
-    if active:
-        assert "event: done" in transcript
-        assert "event: final" in transcript
-        assert "Evidence-backed final answer" in transcript
-    else:
-        assert "event: error" in transcript
-        assert "Evidence-backed final answer" not in transcript
+    assert ("event: done" in transcript) == (withdrawal != "before_done")
+    assert ("event: final" in transcript) == (withdrawal is None)
+    assert ("Evidence-backed final answer" in transcript) == (withdrawal is None)
+    assert ("event: error" in transcript) == (withdrawal is not None)
+    if withdrawal == "before_done":
         assert "reviewed-span" not in transcript

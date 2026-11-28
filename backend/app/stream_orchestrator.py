@@ -155,6 +155,10 @@ class ChatStreamRequestOrchestrator:
 
         pipeline_task.add_done_callback(_release_admission_slot)
 
+        async def evidence_current(result) -> bool:
+            with TenantContext.scope(get_tenant_id_from_user(user), user_id=user.get("id")):
+                return await pipeline_evidence_current(result)
+
         # Stream result as SSE
         async def _sse():
             _sse_seq = 0
@@ -339,11 +343,9 @@ class ChatStreamRequestOrchestrator:
 
                 # Pipeline task completed
                 result = await pipeline_task
-                if not result.blocked:
-                    with TenantContext.scope(get_tenant_id_from_user(user), user_id=user.get("id")):
-                        if not await pipeline_evidence_current(result):
-                            yield _sse_event("error", "Teaching response unavailable")
-                            return
+                if not result.blocked and not await evidence_current(result):
+                    yield _sse_event("error", "Teaching response unavailable")
+                    return
                 completed = True
             except TimeoutError:
                 logger.error(
@@ -431,6 +433,11 @@ class ChatStreamRequestOrchestrator:
             # receive final text without authoritative metadata.
             meta = json.dumps(_stream_done_metadata(result))
             yield _sse_event("done", meta)
+
+            # The generator can be suspended after done while a release is withdrawn.
+            if governed_stream and not await evidence_current(result):
+                yield _sse_event("error", "Teaching response unavailable")
+                return
 
             # The pipeline may have normalized the raw streamed model text after
             # generation (for example, an evidence-aware refusal or bounded
