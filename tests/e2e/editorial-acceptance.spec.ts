@@ -276,6 +276,7 @@ test.describe('Editorial Authenticated Acceptance', () => {
             teacher_coverage: { preethaji: 1 },
             source_type_coverage: { video: 1 },
             underexplored_angles: ['Daily awareness'],
+            potential_conflicts: [{ evidence_a: 'ev-ed-1', evidence_b: 'ev-ed-2' }],
             evidence_items: [
               {
                 evidence_id: 'ev-ed-1',
@@ -286,6 +287,7 @@ test.describe('Editorial Authenticated Acceptance', () => {
                 start_time: 65,
                 text: 'Be still and observe without division.',
               },
+              { evidence_id: 'ev-ed-2', source_title: 'Synthetic Second Talk', source_url: 'https://example.org/source', source_type: 'video', teacher_id: 'preethaji', start_time: 70, text: 'A differing excerpt.' },
             ],
           }),
         });
@@ -386,8 +388,9 @@ test.describe('Editorial Authenticated Acceptance', () => {
 
     // Build dossier and verify evidence passage + coordinate (65s) render
     await authorPage.getByRole('button', { name: /build research dossier/i }).click();
-    await expect(authorPage.getByText('Synthetic Stillness Talk')).toBeVisible({ timeout: 10_000 });
+    await expect(authorPage.getByText('Synthetic Stillness Talk', { exact: true })).toBeVisible({ timeout: 10_000 });
     await expect(authorPage.getByText('65s')).toBeVisible();
+    await expect(authorPage.getByRole('note').filter({ hasText: /sources may disagree/i })).toContainText('Synthetic Stillness Talk and Synthetic Second Talk');
     await expect(authorPage.getByText('Be still and observe without division.')).toBeVisible();
 
     await authorPage.getByRole('tab', { name: /script & fact-check/i }).click();
@@ -407,6 +410,7 @@ test.describe('Editorial Authenticated Acceptance', () => {
     await attachBtn.click();
     await expect(authorPage.getByText(/all blocks verified/i)).toBeVisible({ timeout: 10_000 });
     await expect(authorPage.getByText('review', { exact: true })).toBeVisible({ timeout: 5_000 });
+    await expect(authorPage.getByRole('status').filter({ hasText: /script evidence is currently eligible/i })).toBeVisible();
 
     // Author self-approval must fail (422)
     await authorPage.getByRole('button', { name: /approve attached script/i }).click();
