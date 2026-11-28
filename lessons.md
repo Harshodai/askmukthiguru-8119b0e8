@@ -1521,6 +1521,16 @@ Report: `docs/analysis/ENGINEERING_READINESS_AUDIT_2026-11-13.md`.
 - **What:** The live audit proved that a served quote matched its citation, but the dedicated route could independently expose an LLM-generated `translated_text` gloss and had no explicit final equality assertion between `answer_text` and citations. A future caller or cache regression could mistake that metadata for teacher words.
 - **Rule:** The strict route exposes only source citation text for first-person teaching. Retrieval may translate the query, but it must not translate or augment the teaching body. At the route boundary, reconstruct `answer_text` from `citation.verbatim_text` and abstain with zero citations on any mismatch. The faculty gate must assert rights, speaker, boundary, verbatim, and exact reconstruction, and must treat known production error signatures as hard blockers.
 - **Pin:** `backend/app/api/first_person.py`, `backend/services/first_person_pipeline.py`, `scripts/ops/faculty_readiness_gate.py`, and `backend/tests/test_first_person_route.py`.
+### L-CROSS-BROWSER-COMPOSER-DOCK-1. A populated chat needs an explicit viewport-anchored composer.
+- **What:** Chrome reproduced a populated-thread state with no textarea or send control while blank-chat mode still showed the composer. A `sticky` sibling was not reliable across the loaded-thread layout; anchoring the dock to the chat viewport and reserving scroll-bottom space makes the control present in the DOM and visually reachable.
+- **Rule:** regression-test the loaded-thread state, not only auth-loading or landing mode, and verify the exact published bundle separately. A source fix is not live evidence until the published build is rechecked.
+- **Pin:** `src/components/chat/ChatInterface.tsx`, `src/test/components/ChatInterface.test.tsx`.
+
+### L-RETENTION-CHILD-TABLES-NEED-PARENT-TIME-1. Retention must follow the authoritative schema, not table-name symmetry.
+- **What:** Railway logs exposed `retrieval_events.created_at does not exist`; the table is timestamped through its `chat_queries` parent and cascades on parent deletion.
+- **Rule:** resolve stale parent IDs, count/delete child rows through `query_id`, process children before parents, and keep tests explicit about the `.in_` child-table query. Never hide a schema mismatch as a zero-row success.
+- **Pin:** `backend/scripts/ops/cleanup_inactive_user_data.py`, `backend/tests/test_retention_lifecycle.py`, and `backend/tests/test_retention_cron.py`.
+
 > **Older lessons are archived** (2026-11-07, "lessons.md archive"): everything below this line was moved, unchanged, to `docs/agent/lessons-archive/lessons-archive-2026-11-07.md`. Look an ID up with
 > `grep -rn "### L-THE-ID" lessons.md docs/agent/lessons-archive/`. Numbered references such as "lessons.md #118" point
 > into the archive. `backend/tests/test_lessons_archive.py` fails if a cited `L-` ID is in neither file.

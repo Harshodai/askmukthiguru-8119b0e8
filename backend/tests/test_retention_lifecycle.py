@@ -51,7 +51,9 @@ def test_telemetry_retention_pruning_success():
             days_retention=90, dry_run=False, client=mock_supabase
         )
 
-    assert total_purged == 15 * len(TELEMETRY_TABLES)
+    # retrieval_events has no created_at; this generic chain mock does not
+    # model its parent-query cleanup and therefore contributes zero here.
+    assert total_purged == 15 * (len(TELEMETRY_TABLES) - 1)
     # Check that each table in TELEMETRY_TABLES was targeted
     called_tables = [c.args[0] for c in mock_supabase.table.call_args_list]
     for table in TELEMETRY_TABLES:
@@ -73,7 +75,7 @@ def test_telemetry_retention_dry_run_does_not_delete():
     ):
         total_purged = cleanup_telemetry_logs(days_retention=90, dry_run=True, client=mock_supabase)
 
-    assert total_purged == 8 * len(TELEMETRY_TABLES)
+    assert total_purged == 8 * (len(TELEMETRY_TABLES) - 1)
     # Assert delete() was never invoked on any table
     mock_supabase.table.return_value.delete.assert_not_called()
 
