@@ -138,10 +138,17 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
         package = harness.retrieve_and_verify(
             query=topic, query_dense=vector, teacher_scope=teacher_scope, research_mode=True
         )
+        evidence = package.evidence_items[:limit]
+        evidence_ids = {item.evidence_id for item in evidence}
         return LaneResults(
-            package.evidence_items[:limit],
+            evidence,
             [*lane_errors, *package.degraded_stores],
             concept_relationships=package.concept_relationships,
+            potential_conflicts=[
+                conflict
+                for conflict in package.source_discovery.get("potential_conflicts", [])
+                if {conflict["evidence_a"], conflict["evidence_b"]} <= evidence_ids
+            ],
         )
 
     def _ingestion_status_fn() -> dict[str, Any]:

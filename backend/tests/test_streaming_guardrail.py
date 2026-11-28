@@ -260,3 +260,48 @@ async def test_direct_stream_sets_no_cache_and_no_buffering_headers():
 
     assert response.headers["cache-control"] == "no-cache"
     assert response.headers["x-accel-buffering"] == "no"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [False, True])
+async def test_direct_governed_sse_withholds_teaching_until_freshness_check(monkeypatch, active):
+    from app.stream_orchestrator import settings
+    from services import chat_evidence
+
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    monkeypatch.setattr(
+        chat_evidence,
+        "citations_current",
+        AsyncMock(side_effect=lambda rows, **kw: not rows or active),
+    )
+    orchestrator = ChatStreamRequestOrchestrator(_make_container())
+
+    async def execute(**kwargs):
+        queue = kwargs["stream_queue"]
+        await queue.put({"event": "status", "data": "Still working"})
+        await queue.put({"event": "teaching_preview", "data": "Unverified preview"})
+        await queue.put("Unverified draft")
+        return _FakePipelineResult(
+            final_answer="Evidence-backed final answer",
+            citations=[{"evidence_id": "reviewed-span"}],
+        )
+
+    request = MagicMock()
+    request.headers = {}
+    monkeypatch.setattr(orchestrator.coordinator, "execute", execute)
+    response = await orchestrator.orchestrate_stream(
+        request, ChatRequest(user_message="Teach me", messages=[]), MagicMock(), {"id": "u1"}
+    )
+
+    transcript = "".join([event async for event in response.body_iterator])
+    assert "Still working" in transcript
+    assert "Unverified" not in transcript
+    assert "event: token" not in transcript
+    if active:
+        assert "event: done" in transcript
+        assert "event: final" in transcript
+        assert "Evidence-backed final answer" in transcript
+    else:
+        assert "event: error" in transcript
+        assert "Evidence-backed final answer" not in transcript
+        assert "reviewed-span" not in transcript

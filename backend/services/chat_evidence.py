@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
+from typing import Protocol, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
 from app.config import settings
@@ -91,6 +93,46 @@ async def response_evidence_current(payload: dict) -> bool:
     if not isinstance(citations, list) or not isinstance(related, list):
         return False
     return await citations_current(citations) and await citations_current(related, verbatim=True)
+
+
+class StaleCoalescedEvidence(RuntimeError):
+    """A fresh retry also failed to establish current evidence."""
+
+
+_ChatResult = TypeVar("_ChatResult")
+
+
+class _EvidenceCoalescer(Protocol):
+    async def get_or_run(self, key: str, coro_func: Callable[[], Awaitable]): ...
+
+
+async def pipeline_evidence_current(result) -> bool:
+    if isinstance(result, dict):
+        return await response_evidence_current(result) and await citations_current(
+            result.get("first_person_related_clips") or [], verbatim=True
+        )
+    metadata = getattr(result, "route_metadata", None)
+    return await response_evidence_current(
+        {
+            "citations": getattr(result, "citations", None),
+            "related_clips": metadata.get("related_clips") if isinstance(metadata, dict) else None,
+        }
+    )
+
+
+async def run_with_current_coalesced_evidence(
+    coalescer: _EvidenceCoalescer,
+    key: str,
+    run: Callable[[], Awaitable[_ChatResult]],
+) -> _ChatResult:
+    """Recheck shared answers in the current tenant and bypass stale reuse on retry."""
+    result: _ChatResult = await coalescer.get_or_run(key, run)
+    if await pipeline_evidence_current(result):
+        return result
+    refreshed = await run()
+    if not await pipeline_evidence_current(refreshed):
+        raise StaleCoalescedEvidence
+    return refreshed
 
 
 async def queued_evidence_current(payload: dict, user: dict) -> bool:
@@ -206,10 +248,17 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
                 "corroborating_sources": item.corroborating_sources,
             }
         )
+    evidence_ids = {doc["evidence_id"] for doc in documents}
+    conflicts = [
+        conflict
+        for conflict in package.source_discovery.get("potential_conflicts", [])
+        if {conflict["evidence_a"], conflict["evidence_b"]} <= evidence_ids
+    ]
     trace = {
         "retrieval_strategy": package.retrieval_strategy,
         "degraded_stores": degraded + package.degraded_stores,
         "abstain_reason": package.abstain_reason,
         "retrieved_count": len(documents),
+        "potential_source_conflicts": conflicts,
     }
     return documents, trace

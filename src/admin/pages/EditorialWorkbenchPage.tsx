@@ -30,6 +30,7 @@ interface DossierResponse {
   underexplored_angles: string[];
   evidence_items: EvidenceItem[];
   lane_errors?: string[];
+  potential_conflicts?: Array<{ evidence_a: string; evidence_b: string }>;
 }
 
 interface OpportunityItem {
@@ -569,6 +570,20 @@ export default function EditorialWorkbenchPage() {
                   <CardTitle className="text-base">Verified Evidence & Timestamps ({dossier.evidence_items.length})</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 max-h-[420px] overflow-y-auto">
+                  {Boolean(dossier.potential_conflicts?.length) && (
+                    <div className="rounded-md border p-3 text-sm" role="note">
+                      <p className="font-medium">Sources may disagree. Review both excerpts before making a claim.</p>
+                      <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
+                        {dossier.potential_conflicts?.map(({ evidence_a, evidence_b }) => (
+                          <li key={`${evidence_a}:${evidence_b}`}>
+                            {dossier.evidence_items.find((item) => item.evidence_id === evidence_a)?.source_title || evidence_a}
+                            {" and "}
+                            {dossier.evidence_items.find((item) => item.evidence_id === evidence_b)?.source_title || evidence_b}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {dossier.evidence_items.map((ev) => (
                     <div key={ev.evidence_id} className="rounded-md border p-3 space-y-1.5 text-sm">
                       <div className="flex items-center justify-between gap-2">

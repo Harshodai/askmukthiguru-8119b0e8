@@ -34,6 +34,7 @@ class DoctrineCacheStage(Stage):
     name = "doctrine_cache"
 
     async def run(self, ctx) -> PipelineResult | None:  # noqa: ANN001  — ctx: PipelineContext
+        from services.chat_evidence import citations_current
         from services.seeker.consent import requires_current_learning_state
 
         if getattr(settings, "latency_benchmark_cache_disabled", False):
@@ -91,6 +92,8 @@ class DoctrineCacheStage(Stage):
             return None
         answer = hit.answer
         citations = hit.citations
+        if not await citations_current(citations):
+            return None
 
         # This stage short-circuits before TranslationStage ever runs (same
         # gap fixed in distress_stage.py's crisis-preemption path) — an Indic

@@ -30,6 +30,8 @@ from app.telemetry_sink import QueryTrace
 from guardrails.lightweight_handler import _HARMFUL_PATTERNS
 from rag.memory import normalize_session_id
 from services.anon_quota_port import QuotaResult
+from services.chat_evidence import pipeline_evidence_current
+from services.tenant_context import TenantContext, get_tenant_id_from_user
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +173,7 @@ class ChatStreamRequestOrchestrator:
             _stream_token_chunks = 0
             _t0 = asyncio.get_event_loop().time()
             completed = False
+            governed_stream = settings.is_production or settings.canonical_chat_local_enabled
             try:
                 yield _sse_event("status", "Query received, starting pipeline…")
                 initial_stage = json.dumps(
@@ -235,11 +238,13 @@ class ChatStreamRequestOrchestrator:
                     # Process streaming item
                     if isinstance(item, dict):
                         event_type = item.get("event", "status")
+                        if governed_stream and event_type not in {"status", "stage"}:
+                            continue
                         event_data = item.get("data", "")
                         if isinstance(event_data, (dict, list)):
                             event_data = json.dumps(event_data)
                         yield _sse_event(event_type, event_data)
-                    elif isinstance(item, str):
+                    elif isinstance(item, str) and not governed_stream:
                         _stream_token_chunks += 1
                         if not _ttft_recorded:
                             _ttft_val = asyncio.get_event_loop().time() - _t0
@@ -334,6 +339,11 @@ class ChatStreamRequestOrchestrator:
 
                 # Pipeline task completed
                 result = await pipeline_task
+                if not result.blocked:
+                    with TenantContext.scope(get_tenant_id_from_user(user), user_id=user.get("id")):
+                        if not await pipeline_evidence_current(result):
+                            yield _sse_event("error", "Teaching response unavailable")
+                            return
                 completed = True
             except TimeoutError:
                 logger.error(
@@ -408,7 +418,7 @@ class ChatStreamRequestOrchestrator:
             await self._claim_anon_quota(user, anon_quota)
 
             # Simulate streaming if no real-time tokens were received (e.g. cache hit)
-            if tokens_streamed == 0:
+            if not governed_stream and tokens_streamed == 0:
                 final = result.final_answer
                 for i in range(0, len(final), 20):
                     chunk = final[i : i + 20]

@@ -405,6 +405,7 @@ async def test_retrieve_teaching_documents_preserves_tagless_governed_evidence(m
 
         def retrieve_and_verify(self, **_kwargs):
             return SimpleNamespace(
+                source_discovery={},
                 evidence_items=[cand],
                 retrieval_strategy="vector",
                 degraded_stores=[],

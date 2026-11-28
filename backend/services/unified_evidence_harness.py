@@ -445,6 +445,20 @@ class UnifiedEvidenceHarness:
                 trace=trace,
             )
 
+        # Projection delivery can lag after withdrawal. An edge is only current
+        # when its release matches a passage confirmed by the authoritative read.
+        active_releases = {
+            (item.source_id, item.source_version, item.provenance.get("release_checksum"))
+            for item in verified_items
+            if item.source_id and item.source_version and item.provenance.get("release_checksum")
+        }
+        concept_edges = [
+            edge
+            for edge in concept_edges
+            if (edge.get("source_id"), edge.get("source_version"), edge.get("source_hash"))
+            in active_releases
+        ]
+
         # Optional claim validation against retrieved verified evidence pool
         claim_report: ClaimVerificationReport | None = None
         if proposed_claims:

@@ -50,6 +50,7 @@ from app.release_manifest import get_release_manifest
 from app.sanitization import sanitize_log_input
 from app.schemas import ChatRequest
 from rag.memory import normalize_session_id
+from services.chat_evidence import StaleCoalescedEvidence, run_with_current_coalesced_evidence
 from services.seeker.consent import requires_current_learning_state
 from services.tenant_context import TenantContext
 
@@ -299,8 +300,14 @@ class ChatEngine:
                 if chat_request.incognito
                 or chat_request.cache_bypass
                 or requires_current_learning_state(user_id)
-                else await self._get_coalescer().get_or_run(coalesce_key, _run)
+                else await run_with_current_coalesced_evidence(
+                    self._get_coalescer(), coalesce_key, _run
+                )
             )
+        except StaleCoalescedEvidence as exc:
+            raise HTTPException(
+                status_code=409, detail="The teaching evidence is no longer available."
+            ) from exc
         except TimeoutError:
             logger.error("Pipeline timeout for user %s", sanitize_log_input(user_id))
             raise HTTPException(

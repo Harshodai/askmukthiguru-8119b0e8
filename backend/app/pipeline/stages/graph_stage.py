@@ -27,6 +27,7 @@ from app.pipeline.stages.base import Stage
 from app.release_manifest import get_release_manifest
 from rag.graph import create_initial_state
 from rag.timeout_utils import TimeoutBudget, budget_var
+from services.chat_evidence import StaleCoalescedEvidence, run_with_current_coalesced_evidence
 from services.seeker.consent import requires_current_learning_state
 from services.tenant_context import TenantContext
 from services.user_profile_service import _is_persistable_user_id
@@ -620,7 +621,8 @@ class GraphStage(Stage):
             work = (
                 run()
                 if bypass_reuse
-                else coalescer.get_or_run(
+                else run_with_current_coalesced_evidence(
+                    coalescer,
                     _coalesce_key(
                         user_id,
                         session_id,
@@ -636,6 +638,12 @@ class GraphStage(Stage):
                 )
             )
             result = await asyncio.wait_for(work, timeout=remaining_timeout)
+        except StaleCoalescedEvidence:
+            return PipelineResult(
+                final_answer="The teaching evidence is no longer available. Please try again.",
+                intent="ERROR",
+                route_decision="evidence_unavailable",
+            )
         except TimeoutError:
             logger.warning(
                 f"Pipeline deadline ({remaining_timeout:.1f}s remaining of {settings.pipeline_timeout}s) exceeded. Returning graceful fallback."

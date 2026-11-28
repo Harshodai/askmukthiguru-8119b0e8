@@ -94,10 +94,12 @@ class LaneResults(list):  # type: ignore[type-arg]
         lane_errors: list[str] | None = None,
         *,
         concept_relationships: list[dict[str, Any]] | None = None,
+        potential_conflicts: list[dict[str, str]] | None = None,
     ) -> None:
         super().__init__(items)
         self.lane_errors = list(lane_errors or [])
         self.concept_relationships = concept_relationships or []
+        self.potential_conflicts = potential_conflicts or []
 
 
 class EditorialDossier(BaseModel):
@@ -109,6 +111,7 @@ class EditorialDossier(BaseModel):
     evidence_items: list[EvidenceCandidate]
     clip_recommendations: list[ClipRecommendation]
     concept_connections: list[dict[str, Any]] = Field(default_factory=list)
+    potential_conflicts: list[dict[str, str]] = Field(default_factory=list)
     existing_coverage_count: int = 0
     teacher_coverage: dict[str, int] = Field(default_factory=dict)
     source_type_coverage: dict[str, int] = Field(default_factory=dict)
@@ -317,6 +320,7 @@ class EditorialIntelligenceService:
             evidence_items=evidence,
             clip_recommendations=clips,
             concept_connections=graph_edges,
+            potential_conflicts=list(getattr(evidence, "potential_conflicts", [])),
             existing_coverage_count=len({ev.source_id for ev in evidence}),
             teacher_coverage=teacher_counts,
             source_type_coverage=type_counts,

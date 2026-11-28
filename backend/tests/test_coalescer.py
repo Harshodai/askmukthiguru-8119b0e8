@@ -48,6 +48,37 @@ async def test_in_memory_coalescer_concurrency():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("graph_result", [False, True])
+async def test_coalesced_chat_rechecks_governed_evidence_after_withdrawal(
+    monkeypatch, graph_result
+):
+    from app.pipeline.result import PipelineResult
+    from services import chat_evidence
+
+    active = True
+
+    async def citations_current(citations, *, verbatim=False):
+        return not citations or active
+
+    monkeypatch.setattr(chat_evidence, "citations_current", citations_current)
+    citations = [{"evidence_id": "withdrawn-span"}]
+    if graph_result:
+        warm_result = {"citations": [], "first_person_related_clips": citations}
+    else:
+        warm_result = PipelineResult(final_answer="Withdrawn teaching", citations=citations)
+    fresh_result = PipelineResult(final_answer="No current evidence")
+    run = AsyncMock(side_effect=[warm_result, fresh_result, warm_result])
+    coalescer = _InMemoryCoalescer()
+    resolve = chat_evidence.run_with_current_coalesced_evidence
+
+    assert await resolve(coalescer, "same-turn", run) is warm_result
+    active = False
+    assert await resolve(coalescer, "same-turn", run) is fresh_result
+    with pytest.raises(chat_evidence.StaleCoalescedEvidence):
+        await resolve(coalescer, "same-turn", run)
+
+
+@pytest.mark.asyncio
 async def test_in_memory_coalescer_cancellation_shield():
     """When the first caller of _InMemoryCoalescer is cancelled, the shared task must continue
     running and the second caller must receive the completed result (AMK-A-003)."""
