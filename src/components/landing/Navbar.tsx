@@ -47,10 +47,10 @@ export const Navbar = () => {
   );
 
   const navLinks: NavbarLink[] = [
-    { href: '#gurus', label: t('nav.meetGurus'), icon: Sprout },
-    { href: '#how-it-works', label: t('nav.howItWorks'), icon: HelpCircle },
-    { href: '#practices', label: t('nav.practices'), icon: Compass },
-    { href: '#wisdom', label: t('nav.wisdom', 'Wisdom'), icon: BookOpen },
+    { href: '/#gurus', label: t('nav.meetGurus'), icon: Sprout },
+    { href: '/#how-it-works', label: t('nav.howItWorks'), icon: HelpCircle },
+    { href: '/#practices', label: t('nav.practices'), icon: Compass },
+    { href: '/#wisdom', label: t('nav.wisdom', 'Wisdom'), icon: BookOpen },
     {
       href: 'https://www.ekam.org',
       label: 'Ekam',

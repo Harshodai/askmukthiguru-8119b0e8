@@ -70,6 +70,23 @@ def test_fetch_telemetry_traces_passes_date_window(mock_get_recent):
     )
 
 
+@patch("app.api.admin.get_recent_traces")
+def test_fetch_telemetry_traces_returns_503_when_storage_is_unavailable(mock_get_recent):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from app.api.admin import fetch_telemetry_traces
+    from app.telemetry_db import TelemetryBackendError
+
+    mock_get_recent.side_effect = TelemetryBackendError("Telemetry storage unavailable")
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(fetch_telemetry_traces(user={}))
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "Telemetry storage unavailable"
+
+
 @patch("app.api.admin.get_query_trace")
 def test_fetch_query_trace_success(mock_get_query_trace):
     mock_get_query_trace.return_value = {

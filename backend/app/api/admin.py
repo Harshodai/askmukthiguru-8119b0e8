@@ -18,6 +18,7 @@ from app.config import settings
 from app.dependencies import ServiceContainer, get_container, get_container_async
 from app.sanitization import sanitize_log_input
 from app.telemetry_db import (
+    TelemetryBackendError,
     get_admins,
     get_alert_events,
     get_alert_rules,
@@ -85,15 +86,18 @@ async def fetch_telemetry_traces(
     user: dict = Depends(_require_admin),
 ) -> list[dict[str, Any]]:
     """Fetch recent traces for Admin UI. Requires admin authentication."""
-    traces = await get_recent_traces(
-        min(limit, 200),
-        search=search,
-        prompt_version_id=prompt_version_id,
-        model=model,
-        min_judge_score=min_judge_score,
-        from_date=from_date,
-        to_date=to_date,
-    )
+    try:
+        traces = await get_recent_traces(
+            min(limit, 200),
+            search=search,
+            prompt_version_id=prompt_version_id,
+            model=model,
+            min_judge_score=min_judge_score,
+            from_date=from_date,
+            to_date=to_date,
+        )
+    except TelemetryBackendError as e:
+        raise HTTPException(status_code=503, detail="Telemetry storage unavailable") from e
     return [trace_summary(trace) for trace in traces]
 
 
@@ -119,7 +123,10 @@ async def get_operations_snapshot(
     user: dict = Depends(_require_admin),
 ) -> dict[str, Any]:
     """Return bounded aggregate evidence for the privacy-safe operations view."""
-    traces = await get_recent_traces(200)
+    try:
+        traces = await get_recent_traces(200)
+    except TelemetryBackendError as e:
+        raise HTTPException(status_code=503, detail="Telemetry storage unavailable") from e
     return operations_snapshot(
         traces,
         model_policy_id=settings.openrouter_policy_id,
@@ -897,7 +904,10 @@ async def poll_live_feed_endpoint(
     user: dict = Depends(_require_admin),
 ) -> list[dict[str, Any]]:
     """Poll live feed. Requires admin authentication."""
-    return await get_live_feed()
+    try:
+        return await get_live_feed()
+    except TelemetryBackendError as e:
+        raise HTTPException(status_code=503, detail="Telemetry storage unavailable") from e
 
 
 class AskRequest(BaseModel):

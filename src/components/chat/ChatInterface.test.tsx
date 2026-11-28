@@ -172,7 +172,7 @@ vi.mock('@/components/chat/MessageList', () => ({
 
 import { fireEvent, waitFor } from '@testing-library/react';
 import { sendMessage, sendMessageStreaming } from '@/lib/aiService';
-import { setCurrentConversationId } from '@/lib/chatStorage';
+import { loadConversations, setCurrentConversationId } from '@/lib/chatStorage';
 
 describe('ChatInterface', () => {
   beforeEach(() => {
@@ -244,6 +244,30 @@ describe('ChatInterface', () => {
     expect(screen.queryByTestId('memory-consent-banner')).not.toBeInTheDocument();
 
     // Check if the mock message appears in the list
+  });
+
+  it('keeps the composer visible when an existing conversation is loaded', async () => {
+    vi.mocked(loadConversations).mockResolvedValueOnce([{
+      id: 'populated-conv-id',
+      startedAt: new Date(),
+      updatedAt: new Date(),
+      preview: 'A prior question',
+      messageCount: 2,
+      messages: [
+        { id: 'prior-user', role: 'user', content: 'A prior question', timestamp: new Date() },
+        { id: 'prior-guru', role: 'guru', content: 'A prior answer', timestamp: new Date() },
+      ],
+    }]);
+
+    render(
+      <BrowserRouter>
+        <ChatInterface />
+      </BrowserRouter>,
+    );
+
+    expect(await screen.findByText('A prior answer')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Your message')).toBeInTheDocument();
+    expect(screen.getByLabelText('Send message')).toBeInTheDocument();
   });
 
   it('renders only one response bubble for streaming blocked response', async () => {

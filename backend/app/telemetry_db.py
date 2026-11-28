@@ -445,7 +445,7 @@ async def get_recent_traces(
     """
     client = _get_client()
     if not client:
-        return []
+        raise TelemetryBackendError("Telemetry storage unavailable")
 
     any_filter = bool(
         search
@@ -510,7 +510,7 @@ async def get_recent_traces(
         return traces
     except Exception as e:
         logger.error(f"Failed to fetch traces from Supabase: {e}")
-        return []
+        raise TelemetryBackendError("Telemetry storage unavailable") from e
 
 
 async def get_kpis(
@@ -1848,7 +1848,7 @@ async def get_query_trace(query_id: str) -> Optional[dict[str, Any]]:
     """Fetch a complete query trace by query_id from Supabase."""
     client = _get_client()
     if not client:
-        return None
+        raise TelemetryBackendError("Telemetry storage unavailable")
 
     try:
         # Fetch the query
