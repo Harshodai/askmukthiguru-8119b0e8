@@ -568,6 +568,30 @@ class JobQueueService:
         )
         return job_id, queue_position
 
+    @staticmethod
+    def _admitted_tenant(meta: dict) -> str | None:
+        from services.tenant_context import get_tenant_id_from_user
+
+        owner = meta.get("user_id")
+        if not owner or owner == "anonymous":
+            return None
+        try:
+            admission = json.loads(meta.get("request_data") or "{}")
+        except (TypeError, ValueError):
+            return None
+        user = admission.get("user") if isinstance(admission, dict) else None
+        if not isinstance(user, dict) or user.get("id") != owner:
+            return None
+        metadata = user.get("app_metadata", {})
+        if not isinstance(metadata, dict):
+            return None
+        for scope in (user, metadata):
+            if "tenant_id" in scope:
+                tenant = scope["tenant_id"]
+                if not isinstance(tenant, str) or not tenant.strip():
+                    return None
+        return get_tenant_id_from_user(user)
+
     async def get_job(self, job_id: str) -> Optional[dict]:
         r = await self._get_redis()
         meta = await r.hgetall(f"job:{job_id}:meta")
@@ -575,14 +599,6 @@ class JobQueueService:
             return None
         result_raw = await r.get(f"job:{job_id}:result")
         error_raw = await r.get(f"job:{job_id}:error")
-        # The admission snapshot already carries the authenticated identity,
-        # including for jobs queued before the tenant check was introduced.
-        from services.tenant_context import get_tenant_id_from_user
-
-        try:
-            request_data = json.loads(meta.get("request_data") or "{}")
-        except (TypeError, ValueError):
-            request_data = None
         return {
             "job_id": job_id,
             "status": meta.get("status", "unknown"),
@@ -590,11 +606,7 @@ class JobQueueService:
             "started_at": self._safe_float(meta.get("started_at")),
             "completed_at": self._safe_float(meta.get("completed_at")),
             "user_id": meta.get("user_id", ""),
-            "tenant_id": (
-                get_tenant_id_from_user(request_data.get("user"))
-                if isinstance(request_data, dict)
-                else None
-            ),
+            "tenant_id": self._admitted_tenant(meta),
             "result": json.loads(result_raw) if result_raw else None,
             "error": error_raw,
         }

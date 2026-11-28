@@ -1,4 +1,8 @@
-ALTER TABLE public.editorial_projects ADD COLUMN tenant_id text NOT NULL DEFAULT 'oneness';
+-- Pre-scope projects have no trusted tenant provenance. Keep their audit history
+-- intact and leave them outside tenant-scoped reads until explicitly reconciled.
+ALTER TABLE public.editorial_projects ADD COLUMN tenant_id text;
+ALTER TABLE public.editorial_projects ADD CONSTRAINT editorial_projects_tenant_required
+    CHECK (tenant_id IS NOT NULL AND btrim(tenant_id) <> '') NOT VALID;
 CREATE INDEX editorial_projects_tenant_idx ON public.editorial_projects (tenant_id);
 
 CREATE FUNCTION public.commit_editorial_project(

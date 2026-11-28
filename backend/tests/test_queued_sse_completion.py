@@ -10,7 +10,7 @@ import pytest
 from app.api.chat import chat_stream_poll
 from app.config import settings
 from app.orchestrator import _coerce_citations, queue_worker_factory
-from services.tenant_context import TenantContext
+from services.tenant_context import TenantContext, get_tenant_id_from_user
 
 
 class _ScriptedRedis:
@@ -44,7 +44,11 @@ def _entry(entry_id: str, event: str, data: str):
 
 async def _run(redis, cursor="0"):
     container = SimpleNamespace(
-        job_queue=SimpleNamespace(get_job=AsyncMock(return_value={"user_id": "user-1"}))
+        job_queue=SimpleNamespace(
+            get_job=AsyncMock(
+                return_value={"user_id": "user-1", "tenant_id": get_tenant_id_from_user(None)}
+            )
+        )
     )
     request = SimpleNamespace(headers={"last-event-id": cursor, "X-Session-Id": ""})
     with patch("redis.asyncio.from_url", return_value=redis):

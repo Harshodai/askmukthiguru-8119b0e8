@@ -101,6 +101,23 @@ def test_editorial_http_lifecycle_with_durable_governed_evidence(
         )
         return TestClient(app)
 
+    pre_scope_project = "00000000-0000-4000-8000-000000000003"
+    historical = (
+        client.table("editorial_projects")
+        .select("id,tenant_id")
+        .eq("id", pre_scope_project)
+        .single()
+        .execute()
+        .data
+    )
+    assert historical == {"id": pre_scope_project, "tenant_id": None}
+    for scope in (tenant, "oneness"):
+        with workbench(author, scope) as http:
+            assert http.get(f"/api/editorial/projects/{pre_scope_project}").status_code == 404
+            listed = http.get("/api/editorial/projects")
+            assert listed.status_code == 200
+            assert pre_scope_project not in {p["project_id"] for p in listed.json()["projects"]}
+
     with workbench(author) as http:
         created = http.post(
             "/api/editorial/projects", json={"title": "Stillness", "topic": "Stillness"}

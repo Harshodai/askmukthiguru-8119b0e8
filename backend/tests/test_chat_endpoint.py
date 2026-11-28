@@ -368,7 +368,9 @@ def test_chat_endpoint_cache_hit_with_guardrails(mock_log_query_trace):
         "total_chunks": 100,
     }
     mock_supabase = MagicMock()
-    mock_supabase.table().select().eq().execute.return_value.data = [{"user_id": "test-user-id"}]
+    mock_supabase.table().select().eq().execute.return_value.data = [
+        {"user_id": "test-user-id", "tenant_id": "oneness"}
+    ]
     mock_supabase.table().select().eq().order().execute.return_value.data = []
     mock_container.supabase_client = mock_supabase
     mock_container.job_queue = None

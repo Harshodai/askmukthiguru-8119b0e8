@@ -51,6 +51,9 @@ INSERT INTO public.chat_messages(conversation_id, role, content) VALUES
 \i /migrations/20261126132000_evidence_qdrant_projection.sql
 \i /migrations/20261126133000_evidence_document_intake.sql
 \i /migrations/20261126134000_evidence_okf_reviews.sql
+-- A project from before scoping needs to survive the upgrade without implicit assignment.
+INSERT INTO public.editorial_projects (id, title, topic)
+VALUES ('00000000-0000-4000-8000-000000000003', 'Pre-scope fixture', 'fixture');
 \i /migrations/20261126140000_editorial_atomic_commit.sql
 \i /migrations/20261126150000_seeker_feedback.sql
 \i /migrations/20261127020000_editorial_media.sql

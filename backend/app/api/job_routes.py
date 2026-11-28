@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/jobs", tags=["Jobs"])
 def _owns_job(job: dict, user: dict) -> bool:
     owner = str(job.get("user_id") or "")
     uid = str(user.get("id") or "")
-    tenant = job.get("tenant_id", get_tenant_id_from_user(None))
+    tenant = job.get("tenant_id")
     return bool(owner) and owner == uid and tenant == get_tenant_id_from_user(user)
 
 

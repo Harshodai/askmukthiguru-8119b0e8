@@ -323,6 +323,46 @@ async def test_job_poll_projection_omits_internal_lifecycle_fields() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("serialized_admission", "admitted_tenant"),
+    [
+        (None, None),
+        ("{broken", None),
+        ('{"user":null}', None),
+        ('{"user":{}}', None),
+        ('{"user":{"id":"other","tenant_id":"tenant-b"}}', None),
+        ('{"user":{"id":"member","tenant_id":[]}}', None),
+        ('{"user":{"id":"member","app_metadata":null}}', None),
+        ('{"user":{"id":"member","tenant_id":"tenant-b"}}', "tenant-b"),
+        ('{"user":{"id":"member","app_metadata":{"tenant_id":"tenant-c"}}}', "tenant-c"),
+        ('{"user":{"id":"member"}}', "default"),
+    ],
+)
+async def test_job_tenant_requires_a_matching_admission_identity(
+    serialized_admission, admitted_tenant
+) -> None:
+    from services.tenant_context import get_tenant_id_from_user
+
+    redis = _MemoryRedis()
+    service = JobQueueService("redis://unused")
+    service._redis = redis
+    meta = {"user_id": "member"}
+    if serialized_admission is not None:
+        meta["request_data"] = serialized_admission
+    redis.hashes["job:job_admission:meta"] = meta
+
+    job = await service.get_job("job_admission")
+
+    assert job is not None
+    expected = (
+        get_tenant_id_from_user({"id": "member"})
+        if admitted_tenant == "default"
+        else admitted_tenant
+    )
+    assert job["tenant_id"] == expected
+
+
+@pytest.mark.asyncio
 async def test_enqueue_degrades_to_in_memory_fallback_on_redis_outage() -> None:
     """Production-audit follow-up (2026-09-05 live chaos testing): a Redis
     outage during enqueue() used to raise redis.exceptions.ConnectionError
