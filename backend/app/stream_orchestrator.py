@@ -156,7 +156,9 @@ class ChatStreamRequestOrchestrator:
         pipeline_task.add_done_callback(_release_admission_slot)
 
         async def evidence_current(result) -> bool:
-            with TenantContext.scope(get_tenant_id_from_user(user), user_id=user.get("id")):
+            with TenantContext.scope(
+                get_tenant_id_from_user(user), user_id=str(user.get("id") or "")
+            ):
                 return await pipeline_evidence_current(result)
 
         # Stream result as SSE

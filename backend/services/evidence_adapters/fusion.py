@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from domain.evidence_contract import EvidenceCandidate
@@ -36,7 +36,7 @@ class EvidenceFusionEngine:
 
     def fuse(
         self,
-        ranked_lists: dict[str, Iterable[EvidenceCandidate]],
+        ranked_lists: Mapping[str, Iterable[EvidenceCandidate]],
         *,
         limit: int = 20,
     ) -> list[EvidenceCandidate]:

@@ -218,6 +218,50 @@ def test_chat_endpoint_success(mock_log_query_trace):
     assert data.get("blocked") is not True
 
 
+@pytest.mark.parametrize("endpoint", ["/api/chat", "/api/chat/v2"])
+@pytest.mark.parametrize("fresh_path", ["incognito", "cache_bypass", "learning"])
+def test_chat_batch_withholds_evidence_withdrawn_before_response(monkeypatch, endpoint, fresh_path):
+    from app.api.chat import limiter
+    from app.pipeline.pipeline_coordinator import PipelineCoordinator
+    from app.pipeline.result import PipelineResult
+    from services import chat_evidence
+
+    withdrawn = False
+
+    async def execute(*args, **kwargs):
+        nonlocal withdrawn
+        withdrawn = True
+        return PipelineResult(
+            final_answer="Formerly active teaching",
+            citations=[{"evidence_id": "withdrawn-span"}],
+        )
+
+    async def current_records(*args, **kwargs):
+        assert withdrawn
+        return {}
+
+    monkeypatch.setattr(limiter, "enabled", False)
+    monkeypatch.setattr(PipelineCoordinator, "execute", execute)
+    monkeypatch.setattr(chat_evidence, "resolve_active_candidates", current_records)
+    for module in ("app.orchestrator", "app.chat_engine"):
+        monkeypatch.setattr(
+            f"{module}.requires_current_learning_state", lambda _user: fresh_path == "learning"
+        )
+    payload = {
+        "user_message": "What is mindfulness?",
+        "session_id": "test-session",
+        "messages": [],
+    }
+    if fresh_path != "learning":
+        payload[fresh_path] = True
+
+    response = client.post(endpoint, json=payload)
+
+    assert response.status_code == 409, response.text
+    assert "Formerly active teaching" not in response.text
+    assert "withdrawn-span" not in response.text
+
+
 @patch("app.main.telemetry_sink.log_query_trace")
 def test_chat_endpoint_empty_message(mock_log_query_trace):
     """Verify that an empty (whitespace-only) message is rejected.

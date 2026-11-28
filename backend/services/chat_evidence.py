@@ -143,7 +143,7 @@ async def run_with_current_teaching_evidence(
 async def queued_evidence_current(payload: dict, user: dict) -> bool:
     from services.tenant_context import TenantContext, get_tenant_id_from_user
 
-    with TenantContext.scope(get_tenant_id_from_user(user), user_id=user.get("id")):
+    with TenantContext.scope(get_tenant_id_from_user(user), user_id=str(user.get("id") or "")):
         return await response_evidence_current(payload)
 
 

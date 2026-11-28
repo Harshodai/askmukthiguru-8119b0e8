@@ -513,8 +513,10 @@ async def populate_server_side_history(
 
         history_scope = resp.data[0]
         tenant_id = get_tenant_id_from_user(user)
-        if str(history_scope.get("user_id")) != str(user_id) or (
-            history_scope.get("tenant_id") != tenant_id
+        if (
+            not isinstance(history_scope, dict)
+            or str(history_scope.get("user_id")) != str(user_id)
+            or history_scope.get("tenant_id") != tenant_id
         ):
             raise HTTPException(
                 status_code=403, detail="Unauthorized access to conversation history"
@@ -540,6 +542,8 @@ async def populate_server_side_history(
 
         db_messages = []
         for row in rows:
+            if not isinstance(row, dict):
+                continue
             db_role = row.get("role", "user")
             role = "assistant" if db_role in ("guru", "assistant") else "user"
             content = row.get("content") or ""

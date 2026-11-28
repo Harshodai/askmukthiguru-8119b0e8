@@ -743,7 +743,7 @@ def test_unified_harness_degrades_gracefully_and_fails_closed_on_canonical_outag
             return [cand]
 
         def get_concept_neighborhood(self, *_args, **_kwargs):
-            return []
+            return [{"source_id": "src-healthy", "review_ref": "revoked-edge"}]
 
         def expand_from_evidence_ids(self, *_args, **_kwargs):
             return []
@@ -762,6 +762,7 @@ def test_unified_harness_degrades_gracefully_and_fails_closed_on_canonical_outag
     assert pkg.status == "answered"
     assert [ev.evidence_id for ev in pkg.evidence_items] == ["ev-healthy"]
     assert "qdrant:ConnectionError" in pkg.degraded_stores
+    assert pkg.concept_relationships == []
 
     def _pg_down(_ids):
         raise EvidenceGovernanceUnavailable("governance DB offline")

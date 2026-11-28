@@ -13,7 +13,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from dataclasses import dataclass
@@ -37,6 +37,7 @@ from services.evidence_adapters import (
     QdrantEvidenceAdapter,
     RRFConfig,
 )
+from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
 from services.semantic_understanding import (
     RetrievalPlan,
     SemanticUnderstandingEngine,
@@ -52,7 +53,7 @@ _POOL = ThreadPoolExecutor(max_workers=12, thread_name_prefix="evidence")
 _CAPACITY = BoundedSemaphore(12)
 
 
-def _read_lanes(calls: dict[str, Callable], deadline: float, degraded: list[str]) -> dict:
+def _read_lanes(calls: Mapping[str, Callable], deadline: float, degraded: list[str]) -> dict:
     pending: dict[str, Future] = {}
     for name, call in calls.items():
         if time.monotonic() >= deadline:
@@ -174,7 +175,7 @@ class UnifiedEvidenceHarness:
         *,
         qdrant_adapter: QdrantEvidenceAdapter | None = None,
         memgraph_adapter: MemgraphEvidenceAdapter | None = None,
-        okf_adapter: OKFEvidenceAdapter | None = None,
+        okf_adapter: OKFEvidenceAdapter | GovernedOKFEvidenceAdapter | None = None,
         registry: CanonicalEvidenceRegistry | None = None,
         resolve_candidates: Callable[[list[str]], dict[str, EvidenceCandidate]] | None = None,
         semantic_engine: SemanticUnderstandingEngine | None = None,
@@ -250,8 +251,6 @@ class UnifiedEvidenceHarness:
                 trace=trace,
             )
 
-        ranked_lists: dict[str, list[EvidenceCandidate]] = {}
-        concept_edges: list[dict[str, Any]] = []
         concepts_seed = (
             understanding.target_concepts or [w for w in query.split() if len(w) > 3][:5] or [query]
         )
@@ -261,7 +260,7 @@ class UnifiedEvidenceHarness:
         # against the registry when another discovery store times out.
         discovery_deadline = deadline - min(1.0, self._config.store_timeout_s / 3)
         teacher = None if eff_teacher == "both" else eff_teacher
-        calls = {}
+        calls: dict[str, Callable[[], list[EvidenceCandidate]]] = {}
         if self._qdrant is None or not query_dense:
             degraded.append("qdrant:unavailable")
         else:
@@ -287,12 +286,9 @@ class UnifiedEvidenceHarness:
                     teacher_id=teacher,
                     raise_on_error=True,
                 )
-                calls["relationships"] = partial(
-                    self._memgraph.get_concept_neighborhood,
-                    concepts_seed,
-                    limit=10,
-                    raise_on_error=True,
-                )
+                # A concept edge can lose its review while its release stays active.
+                # Projected relationships need an independently checkable review ID
+                # before they can be returned as current dossier connections.
         if use_okf:
             if self._okf is None or not query_dense:
                 degraded.append("okf:unavailable")
@@ -305,8 +301,9 @@ class UnifiedEvidenceHarness:
                     include_unverified=False,
                     raise_on_error=True,
                 )
-        ranked_lists = _read_lanes(calls, discovery_deadline, degraded)
-        concept_edges = ranked_lists.pop("relationships", [])
+        ranked_lists: dict[str, list[EvidenceCandidate]] = _read_lanes(
+            calls, discovery_deadline, degraded
+        )
 
         trace.append("retrieve:" + ",".join(f"{k}={len(v)}" for k, v in ranked_lists.items()))
 
@@ -342,7 +339,7 @@ class UnifiedEvidenceHarness:
 
         verified_items: list[EvidenceCandidate] = []
         rejected: list[str] = []
-        canonical = {}
+        canonical: dict[str, EvidenceCandidate] = {}
         if fused and self._registry is None:
             canonical = _read_lanes(
                 {"registry": partial(self._resolve_candidates, [c.evidence_id for c in fused])},
@@ -350,6 +347,7 @@ class UnifiedEvidenceHarness:
                 degraded,
             ).get("registry", {})
         for hit in fused:
+            item: EvidenceCandidate | None
             if self._registry is not None:
                 ok, reason = self._registry.is_candidate_active(hit)
                 if not ok:
@@ -445,20 +443,6 @@ class UnifiedEvidenceHarness:
                 trace=trace,
             )
 
-        # Projection delivery can lag after withdrawal. An edge is only current
-        # when its release matches a passage confirmed by the authoritative read.
-        active_releases = {
-            (item.source_id, item.source_version, item.provenance.get("release_checksum"))
-            for item in verified_items
-            if item.source_id and item.source_version and item.provenance.get("release_checksum")
-        }
-        concept_edges = [
-            edge
-            for edge in concept_edges
-            if (edge.get("source_id"), edge.get("source_version"), edge.get("source_hash"))
-            in active_releases
-        ]
-
         # Optional claim validation against retrieved verified evidence pool
         claim_report: ClaimVerificationReport | None = None
         if proposed_claims:
@@ -472,7 +456,6 @@ class UnifiedEvidenceHarness:
                     retrieval_strategy=plan.strategy,
                     evidence_items=verified_items,
                     claim_verification=claim_report,
-                    concept_relationships=concept_edges,
                     degraded_stores=degraded,
                     rejected_stale_or_revoked=rejected,
                     replay_provenance=self._build_replay_metadata(verified_items, plan.strategy),
@@ -499,7 +482,6 @@ class UnifiedEvidenceHarness:
             retrieval_strategy=plan.strategy,
             evidence_items=verified_items,
             source_discovery=discovery,
-            concept_relationships=concept_edges,
             claim_verification=claim_report,
             degraded_stores=degraded,
             rejected_stale_or_revoked=rejected,
