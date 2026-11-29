@@ -161,56 +161,48 @@ def test_cli_reports_mechanical_failure_without_creating_review_packet(monkeypat
 
 def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch):
     from evaluation.governed_retrieval import evaluate_vector_vs_graph_ablation
+    from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
-    vec_item = SimpleNamespace(
-        evidence_id="vec-only-1",
-        source_id="src-vec",
-        source_version="1",
-        content_hash="hash-v",
-        teacher_id="preethaji",
-        speaker_verified=True,
-        rights_status="licensed",
-        provenance={"rights_basis_ref": "ok"},
-        source_url="https://example.invalid/v",
-        start_time=0,
-        text="Vector passage.",
+    def _ev(evidence_id: str, source_id: str, text: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            evidence_id=evidence_id,
+            source_id=source_id,
+            source_version="1",
+            content_hash=f"hash-{evidence_id}",
+            teacher_id="preethaji",
+            speaker_verified=True,
+            rights_status="licensed",
+            provenance={"rights_basis_ref": "ok"},
+            source_url=f"https://example.invalid/{evidence_id}",
+            start_time=0,
+            text=text,
+        )
+
+    vec_item = _ev("vec-only-1", "src-vec", "Vector passage.")
+    graph_item = _ev("graph-added-2", "src-graph", "Graph discovered passage.")
+
+    class _FakeQdrant:
+        def search(self, **_kwargs):
+            return [SimpleNamespace(evidence_id=vec_item.evidence_id, score=0.9)]
+
+    class _FakeMemgraph:
+        def discover_by_concepts(self, *_args, **_kwargs):
+            return [SimpleNamespace(evidence_id=graph_item.evidence_id, score=1.0)]
+
+    resolved = {vec_item.evidence_id: vec_item, graph_item.evidence_id: graph_item}
+    base = UnifiedEvidenceHarness(
+        qdrant_adapter=_FakeQdrant(),
+        memgraph_adapter=_FakeMemgraph(),
+        okf_adapter=None,
+        resolve_candidates=lambda ids: {eid: resolved[eid] for eid in ids if eid in resolved},
+        config=HarnessConfig(require_licensed=True, require_speaker_verified=True),
     )
-    graph_item = SimpleNamespace(
-        evidence_id="graph-added-2",
-        source_id="src-graph",
-        source_version="1",
-        content_hash="hash-g",
-        teacher_id="preethaji",
-        speaker_verified=True,
-        rights_status="licensed",
-        provenance={"rights_basis_ref": "ok"},
-        source_url="https://example.invalid/g",
-        start_time=10,
-        text="Graph discovered passage.",
-    )
 
-    class _FakeHarness:
-        def __init__(
-            self, *, qdrant_adapter, memgraph_adapter, okf_adapter, resolve_candidates, config
-        ):
-            self.qdrant_adapter = qdrant_adapter
-            self.memgraph_adapter = memgraph_adapter
-            self.okf_adapter = okf_adapter
-            self.resolve_candidates = resolve_candidates
-            self.config = config
+    def _fake_retrieve(self, *, query, query_dense, research_mode=False):
+        items = [vec_item] if self._memgraph is None else [graph_item, vec_item]
+        return package(evidence=items)
 
-        def retrieve_and_verify(self, *, query, query_dense, research_mode=False):
-            items = [vec_item] if self.memgraph_adapter is None else [graph_item, vec_item]
-            return package(evidence=items)
-
-    monkeypatch.setattr("evaluation.governed_retrieval.UnifiedEvidenceHarness", _FakeHarness)
-    base = _FakeHarness(
-        qdrant_adapter=object(),
-        memgraph_adapter=object(),
-        okf_adapter=object(),
-        resolve_candidates=object(),
-        config=object(),
-    )
+    monkeypatch.setattr(UnifiedEvidenceHarness, "retrieve_and_verify", _fake_retrieve)
     ablation = evaluate_vector_vs_graph_ablation(
         [
             {

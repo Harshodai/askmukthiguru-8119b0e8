@@ -242,11 +242,16 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
                     corpus=corpus,
                     qdrant_url="http://qdrant:6333",
                     memgraph_url="bolt://memgraph:7687",
+                    ablation=True,
                 )
             )
             assert run["mechanical_passed"], run["mechanical_failures"]
             assert run["candidate_cases_for_human_review"][0]["top_evidence_id"] == first_id
             assert len(run["corpus_fingerprint"]["points_sha256"]) == 64
+            ablation_summary = run["graph_ablation"]["summary"]
+            assert ablation_summary["total_cases"] == 1
+            assert ablation_summary["combined_mechanical_passed"] is True
+            assert ablation_summary["combined_answered"] == 1
             if use_local_model:
                 assert run["scope"]["embedding"]["revision"]
             packet = tmp_path / "review-packet"

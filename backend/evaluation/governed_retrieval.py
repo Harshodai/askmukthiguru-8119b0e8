@@ -134,16 +134,26 @@ def evaluate_vector_vs_graph_ablation(
 ) -> dict[str, Any]:
     """Compare vector-only retrieval against the configured multi-store harness.
 
-    Builds a vector-only UnifiedEvidenceHarness using ``harness.qdrant_adapter``
-    with ``memgraph_adapter=None`` and ``okf_adapter=None`` so corpus
-    contribution from graph/OKF lanes can be measured without altering state.
+    Builds a vector-only UnifiedEvidenceHarness copying ``harness._qdrant`` and
+    canonical resolver/config fields with ``memgraph_adapter=None`` and
+    ``okf_adapter=None`` so corpus contribution from graph/OKF lanes can be
+    measured without altering state.
     """
+    qdrant_adapter = getattr(harness, "_qdrant", getattr(harness, "qdrant_adapter", None))
+    resolve_candidates = getattr(
+        harness, "_resolve_candidates", getattr(harness, "resolve_candidates", None)
+    )
+    config = getattr(harness, "_config", getattr(harness, "config", None))
     vector_harness = UnifiedEvidenceHarness(
-        qdrant_adapter=harness.qdrant_adapter,
+        qdrant_adapter=qdrant_adapter,
         memgraph_adapter=None,
         okf_adapter=None,
-        resolve_candidates=harness.resolve_candidates,
-        config=harness.config,
+        registry=getattr(harness, "_registry", None),
+        resolve_candidates=resolve_candidates,
+        semantic_engine=getattr(harness, "_semantic", None),
+        claim_verifier=getattr(harness, "_verifier", None),
+        rerank_fn=getattr(harness, "_rerank_fn", None),
+        config=config,
     )
     vector_report = evaluate_candidates(items, embed, vector_harness, research_mode=research_mode)
     combined_report = evaluate_candidates(items, embed, harness, research_mode=research_mode)
