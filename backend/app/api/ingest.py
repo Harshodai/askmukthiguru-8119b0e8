@@ -679,6 +679,12 @@ async def ingest_upload_video_endpoint(
     if not user.get("is_superuser", False):
         raise HTTPException(status_code=403, detail="Admin access required")
 
+    from services.first_person_serving_contract import is_protected_upload_target
+
+    target_collection = settings.qdrant_collection.strip()
+    if not target_collection or is_protected_upload_target(target_collection):
+        raise HTTPException(status_code=503, detail="Direct video corpus is unavailable")
+
     filename = file.filename or "upload.mp4"
     valid_exts = (".mp4", ".mov", ".webm", ".mkv")
     if not any(filename.lower().endswith(ext) for ext in valid_exts):
@@ -777,9 +783,6 @@ async def ingest_upload_video_endpoint(
             qdrant_service=container.qdrant,
             embedding_service=container.embedding,
         )
-        target_collection = getattr(container.settings, "qdrant_collection", None) or getattr(
-            settings, "qdrant_collection", "spiritual_wisdom_contextual"
-        )
         res = await pipeline.ingest_video(
             video_save_path,
             speaker=speaker,
@@ -801,19 +804,14 @@ async def ingest_upload_video_endpoint(
         # literal "licensed" for an arbitrary admin upload would manufacture a
         # rights claim the register never made.
         try:
-            from services.qdrant.client import QdrantClientManager
-
             if not res.point_ids:
                 logger.warning(
                     "Direct video %s: pipeline wrote no point ids; skipping payload stamp",
                     video_id,
                 )
             else:
-                client = QdrantClientManager().client
-                client.set_payload(
-                    collection_name=getattr(
-                        container.settings, "qdrant_collection", "spiritual_wisdom_contextual"
-                    ),
+                container.qdrant.set_payload(
+                    collection=target_collection,
                     payload={
                         "source_type": "direct_video",
                         "media_url": media_url,

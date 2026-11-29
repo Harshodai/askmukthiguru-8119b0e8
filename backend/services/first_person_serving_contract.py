@@ -315,6 +315,22 @@ def load_contract(path: str | Path) -> dict[str, CollectionContract]:
 # ---------------------------------------------------------------------------
 # v10-only mode
 # ---------------------------------------------------------------------------
+def is_protected_upload_target(collection: str) -> bool:
+    """Keep direct uploads out of registered evidence and serving collections."""
+    from app.config import settings
+
+    normalized = collection.casefold()
+    configured = (
+        settings.first_person_collection,
+        settings.first_person_context_collection,
+        settings.first_person_active_collection,
+        settings.canonical_evidence_collection,
+    )
+    return normalized.startswith(("first_person", "fp_context", "governed_evidence_")) or any(
+        normalized == name.strip().casefold() for name in configured if name
+    )
+
+
 def legacy_slot_aliases_context(legacy_collection: object, context_collection: object) -> bool:
     """True when the legacy slot and the context slot name the same collection.
 

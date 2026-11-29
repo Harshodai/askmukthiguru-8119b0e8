@@ -63,7 +63,7 @@ async def test_batch_ingestion_registers_exact_timed_captions_for_review(monkeyp
 
         async def ingest():
             result = await pipeline.ingest_url(playlist_url, tenant_id=tenant)
-            assert result["status"] == "success"
+            assert result["status"] == "partial"
             assert result["processed"] == 1 and result["chunks_indexed"] == 0
             assert [row["status"] for row in result["results"]] == ["success", "rejected"]
             return result["results"][0]["release_id"]
