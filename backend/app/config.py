@@ -2963,9 +2963,8 @@ class Settings(BaseSettings):
     # contexts, or abstains. Needs the judge active. It changes served answers,
     # so it may only be turned on through a registered graded run.
     first_person_comparative_judge_enabled: bool = False
-    # Persist editorial projects/audit to Supabase (needs migration
-    # 20261126120000_editorial_persistence.sql). Off = in-memory store, as before.
-    editorial_persistence_enabled: bool = False
+    # Directory root for editorial media source/artifact files (empty = disabled).
+    editorial_media_root: str = ""
     # Editorial media artifact retention: disabled by default and completed/superseded
     # TTLs remain unsigned (None) until explicitly approved by the owner.
     editorial_media_retention_enabled: bool = False

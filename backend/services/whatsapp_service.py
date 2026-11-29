@@ -247,7 +247,11 @@ async def verify_link_challenge(
     rows = getattr(result, "data", None)
     if not isinstance(rows, list) or len(rows) != 1:
         raise ValueError("Unable to confirm account linking")
-    return rows[0]
+    row = rows[0]
+    bound_user = row.get("user_id") or row.get("confirmed_web_user_id")
+    if bound_user is not None and str(bound_user) != user_id:
+        raise ValueError("Unable to confirm account linking")
+    return row
 
 
 async def pending_whatsapp_link(

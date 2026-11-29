@@ -276,6 +276,7 @@ async def meta_webhook_receiver(
                         if confirmed
                         else "This confirmation is invalid or expired. Send LINK for a fresh request.",
                     )
+                    _record_processed_event(wamid)
                     continue
 
                 if upper_body == "START" and db:
@@ -291,6 +292,7 @@ async def meta_webhook_receiver(
                                 buttons=[(f"CONFIRM_LINK_{pending['id']}", "Confirm Account")],
                             ),
                         )
+                        _record_processed_event(wamid)
                         continue
                     await resume_account_by_phone(db, clean_from)
 
@@ -317,6 +319,7 @@ async def meta_webhook_receiver(
                         from tasks.whatsapp_tasks import _send_meta_outbound
 
                         _send_meta_outbound(phone_number_id, clean_from, link_msg)
+                        _record_processed_event(wamid)
                         continue
                     except Exception as e:
                         logger.exception("Failed generating link challenge: %s", e)
@@ -334,6 +337,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, stop_msg)
+                    _record_processed_event(wamid)
                     continue
 
                 if upper_body in ("RESET", "CLEAR"):
@@ -346,6 +350,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, reset_msg)
+                    _record_processed_event(wamid)
                     continue
 
                 # Human Coexistence Handoff: Pause automated AI for 60 min to let phone app operator reply directly
@@ -359,6 +364,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, human_msg)
+                    _record_processed_event(wamid)
                     continue
 
                 if upper_body in ("RESUME", "BTN_RESUME"):
@@ -367,6 +373,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, resume_msg)
+                    _record_processed_event(wamid)
                     continue
 
                 # If AI is currently paused for human coexistence, ignore inbound turns
@@ -375,6 +382,7 @@ async def meta_webhook_receiver(
                         "WhatsApp AI paused for human coexistence on %s; ignoring turn",
                         mask_phone(clean_from),
                     )
+                    _record_processed_event(wamid)
                     continue
 
                 if upper_body in ("HELP", "INFO"):
@@ -390,6 +398,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, help_msg)
+                    _record_processed_event(wamid)
                     continue
 
                 # Interactive Quick Menu
@@ -408,6 +417,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_interactive
 
                     _send_meta_interactive(phone_number_id, btn_payload)
+                    _record_processed_event(wamid)
                     continue
 
                 if upper_body in ("BTN_ASK", "ASK A QUESTION"):
@@ -417,6 +427,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, prompt_msg)
+                    _record_processed_event(wamid)
                     continue
 
                 if upper_body in ("BTN_PRACTICE", "TODAY'S PRACTICE"):
@@ -431,6 +442,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, CRISIS_HELPLINE_COPY)
+                    _record_processed_event(wamid)
                     continue
 
                 # C. Account Linking Verification Gate
@@ -476,6 +488,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, auth_prompt_msg)
+                    _record_processed_event(wamid)
                     continue
 
                 # D. Connected/Returning Greetings
@@ -498,6 +511,7 @@ async def meta_webhook_receiver(
                     from tasks.whatsapp_tasks import _send_meta_interactive
 
                     _send_meta_interactive(phone_number_id, welcome_btn_payload)
+                    _record_processed_event(wamid)
                     continue
 
                 # E. Dispatch to Celery for Durable Execution

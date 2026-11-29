@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from services.whatsapp_service import (
     clean_phone,
+    confirm_whatsapp_link,
     create_link_challenge,
     format_whatsapp_message,
     generate_link_token,
@@ -207,6 +208,9 @@ def test_meta_webhook_post_crisis_preemption(client, monkeypatch):
 
 
 def test_meta_webhook_post_link_command(client, monkeypatch):
+    from app.dependencies import get_container_async
+    from app.main import app
+
     monkeypatch.setattr(settings, "meta_app_secret", "")
 
     payload = {
@@ -233,21 +237,34 @@ def test_meta_webhook_post_link_command(client, monkeypatch):
 
     mock_db = MagicMock()
     mock_db.table.return_value.insert.return_value.execute.return_value = MagicMock(data=[{}])
+    mock_container = MagicMock()
+    mock_container.supabase_client = mock_db
 
-    with (
-        patch("app.dependencies.ServiceContainer.supabase_client", mock_db, create=True),
-        patch("tasks.whatsapp_tasks._send_meta_outbound") as mock_send,
-    ):
-        resp = client.post("/api/whatsapp/webhook", json=payload)
-        assert resp.status_code == 200
-        assert mock_send.called
-        args, _ = mock_send.call_args
-        assert "Connect AskMukthiGuru Account" in args[2]
-        assert "/link-whatsapp#code=" in args[2]
+    app.dependency_overrides[get_container_async] = lambda: mock_container
+    try:
+        with patch("tasks.whatsapp_tasks._send_meta_outbound") as mock_send:
+            resp = client.post("/api/whatsapp/webhook", json=payload)
+            assert resp.status_code == 200
+            assert mock_send.called
+            args, _ = mock_send.call_args
+            assert "Connect AskMukthiGuru Account" in args[2]
+            assert "/link-whatsapp#code=" in args[2]
+    finally:
+        app.dependency_overrides.pop(get_container_async, None)
 
 
 def test_meta_webhook_post_privacy_commands(client, monkeypatch):
+    from app.dependencies import get_container_async
+    from app.main import app
+
     monkeypatch.setattr(settings, "meta_app_secret", "")
+
+    mock_db = MagicMock()
+    mock_db.table.return_value.update.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
+        data=[{"status": "opted_out"}]
+    )
+    mock_container = MagicMock()
+    mock_container.supabase_client = mock_db
 
     # STOP command
     payload_stop = {
@@ -271,37 +288,44 @@ def test_meta_webhook_post_privacy_commands(client, monkeypatch):
             }
         ]
     }
-    with patch("tasks.whatsapp_tasks._send_meta_outbound") as mock_send:
-        resp = client.post("/api/whatsapp/webhook", json=payload_stop)
-        assert resp.status_code == 200
-        assert "opted out" in mock_send.call_args[0][2]
+    app.dependency_overrides[get_container_async] = lambda: mock_container
+    try:
+        with patch("tasks.whatsapp_tasks._send_meta_outbound") as mock_send:
+            resp = client.post("/api/whatsapp/webhook", json=payload_stop)
+            assert resp.status_code == 200
+            assert "opted out" in mock_send.call_args[0][2]
 
-    # RESET command
-    payload_reset = {
-        "entry": [
-            {
-                "changes": [
-                    {
-                        "value": {
-                            "metadata": {"phone_number_id": "100200300"},
-                            "messages": [
-                                {
-                                    "id": "wamid.reset_1",
-                                    "from": "919876543210",
-                                    "type": "text",
-                                    "text": {"body": "RESET"},
-                                }
-                            ],
+        # RESET command
+        payload_reset = {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": "100200300"},
+                                "messages": [
+                                    {
+                                        "id": "wamid.reset_1",
+                                        "from": "919876543210",
+                                        "type": "text",
+                                        "text": {"body": "RESET"},
+                                    }
+                                ],
+                            }
                         }
-                    }
-                ]
-            }
-        ]
-    }
-    with patch("tasks.whatsapp_tasks._send_meta_outbound") as mock_send:
-        resp = client.post("/api/whatsapp/webhook", json=payload_reset)
-        assert resp.status_code == 200
-        assert "Fresh page" in mock_send.call_args[0][2]
+                    ]
+                }
+            ]
+        }
+        with (
+            patch("app.api.whatsapp.clear_whatsapp_session", return_value=True),
+            patch("tasks.whatsapp_tasks._send_meta_outbound") as mock_send,
+        ):
+            resp = client.post("/api/whatsapp/webhook", json=payload_reset)
+            assert resp.status_code == 200
+            assert "Temporary session cleared" in mock_send.call_args[0][2]
+    finally:
+        app.dependency_overrides.pop(get_container_async, None)
 
 
 def test_meta_webhook_deduplication(client, monkeypatch):
@@ -355,9 +379,8 @@ async def test_account_linking_lifecycle():
     assert token
     assert challenge["phone_number_masked"] == "+9198*** **210"
 
-    # 2. Verify challenge: single use, expiry and consumption are decided atomically by the
-    #    redeem_whatsapp_link RPC (2026-11-28 "Paused email, resumed WhatsApp"); the service only
-    #    sends the hashed token and checks the one row it gets back.
+    # 2. Stage challenge from website approval (`stage_whatsapp_link` RPC), then confirm from
+    #    signed WhatsApp reply (`redeem_whatsapp_link` RPC).
     linked_row = {
         "user_id": user_id,
         "phone_number_masked": "+9198*** **210",
@@ -372,6 +395,21 @@ async def test_account_linking_lifecycle():
     assert linked["user_id"] == user_id
     assert linked["sync_history_consent"] is False
     assert linked["memory_write_consent"] is False
+    fake_db.rpc.assert_called_once_with(
+        "stage_whatsapp_link",
+        {"p_token_hash": hash_token(token), "p_user_id": user_id},
+    )
+
+    fake_db.rpc.reset_mock()
+    pending_row = {
+        "id": "challenge-1",
+        "challenge_token_hash": hash_token(token),
+        "confirmed_web_user_id": user_id,
+    }
+    fake_db.table.return_value.select.return_value.eq.return_value.eq.return_value.is_.return_value.gt.return_value.not_.is_.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = MagicMock(
+        data=[pending_row]
+    )
+    assert await confirm_whatsapp_link(fake_db, phone, "challenge-1") is True
     fake_db.rpc.assert_called_once_with(
         "redeem_whatsapp_link",
         {"p_token_hash": hash_token(token), "p_user_id": user_id, "p_tenant_id": "oneness"},
@@ -511,12 +549,20 @@ def test_meta_webhook_linked_user_start_greeting(client, monkeypatch):
         ]
     }
 
-    mock_db = MagicMock()
-    mock_db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+    challenges_table = MagicMock()
+    challenges_table.select.return_value.eq.return_value.eq.return_value.is_.return_value.gt.return_value.not_.is_.return_value.order.return_value.limit.return_value.execute.return_value = MagicMock(
+        data=[]
+    )
+    links_table = MagicMock()
+    links_table.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
         data=[{"user_id": "usr-123", "status": "active"}]
     )
-    mock_db.table.return_value.update.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
-        data=[{}]
+    links_table.update.return_value.eq.return_value.eq.return_value.execute.return_value = (
+        MagicMock(data=[{}])
+    )
+    mock_db = MagicMock()
+    mock_db.table.side_effect = lambda name: (
+        challenges_table if name == "whatsapp_link_challenges" else links_table
     )
     mock_container = MagicMock()
     mock_container.supabase_client = mock_db
@@ -667,7 +713,7 @@ def test_meta_webhook_human_coexistence_pause(client, monkeypatch):
     app.dependency_overrides[get_container_async] = lambda: mock_container
     try:
         with (
-            patch("app.api.whatsapp.pause_whatsapp_ai") as mock_pause,
+            patch("app.api.whatsapp.pause_whatsapp_ai", return_value=True) as mock_pause,
             patch("tasks.whatsapp_tasks._send_meta_outbound") as mock_send,
         ):
             resp = client.post("/api/whatsapp/webhook", json=payload)
@@ -675,8 +721,8 @@ def test_meta_webhook_human_coexistence_pause(client, monkeypatch):
             assert mock_pause.called
             assert mock_send.called
             sent_body = mock_send.call_args[0][2]
-            assert "Connecting you to a Guide / Team Member" in sent_body
-            assert "Automated AI responses are paused" in sent_body
+            assert "Automated replies paused for 60 minutes." in sent_body
+            assert "Send RESUME to resume automation." in sent_body
     finally:
         app.dependency_overrides.pop(get_container_async, None)
 
@@ -719,7 +765,7 @@ def test_meta_webhook_interactive_reply_received(client, monkeypatch):
     app.dependency_overrides[get_container_async] = lambda: mock_container
     try:
         with (
-            patch("app.api.whatsapp.pause_whatsapp_ai") as mock_pause,
+            patch("app.api.whatsapp.pause_whatsapp_ai", return_value=True) as mock_pause,
             patch("tasks.whatsapp_tasks._send_meta_outbound") as mock_send,
         ):
             resp = client.post("/api/whatsapp/webhook", json=payload)
@@ -727,7 +773,7 @@ def test_meta_webhook_interactive_reply_received(client, monkeypatch):
             assert mock_pause.called
             assert mock_send.called
             sent_body = mock_send.call_args[0][2]
-            assert "Connecting you to a Guide / Team Member" in sent_body
+            assert "Automated replies paused for 60 minutes." in sent_body
     finally:
         app.dependency_overrides.pop(get_container_async, None)
 

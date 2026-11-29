@@ -54,7 +54,9 @@ class MediaRenderDenied(ValueError):
 
 
 def editorial_media_root() -> Path:
-    configured = os.environ.get("EDITORIAL_MEDIA_ROOT", "")
+    from app.config import settings
+
+    configured = (settings.editorial_media_root or "").strip()
     root = Path(configured)
     if not configured or not root.is_absolute() or not root.is_dir():
         raise MediaRenderUnavailable("Editorial media storage is unavailable.")

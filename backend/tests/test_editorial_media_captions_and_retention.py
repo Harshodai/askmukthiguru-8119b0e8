@@ -488,7 +488,9 @@ def test_retention_dry_run_and_apply_preserve_leases_authorized_unrelated_and_ou
 def test_cleanup_editorial_media_task_disabled_without_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EDITORIAL_MEDIA_ROOT", raising=False)
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "editorial_media_root", "")
     res = cleanup_editorial_media_artifacts(dry_run=True)
     assert res["status"] == "disabled"
 

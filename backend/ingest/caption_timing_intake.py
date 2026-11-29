@@ -476,9 +476,9 @@ if __name__ == "__main__":
     sample_vtt = (
         "WEBVTT\n\n"
         "00:00:00.250 --> 00:00:00.750\n"
-        "<v preethaji>Observe without division</v>\n\n"
+        "<v speaker>Observe without division</v>\n\n"
         "00:00:00.750 --> 00:00:01.250\n"
-        "<v preethaji>and inner noise settles.</v>\n"
+        "<v speaker>and inner noise settles.</v>\n"
     )
     parsed = parse_timed_cues_vtt(sample_vtt)
     assert len(parsed) == 2

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
+from app.config import settings
 from celery_config import celery_app
 
 
@@ -14,7 +14,7 @@ from celery_config import celery_app
     time_limit=255,
 )
 def drain_editorial_render() -> str:
-    if not os.environ.get("EDITORIAL_MEDIA_ROOT"):
+    if not (settings.editorial_media_root or "").strip():
         return "disabled"
 
     from app.telemetry_db import _get_client
@@ -33,7 +33,7 @@ def drain_editorial_render() -> str:
     time_limit=150,
 )
 def cleanup_editorial_media_artifacts(*, dry_run: bool = True) -> dict[str, Any]:
-    if not os.environ.get("EDITORIAL_MEDIA_ROOT"):
+    if not (settings.editorial_media_root or "").strip():
         return {"status": "disabled", "reason": "media_root_unconfigured", "dry_run": dry_run}
 
     from app.telemetry_db import _get_client
