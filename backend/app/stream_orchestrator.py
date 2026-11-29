@@ -420,6 +420,9 @@ class ChatStreamRequestOrchestrator:
                 _pending = ""
 
             await self._claim_anon_quota(user, anon_quota)
+            if governed_stream and not await evidence_current(result):
+                yield _sse_event("error", "Teaching response unavailable")
+                return
 
             # Simulate streaming if no real-time tokens were received (e.g. cache hit)
             if not governed_stream and tokens_streamed == 0:
