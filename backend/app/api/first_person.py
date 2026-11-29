@@ -439,9 +439,7 @@ async def query_first_person_teaching(
             latency_ms=result.latency_ms,
             cached=result.cached,
         ).model_dump()
-    elif payload.get("citations") and not await _output_rail_passes(
-        container, result.answer_text
-    ):
+    elif payload.get("citations") and not await _output_rail_passes(container, result.answer_text):
         # Same output rail the chat bridge applies before serving a clip. A
         # blocked, missing or crashing rail abstains: no clip is served unchecked.
         payload = FirstPersonQueryResponse(

@@ -52,9 +52,9 @@ jobs:
       contents: read
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -67,7 +67,7 @@ jobs:
           pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock
 
       - name: Cache pinned HuggingFace model weights
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: backend/.model_cache/huggingface
           key: hf-golden25-${{ hashFiles('backend/scripts/download_models.py') }}
@@ -173,7 +173,7 @@ jobs:
 
       - name: Upload report
         if: always() && steps.target.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: golden25-report
           path: backend/golden25_report.json

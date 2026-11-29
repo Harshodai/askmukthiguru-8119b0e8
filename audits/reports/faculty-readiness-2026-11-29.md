@@ -62,3 +62,10 @@ These are **branch-only changes**. They have not been deployed or live-verified.
 - **License:** `LICENSE.md` now states the proprietary all-rights-reserved status, attribution to the repository owner, AI pair-programming assistance, and the separate third-party dependency exception policy. It grants no open-source rights.
 
 The decision remains **NO-GO / HOLD**. The branch is ready for review and push, but production faculty handoff still requires publishing the frontend bundle, repeating the populated-thread test in the exact published build, and completing post-deploy telemetry trace readback and dependency-complete backend validation.
+
+## Final branch continuation — 2026-11-29
+
+- **Confirmed remediation:** the populated-thread composer dock is now explicitly anchored to the chat viewport (`absolute inset-x-0 bottom-0`) with `pb-32` reserved in the message scroller, plus stable test IDs for browser/regression inspection. This fixes the source layout for the Chrome discrepancy; it is not a claim about the currently published bundle.
+- **Confirmed remediation:** retention now handles `retrieval_events` through stale `chat_queries.id` batches and deletes/counts child rows by `query_id` before parent cleanup. The prior Railway `created_at` failure is addressed in source without changing Railway state.
+- **Validation:** frontend typecheck and Python syntax compilation passed; `git diff --check` passed. Focused backend pytest remains unexecuted locally because collection hits the repository splitter-shadow guard and the environment denies the test harness network bind. No packages were installed.
+- **Status:** fixed in branch, live post-publish proof unavailable; faculty decision remains **NO-GO / HOLD**.

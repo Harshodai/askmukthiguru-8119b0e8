@@ -2773,7 +2773,7 @@ return (
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto momentum-scroll scroll-stable anchor-stable tap-clean px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-2 scrollbar-spiritual safe-x"
+        className="min-h-0 flex-1 overflow-y-auto momentum-scroll scroll-stable anchor-stable tap-clean px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-32 scrollbar-spiritual safe-x"
       >
         <div ref={innerContentRef} className="max-w-3xl mx-auto min-h-full">
           <AnimatePresence mode="wait">
@@ -3025,10 +3025,11 @@ return (
 
       {!isLandingMode && (
         <motion.div
+          data-testid="chat-composer-dock"
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.25, ease: 'easeOut' }}
-          className="sticky bottom-0 z-30 shrink-0 w-full px-3 sm:px-6 lg:px-8 pt-3 pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--cookie-banner-h,0px))] bg-gradient-to-t from-background via-background/90 to-transparent flex flex-col max-h-[calc(100dvh-8rem)]"
+          className="absolute inset-x-0 bottom-0 z-30 shrink-0 w-full px-3 sm:px-6 lg:px-8 pt-3 pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--cookie-banner-h,0px))] bg-gradient-to-t from-background via-background/95 to-transparent flex flex-col max-h-[calc(100dvh-8rem)] pointer-events-auto"
         >
           {/* Flex column with a viewport-derived cap: this column is
               overflow-hidden, so an uncapped healing card / quota prompt / queue
@@ -3066,6 +3067,7 @@ return (
           </div>
           <div className="shrink-0">
           <ChatComposer
+            data-testid="chat-composer"
             inputValue={inputValue}
             inputRef={inputRef}
             attachedFiles={attachedFiles}

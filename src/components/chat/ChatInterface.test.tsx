@@ -134,14 +134,15 @@ vi.mock('@/components/meditation/GuidedMeditationFlow', () => ({
 }));
 
 vi.mock('./ChatComposer', () => ({
-  ChatComposer: ({ inputValue, onInputChange, onSubmit, isStreaming, isTyping }: {
+  ChatComposer: ({ inputValue, onInputChange, onSubmit, isStreaming, isTyping, 'data-testid': dataTestId }: {
     inputValue: string;
     onInputChange: (event: { target: { value: string } }) => void;
     onSubmit: (event: { preventDefault: () => void }, text?: string) => void;
     isStreaming?: boolean;
     isTyping?: boolean;
+    'data-testid'?: string;
   }) => (
-    <div>
+    <div data-testid={dataTestId}>
       <textarea aria-label="Your message" value={inputValue} onChange={onInputChange} />
       <button
         aria-label={isStreaming || isTyping ? 'Queue message' : 'Send message'}
@@ -266,6 +267,8 @@ describe('ChatInterface', () => {
     );
 
     expect(await screen.findByText('A prior answer')).toBeInTheDocument();
+    expect(await screen.findByTestId('chat-composer-dock')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-composer')).toBeInTheDocument();
     expect(await screen.findByLabelText('Your message')).toBeInTheDocument();
     expect(screen.getByLabelText('Send message')).toBeInTheDocument();
   });

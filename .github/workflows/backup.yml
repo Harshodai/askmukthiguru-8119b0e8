@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Enforce Private Destination Gate
         run: |
@@ -93,7 +93,7 @@ jobs:
           cat "${ARCHIVE_NAME}.sha256"
 
       - name: Upload Backup Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ env.ARCHIVE_NAME }}
           path: |

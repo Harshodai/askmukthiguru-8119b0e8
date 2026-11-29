@@ -117,15 +117,23 @@ export const MessageList = React.memo(({
     );
   }
 
+  // The welcome block is useful only before the first question. Once a thread
+  // contains a real user turn, keeping it above every answer adds repeated
+  // product copy and pushes the teaching below the fold.
+  const hasUserQuestion = messages.some((message) => message.role === 'user' && message.content.trim());
+  const displayMessages = hasUserQuestion
+    ? messages.filter((message) => !message.isWelcome)
+    : messages;
+
   // Find the ID of the last guru message for the regenerate button
   let lastGuruId: string | undefined;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'guru') { lastGuruId = messages[i].id; break; }
+  for (let i = displayMessages.length - 1; i >= 0; i--) {
+    if (displayMessages[i].role === 'guru') { lastGuruId = displayMessages[i].id; break; }
   }
 
   const groups: { label: string; messages: Message[] }[] = [];
   let currentLabel = '';
-  messages.forEach((msg) => {
+  displayMessages.forEach((msg) => {
     const ts = msg.timestamp instanceof Date ? msg.timestamp : new Date(msg.timestamp);
     const label = formatDateLabel(ts, t, i18n.language);
     if (label !== currentLabel) {
@@ -150,10 +158,10 @@ export const MessageList = React.memo(({
           {group.messages.map((message, index) => {
             let queryText = '';
             if (message.role === 'guru') {
-              const flatIndex = messages.findIndex((m) => m.id === message.id);
+              const flatIndex = displayMessages.findIndex((m) => m.id === message.id);
               for (let i = flatIndex - 1; i >= 0; i--) {
-                if (messages[i].role === 'user') {
-                  queryText = messages[i].content;
+                if (displayMessages[i].role === 'user') {
+                  queryText = displayMessages[i].content;
                   break;
                 }
               }
@@ -168,7 +176,7 @@ export const MessageList = React.memo(({
                 key={message.id}
                 id={message.id}
                 defaultHeight={isStreamingMsg ? 0 : message.role === 'user' ? 65 : 320}
-                alwaysVisible={isStreamingMsg || index >= group.messages.length - 8 || messages.length <= 15}
+                alwaysVisible={isStreamingMsg || index >= group.messages.length - 8 || displayMessages.length <= 15}
               >
                 {/* During the entire streaming period (including before the first token arrives)
                     mark the streaming message as active so ChatMessage can render a thinking indicator. */}

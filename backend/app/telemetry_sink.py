@@ -678,7 +678,15 @@ class TelemetryWorker:
                                         # A failed write must remain at the head of the
                                         # unacknowledged stream range for a later retry.
                                         persisted = await self.sink.log_query_trace_direct(payload)
-                                    except Exception as write_err:
+                                    except (
+                                        OSError,
+                                        RuntimeError,
+                                        ValueError,
+                                        TypeError,
+                                        TimeoutError,
+                                        ConnectionError,
+                                        LookupError,
+                                    ) as write_err:
                                         logger.error(
                                             "Worker failed to persist telemetry message %s: %s",
                                             msg_id,

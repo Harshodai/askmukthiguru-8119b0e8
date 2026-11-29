@@ -75,7 +75,8 @@ def test_metrics_have_external_callsites():
         for p in backend_dir.rglob("*.py")
         if p.name != "metrics.py"
         and not any(
-            part.startswith(".") or part.startswith("test") or part == "tests" for part in p.parts
+            part.startswith(".") or part.startswith("test") or part == "tests"
+            for part in p.relative_to(backend_dir).parts
         )
     ]
 

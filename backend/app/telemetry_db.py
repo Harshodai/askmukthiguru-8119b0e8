@@ -448,12 +448,7 @@ async def get_recent_traces(
         raise TelemetryBackendError("Telemetry storage unavailable")
 
     any_filter = bool(
-        search
-        or prompt_version_id
-        or model
-        or min_judge_score is not None
-        or from_date
-        or to_date
+        search or prompt_version_id or model or min_judge_score is not None or from_date or to_date
     )
     fetch_limit = min(500, max(limit * 5, limit)) if any_filter else limit
 

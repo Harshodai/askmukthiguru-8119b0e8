@@ -404,16 +404,16 @@ class MemoryDreamer:
                 .execute
             )
             rows = res.data if res and hasattr(res, "data") else []
-            valid_rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+            valid_rows = (
+                [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+            )
             rejected = len(rows) - len(valid_rows) if isinstance(rows, list) else 1
             if rejected:
                 logger.warning(
                     "Dreamer rejected %d malformed active-user row(s)",
                     rejected,
                 )
-            user_ids = sorted(
-                list({row["user_id"] for row in valid_rows if row.get("user_id")})
-            )
+            user_ids = sorted(list({row["user_id"] for row in valid_rows if row.get("user_id")}))
         except Exception as e:
             logger.error("Failed to query active users for dreaming: %s", e)
             return []

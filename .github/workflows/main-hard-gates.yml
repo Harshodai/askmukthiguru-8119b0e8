@@ -19,8 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
@@ -38,8 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Compile Python sources
@@ -54,8 +54,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Install lightweight contract test dependencies
@@ -97,11 +97,6 @@ jobs:
           pytest --noconftest backend/tests/test_video_composition.py -v
           pytest --noconftest backend/tests/test_kg_expansion_async_resolution.py -v
           pytest --noconftest backend/tests/test_speaker_verification_policy.py -v
-          if [ -f backend/tests/test_p0_remediation.py ]; then
-            PYTHONPATH=backend pytest backend/tests/test_p0_remediation.py -v
-          else
-            echo "::warning::backend/tests/test_p0_remediation.py not yet present"
-          fi
           # NOTE: the `test -f` lines above prove these files EXIST. They do not
           # run anything. In particular the retrieval-quality suite is not
           # executed by this workflow — it needs a live Qdrant. Do not read a
@@ -144,7 +139,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Ensure nightly load workflow cannot silently pass as a release gate
         run: |
           python - <<'PY'

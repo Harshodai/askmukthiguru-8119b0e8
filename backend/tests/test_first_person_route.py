@@ -261,7 +261,7 @@ def _route_with(translation, body):
         with patch("app.api.first_person.FirstPersonPipeline") as mock_pipeline_cls:
             mock_pipeline = mock_pipeline_cls.return_value
             mock_pipeline.execute.return_value = FirstPersonPipelineResult(
-                answer_text="ok",
+                answer_text=_CITATION["verbatim_text"],
                 citations=[dict(_CITATION)],
                 status="weak_match",
                 is_direct_answer=False,

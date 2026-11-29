@@ -9,14 +9,18 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 LESSONS = REPO / "lessons.md"
-ARCHIVE = REPO / "docs" / "agent" / "lessons-archive" / "lessons-archive-2026-11-07.md"
+ARCHIVE_DIR = REPO / "docs" / "agent" / "lessons-archive"
+ARCHIVE = ARCHIVE_DIR / "lessons-archive-2026-11-07.md"
 MAX_LESSONS_LINES = 1500  # shrink-only ceiling for the live file
 #: Cited in a code comment but never written down, before the archive existed. Shrink-only.
 KNOWN_UNRESOLVED = {"L-env-driven"}
 
 
 def _both() -> str:
-    return LESSONS.read_text(encoding="utf-8") + "\n" + ARCHIVE.read_text(encoding="utf-8")
+    archived = "\n".join(
+        p.read_text(encoding="utf-8") for p in sorted(ARCHIVE_DIR.glob("lessons-archive-*.md"))
+    )
+    return LESSONS.read_text(encoding="utf-8") + "\n" + archived
 
 
 def test_live_file_is_short_and_points_to_the_archive():
