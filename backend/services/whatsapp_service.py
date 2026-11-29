@@ -250,16 +250,25 @@ async def verify_link_challenge(
     return rows[0]
 
 
-async def pending_whatsapp_link(supabase: Any, phone: str, challenge_id: str | None = None) -> dict[str, Any] | None:
+async def pending_whatsapp_link(
+    supabase: Any, phone: str, challenge_id: str | None = None
+) -> dict[str, Any] | None:
     """Pending website request visible only to its signed originating WhatsApp conversation."""
+
     def _query():
-        query = (supabase.table("whatsapp_link_challenges").select("id,challenge_token_hash,confirmed_web_user_id")
-                 .eq("phone_number_hash", hash_phone(phone)).eq("confirmed_whatsapp", True)
-                 .is_("consumed_at", "null").gt("expires_at", datetime.now(UTC).isoformat())
-                 .not_.is_("confirmed_web_user_id", "null"))
+        query = (
+            supabase.table("whatsapp_link_challenges")
+            .select("id,challenge_token_hash,confirmed_web_user_id")
+            .eq("phone_number_hash", hash_phone(phone))
+            .eq("confirmed_whatsapp", True)
+            .is_("consumed_at", "null")
+            .gt("expires_at", datetime.now(UTC).isoformat())
+            .not_.is_("confirmed_web_user_id", "null")
+        )
         if challenge_id:
             query = query.eq("id", challenge_id)
         return query.order("created_at", desc=True).limit(1).execute()
+
     result = await asyncio.to_thread(_query)
     rows = getattr(result, "data", None) or []
     return rows[0] if rows else None
@@ -270,11 +279,17 @@ async def confirm_whatsapp_link(supabase: Any, phone: str, challenge_id: str) ->
     pending = await pending_whatsapp_link(supabase, phone, challenge_id)
     if not pending:
         return False
+
     def _redeem():
-        return supabase.rpc("redeem_whatsapp_link", {
-            "p_token_hash": pending["challenge_token_hash"],
-            "p_user_id": pending["confirmed_web_user_id"], "p_tenant_id": "oneness",
-        }).execute()
+        return supabase.rpc(
+            "redeem_whatsapp_link",
+            {
+                "p_token_hash": pending["challenge_token_hash"],
+                "p_user_id": pending["confirmed_web_user_id"],
+                "p_tenant_id": "oneness",
+            },
+        ).execute()
+
     result = await asyncio.to_thread(_redeem)
     return bool(getattr(result, "data", None))
 
