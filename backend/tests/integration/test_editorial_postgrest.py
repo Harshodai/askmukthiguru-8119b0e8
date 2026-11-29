@@ -186,7 +186,10 @@ def test_editorial_http_lifecycle_with_durable_governed_evidence(
         published = http.post(f"{path}/publish")
         assert published.status_code == 200, published.text
         assert published.json()["status"] == "published"
-        for response in (http.get(path), http.get("/api/editorial/projects")):
+    # Simulate an application restart (clear in-process singleton) and verify published state reloads from Postgres.
+    monkeypatch.setattr(editorial, "_EDITORIAL_SINGLETON", None)
+    with workbench(reviewer) as restarted_http:
+        for response in (restarted_http.get(path), restarted_http.get("/api/editorial/projects")):
             assert response.status_code == 200, response.text
             assert response.headers["Cache-Control"] == "no-store"
             body = response.json()
@@ -195,6 +198,9 @@ def test_editorial_http_lifecycle_with_durable_governed_evidence(
                 if "projects" in body
                 else body
             )
+            assert project["status"] == "published"
+            assert project["approved_by"] == reviewer
+            assert project["approved_script_id"] == script["script_id"]
             assert project["script_evidence_status"] == "eligible"
 
     with workbench(author) as http:

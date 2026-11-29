@@ -1,5 +1,22 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Nov 29, 2026 — PR #130 takeover, recovery fixture tenant parity & CI pin discipline
+
+### L-CHECK-LIVE-PR-HEAD-FIRST-1 (2026-11-29). Query live PR metadata before taking over a branch.
+- **What:** An initial takeover used stale branch `feat/editorial-evidence-platform-2026-11-26` + an un-merged shared-workspace snapshot (`c667beec2`) and risked reverting `c667beec2..53dbb7dc1` fixes, while PR #130 had moved to `codex/evidence-pr129-reconciled-20261129` (`d5cc26b99`).
+- **Rule:** Check `gh pr view <pr> --json headRefName,headRefOid,baseRefOid` first, use 3-way merge (`git merge-file`) against any dirty checkout, and re-verify diff overlap against `origin/main` before commit.
+
+### L-CONSTRAINTS-BREAK-RECOVERY-FIXTURES-1 (2026-11-29). Schema constraints break backup drills unless recovery fixtures are updated too.
+- **What:** Migration `20261126140000_editorial_atomic_commit.sql` enforced `editorial_projects_tenant_required`, causing `scripts/ops/drill_postgres_recovery.py` and `drill_evidence_recovery.py` to fail on `backend/tests/integration/postgres_recovery_fixture.sql` (exit 3) until `tenant_id` (`'recovery-tenant'`) was added.
+- **Rule:** Run `scripts/ops/drill_postgres_recovery.py` and `scripts/ops/drill_evidence_recovery.py` after any constraint, RLS, or trigger migration.
+
+### L-MYPY-VERSION-PIN-MATCH-1 (2026-11-29). Match CI's pinned linter/typechecker version before touching ratchets.
+- **What:** `test_type_check_baseline.py` failed locally with `mypy 2.4.0` (`1745` errors) on `d5cc26b99` even though CI's pinned `mypy==2.1.0` passed `<= 1326`. Raising `BASELINE_ERROR_COUNT` from an unpinned binary would weaken the ratchet.
+- **Rule:** Check `.github/workflows/lint-test.yml` pins (`mypy==2.1.0`, `ruff==0.15.13`) and isolate new-file error deltas rather than editing ratchet baselines from newer local binaries.
+
+### L-COMPOSE-DEVNULL-MOUNT-NEEDS-FILE-1 (2026-11-29). Masking `.env` over a `:ro` mount fails when the host file is absent.
+- **What:** `compose.evidence.yml` mounts `/dev/null:/workspace/.env:ro` over `../../..:/workspace:ro`, which fails OCI container creation in fresh worktrees lacking `.env` / `backend/.env`. Creating empty gitignored `.env` / `backend/.env` unblocks clean-worktree runs; `celery-worker` on Railway also runs cron-only (`0 0 * * *`) with no shared volume, so `backend/.env.example` keeps `EDITORIAL_MEDIA_RETENTION_ENABLED=false` and TTLs unset.
+
 ## Nov 29, 2026 — Cross-browser composer dock, retention child tables & branch review lessons
 
 ### L-WORKFLOW-NODE24-AND-RELPATH-1 (2026-11-29). Pin CI actions to Node 24 versions and filter only relative paths in repo scanners.

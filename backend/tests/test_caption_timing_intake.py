@@ -215,3 +215,51 @@ def test_build_caption_bundle_ignores_boolean_timestamps() -> None:
     bundle = build_caption_bundle(job, resolved)
     assert bundle["segments"][0]["caption_coverage"] == "passage"
     assert bundle["cues"][0]["precision"] == "passage"
+
+
+@pytest.mark.asyncio
+async def test_partial_playlist_and_missing_tenant_raw_text_never_report_success(
+    monkeypatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.config import settings
+    from ingest import pipeline as pipeline_mod
+    from ingest.pipeline import IngestionPipeline, SafeIngestionAbort
+
+    monkeypatch.setattr(settings, "canonical_evidence_timed_caption_intake_enabled", True)
+    monkeypatch.setattr(settings, "canonical_evidence_document_intake_enabled", True)
+    pipeline = object.__new__(IngestionPipeline)
+    pipeline._corpus_id = "test-corpus"
+
+    monkeypatch.setattr(pipeline_mod, "is_playlist_url", lambda _url: True)
+    monkeypatch.setattr(
+        pipeline_mod,
+        "get_playlist_video_urls",
+        lambda _url: [
+            {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+            {"url": "https://example.invalid/not-a-youtube-video"},
+        ],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "_ingest_timed_youtube",
+        AsyncMock(return_value={"status": "success", "release_id": "rel-1", "spans_registered": 1}),
+    )
+
+    partial = await pipeline._ingest_url_impl(
+        "https://www.youtube.com/playlist?list=PL123",
+        tenant_id="tenant-a",
+    )
+    assert partial["status"] == "partial"
+    assert partial["processed"] == 1
+    assert partial["failed"] == 1
+
+    with pytest.raises(SafeIngestionAbort, match="explicit tenant"):
+        await pipeline.ingest_raw_text(
+            "Approved teaching passage.",
+            "https://example.invalid/doc",
+            "Doc",
+            content_type="document",
+            tenant_id=None,
+        )

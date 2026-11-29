@@ -1021,13 +1021,35 @@ class IngestionPipeline:
                                 allow_auto=not max_accuracy,
                             )
                         )
-                successes = [result for result in results if result["status"] == "success"]
+                    else:
+                        results.append(
+                            {
+                                "status": "rejected",
+                                "message": "Could not extract video ID from URL",
+                                "source_url": video["url"],
+                                "chunks_indexed": 0,
+                            }
+                        )
+                successes = [result for result in results if result.get("status") == "success"]
+                failures = [result for result in results if result.get("status") != "success"]
+                if successes and not failures:
+                    batch_status = "success"
+                elif successes and failures:
+                    batch_status = "partial"
+                else:
+                    batch_status = "rejected"
                 return {
-                    "status": "success" if successes else "rejected",
-                    "publication_state": "pending_review" if successes else None,
+                    "status": batch_status,
+                    "publication_state": "pending_review" if (successes and not failures) else None,
                     "processed": len(successes),
+                    "failed": len(failures),
                     "results": results,
                     "chunks_indexed": 0,
+                    **(
+                        {"message": f"{len(successes)} succeeded, {len(failures)} failed"}
+                        if failures
+                        else {}
+                    ),
                 }
             if video_id := extract_video_id(url):
                 return await self._ingest_timed_youtube(
@@ -1462,10 +1484,12 @@ class IngestionPipeline:
 
         if (
             settings.canonical_evidence_document_intake_enabled
-            and tenant_id
             and not qdrant_collection
             and content_type == "document"
         ):
+            if not isinstance(tenant_id, str) or not tenant_id.strip():
+                raise SafeIngestionAbort("Canonical document intake requires an explicit tenant")
+            tenant_id = tenant_id.strip()
             from app.telemetry_db import _get_client
             from ingest.canonical_document_intake import register_document
 

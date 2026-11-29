@@ -24,8 +24,8 @@ INSERT INTO public.canonical_evidence (
     '81818181-0000-4000-8000-000000000001', repeat('a', 64), 'recovery-tenant', '2026-11-27T08:00:01Z'
 );
 
-INSERT INTO public.editorial_projects (id, title, topic, status)
-VALUES ('81818181-0000-4000-8000-000000000002', 'Recovery fixture', 'Recovery', 'approved');
+INSERT INTO public.editorial_projects (id, title, topic, status, tenant_id)
+VALUES ('81818181-0000-4000-8000-000000000002', 'Recovery fixture', 'Recovery', 'approved', 'recovery-tenant');
 
 INSERT INTO public.editorial_scripts (id, project_id, sections, validator_passed)
 VALUES ('81818181-0000-4000-8000-000000000003', '81818181-0000-4000-8000-000000000002',

@@ -199,9 +199,13 @@ def orchestrate_ingestion(
         if isinstance(result, dict) and result.get("status") == "error":
             raise RuntimeError(result.get("message", "Ingestion failed"))
 
-        if tenant_id and isinstance(result, dict) and result.get("status") == "rejected":
+        if isinstance(result, dict) and result.get("status") in ("rejected", "partial"):
             if job_id:
-                update_job_progress(job_id, "failed", error_message=result.get("message"))
+                update_job_progress(
+                    job_id,
+                    "failed",
+                    error_message=result.get("message") or f"Ingestion {result.get('status')}",
+                )
             return result
 
         chunks_indexed = 0

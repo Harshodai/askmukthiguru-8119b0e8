@@ -287,8 +287,8 @@ async def get_core_memory_endpoint(
 @router.put("/memory/core")
 async def upsert_core_memory_endpoint(
     body: CoreMemoryWriteRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Save the user's explicit guiding note through the consent-gated backend."""
@@ -350,8 +350,8 @@ async def upsert_core_memory_endpoint(
 @router.post("/memory/add", response_model=GuruMemoryResponse)
 async def add_memory_endpoint(
     body: AddMemoryRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> GuruMemoryResponse:
     """Manually add an explicit memory."""
@@ -391,8 +391,8 @@ async def add_memory_endpoint(
 @router.post("/memory/forget")
 async def forget_memory_endpoint(
     body: ForgetMemoryRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Forget/delete a specific memory by its ID."""
@@ -429,8 +429,8 @@ async def forget_memory_endpoint(
 @router.post("/memory/edit")
 async def edit_memory_endpoint(
     body: EditMemoryRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Edit/correct a specific memory's text by its ID."""
@@ -470,8 +470,8 @@ async def edit_memory_endpoint(
 
 @router.delete("/memory/reflections")
 async def delete_all_reflections_endpoint(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Delete all of the user's episodic memories (reflections). Core facts are durable."""
@@ -486,8 +486,8 @@ async def delete_all_reflections_endpoint(
 
 @router.delete("/account/purge-memory")
 async def purge_account_memory_endpoint(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Erase every memory plane before account deletion may proceed.
@@ -511,8 +511,8 @@ async def purge_account_memory_endpoint(
 
 @router.post("/memory/regenerate-summary")
 async def regenerate_summary_endpoint(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Regenerate the `summary` column on episodic memories where it is null.
@@ -580,8 +580,8 @@ async def get_persona_endpoint(
 @limiter.limit(settings.memory_generation_rate_limit)
 async def regenerate_persona_endpoint(
     request: Request,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Regenerate the user's L3 persona from recent L1 atoms."""
@@ -607,8 +607,8 @@ async def regenerate_persona_endpoint(
 @limiter.limit(settings.memory_generation_rate_limit)
 async def reflect_endpoint(
     request: Request,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """On-demand full reflection: L1 → L3 persona + skills + reset turn counter."""
@@ -681,8 +681,8 @@ async def list_skills_endpoint(
 @limiter.limit(settings.memory_generation_rate_limit)
 async def regenerate_skills_endpoint(
     request: Request,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Regenerate skills from recent L1 atoms."""
@@ -1024,8 +1024,8 @@ class MemoryConsentRequest(BaseModel):
 @router.post("/memory/consent")
 async def set_memory_consent_endpoint(
     body: MemoryConsentRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Record a revocable, versioned consent receipt for future memory writes."""
@@ -1147,8 +1147,8 @@ async def _delete_user_study_notebook_items(client: Any, user_id: str) -> int:
 
 @router.delete("/memory/all")
 async def delete_all_memory_endpoint(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Irreversibly erase every durable memory plane owned by this user.

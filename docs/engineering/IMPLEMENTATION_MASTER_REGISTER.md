@@ -41,6 +41,19 @@ Use the disposable Compose project above to verify migrations and worker behavio
 
 ## Next integration milestone
 
+### November 29 PR #130 engineering acceptance closure
+
+- Reconciled PR #130 head (`codex/evidence-pr129-reconciled-20261129`, previously verified at `d5cc26b99` with green CI) and resolved remaining engineering findings identified in isolated testing and independent code review:
+  - Fixed `backend/tests/integration/postgres_recovery_fixture.sql` to populate `tenant_id` (`'recovery-tenant'`) for `editorial_projects_tenant_required` (`20261126140000_editorial_atomic_commit.sql`); both `python3 scripts/ops/drill_postgres_recovery.py` and `python3 scripts/ops/drill_evidence_recovery.py` passed across PostgreSQL 16.16 (`0.585s`), Qdrant (`0.331s`), Redis (`13.129s`), and Memgraph (`0.231s`).
+  - Added application-restart persistence verification in `backend/tests/integration/test_editorial_postgrest.py` (clearing `_EDITORIAL_SINGLETON` after publish and reloading published status, reviewer, script ID, and `"eligible"` status from PostgreSQL); `compose.evidence.yml` passed (`6 passed, 1 skipped in 78.47s`), `test_evidence_platform_disposable_extras.py` passed (`1 passed in 52.46s`), and `CORPUS_FINGERPRINT_EVAL=1` passed (`1 passed in 19.62s`).
+  - With `CORPUS_REAL_EMBEDDINGS=1` on `compose.evidence.yml`, `test_governed_corpus_projection_journey.py` passed (`1 passed in 23.28s`) with ONNX BGE-M3 before container teardown exited `137` under container memory bounds.
+  - Fixed partial playlist ingestion in `backend/ingest/pipeline.py` and `backend/tasks/ingest_tasks.py` so mixed success/failure batches report `"status": "partial"` and fail the ingest job rather than reporting `"completed"`, and enforced `tenant_id` on canonical document raw-text intake (`SafeIngestionAbort`).
+  - Reordered `user: dict = Depends(get_current_user_from_supabase)` before `_tenant: None = Depends(set_tenant_from_request)` across `backend/app/api/canonical_memory.py` and `backend/app/api/memory.py` so `TenantContext` sees `request.state.user`.
+  - Declared `CANONICAL_EVIDENCE_*`, `CANONICAL_CHAT_LOCAL_ENABLED`, and `EDITORIAL_MEDIA_*` defaults in `backend/.env.example` (retention disabled, TTLs commented/unset).
+- Frontend validation passed on `d5cc26b99`: ESLint (`0` errors, `68` warnings), TypeScript (`tsc -b`), schema parity (`8=8`), i18n checks (`2366` keys across 6 locales), Vitest (`221` files / `1368` passed, `6` skipped in `mockData.test.ts`), Vite build + bundle budget, `run_tenant_history_browser.sh` (`1 passed`), and `run_editorial_live_e2e.sh` (`1 passed in 26.1s`).
+- Bounded backend pytest shards on `d5cc26b99` ran all `1,047` top-level files + `19` nested files (`16,122` tests passed; `test_flashrank_rerank.py` failed locally when HuggingFace ONNX reranker cache is populated, and `test_type_check_baseline.py` uses CI-pinned `mypy==2.1.0` vs local `mypy 2.4.0`), followed by targeted regression, Bandit, Ruff, `verify_quote.py`, `run_safety_scenarios.py` (`226` pass, `4` expected tag failures, `0` crisis misses), `config_lint.py`, and `migration_lint.py` passes after final edits.
+- Production release verdict stays **NO-GO**: pre-release Railway environment (`resilient-embrace` / `production`, running `53dbb7dc1` with `celery-worker` scheduled `0 0 * * *` and no shared media volume) still awaits authorized migration/config rehearsal, continuous worker/storage setup, hosted backup restore proof, approved evaluation labels, rights/speaker/clinical/native-language/physical-device sign-offs, and exact-SHA CI pass on the newly pushed commit.
+
 ### November 29 published integration
 
 - The integration branch `codex/evidence-pr129-reconciled-20261129` includes verified GitHub main `53dbb7dc1`. The shared checkout remains preserved. Sol retained the current first-person reconstruction, canonical evidence and output gates through the two PR 128/129 conflicts.
