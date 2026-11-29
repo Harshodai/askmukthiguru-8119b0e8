@@ -157,12 +157,16 @@ async def serve_first_person_with_current_evidence(serve_fn, pipeline, **kwargs)
     return result
 
 
-async def response_evidence_current(payload: dict) -> bool:
+async def response_evidence_current(payload: dict, *, verbatim: bool = False) -> bool:
     """Validate primary and related evidence in the caller's verified tenant scope."""
     citations = payload.get("citations") or []
     related = payload.get("related_clips") or []
     if not isinstance(citations, list) or not isinstance(related, list):
         return False
+    route_metadata = payload.get("route_metadata")
+    fp_verbatim = bool(
+        verbatim or (isinstance(route_metadata, dict) and route_metadata.get("fp_served"))
+    )
     verification = payload.get("verification")
     official_web_result = (
         payload.get("intent") == "LIVE_LOGISTICS"
@@ -175,9 +179,9 @@ async def response_evidence_current(payload: dict) -> bool:
             for citation in citations
         )
     )
-    return (official_web_result or await citations_current(citations)) and await citations_current(
-        related, verbatim=True
-    )
+    return (
+        official_web_result or await citations_current(citations, verbatim=fp_verbatim)
+    ) and await citations_current(related, verbatim=True)
 
 
 class TeachingEvidenceUnavailable(RuntimeError):
@@ -202,6 +206,7 @@ async def pipeline_evidence_current(result) -> bool:
             "citations": getattr(result, "citations", None),
             "intent": getattr(result, "intent", None),
             "verification": getattr(result, "verification", None),
+            "route_metadata": metadata,
             "related_clips": metadata.get("related_clips") if isinstance(metadata, dict) else None,
         }
     )

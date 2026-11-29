@@ -182,18 +182,31 @@ def test_all_defined_aliases_are_idempotent_and_consistent_across_layers():
         assert domain_canonical_entity_id(expected_canonical) == expected_canonical
 
 
-def test_multilingual_indic_aliases_and_review_packet_parity():
-    """NFKC normalization, 6-script Indic aliases, and human review packet stay consistent."""
+def test_multilingual_indic_aliases_and_review_packet_parity(tmp_path):
+    """Unreviewed Indic aliases stay out of live canonicalization until signed approved."""
     import csv
     import unicodedata
     from pathlib import Path
 
-    from domain.spiritual_ontology import MULTILINGUAL_CONCEPT_ALIASES
+    from domain.spiritual_ontology import (
+        APPROVED_MULTILINGUAL_ALIASES,
+        CANONICAL_ENTITY_ALIASES,
+        MULTILINGUAL_CONCEPT_ALIASES,
+        canonical_candidate_entity_id,
+        load_approved_multilingual_aliases,
+    )
 
     assert MULTILINGUAL_CONCEPT_ALIASES
-    # NFD/NFKC equivalence on combining characters
+    assert APPROVED_MULTILINGUAL_ALIASES == {}
+    # NFD/NFKC equivalence on combining characters works across layers on approved terms
+    nfd_diacritic = unicodedata.normalize("NFD", "sākṣī bhāva")
+    assert domain_canonical_entity_id(nfd_diacritic) == "Witness Awareness"
+    assert service_canonical_entity_id(nfd_diacritic) == "Witness Awareness"
+    assert rag_canonical_entity_id(nfd_diacritic) == "Witness Awareness"
+
+    # Candidate helper handles NFD Indic scripts for audit/review verification
     nfd_hindi = unicodedata.normalize("NFD", "श्री कृष्णजी")
-    assert domain_canonical_entity_id(nfd_hindi) == "Sri Krishnaji"
+    assert canonical_candidate_entity_id(nfd_hindi) == "Sri Krishnaji"
 
     packet_path = (
         Path(__file__).resolve().parents[2]
@@ -207,12 +220,23 @@ def test_multilingual_indic_aliases_and_review_packet_parity():
     assert len(rows) >= 35
     languages = {row["language"] for row in rows}
     assert {"hi", "te", "ta", "kn", "ml", "mr", "bn"} <= languages
+    assert load_approved_multilingual_aliases(packet_path) == {}
     for row in rows:
-        # Never pre-sign human review packets
+        # Never pre-sign human review packets, and never admit unreviewed rows into live aliases
         assert row["reviewer_decision"] == ""
-        assert (
-            domain_canonical_entity_id(row["script_alias"])
-            == service_canonical_entity_id(row["script_alias"])
-            == rag_canonical_entity_id(row["script_alias"])
-            == row["canonical_entity"]
-        )
+        norm_alias = unicodedata.normalize("NFKC", row["script_alias"]).strip().lower()
+        assert norm_alias not in CANONICAL_ENTITY_ALIASES
+        assert domain_canonical_entity_id(row["script_alias"]) != row["canonical_entity"]
+        assert service_canonical_entity_id(row["script_alias"]) != row["canonical_entity"]
+        assert rag_canonical_entity_id(row["script_alias"]) != row["canonical_entity"]
+        assert canonical_candidate_entity_id(row["script_alias"]) == row["canonical_entity"]
+
+    approved_csv = tmp_path / "approved-aliases.csv"
+    approved_csv.write_text(
+        "id,language,script_alias,canonical_entity,source_basis,reviewer_decision,reviewer_id,reviewed_at\n"
+        "ont-hi-03,hi,एकम,Ekam,domain/spiritual_ontology.py::MULTILINGUAL_CONCEPT_ALIASES,approved,native-hi-1,2026-11-29T16:00:00Z\n"
+        "ont-hi-04,hi,सुंदर अवस्था,Beautiful State,domain/spiritual_ontology.py::MULTILINGUAL_CONCEPT_ALIASES,rejected,native-hi-1,2026-11-29T16:00:00Z\n"
+        "ont-hi-07,hi,दीक्षा,Deeksha,domain/spiritual_ontology.py::MULTILINGUAL_CONCEPT_ALIASES,approved,,\n",
+        encoding="utf-8",
+    )
+    assert load_approved_multilingual_aliases(approved_csv) == {"एकम": "Ekam"}

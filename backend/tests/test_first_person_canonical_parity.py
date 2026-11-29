@@ -338,3 +338,95 @@ def test_first_person_route_strips_withdrawn_related_clips(monkeypatch):
         assert resp.json().get("related_clips") in (None, [])
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_bridge_blocks_post_output_validation_withdrawal_before_side_effects(monkeypatch):
+    """A withdrawal occurring after output validation abstains before memory/seen side effects."""
+    from app.pipeline.stages.context import PipelineContext
+    from app.pipeline.stages.first_person_bridge import FirstPersonBridgeStage
+
+    text = "Notice the movement of thought without resistance."
+    clip = _clip_payload("ev-race", "vid-race", text)
+    cand = _candidate("ev-race", "vid-race", text)
+    withdrawn = False
+
+    async def _resolve(_ids, **_kwargs):
+        return {} if withdrawn else {"ev-race": cand}
+
+    resolve_mock = AsyncMock(side_effect=_resolve)
+    monkeypatch.setattr(chat_evidence, "resolve_active_candidates", resolve_mock)
+    monkeypatch.setattr(
+        "app.pipeline.stages.first_person_bridge.source_is_authoritatively_licensed",
+        lambda **_kwargs: True,
+    )
+    monkeypatch.setattr(settings, "first_person_chat_bridge_enabled", True)
+    monkeypatch.setattr(settings, "first_person_primary_mode", True)
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+
+    class _PassRail:
+        async def check_output(self, _txt):
+            nonlocal withdrawn
+            withdrawn = True
+            return {"blocked": False}
+
+    class _FakeContainer:
+        embedding = SimpleNamespace(
+            encode_single_full_async=AsyncMock(return_value={"dense": [0.1] * 1024, "sparse": {}})
+        )
+        guardrails = _PassRail()
+        redis_client = None
+
+    monkeypatch.setattr(
+        "app.pipeline.stages.first_person_bridge._fp_pipeline",
+        lambda _c: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        "services.first_person_pipeline.serve_first_person",
+        AsyncMock(
+            return_value=FirstPersonPipelineResult(
+                answer_text=text,
+                citations=[clip],
+                status="success",
+                is_direct_answer=True,
+                cached=False,
+                latency_ms=10.0,
+            )
+        ),
+    )
+    dispatched = []
+    monkeypatch.setattr(
+        "app.pipeline.stages.first_person_bridge._dispatch_fp_memory",
+        lambda *args, **kwargs: dispatched.append((args, kwargs)),
+    )
+
+    ctx = PipelineContext(
+        container=_FakeContainer(),
+        coordinator=SimpleNamespace(),
+        request=SimpleNamespace(),
+        user_msg="How do I watch thought without fighting it?",
+        trace_id="trace-post-output-withdrawal",
+        user={"id": "user-1", "app_metadata": {"tenant_id": "oneness"}},
+    )
+    with TenantContext.scope("oneness"):
+        res = await FirstPersonBridgeStage().run(ctx)
+
+    assert res is not None
+    assert res.citations == []
+    assert res.route_metadata["abstain_reason"] == "canonical_evidence_unavailable"
+    assert dispatched == []
+    assert resolve_mock.await_count >= 2
+
+    # pipeline_evidence_current also enforces strict verbatim checks for fp_served results
+    fp_res = SimpleNamespace(
+        citations=[clip],
+        intent="QUERY",
+        verification={"passed": True},
+        route_metadata={"fp_served": True, "related_clips": []},
+    )
+    monkeypatch.setattr(
+        chat_evidence,
+        "resolve_active_candidates",
+        AsyncMock(return_value={}),
+    )
+    assert await chat_evidence.pipeline_evidence_current(fp_res) is False

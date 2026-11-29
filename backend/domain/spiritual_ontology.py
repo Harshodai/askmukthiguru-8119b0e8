@@ -23,10 +23,12 @@ No external dependencies beyond the Python standard library.
 
 from __future__ import annotations
 
+import csv
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum, auto
+from pathlib import Path
 from typing import Optional
 
 # === ONTOLOGY VERSIONING ===
@@ -355,9 +357,71 @@ MULTILINGUAL_CONCEPT_ALIASES: dict[str, str] = {
     "দীক্ষা": "deeksha",
 }
 
-for _ml_alias, _canon_key in MULTILINGUAL_CONCEPT_ALIASES.items():
-    CANONICAL_ENTITY_ALIASES[unicodedata.normalize("NFKC", _ml_alias).strip().lower()] = (
-        CANONICAL_ENTITY_ALIASES[_canon_key]
+
+def load_approved_multilingual_aliases(
+    packet_path: str | Path | None = None,
+) -> dict[str, str]:
+    """Return ONLY explicitly human-approved Indic script aliases -> canonical entities.
+
+    Unreviewed rows (empty ``reviewer_decision``, missing ``reviewer_id``/``reviewed_at``,
+    or decisions other than ``approved``) are excluded so unreviewed multilingual aliases
+    never enter live canonicalization.
+    """
+    path = (
+        Path(packet_path)
+        if packet_path is not None
+        else Path(__file__).resolve().parents[2]
+        / "docs"
+        / "reviews"
+        / "2026-11-29-multilingual-ontology-aliases.csv"
+    )
+    if not path.is_file():
+        return {}
+    canonical_targets = set(CANONICAL_ENTITY_ALIASES.values())
+    approved: dict[str, str] = {}
+    with path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            decision = (row.get("reviewer_decision") or "").strip().lower()
+            reviewer_id = (row.get("reviewer_id") or "").strip()
+            reviewed_at = (row.get("reviewed_at") or "").strip()
+            alias = unicodedata.normalize("NFKC", row.get("script_alias") or "").strip().lower()
+            target = (row.get("canonical_entity") or "").strip()
+            if (
+                decision == "approved"
+                and reviewer_id
+                and reviewed_at
+                and alias
+                and target in canonical_targets
+            ):
+                approved[alias] = target
+    return approved
+
+
+APPROVED_MULTILINGUAL_ALIASES: dict[str, str] = load_approved_multilingual_aliases()
+CANONICAL_ENTITY_ALIASES.update(APPROVED_MULTILINGUAL_ALIASES)
+
+CANDIDATE_MULTILINGUAL_ENTITY_ALIASES: dict[str, str] = {
+    unicodedata.normalize("NFKC", _ml_alias).strip().lower(): CANONICAL_ENTITY_ALIASES[_canon_key]
+    for _ml_alias, _canon_key in MULTILINGUAL_CONCEPT_ALIASES.items()
+}
+
+
+def canonical_candidate_entity_id(name: str) -> str:
+    """Resolve an entity using reviewed aliases first, then unreviewed candidate translations.
+
+    Intended strictly for review-packet audits and coverage tests — runtime
+    ``canonical_entity_id`` never admits unreviewed aliases.
+    """
+    if not name:
+        return ""
+    normalized = normalize_entity_name(name)
+    stripped = _HONORIFIC_SUFFIX_RE.sub("", _HONORIFIC_PREFIX_RE.sub("", normalized)).strip()
+    return (
+        CANONICAL_ENTITY_ALIASES.get(stripped.lower())
+        or CANONICAL_ENTITY_ALIASES.get(normalized.lower())
+        or CANDIDATE_MULTILINGUAL_ENTITY_ALIASES.get(stripped.lower())
+        or CANDIDATE_MULTILINGUAL_ENTITY_ALIASES.get(normalized.lower())
+        or normalized
     )
 
 

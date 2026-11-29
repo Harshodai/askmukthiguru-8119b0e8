@@ -1162,9 +1162,10 @@ class FirstPersonBridgeStage(Stage):
             if isinstance(check, dict) and check.get("blocked"):
                 continue
             kept.append(clip)
-        from services.chat_evidence import citations_current
+        from services.chat_evidence import filter_current_verbatim_clips
 
-        return (kept or None) if await citations_current(kept, verbatim=True) else None
+        filtered = await filter_current_verbatim_clips(kept)
+        return filtered or None
 
     async def _bridge(self, ctx: PipelineContext) -> PipelineResult | None:
         query = str(getattr(ctx, "user_msg", "") or "").strip()
@@ -2151,6 +2152,16 @@ class FirstPersonBridgeStage(Stage):
         }
         if editorial_set is not None:
             verification["editorial_set"] = editorial_set
+        # Final withdrawal guard after output validation, content/persona checks, and Indic
+        # translation so a concurrent revocation cannot leak through or pollute memory/seen state.
+        if not await citations_current(citations, verbatim=True):
+            return await self._abstain(
+                ctx,
+                status,
+                boundaries,
+                compassion=distress_compassion,
+                reason="canonical_evidence_unavailable",
+            )
         # Dispatches consented canonical memory and outbox persistence asynchronously
         _dispatch_fp_memory(ctx, answer, citations)
         _signals_consented = bool(
