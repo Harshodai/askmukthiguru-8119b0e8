@@ -77,9 +77,9 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    Req["User Query + Verified JWT (tenant_id, user_id)"] --> Guard["InputGuardrailStage (X38) -> DistressStage -> CircuitBreakerStage"]
-    Guard -->|Safe Query| Cache["CacheCheckStage (Hot / Vector P90 / Scoped Exact / Semantic)"]
-    Cache -->|Miss / Stale Citation| Graph["LangGraph / UnifiedEvidenceHarness"]
+    Req["User Query + Verified JWT (tenant_id, user_id)"] --> Cache["CacheCheckStage (Hot / Vector P90 / Scoped Exact / Semantic)"]
+    Cache -->|Miss / Stale Citation| Guard["InputGuardrailStage (X38) -> DistressStage -> CircuitBreakerStage"]
+    Guard -->|Safe Query| Graph["GraphStage (LangGraph / UnifiedEvidenceHarness)"]
     Graph -->|first_person / legacy| FP["FirstPersonStore / Contract Gate"]
     Graph -->|canonical chat| Multi["Qdrant + Memgraph + OKFDiscovery"]
     Multi -->|evidence_id set| Resolve["PG CanonicalEvidenceRegistry.resolve"]
