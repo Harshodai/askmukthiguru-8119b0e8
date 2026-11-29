@@ -98,6 +98,14 @@ async def _drain_once(limit: int = 50) -> dict[str, int]:
             expected_receipt_id = expected_row.get("consent_receipt_id")
             if not expected_receipt_id:
                 return False
+            channel_session = str((expected_row.get("payload") or {}).get("whatsapp_session") or "")
+            if channel_session.startswith("wa_"):
+                from services.whatsapp_service import has_whatsapp_memory_consent
+
+                if not await has_whatsapp_memory_consent(
+                    getattr(container, "supabase_client", None), channel_session, expected_user_id
+                ):
+                    return False
             current_receipt = await outbox.active_consent(
                 user_id=expected_user_id,
                 tenant_id=expected_tenant_id,

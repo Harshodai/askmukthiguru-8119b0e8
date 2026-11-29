@@ -2,6 +2,7 @@
 
 ## Current request — 2026-11-25: launch emails, WhatsApp, funnel and search
 
+- [x] Owner requested blocked Brevo IP on 2026-11-29; fresh gateway check confirmed `2a07:8241:fca:1001:0:87:0:d`. Allow only this observed address, not a guessed range; email retry waits on owner approval in Brevo.
 - [ ] Connect an approved dedicated email service and verified sender; send signup confirmations with private unsubscribe links to the two owner-supplied test addresses and verify send outcomes.
 - [ ] Reuse the launch-list intake, add durable confirmation delivery/retry and suppression, and verify unsubscribe/readback without exposing subscriber membership.
 - [ ] Complete the existing WhatsApp linked-account bot, consented profile continuity, two-channel confirmation and durable receive/send/status handling; preserve the phone app.

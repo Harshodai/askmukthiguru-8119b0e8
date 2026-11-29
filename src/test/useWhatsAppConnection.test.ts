@@ -34,6 +34,18 @@ describe('WhatsApp account-scoped confirmations', () => {
     expect(result.current.error).not.toBeNull();
   });
 
+  it('does not activate a staged website approval before WhatsApp confirms', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(response({ linked: false }) as Response)
+      .mockResolvedValueOnce(response({ success: true, pending_whatsapp_confirmation: true,
+        return_url: 'https://wa.me/919030690781?text=START' }) as Response);
+    const { result } = renderHook(() => useWhatsAppConnection());
+    await waitFor(() => expect(result.current.status?.linked).toBe(false));
+    await act(async () => { expect(await result.current.verify('private_challenge_123456789', false, false)).toBe(true); });
+    expect(result.current.status?.linked).toBe(false);
+    expect(result.current.status?.memory_write_consent).toBe(false);
+    expect(result.current.pendingReturnUrl).toBe('https://wa.me/919030690781?text=START');
+  });
+
   it('keeps account linked when unlink is not confirmed', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(response(linked()) as Response).mockResolvedValueOnce(response({ success: false }) as Response);
     const { result } = renderHook(() => useWhatsAppConnection());

@@ -227,8 +227,7 @@ async def verify_link_challenge(
     tenant_id: str = "oneness",
 ) -> dict[str, Any]:
     """
-    Verify and consume a link challenge, binding the phone number to user_id.
-    Enforces atomic single-use, expiry, and decouples DPDP consent.
+    Stage authenticated website approval. A fresh signed WhatsApp reply must finish linking.
     """
     if not token or not token.strip():
         raise ValueError("Challenge token is required")
@@ -237,19 +236,47 @@ async def verify_link_challenge(
 
     def _redeem():
         return supabase.rpc(
-            "redeem_whatsapp_link",
+            "stage_whatsapp_link",
             {
                 "p_token_hash": hash_token(token),
                 "p_user_id": user_id,
-                "p_tenant_id": tenant_id,
             },
         ).execute()
 
     result = await asyncio.to_thread(_redeem)
     rows = getattr(result, "data", None)
-    if not isinstance(rows, list) or len(rows) != 1 or rows[0].get("user_id") != user_id:
+    if not isinstance(rows, list) or len(rows) != 1:
         raise ValueError("Unable to confirm account linking")
     return rows[0]
+
+
+async def pending_whatsapp_link(supabase: Any, phone: str, challenge_id: str | None = None) -> dict[str, Any] | None:
+    """Pending website request visible only to its signed originating WhatsApp conversation."""
+    def _query():
+        query = (supabase.table("whatsapp_link_challenges").select("id,challenge_token_hash,confirmed_web_user_id")
+                 .eq("phone_number_hash", hash_phone(phone)).eq("confirmed_whatsapp", True)
+                 .is_("consumed_at", "null").gt("expires_at", datetime.now(UTC).isoformat())
+                 .not_.is_("confirmed_web_user_id", "null"))
+        if challenge_id:
+            query = query.eq("id", challenge_id)
+        return query.order("created_at", desc=True).limit(1).execute()
+    result = await asyncio.to_thread(_query)
+    rows = getattr(result, "data", None) or []
+    return rows[0] if rows else None
+
+
+async def confirm_whatsapp_link(supabase: Any, phone: str, challenge_id: str) -> bool:
+    """Only call from a raw-body-verified Meta event, never a website phone field."""
+    pending = await pending_whatsapp_link(supabase, phone, challenge_id)
+    if not pending:
+        return False
+    def _redeem():
+        return supabase.rpc("redeem_whatsapp_link", {
+            "p_token_hash": pending["challenge_token_hash"],
+            "p_user_id": pending["confirmed_web_user_id"], "p_tenant_id": "oneness",
+        }).execute()
+    result = await asyncio.to_thread(_redeem)
+    return bool(getattr(result, "data", None))
 
 
 async def get_link_status(supabase: Any, user_id: str) -> dict[str, Any]:

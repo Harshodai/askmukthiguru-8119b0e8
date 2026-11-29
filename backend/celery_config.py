@@ -153,6 +153,7 @@ celery_app.conf.task_routes = {
     "tasks.okf_extract_tasks.extract_okf_entries": {"queue": "okf"},
     "tasks.memory_outbox_tasks.drain_memory_outbox": {"queue": "memory"},
     "tasks.layered_memory_tasks.process_batched_memories": {"queue": "memory"},
+    "tasks.whatsapp_tasks.process_whatsapp_turn_task": {"queue": "memory"},
     "tasks.celery_metrics.beat_heartbeat": {"queue": "memory"},
 }
 

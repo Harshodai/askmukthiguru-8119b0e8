@@ -34,6 +34,8 @@ from services.whatsapp_service import (
     clean_phone,
     clear_whatsapp_session,
     create_link_challenge,
+    confirm_whatsapp_link,
+    pending_whatsapp_link,
     get_account_link_by_phone,
     get_link_status,
     hash_phone,
@@ -60,17 +62,19 @@ _SEEN_SET: set[str] = set()
 
 
 def _is_duplicate_event(event_id: str) -> bool:
-    """Check and record event_id for deduplication."""
+    """Only accepted events count as duplicates; a failed enqueue must remain retryable."""
+    return bool(event_id and event_id in _SEEN_SET)
+
+
+def _record_processed_event(event_id: str) -> None:
+    """Process-local optimization only; durable cross-worker idempotency remains a release gate."""
     if not event_id:
-        return False
-    if event_id in _SEEN_SET:
-        return True
+        return
     if len(_SEEN_MSG_IDS) >= 1000:
         evicted = _SEEN_MSG_IDS.popleft()
         _SEEN_SET.discard(evicted)
     _SEEN_MSG_IDS.append(event_id)
     _SEEN_SET.add(event_id)
-    return False
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +261,28 @@ async def meta_webhook_receiver(
                     settings, "whatsapp_link_base_url", "https://askmukthiguru.com"
                 ).rstrip("/")
 
+                if upper_body.startswith("CONFIRM_LINK_"):
+                    if not db:
+                        raise HTTPException(status_code=503, detail="Link service unavailable")
+                    from tasks.whatsapp_tasks import _send_meta_outbound
+                    confirmed = await confirm_whatsapp_link(db, clean_from, text_body[len("CONFIRM_LINK_"):])
+                    _send_meta_outbound(phone_number_id, clean_from,
+                        "Account connected. History and memory remain off; enable them separately in your website Profile."
+                        if confirmed else "This confirmation is invalid or expired. Send LINK for a fresh request.")
+                    continue
+
+                if upper_body == "START" and db:
+                    pending = await pending_whatsapp_link(db, clean_from)
+                    if pending:
+                        from tasks.whatsapp_tasks import _send_meta_interactive
+                        _send_meta_interactive(phone_number_id, build_meta_interactive_buttons(
+                            to_number=clean_from,
+                            body_text="A website sign-in requested connection to this WhatsApp number. Confirm only if you personally signed in and requested this connection. History and memory stay off.",
+                            buttons=[(f"CONFIRM_LINK_{pending['id']}", "Confirm Account")],
+                        ))
+                        continue
+                    await resume_account_by_phone(db, clean_from)
+
                 if upper_body in ("LINK", "CONNECT"):
                     # Generate single-use linking challenge
                     try:
@@ -266,9 +292,7 @@ async def meta_webhook_receiver(
                                 db, clean_from, confirmed_whatsapp=True
                             )
                         if not token:
-                            from services.whatsapp_service import generate_link_token
-
-                            token = generate_link_token()
+                            raise HTTPException(status_code=503, detail="Link service unavailable")
 
                         link_url = f"{base_url}/link-whatsapp#code={token}"
                         link_msg = (
@@ -288,11 +312,9 @@ async def meta_webhook_receiver(
 
                 if upper_body in ("STOP", "OPTOUT", "UNSUBSCRIBE"):
                     logger.info("WhatsApp user %s sent STOP", mask_phone(clean_from))
-                    if db:
-                        try:
-                            await optout_account_by_phone(db, clean_from)
-                        except Exception as e:
-                            logger.error("Failed persisting STOP opt-out: %s", e)
+                    if not db:
+                        raise HTTPException(status_code=503, detail="Privacy service unavailable")
+                    await optout_account_by_phone(db, clean_from)
                     clear_whatsapp_session(p_hash)
                     stop_msg = (
                         "🛑 You have opted out of AskMukthiGuru messages on WhatsApp. "
@@ -304,8 +326,8 @@ async def meta_webhook_receiver(
                     continue
 
                 if upper_body in ("RESET", "CLEAR"):
-                    clear_whatsapp_session(p_hash)
-                    reset_msg = "🧹 Fresh page. Your WhatsApp conversation context has been reset. What would you like to ask?"
+                    reset = clear_whatsapp_session(p_hash)
+                    reset_msg = "Temporary session cleared. Saved history and memory were not erased; manage those in Profile." if reset else "Session reset could not be confirmed. Try again; saved history and memory were not erased."
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, reset_msg)
@@ -313,12 +335,8 @@ async def meta_webhook_receiver(
 
                 # Human Coexistence Handoff: Pause automated AI for 60 min to let phone app operator reply directly
                 if upper_body in ("HUMAN", "SUPPORT", "AGENT", "HELP_HUMAN", "BTN_HUMAN"):
-                    pause_whatsapp_ai(p_hash, duration_seconds=3600)
-                    human_msg = (
-                        "🤝 *Connecting you to a Guide / Team Member*\n\n"
-                        "Automated AI responses are paused for the next 60 minutes so our team can personally assist you directly on this chat.\n\n"
-                        "To resume automated wisdom guidance sooner at any point, simply send *RESUME*."
-                    )
+                    paused = pause_whatsapp_ai(p_hash, duration_seconds=3600)
+                    human_msg = "Automated replies paused for 60 minutes. A human reply is not guaranteed. Send RESUME to resume automation." if paused else "Pause could not be confirmed. Send STOP to opt out. A human reply is not guaranteed."
                     from tasks.whatsapp_tasks import _send_meta_outbound
 
                     _send_meta_outbound(phone_number_id, clean_from, human_msg)
@@ -346,7 +364,7 @@ async def meta_webhook_receiver(
                         "Ask any question regarding meditation, spiritual teachings, or inner peace.\n\n"
                         "• *LINK*: Connect your WhatsApp with your AskMukthiGuru web account.\n"
                         "• *RESET*: Clear active conversation context.\n"
-                        "• *HUMAN*: Pause AI to speak with a human team member.\n"
+                        "• *HUMAN*: Request a pause; human availability is not guaranteed.\n"
                         "• *STOP*: Opt out from automated messages.\n\n"
                         "For urgent crisis support, call Tele-MANAS at *14416* (24/7, toll-free India)."
                     )
@@ -360,7 +378,7 @@ async def meta_webhook_receiver(
                     buttons = [
                         ("btn_ask", "Ask a Question"),
                         ("btn_practice", "Today's Practice"),
-                        ("btn_human", "Human Help"),
+                        ("btn_human", "Pause Replies"),
                     ]
                     btn_payload = build_meta_interactive_buttons(
                         to_number=clean_from,
@@ -422,9 +440,7 @@ async def meta_webhook_receiver(
                         except Exception as exc:
                             logger.exception("Failed generating link challenge: %s", exc)
                     if not token:
-                        from services.whatsapp_service import generate_link_token
-
-                        token = generate_link_token()
+                        raise HTTPException(status_code=503, detail="Link service unavailable")
 
                     from services.guru_registry import default_founders_label
 
@@ -445,15 +461,10 @@ async def meta_webhook_receiver(
 
                 # D. Connected/Returning Greetings
                 if upper_body in ("START", "CONFIRM"):
-                    if db:
-                        try:
-                            await resume_account_by_phone(db, clean_from)
-                        except Exception as e:
-                            logger.debug("Resume status note: %s", e)
                     buttons = [
                         ("btn_ask", "Ask a Question"),
                         ("btn_practice", "Today's Practice"),
-                        ("btn_human", "Human Help"),
+                        ("btn_human", "Pause Replies"),
                     ]
                     welcome_btn_payload = build_meta_interactive_buttons(
                         to_number=clean_from,
@@ -481,16 +492,10 @@ async def meta_webhook_receiver(
                         metadata={"wamid": wamid, "phone_number_id": phone_number_id},
                     )
                     logger.info("Enqueued Celery task for WhatsApp message %s", wamid)
+                    _record_processed_event(wamid)
                 except Exception as exc:
-                    logger.warning("Celery dispatch unavailable (%s); executing inline", exc)
-                    from tasks.whatsapp_tasks import process_whatsapp_turn_task
-
-                    process_whatsapp_turn_task(
-                        channel="meta",
-                        phone=clean_from,
-                        user_message=text_body,
-                        metadata={"wamid": wamid, "phone_number_id": phone_number_id},
-                    )
+                    logger.warning("Celery dispatch unavailable: %s", type(exc).__name__)
+                    raise HTTPException(status_code=503, detail="Message queue unavailable") from exc
 
     return {"status": "ok"}
 
@@ -506,24 +511,7 @@ async def start_account_link(
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     """Generate a single-use linking token for a given phone number."""
-    db = getattr(container, "supabase_client", None)
-    if not db:
-        raise HTTPException(status_code=501, detail="Database unavailable")
-
-    try:
-        raw_token, challenge = await create_link_challenge(db, body.phone, confirmed_whatsapp=False)
-        base_url = getattr(settings, "whatsapp_link_base_url", "https://askmukthiguru.com").rstrip(
-            "/"
-        )
-        return {
-            "token": raw_token,
-            "masked_phone": challenge["phone_number_masked"],
-            "expires_at": challenge["expires_at"],
-            "link_url": f"{base_url}/link-whatsapp#code={raw_token}",
-        }
-    except Exception as exc:
-        logger.exception("Failed starting account link: %s", exc)
-        raise HTTPException(status_code=400, detail=str(exc))
+    raise HTTPException(status_code=400, detail="Send LINK from your WhatsApp number to start secure account linking")
 
 
 @router.post("/link/verify")
@@ -548,21 +536,6 @@ async def verify_account_link(
     try:
         link = await verify_link_challenge(db, body.code, user_id)
 
-        sync_consent = False
-        memory_consent = False
-        if body.sync_history_consent is not None or body.memory_write_consent is not None:
-            updated = await update_link_consent(
-                db,
-                user_id,
-                sync_history_consent=body.sync_history_consent,
-                memory_write_consent=body.memory_write_consent,
-            )
-            sync_consent = updated.get("sync_history_consent", False)
-            memory_consent = updated.get("memory_write_consent", False)
-        else:
-            sync_consent = bool(link.get("sync_history_consent", False))
-            memory_consent = bool(link.get("memory_write_consent", False))
-
         waba_phone = getattr(settings, "meta_phone_number", "").strip().lstrip("+")
         return_url = (
             f"https://wa.me/{waba_phone}?text=START" if waba_phone else "https://wa.me/?text=START"
@@ -571,9 +544,10 @@ async def verify_account_link(
         return {
             "success": True,
             "masked_phone": link.get("phone_number_masked"),
-            "sync_history_consent": sync_consent,
-            "memory_write_consent": memory_consent,
-            "linked_at": link.get("linked_at"),
+            "pending_whatsapp_confirmation": True,
+            "sync_history_consent": False,
+            "memory_write_consent": False,
+            "linked_at": None,
             "return_url": return_url,
         }
     except ValueError as exc:

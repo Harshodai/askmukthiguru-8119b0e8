@@ -265,6 +265,7 @@ class MemoryStage(Stage):
                 session_id=stable_session_id,
                 consent_receipt_id=consent.get("id"),
                 payload={
+                    "whatsapp_session": whatsapp_session if is_whatsapp else None,
                     "user_message": user_msg,
                     "assistant_answer": final_answer,
                     "prior_messages": chat_body_messages,

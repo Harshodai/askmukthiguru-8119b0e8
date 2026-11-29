@@ -4302,6 +4302,12 @@ export type Database = {
         }
       }
       seed_admin_demo: { Args: never; Returns: Json }
+      stage_whatsapp_link: {
+        Args: { p_token_hash: string; p_user_id: string }
+        Returns: {
+          phone_number_masked: string
+        }[]
+      }
       subscribe_launch_updates: {
         Args: { p_consent: boolean; p_email: string; p_source: string }
         Returns: string

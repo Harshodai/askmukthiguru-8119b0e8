@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
-import { clearWhatsAppChallenge, DISCONNECTED_WHATSAPP, normalizeWhatsAppStatus, whatsappRequest, type WhatsAppStatus } from '@/lib/whatsappConnection';
+import { clearWhatsAppChallenge, DISCONNECTED_WHATSAPP, normalizeWhatsAppStatus, safeWhatsAppReturnUrl, whatsappRequest, type WhatsAppStatus } from '@/lib/whatsappConnection';
 
 /** Share account-scoped connection state between Profile and the linking page. */
 export function useWhatsAppConnection() {
@@ -11,6 +11,7 @@ export function useWhatsAppConnection() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingReturnUrl, setPendingReturnUrl] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const current = useRef<Session | null>(null);
   const alive = useRef(true);
@@ -27,6 +28,7 @@ export function useWhatsAppConnection() {
       }
       if (current.current?.user.id !== next?.user.id) {
         setStatus(null);
+        setPendingReturnUrl(null);
         setError(null);
         setBusy(false);
         if (current.current) clearWhatsAppChallenge();
@@ -87,6 +89,14 @@ export function useWhatsAppConnection() {
     if (!result) return false;
     try {
       if (result.success !== true) throw new Error('Connection was not confirmed. Request a fresh link in WhatsApp.');
+      if (result.pending_whatsapp_confirmation === true) {
+        const destination = safeWhatsAppReturnUrl(result.return_url);
+        if (!destination) throw new Error('WhatsApp return destination is unavailable. Request a fresh link.');
+        setPendingReturnUrl(destination);
+        setStatus({ ...DISCONNECTED_WHATSAPP });
+        clearWhatsAppChallenge();
+        return true;
+      }
       setStatus(normalizeWhatsAppStatus({ ...result, linked: true }));
       clearWhatsAppChallenge();
       return true;
@@ -110,6 +120,6 @@ export function useWhatsAppConnection() {
     return true;
   }
 
-  return { session, authLoading, status, loading, busy, error, verify, updateConsent, unlink,
+  return { session, authLoading, status, loading, busy, error, pendingReturnUrl, verify, updateConsent, unlink,
     retry: () => setRefresh(value => value + 1) };
 }

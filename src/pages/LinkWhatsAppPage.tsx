@@ -15,11 +15,9 @@ export default function LinkWhatsAppPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const connection = useWhatsAppConnection();
-  const { session, authLoading, status, loading, busy, error } = connection;
+  const { session, authLoading, status, loading, busy, error, pendingReturnUrl } = connection;
   const [code, setCode] = useState('');
   const [invalidLink, setInvalidLink] = useState(false);
-  const [initialSyncConsent, setInitialSyncConsent] = useState(false);
-  const [initialMemoryConsent, setInitialMemoryConsent] = useState(false);
 
   useEffect(() => {
     const fragment = new URLSearchParams(location.hash.replace(/^#/, ''));
@@ -40,9 +38,9 @@ export default function LinkWhatsAppPage() {
   const handleVerify = async () => {
     const pending = readWhatsAppChallenge();
     if (!pending || pending !== code) { setCode(''); setInvalidLink(true); return; }
-    if (await connection.verify(pending, initialSyncConsent, initialMemoryConsent)) {
+    if (await connection.verify(pending, false, false)) {
       setCode('');
-      toast.success('WhatsApp number connected successfully!');
+      toast.success('Website approval saved. Finish confirmation in your WhatsApp conversation.');
     }
   };
 
@@ -104,20 +102,16 @@ export default function LinkWhatsAppPage() {
                   <Button variant="ghost" className="text-destructive" disabled={busy} onClick={handleUnlink}><LogOut className="h-4 w-4 mr-2" />Disconnect WhatsApp</Button>
                 </div>
               </>
+            ) : pendingReturnUrl ? (
+              <div className="space-y-4" role="status">
+                <p className="text-sm text-muted-foreground">Website approval saved. Return to your WhatsApp conversation, send START, then tap Confirm Account. Your number is not linked until that final confirmation.</p>
+                <Button asChild className="w-full"><a href={pendingReturnUrl} rel="noreferrer"><MessageSquare className="mr-2 h-4 w-4" />Confirm in WhatsApp</a></Button>
+                <Button variant="outline" disabled={loading} onClick={connection.retry}>Check Connection</Button>
+              </div>
             ) : status && code ? (
               <>
                 <p className="text-sm text-muted-foreground">Only continue if you requested this link from your own WhatsApp conversation.</p>
-                <section className="space-y-4 border-t pt-4" aria-label="Optional privacy choices">
-                  <h2 className="text-sm font-semibold">Optional privacy choices</h2>
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0 space-y-1"><label htmlFor="initial-history" className="text-sm font-medium">Sync Chat History</label><p className="text-xs text-muted-foreground">Show WhatsApp messages in website history.</p></div>
-                    <Switch id="initial-history" aria-label="Sync Chat History" checked={initialSyncConsent} disabled={busy} onCheckedChange={setInitialSyncConsent} />
-                  </div>
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0 space-y-1"><label htmlFor="initial-memory" className="text-sm font-medium">Spiritual Journey Memory</label><p className="text-xs text-muted-foreground">Allow saved WhatsApp reflections under your memory consent settings.</p></div>
-                    <Switch id="initial-memory" aria-label="Spiritual Journey Memory" checked={initialMemoryConsent} disabled={busy} onCheckedChange={setInitialMemoryConsent} />
-                  </div>
-                </section>
+                <p className="text-sm text-muted-foreground">History and memory stay off. You can enable either separately in Profile after confirming inside WhatsApp.</p>
                 <Button className="w-full" disabled={busy} onClick={handleVerify}>{busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin motion-reduce:animate-none" /> : <ShieldCheck className="h-4 w-4 mr-2" />}Confirm & Link WhatsApp</Button>
               </>
             ) : status && (
