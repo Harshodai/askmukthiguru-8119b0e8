@@ -17,7 +17,7 @@ def service_functions():
         if not (isinstance(node, ast.ImportFrom) and node.module == "app.config")
     ]
     namespace = {"settings": SimpleNamespace(), "__name__": "isolated_whatsapp_service"}
-    exec(compile(tree, str(path), "exec"), namespace)
+    exec(compile(tree, str(path), "exec"), namespace)  # nosec B102 -- isolated AST load of repo file
     return namespace
 
 
