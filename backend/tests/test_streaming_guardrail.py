@@ -263,7 +263,7 @@ async def test_direct_stream_sets_no_cache_and_no_buffering_headers():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("withdrawal", ["before_done", "after_done", None])
+@pytest.mark.parametrize("withdrawal", ["before_done", "during_quota", "after_done", None])
 async def test_direct_governed_sse_withholds_teaching_until_freshness_check(
     monkeypatch, withdrawal
 ):
@@ -278,6 +278,13 @@ async def test_direct_governed_sse_withholds_teaching_until_freshness_check(
         AsyncMock(side_effect=lambda rows, **kw: not rows or active),
     )
     orchestrator = ChatStreamRequestOrchestrator(_make_container())
+
+    async def claim(*args):
+        nonlocal active
+        if withdrawal == "during_quota":
+            active = False
+
+    monkeypatch.setattr(orchestrator, "_claim_anon_quota", claim)
 
     async def execute(**kwargs):
         queue = kwargs["stream_queue"]
@@ -305,9 +312,9 @@ async def test_direct_governed_sse_withholds_teaching_until_freshness_check(
     assert "Still working" in transcript
     assert "Unverified" not in transcript
     assert "event: token" not in transcript
-    assert ("event: done" in transcript) == (withdrawal != "before_done")
+    assert ("event: done" in transcript) == (withdrawal not in {"before_done", "during_quota"})
     assert ("event: final" in transcript) == (withdrawal is None)
     assert ("Evidence-backed final answer" in transcript) == (withdrawal is None)
     assert ("event: error" in transcript) == (withdrawal is not None)
-    if withdrawal == "before_done":
+    if withdrawal in {"before_done", "during_quota"}:
         assert "reviewed-span" not in transcript
