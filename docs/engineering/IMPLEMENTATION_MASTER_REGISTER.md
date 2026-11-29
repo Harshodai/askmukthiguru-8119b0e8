@@ -41,6 +41,13 @@ Use the disposable Compose project above to verify migrations and worker behavio
 
 ## Next integration milestone
 
+### November 29 independent PR #130 follow-up
+
+- GitHub confirmed `9d1051fbc` at 11 successful checks, with Supabase Preview skipped. The PR was already marked ready for review. Astra independently identified a first-person withdrawal window after output validation, unreviewed ontology aliases entering canonicalization, and incomplete editorial book coverage reporting. Dedicated isolated implementation lanes are addressing these findings.
+- The direct-upload fix resolves the ordinary corpus once before file writes, rejects protected configured aliases, and stamps only the returned point IDs through the injected Qdrant service. The timed-caption fixture now requires partial status for a mixed batch. Disposable PostgreSQL/PostgREST and upload checks passed 30 cases. The previous rerun exposed the stale fixture expectation.
+- Hosted app and cron worker were observed on `53dbb7dc1`, tracking `main` with check-suite gating disabled. The worker had a daily cron, neither service had a volume, and Supabase's migration list lacked the 13 candidate versions. Read-only catalog access confirmed preexisting canonical evidence and editorial project tables but no speaker-review or editorial media jobs tables. The [pre-release checklist](RAILWAY_PRE_RELEASE_CHECKLIST_2026-11-28.md) records the resulting cutover and rollback prerequisites.
+- The documented frontend and Railway app returned HTTP 200. The Railway health endpoint reported alive on the deployed baseline. The configured custom API domain and apex failed DNS resolution from this host. Signed-in hosted faculty journeys and the candidate's hosted behavior remain unverified.
+
 ### November 29 PR #130 engineering acceptance closure
 
 - Reconciled PR #130 head (`codex/evidence-pr129-reconciled-20261129`, verified across `d5cc26b99` and `222b5869b` with **11/11 GitHub Actions / PR checks passing** on `222b5869b`: `Backend Lint & Test` `15,975 passed, 143 skipped, 3 deselected` / `72.19%` coverage / pinned `mypy==2.1.0` ratchet, `Frontend Lint & Test` `221 passed | 1 skipped (222)` Vitest files, `Validate Pre-commit Hooks`, `release-invariants`, and all 4 `Main Hard Gates` jobs) and closed the following engineering gaps in isolation:
