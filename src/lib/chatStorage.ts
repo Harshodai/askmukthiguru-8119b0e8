@@ -6,6 +6,14 @@ import { sha256Hex } from '@/lib/authConstants';
 import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
 import type { SupportedStorage } from '@supabase/supabase-js';
+import {
+  captureChatHistoryScope,
+  CHAT_HISTORY_PREFIX,
+  getCachedChatHistoryScope,
+  isCurrentChatHistoryScope,
+  scopedChatKey,
+  type ChatHistoryScope,
+} from './chatHistoryScope';
 
 const isNative = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
 
@@ -35,8 +43,19 @@ const LOCAL_CHAT_KEYS = [
  * This is intentionally storage-adapter based so native Preferences are purged
  * too; callers should await it before presenting the next signed-in session.
  */
-export const clearLocalChatData = async (): Promise<void> => {
-  await Promise.all(LOCAL_CHAT_KEYS.map((key) => storage.removeItem(key)));
+export const clearLocalChatData = async ({ includeLegacy = true } = {}): Promise<void> => {
+  const nativeKeys = isNative ? (await Preferences.keys()).keys : [];
+  const localKeys = Object.keys(localStorage).filter((key) => key.startsWith(CHAT_HISTORY_PREFIX));
+  const sessionKeys = Object.keys(sessionStorage).filter((key) => key.startsWith(CHAT_HISTORY_PREFIX));
+  // Old entries have no reliable owner metadata. Leave them quarantined on
+  // regular auth transitions, and include them in an explicit local erasure.
+  const legacy = includeLegacy ? LOCAL_CHAT_KEYS : [];
+  for (const key of [...localKeys, ...legacy]) localStorage.removeItem(key);
+  for (const key of [...sessionKeys, 'askmukthiguru_stream_checkpoint']) sessionStorage.removeItem(key);
+  if (isNative) {
+    await Promise.all([...nativeKeys.filter((key) => key.startsWith(CHAT_HISTORY_PREFIX)), ...legacy]
+      .map((key) => storage.removeItem(key)));
+  }
 };
 
 export interface MessageFeedback {
@@ -130,10 +149,12 @@ const FEEDBACK_KEY = 'askmukthiguru_feedback';
 
 export const saveFeedback = (messageId: string, feedback: MessageFeedback): void => {
   if (_incognito) return;
+  const scope = getCachedChatHistoryScope();
+  if (!scope) return;
   try {
     const all = loadAllFeedback();
     all[messageId] = feedback;
-    localStorage.setItem(FEEDBACK_KEY, JSON.stringify(all));
+    localStorage.setItem(scopedChatKey(scope, FEEDBACK_KEY), JSON.stringify(all));
   } catch (e) {
     console.error('Failed to save feedback:', e);
   }
@@ -266,12 +287,15 @@ const ConversationSchema = z.object({
 });
 
 export const loadAllFeedback = (): Record<string, MessageFeedback> => {
+  const scope = getCachedChatHistoryScope();
+  if (!scope) return {};
+  const key = scopedChatKey(scope, FEEDBACK_KEY);
   try {
-    const raw = localStorage.getItem(FEEDBACK_KEY);
+    const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (typeof parsed !== 'object' || parsed === null) {
-        localStorage.removeItem(FEEDBACK_KEY);
+        localStorage.removeItem(key);
         return {};
       }
       // Re-hydrate dates
@@ -284,7 +308,7 @@ export const loadAllFeedback = (): Record<string, MessageFeedback> => {
     }
   } catch (e) {
     console.error('Failed to load feedback — clearing corrupted data:', e);
-    localStorage.removeItem(FEEDBACK_KEY);
+    localStorage.removeItem(key);
   }
   return {};
 };
@@ -319,7 +343,8 @@ export function isIncognitoMode(): boolean {
 
 export const getMaxConversations = (): number => {
   try {
-    const raw = localStorage.getItem(MAX_CONVERSATIONS_KEY);
+    const scope = getCachedChatHistoryScope();
+    const raw = scope && localStorage.getItem(scopedChatKey(scope, MAX_CONVERSATIONS_KEY));
     const parsed = raw ? parseInt(raw, 10) : NaN;
     if (!isNaN(parsed) && parsed > 0) return parsed;
   } catch { /* storage is unavailable; use the documented safe default */ }
@@ -329,7 +354,8 @@ export const getMaxConversations = (): number => {
 /** Read the user-configured retention window in days (default: 90). */
 export const getRetentionDays = (): number => {
   try {
-    const raw = localStorage.getItem(RETENTION_DAYS_KEY);
+    const scope = getCachedChatHistoryScope();
+    const raw = scope && localStorage.getItem(scopedChatKey(scope, RETENTION_DAYS_KEY));
     const parsed = raw ? parseInt(raw, 10) : NaN;
     if (!isNaN(parsed) && parsed > 0) return parsed;
   } catch { /* storage is unavailable; use the documented safe default */ }
@@ -339,25 +365,13 @@ export const getRetentionDays = (): number => {
 /** Persist the retention window in days and immediately prune stale conversations. */
 export const setRetentionDays = (days: number): void => {
   try {
+    const scope = getCachedChatHistoryScope();
+    if (!scope) return;
     const clamped = Math.max(1, Math.min(365, days));
-    localStorage.setItem(RETENTION_DAYS_KEY, clamped.toString());
-    // Inline purge to avoid forward-reference to purgeConversationsByAge
-    const currentId = localStorage.getItem(CURRENT_CONVERSATION_KEY);
-    const cutoff = Date.now() - clamped * 24 * 60 * 60 * 1000;
-    const raw = localStorage.getItem(CONVERSATIONS_KEY);
-    if (!raw) return;
-    const all = JSON.parse(raw) as Array<{ id: string; updatedAt: string }>;
-    const keep = all.filter(
-      (c) => c.id === currentId || new Date(c.updatedAt).getTime() >= cutoff
-    );
-    if (keep.length < all.length) {
-      localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(keep));
-    }
+    localStorage.setItem(scopedChatKey(scope, RETENTION_DAYS_KEY), clamped.toString());
+    void purgeConversationsByAge(clamped, scope);
   } catch { /* storage is unavailable; use the documented safe default */ }
 };
-
-// Backwards compatible constant for internal use (now derived at runtime)
-const MAX_CONVERSATIONS = getMaxConversations();
 
 export const generateId = (): string => {
   const cryptoObj = typeof window !== 'undefined' ? window.crypto : (typeof crypto !== 'undefined' ? crypto : null);
@@ -378,36 +392,42 @@ export const generateId = (): string => {
 // Legacy functions for backward compatibility
 export const saveChatHistory = (messages: Message[]): void => {
   if (_incognito) return;
+  const scope = getCachedChatHistoryScope();
+  if (!scope) return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(messages));
+    localStorage.setItem(scopedChatKey(scope, STORAGE_KEY), JSON.stringify(messages));
   } catch (error) {
     console.error('Failed to save chat history:', error);
   }
 };
 
 export const loadChatHistory = (): Message[] => {
+  const scope = getCachedChatHistoryScope();
+  if (!scope) return [];
+  const key = scopedChatKey(scope, STORAGE_KEY);
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = localStorage.getItem(key);
     if (stored) {
       const parsed = JSON.parse(stored) as StoredConversationRecord[];
       const result = z.array(MessageSchema).safeParse(parsed);
       if (!result.success) {
         console.error('Corrupted chat history — clearing:', result.error.message);
-        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(key);
         return [];
       }
       return result.data as Message[];
     }
   } catch (error) {
     console.error('Failed to load chat history — clearing corrupted data:', error);
-    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(key);
   }
   return [];
 };
 
 export const clearChatHistory = (): void => {
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    const scope = getCachedChatHistoryScope();
+    if (scope) localStorage.removeItem(scopedChatKey(scope, STORAGE_KEY));
   } catch (error) {
     console.error('Failed to clear chat history:', error);
   }
@@ -431,20 +451,17 @@ export function citationLedgerFlags(c: Pick<Citation, 'rightsCleared' | 'speaker
 // ── Cloud sync ────────────────────────────────────────────────────
 // Mirrors a conversation + its messages into Supabase for authenticated users.
 // Fire-and-forget: never blocks the local-first save. Failures are logged only.
-async function syncConversationToDb(conversation: Conversation): Promise<void> {
+async function syncConversationToDb(conversation: Conversation, scope: ChatHistoryScope): Promise<void> {
   // Defense in depth: callers normally reach this only through
   // saveConversation, but cloud sync is itself a persistence boundary.
-  if (conversation.isTemporary) return;
+  if (conversation.isTemporary || !scope.userId || !scope.token || !isCurrentChatHistoryScope(scope)) return;
+  const authorization = `Bearer ${scope.token}`;
   try {
-    const { data: { session } } = await supabase.auth.getSession();
-    const userId = session?.user?.id;
-    if (!userId) return;
-
     const title = conversation.preview || 'New conversation';
-    await supabase.from('conversations').upsert(
+    const { error: conversationError } = await supabase.from('conversations').upsert(
       {
         id: conversation.id,
-        user_id: userId,
+        user_id: scope.userId,
         title,
         preview: title,
         created_at: conversation.startedAt.toISOString(),
@@ -452,13 +469,15 @@ async function syncConversationToDb(conversation: Conversation): Promise<void> {
         summary: conversation.summary ?? null,
       },
       { onConflict: 'id' },
-    );
+    ).setHeader('Authorization', authorization);
 
-    if (!conversation.messages.length) return;
-    const { data: existing } = await supabase
+    if (conversationError || !conversation.messages.length || !isCurrentChatHistoryScope(scope)) return;
+    const { data: existing, error: messagesError } = await supabase
       .from('chat_messages')
       .select('id')
-      .eq('conversation_id', conversation.id);
+      .eq('conversation_id', conversation.id)
+      .setHeader('Authorization', authorization);
+    if (messagesError || !isCurrentChatHistoryScope(scope)) return;
     const have = new Set((existing ?? []).map((r) => r.id));
     const toInsert = conversation.messages
       .filter((m) => !have.has(m.id))
@@ -475,7 +494,9 @@ async function syncConversationToDb(conversation: Conversation): Promise<void> {
         created_at: m.timestamp.toISOString(),
       }));
     if (toInsert.length) {
-      await supabase.from('chat_messages').insert(toInsert);
+      const { error: insertError } = await supabase.from('chat_messages').insert(toInsert)
+        .setHeader('Authorization', authorization);
+      if (insertError || !isCurrentChatHistoryScope(scope)) return;
 
       // PROD-DATA-02: Structured Citation Ledger
       const citationRows: Array<{
@@ -517,11 +538,12 @@ async function syncConversationToDb(conversation: Conversation): Promise<void> {
         }
       }
 
-      if (citationRows.length) {
+      if (citationRows.length && isCurrentChatHistoryScope(scope)) {
         // supabase-js resolves with `{ error }` instead of throwing, so a missing
         // table or a denied insert has to be read off the result.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const { error: citeErr } = await (supabase as any).from('message_citations').insert(citationRows);
+        const { error: citeErr } = await (supabase as any).from('message_citations').insert(citationRows)
+          .setHeader('Authorization', authorization);
         if (citeErr) {
           console.warn('Structured citation persistence skipped:', citeErr.message ?? citeErr);
         }
@@ -537,44 +559,50 @@ const isUuid = (str: string): boolean => {
   return uuidRegex.test(str);
 };
 
-async function readConversationsRaw(): Promise<string | null> {
-  return storage.getItem(CONVERSATIONS_KEY);
+async function readConversationsRaw(scope: ChatHistoryScope): Promise<string | null> {
+  return storage.getItem(scopedChatKey(scope, CONVERSATIONS_KEY));
 }
 
-async function writeConversationsRaw(value: string): Promise<void> {
-  await storage.setItem(CONVERSATIONS_KEY, value);
+async function writeConversationsRaw(scope: ChatHistoryScope, value: string): Promise<void> {
+  if (isCurrentChatHistoryScope(scope)) {
+    await storage.setItem(scopedChatKey(scope, CONVERSATIONS_KEY), value);
+  }
 }
 
-async function removeConversationsRaw(): Promise<void> {
-  await storage.removeItem(CONVERSATIONS_KEY);
+async function removeConversationsRaw(scope: ChatHistoryScope): Promise<void> {
+  if (isCurrentChatHistoryScope(scope)) await storage.removeItem(scopedChatKey(scope, CONVERSATIONS_KEY));
 }
 
-async function readCurrentIdRaw(): Promise<string | null> {
-  return storage.getItem(CURRENT_CONVERSATION_KEY);
+async function readCurrentIdRaw(scope: ChatHistoryScope): Promise<string | null> {
+  return storage.getItem(scopedChatKey(scope, CURRENT_CONVERSATION_KEY));
 }
 
-async function writeCurrentIdRaw(value: string): Promise<void> {
-  await storage.setItem(CURRENT_CONVERSATION_KEY, value);
+async function writeCurrentIdRaw(scope: ChatHistoryScope, value: string): Promise<void> {
+  if (isCurrentChatHistoryScope(scope)) await storage.setItem(scopedChatKey(scope, CURRENT_CONVERSATION_KEY), value);
 }
 
-async function removeCurrentIdRaw(): Promise<void> {
-  await storage.removeItem(CURRENT_CONVERSATION_KEY);
+async function removeCurrentIdRaw(scope: ChatHistoryScope): Promise<void> {
+  if (isCurrentChatHistoryScope(scope)) await storage.removeItem(scopedChatKey(scope, CURRENT_CONVERSATION_KEY));
 }
 
 type StoredMessageRecord = Record<string, unknown> & { id?: string };
 type StoredConversationRecord = Record<string, unknown> & { id?: string; messages?: StoredMessageRecord[] };
 
-export const loadConversations = async (): Promise<Conversation[]> => {
+export const loadConversations = async (expectedScope?: ChatHistoryScope | null): Promise<Conversation[]> => {
+  const scope = await captureChatHistoryScope(expectedScope);
+  if (!scope || !isCurrentChatHistoryScope(scope)) return [];
   let stored: string | null = null;
   let currentId: string | null = null;
 
   try {
-    stored = await readConversationsRaw();
-    currentId = await readCurrentIdRaw();
+    stored = await readConversationsRaw(scope);
+    currentId = await readCurrentIdRaw(scope);
   } catch (storageError) {
     console.error('Storage read error — preserving data and degrading gracefully:', storageError);
     return [];
   }
+
+  if (!isCurrentChatHistoryScope(scope)) return [];
 
   if (stored) {
     let parsed: StoredConversationRecord[];
@@ -582,13 +610,13 @@ export const loadConversations = async (): Promise<Conversation[]> => {
       parsed = JSON.parse(stored);
     } catch (parseError) {
       console.error('Failed to parse conversations JSON — clearing corrupted data:', parseError);
-      await removeConversationsRaw().catch(() => {});
+      await removeConversationsRaw(scope).catch(() => {});
       return [];
     }
 
     if (!Array.isArray(parsed)) {
       console.error('Parsed conversations is not an array — clearing corrupted data');
-      await removeConversationsRaw().catch(() => {});
+      await removeConversationsRaw(scope).catch(() => {});
       return [];
     }
 
@@ -603,9 +631,9 @@ export const loadConversations = async (): Promise<Conversation[]> => {
     );
     if (temporaryIds.size > 0) {
       parsed = parsed.filter((conv) => conv.isTemporary !== true);
-      await writeConversationsRaw(JSON.stringify(parsed));
+      await writeConversationsRaw(scope, JSON.stringify(parsed));
       if (currentId && temporaryIds.has(currentId)) {
-        await removeCurrentIdRaw();
+        await removeCurrentIdRaw(scope);
         currentId = null;
       }
     }
@@ -663,11 +691,11 @@ export const loadConversations = async (): Promise<Conversation[]> => {
       });
 
       if (migrated) {
-        await writeConversationsRaw(JSON.stringify(parsed));
+        await writeConversationsRaw(scope, JSON.stringify(parsed));
       }
 
       if (replacementCurrentId) {
-        await writeCurrentIdRaw(replacementCurrentId);
+        await writeCurrentIdRaw(scope, replacementCurrentId);
       }
     } catch (migrationError) {
       console.error('Migration error — preserving data and degrading gracefully:', migrationError);
@@ -677,25 +705,16 @@ export const loadConversations = async (): Promise<Conversation[]> => {
     const result = z.array(ConversationSchema).safeParse(parsed);
     if (!result.success) {
       console.error('Corrupted conversations — clearing:', result.error.message);
-      await removeConversationsRaw().catch(() => {});
+      await removeConversationsRaw(scope).catch(() => {});
       return [];
     }
-    return (result.data as Conversation[]).filter((c) => !c.isTemporary);
+    return isCurrentChatHistoryScope(scope)
+      ? (result.data as Conversation[]).filter((c) => !c.isTemporary)
+      : [];
   }
 
   // Fallback for authenticated users on fresh devices / cleared local storage
-  if (!stored) {
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user?.id) {
-        return await syncConversationsFromCloud();
-      }
-    } catch {
-      // Fallback silently if offline or unauthenticated
-    }
-  }
-
-  return [];
+  return scope.userId ? syncConversationsFromCloud(scope) : [];
 };
 
 /**
@@ -703,26 +722,25 @@ export const loadConversations = async (): Promise<Conversation[]> => {
  * Pulls recent conversations from Supabase for authenticated users and merges
  * them with local conversations by ID and latest timestamp.
  */
-export async function syncConversationsFromCloud(): Promise<Conversation[]> {
+export async function syncConversationsFromCloud(expectedScope?: ChatHistoryScope | null): Promise<Conversation[]> {
+  const scope = await captureChatHistoryScope(expectedScope);
+  if (!scope?.userId || !scope.token || !isCurrentChatHistoryScope(scope)) return [];
+  const authorization = `Bearer ${scope.token}`;
   try {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session?.user?.id) {
-      return [];
-    }
-
     const { data: cloudConvs, error: convError } = await supabase
       .from('conversations')
       .select('id, title, created_at, updated_at')
-      .eq('user_id', session.user.id)
+      .eq('user_id', scope.userId)
       .order('updated_at', { ascending: false })
-      .limit(50);
+      .limit(50)
+      .setHeader('Authorization', authorization);
 
-    if (convError || !cloudConvs || cloudConvs.length === 0) {
+    if (convError || !cloudConvs || cloudConvs.length === 0 || !isCurrentChatHistoryScope(scope)) {
       return [];
     }
 
     let local: Conversation[] = [];
-    const rawLocal = await readConversationsRaw();
+    const rawLocal = await readConversationsRaw(scope);
     if (rawLocal) {
       try {
         const parsed = JSON.parse(rawLocal);
@@ -735,12 +753,13 @@ export async function syncConversationsFromCloud(): Promise<Conversation[]> {
     const localMap = new Map<string, Conversation>(local.filter(c => !c.isTemporary).map(c => [c.id, c]));
     const missingIds = cloudConvs.filter(c => !localMap.has(c.id)).map(c => c.id);
 
-    if (missingIds.length > 0) {
+    if (missingIds.length > 0 && isCurrentChatHistoryScope(scope)) {
       const { data: messages, error: msgError } = await supabase
         .from('chat_messages')
         .select('*')
         .in('conversation_id', missingIds)
-        .order('created_at', { ascending: true });
+        .order('created_at', { ascending: true })
+        .setHeader('Authorization', authorization);
 
       if (!msgError && messages) {
         const msgsByConv = new Map<string, Message[]>();
@@ -777,17 +796,17 @@ export async function syncConversationsFromCloud(): Promise<Conversation[]> {
     const merged = Array.from(localMap.values())
       .filter((c) => !c.isTemporary)
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    await writeConversationsRaw(JSON.stringify(merged));
-    return merged;
+    await writeConversationsRaw(scope, JSON.stringify(merged));
+    return isCurrentChatHistoryScope(scope) ? merged : [];
   } catch (err) {
     console.warn('Cross-device conversation sync failed; preserving local cache:', err);
     return [];
   }
 }
 
-export const loadConversation = async (id: string): Promise<Conversation | null> => {
+export const loadConversation = async (id: string, scope?: ChatHistoryScope | null): Promise<Conversation | null> => {
   try {
-    const conversations = await loadConversations();
+    const conversations = await loadConversations(scope);
     return conversations.find(c => c.id === id) || null;
   } catch (error) {
     console.error('Failed to load conversation:', error);
@@ -795,12 +814,17 @@ export const loadConversation = async (id: string): Promise<Conversation | null>
   return null;
 };
 
-export const saveConversation = async (conversation: Conversation, notify: boolean = true): Promise<void> => {
+export const saveConversation = async (
+  conversation: Conversation, notify: boolean = true, expectedScope?: ChatHistoryScope | null,
+): Promise<void> => {
   // `_incognito` protects normal in-mode saves.  The object marker protects
   // delayed callbacks that resolve after temporary mode has been closed.
   if (_incognito || conversation.isTemporary) return;
+  const scope = await captureChatHistoryScope(expectedScope);
+  if (!scope || !isCurrentChatHistoryScope(scope)) return;
   try {
-    const conversations = await loadConversations();
+    const conversations = await loadConversations(scope);
+    if (!isCurrentChatHistoryScope(scope)) return;
     const existingIndex = conversations.findIndex(c => c.id === conversation.id);
 
     if (existingIndex >= 0) {
@@ -810,11 +834,11 @@ export const saveConversation = async (conversation: Conversation, notify: boole
     }
 
     const trimmed = conversations.slice(0, getMaxConversations());
-    await writeConversationsRaw(JSON.stringify(trimmed));
+    await writeConversationsRaw(scope, JSON.stringify(trimmed));
 
-    if (notify) {
+    if (notify && isCurrentChatHistoryScope(scope)) {
       window.dispatchEvent(new CustomEvent('conversation:updated'));
-      void syncConversationToDb(conversation);
+      void syncConversationToDb(conversation, scope);
     }
   } catch (error) {
     console.error('Failed to save conversation:', error);
@@ -823,16 +847,18 @@ export const saveConversation = async (conversation: Conversation, notify: boole
 };
 
 
-export const deleteConversation = async (id: string): Promise<void> => {
+export const deleteConversation = async (id: string, expectedScope?: ChatHistoryScope | null): Promise<void> => {
+  const scope = await captureChatHistoryScope(expectedScope);
+  if (!scope) return;
   try {
-    const conversations = await loadConversations();
+    const conversations = await loadConversations(scope);
     const filtered = conversations.filter(c => c.id !== id);
-    await writeConversationsRaw(JSON.stringify(filtered));
+    await writeConversationsRaw(scope, JSON.stringify(filtered));
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.user?.id) return;
-      await supabase.from('chat_messages').delete().eq('conversation_id', id);
-      await supabase.from('conversations').delete().eq('id', id);
+      if (!scope.userId || !scope.token || !isCurrentChatHistoryScope(scope)) return;
+      // Deleting the authorized parent cascades to its messages.
+      await supabase.from('conversations').delete().eq('id', id)
+        .setHeader('Authorization', `Bearer ${scope.token}`);
     } catch (e) {
       console.warn('Cloud delete skipped:', e);
     }
@@ -846,16 +872,18 @@ export const deleteConversation = async (id: string): Promise<void> => {
  * Purge conversations older than `days` days from local storage.
  * Never deletes the currently active conversation.
  */
-export const purgeConversationsByAge = async (days: number): Promise<void> => {
+export const purgeConversationsByAge = async (days?: number, expectedScope?: ChatHistoryScope): Promise<void> => {
+  const scope = await captureChatHistoryScope(expectedScope);
+  if (!scope) return;
   try {
-    const currentId = await getCurrentConversationId();
-    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-    const conversations = await loadConversations();
+    const currentId = await getCurrentConversationId(scope);
+    const cutoff = Date.now() - (days ?? getRetentionDays()) * 24 * 60 * 60 * 1000;
+    const conversations = await loadConversations(scope);
     const keep = conversations.filter(
       (c) => c.id === currentId || new Date(c.updatedAt).getTime() >= cutoff
     );
     if (keep.length < conversations.length) {
-      await writeConversationsRaw(JSON.stringify(keep));
+      await writeConversationsRaw(scope, JSON.stringify(keep));
     }
   } catch (error) {
     console.error('Failed to purge old conversations:', error);
@@ -863,20 +891,22 @@ export const purgeConversationsByAge = async (days: number): Promise<void> => {
 };
 
 export const renameConversation = async (id: string, newTitle: string): Promise<void> => {
+  const scope = await captureChatHistoryScope();
+  if (!scope) return;
   try {
-    const conversations = await loadConversations();
+    const conversations = await loadConversations(scope);
     const index = conversations.findIndex(c => c.id === id);
     if (index >= 0) {
       conversations[index].preview = newTitle;
       conversations[index].updatedAt = new Date();
-      await writeConversationsRaw(JSON.stringify(conversations));
+      await writeConversationsRaw(scope, JSON.stringify(conversations));
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!session?.user?.id) return;
+        if (!scope.userId || !scope.token || !isCurrentChatHistoryScope(scope)) return;
         await supabase
           .from('conversations')
           .update({ title: newTitle, preview: newTitle, updated_at: new Date().toISOString() })
-          .eq('id', id);
+          .eq('id', id)
+          .setHeader('Authorization', `Bearer ${scope.token}`);
       } catch (e) {
         console.warn('Cloud rename skipped:', e);
       }
@@ -888,17 +918,21 @@ export const renameConversation = async (id: string, newTitle: string): Promise<
 };
 
 
-export const getCurrentConversationId = async (): Promise<string | null> => {
+export const getCurrentConversationId = async (expectedScope?: ChatHistoryScope | null): Promise<string | null> => {
   try {
-    return await storage.getItem(CURRENT_CONVERSATION_KEY);
+    const scope = await captureChatHistoryScope(expectedScope);
+    if (!scope || !isCurrentChatHistoryScope(scope)) return null;
+    const id = await readCurrentIdRaw(scope);
+    return isCurrentChatHistoryScope(scope) ? id : null;
   } catch (error) {
     return null;
   }
 };
 
-export const setCurrentConversationId = async (id: string): Promise<void> => {
+export const setCurrentConversationId = async (id: string, expectedScope?: ChatHistoryScope | null): Promise<void> => {
   try {
-    await storage.setItem(CURRENT_CONVERSATION_KEY, id);
+    const scope = await captureChatHistoryScope(expectedScope);
+    if (scope) await writeCurrentIdRaw(scope, id);
   } catch (error) {
     console.error('Failed to set current conversation:', error);
     throw error;

@@ -47,6 +47,11 @@ _CONFUSION_CUES = (
 )
 
 
+def requires_current_learning_state(user_id: str | None) -> bool:
+    """Eligible chat turns must observe consent and feedback changes before reuse."""
+    return bool(settings.seeker_comprehension_recovery_enabled and _is_persistable_user_id(user_id))
+
+
 async def active_consent_receipt_id(ctx: Any, container: Any) -> str | None:
     """Receipt id when this turn may touch personal learning signals, else None."""
     if getattr(ctx, "incognito", False) or getattr(ctx, "is_benchmark", False):
@@ -97,13 +102,15 @@ async def record_comprehension_signal(
     # Candidates are the clips this turn already served (already fully gated, verbatim).
     served = [
         EvidenceCandidate(
-            evidence_id=str(c.get("id") or c.get("clip_id") or c.get("chunk_id")),
+            evidence_id=str(
+                c.get("evidence_id") or c.get("id") or c.get("clip_id") or c.get("chunk_id")
+            ),
             source_id=str(c.get("videoId") or c.get("video_id") or ""),
             text=str(c.get("text") or c.get("verbatim_text") or ""),
             retrieval_source="first_person_served",
         )
         for c in citations
-        if (c.get("id") or c.get("clip_id") or c.get("chunk_id"))
+        if (c.get("evidence_id") or c.get("id") or c.get("clip_id") or c.get("chunk_id"))
     ]
     concept = str((citations[0].get("concept") if citations else "") or "unspecified")
     service = ComprehensionRecoveryService(
@@ -145,3 +152,60 @@ async def erase_seeker_signals(container: Any, user_id: str, tenant_id: str) -> 
     for tid in {tenant_id, "default"}:
         if not await asyncio.to_thread(clear_seen_clips, user_id, tid, redis_client):
             raise RuntimeError("seen-clip cleanup failed")
+
+
+async def comprehension_diversity_signals(ctx: Any, container: Any) -> list[str]:
+    """Demote previously confusing passages within the next turn's eligible alternatives."""
+    if (
+        not settings.seeker_comprehension_recovery_enabled
+        or getattr(container, "supabase_client", None) is None
+    ):
+        return []
+    receipt = await active_consent_receipt_id(ctx, container)
+    if not receipt:
+        return []
+    try:
+
+        def read():
+            return (
+                container.supabase_client.table(SIGNALS_TABLE)
+                .select("evidence_id,signal_type")
+                .eq("user_id", str(ctx.user_id))
+                .eq("tenant_id", TenantContext.get())
+                .eq("consent_receipt_id", receipt)
+                .eq("strategy_used", "explicit_feedback")
+                .order("created_at", desc=True)
+                .limit(32)
+                .execute()
+                .data
+            )
+
+        latest = {}
+        for row in await asyncio.to_thread(read):
+            if row.get("evidence_id"):
+                latest.setdefault(row["evidence_id"], row["signal_type"])
+        return [eid for eid, signal in latest.items() if signal == "needs_example"]
+    except SIGNAL_ERRORS:
+        return []
+
+
+async def export_comprehension_signals(db: Any, user_id: str, tenant_id: str) -> list[dict]:
+    rows = []
+    while True:
+        page = await asyncio.to_thread(
+            lambda: (
+                db.table(SIGNALS_TABLE)
+                .select(
+                    "id,concept_name,evidence_id,signal_type,strategy_used,confidence,created_at"
+                )
+                .eq("user_id", user_id)
+                .eq("tenant_id", tenant_id)
+                .order("id")
+                .range(len(rows), len(rows) + 499)
+                .execute()
+                .data
+            )
+        )
+        rows.extend(page)
+        if len(page) < 500:
+            return rows

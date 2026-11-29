@@ -9,7 +9,7 @@ Provides:
   2. Dual Serving Modalities:
      - Modality A: YouTube Reference Cards with timestamped links and audio strips.
      - Modality B: Native Video Composition Engine (programmatic FFmpeg filter graph
-       generation with click-free 50ms audio cross-fades, video scaling, and
+       generation with audio fades at each cut, video scaling, and
        spiritual diagram / slide overlays for guided practice cues).
   3. Ontology-Guided Pedagogical Sequencing (Obstacle -> Shift -> Practice -> State).
   4. FirstPersonVideoJudge (Multimodal / LLM-as-a-judge for narrative continuity,
@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import re
+import shlex
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
@@ -333,18 +334,48 @@ def build_composition_manifest(
 # ---------------------------------------------------------------------------
 
 
+def compute_output_timeline(segments: Sequence[MediaSegment]) -> list[dict[str, Any]]:
+    """Compute cumulative output-relative timelines for an ordered segment list."""
+    cursor = 0
+    timeline: list[dict[str, Any]] = []
+    for pos, seg in enumerate(segments):
+        dur_ms = seg.duration_ms
+        timeline.append(
+            {
+                "position": pos,
+                "clip_id": seg.clip_id,
+                "video_id": seg.video_id,
+                "speaker": seg.speaker,
+                "start_ms": seg.start_ms,
+                "end_ms": seg.end_ms,
+                "duration_ms": dur_ms,
+                "output_start_ms": cursor,
+                "output_end_ms": cursor + dur_ms,
+            }
+        )
+        cursor += dur_ms
+    return timeline
+
+
 def generate_ffmpeg_concat_filter(
     manifest: CompositionManifest,
     output_path: str = "output.mp4",
 ) -> str:
-    """Generate the exact FFmpeg command string with click-free audio crossfade
+    return shlex.join(build_ffmpeg_concat_args(manifest, output_path))
+
+
+def build_ffmpeg_concat_args(
+    manifest: CompositionManifest,
+    output_path: str,
+) -> list[str]:
+    """Build the FFmpeg argument vector with audio fades at hard video cuts
 
     and video standardization for native media composition.
 
     Architecture highlights:
       - Video standardization: 1920x1080 @ 30fps with aspect-ratio preserving padding.
-      - Audio cross-fading: 50ms triangular crossfade (acrossfade=d=0.05:c1=tri:c2=tri)
-        to eliminate audio clicks/pops at sentence boundaries.
+      - Audio fades on either side of an edit preserve the segment timeline.
+      - Audio and video share a single concat clock.
       - Diagram / slide overlay support for practice guidance.
     """
     if not manifest.segments:
@@ -376,30 +407,34 @@ def generate_ffmpeg_concat_filter(
     # 1. Video trimming and scaling
     target_w, target_h = manifest.video_resolution
     fps = manifest.video_fps
-    cf_s = round(manifest.audio_crossfade_ms / 1000.0, 3)
 
     for idx, seg in enumerate(manifest.segments):
         start_s = seg.start_s
         end_s = seg.end_s
+        video_filters = f"fps={fps}"
+        if len(manifest.segments) > 1:
+            # Source trim points can round to a longer frame interval. Cap the
+            # output frames so video cannot extend the audio clock at each cut.
+            max_frames = max(1, seg.duration_ms * fps // 1000)
+            video_filters += f":round=down,trim=end_frame={max_frames}"
         v_filters.append(
             f"[{idx}:v]trim=start={start_s}:end={end_s},setpts=PTS-STARTPTS,"
             f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
-            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}[v{idx}];"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+            f"{video_filters}[v{idx}];"
         )
-        a_filters.append(
-            f"[{idx}:a]atrim=start={start_s}:end={end_s},asetpts=PTS-STARTPTS[a{idx}];"
-        )
-
-    # 2. Audio crossfade chaining
-    # Segments chain: [a0][a1]acrossfade...[a_mix1]; [a_mix1][a2]acrossfade...[a_mix2]
-    if len(manifest.segments) == 1:
-        last_a = "[a0]"
-    else:
-        last_a = "[a0]"
-        for idx in range(1, len(manifest.segments)):
-            next_mix = f"[amix_{idx}]" if idx < len(manifest.segments) - 1 else "[outa]"
-            a_filters.append(f"{last_a}[a{idx}]acrossfade=d={cf_s}:c1=tri:c2=tri{next_mix};")
-            last_a = next_mix
+        audio = f"[{idx}:a]atrim=start={start_s}:end={end_s},asetpts=PTS-STARTPTS"
+        if len(manifest.segments) > 1:
+            audio += ",aresample=48000,aformat=channel_layouts=stereo"
+            fade_ms = min(manifest.audio_crossfade_ms, seg.duration_ms // 2)
+            if fade_ms > 0:
+                fade_s = fade_ms / 1000
+                if idx > 0:
+                    audio += f",afade=t=in:d={fade_s}"
+                if idx < len(manifest.segments) - 1:
+                    fade_start = (seg.duration_ms - fade_ms) / 1000
+                    audio += f",afade=t=out:st={fade_start}:d={fade_s}"
+        a_filters.append(f"{audio}[a{idx}];")
 
     # 3. Visual overlays
     v_labels = [f"[v{i}]" for i in range(len(manifest.segments))]
@@ -415,25 +450,23 @@ def generate_ffmpeg_concat_filter(
         )
         v_labels[0] = f"[v_ov_{k}]"
 
-    # 4. Video Concat
-    v_concat_inputs = "".join(v_labels)
-    v_concat = f"{v_concat_inputs}concat=n={len(manifest.segments)}:v=1:a=0[outv];"
-
-    full_filter = "".join(v_filters) + "".join(a_filters) + v_concat
-    # Strip trailing semicolon for FFmpeg
-    if full_filter.endswith(";"):
-        full_filter = full_filter[:-1]
+    full_filter = "".join(v_filters) + "".join(a_filters)
+    video, audio = v_labels[0], "[a0]"
+    if len(manifest.segments) > 1:
+        segments = "".join(f"{label}[a{idx}]" for idx, label in enumerate(v_labels))
+        full_filter += f"{segments}concat=n={len(manifest.segments)}:v=1:a=1[outv][outa]"
+        video, audio = "[outv]", "[outa]"
 
     cmd_parts = [
         "ffmpeg",
         "-y",
         *inputs,
         "-filter_complex",
-        f'"{full_filter}"',
+        full_filter,
         "-map",
-        '"[outv]"',
+        video,
         "-map",
-        '"[outa]"' if len(manifest.segments) > 1 else '"[a0]"',
+        audio,
         "-c:v",
         "libx264",
         "-preset",
@@ -446,7 +479,7 @@ def generate_ffmpeg_concat_filter(
         "192k",
         output_path,
     ]
-    return " ".join(cmd_parts)
+    return cmd_parts
 
 
 # ---------------------------------------------------------------------------

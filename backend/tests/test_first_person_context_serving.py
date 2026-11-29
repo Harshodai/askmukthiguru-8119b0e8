@@ -293,12 +293,8 @@ def test_serving_parent_context_multiple_spans(monkeypatch):
     )
 
 
-def test_local_editorial_set_selects_multiple_gated_video_contexts(monkeypatch):
-    """The opt-in path selects gated contexts and evaluates the final join."""
-    monkeypatch.setattr(settings, "is_production", False)
-    monkeypatch.setattr(settings, "first_person_editorial_set_selection_enabled", True)
-    monkeypatch.setattr(settings, "first_person_facet_split_enabled", False)
-    monkeypatch.setattr(settings, "first_person_harness_parallel_enabled", False)
+@pytest.fixture
+def passing_join_evaluator(monkeypatch):
     monkeypatch.setattr(settings, "first_person_relevance_gate_enabled", True)
 
     def _passing_join_evaluator(*args, **kwargs):
@@ -309,6 +305,15 @@ def test_local_editorial_set_selects_multiple_gated_video_contexts(monkeypatch):
 
     monkeypatch.setattr("services.first_person_pipeline._relevance_select", _passing_join_evaluator)
 
+
+def test_local_editorial_set_selects_multiple_gated_video_contexts(
+    monkeypatch, passing_join_evaluator
+):
+    """The opt-in path selects gated contexts and evaluates the final join."""
+    monkeypatch.setattr(settings, "is_production", False)
+    monkeypatch.setattr(settings, "first_person_editorial_set_selection_enabled", True)
+    monkeypatch.setattr(settings, "first_person_facet_split_enabled", False)
+    monkeypatch.setattr(settings, "first_person_harness_parallel_enabled", False)
     krishnaji_text = (
         "Love is not possession or dependence; it is freedom from fear, expectation, "
         "and the need to complete oneself through another."
@@ -377,7 +382,6 @@ def test_local_editorial_set_selects_multiple_gated_video_contexts(monkeypatch):
 
 
 def _make_editorial_join_result(answer_text: str) -> FirstPersonPipelineResult:
-
     citations = [
         {"verbatim_text": "Verified first source teaching."},
         {"verbatim_text": "Verified second source teaching."},
@@ -466,20 +470,13 @@ def test_editorial_join_disabled_fails_closed(monkeypatch):
     assert result.citations == []
 
 
-def test_editorial_set_conflict_is_returned_as_weak_non_direct_evidence(monkeypatch):
+def test_editorial_set_conflict_is_returned_as_weak_non_direct_evidence(
+    monkeypatch, passing_join_evaluator
+):
     monkeypatch.setattr(settings, "is_production", False)
     monkeypatch.setattr(settings, "first_person_context_harness_enabled", True)
     monkeypatch.setattr(settings, "first_person_editorial_set_selection_enabled", True)
     monkeypatch.setattr(settings, "first_person_answerability_check_enabled", False)
-    monkeypatch.setattr(settings, "first_person_relevance_gate_enabled", True)
-
-    def _passing_join_evaluator(*args, **kwargs):
-        scores_out = kwargs.get("scores_out")
-        if scores_out is not None:
-            scores_out.append(3)
-        return 0
-
-    monkeypatch.setattr("services.first_person_pipeline._relevance_select", _passing_join_evaluator)
     krishnaji_text = (
         "Love is freedom from fear, and this openness shows itself in attention, relationship, "
         "and the whole movement of living together."
@@ -548,7 +545,6 @@ def test_editorial_selection_map_disambiguates_duplicate_span_ids():
     import time
 
     from services.first_person_facet_planner import get_default_planner
-    from services.first_person_pipeline import FirstPersonPipelineResult
 
     pipeline = FirstPersonPipeline(
         store=Mock(),

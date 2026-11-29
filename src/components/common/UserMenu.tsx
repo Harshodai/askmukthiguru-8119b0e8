@@ -130,7 +130,7 @@ export const UserMenu = ({ onRestartTour }: UserMenuProps = {}) => {
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={async () => {
-            await clearLocalChatData();
+            await clearLocalChatData({ includeLegacy: false });
             resetProfile();
             await supabase.auth.signOut();
             navigate('/auth');

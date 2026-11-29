@@ -340,6 +340,17 @@ class EmbeddingService:
     # not from the ONNX snapshot. Do not bump to a repo head.
     _ONNX_TOKENIZER_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 
+    @classmethod
+    def onnx_encoder_revision(cls) -> str:
+        import re
+
+        revision = (
+            settings.hf_revision or os.environ.get("HF_REVISION") or cls._ONNX_ENCODER_REVISION
+        )
+        if not revision or not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError("ONNX encoder requires a full, pinned 40-hex commit SHA")
+        return revision
+
     def _load_onnx_encoder(self, model_name: str) -> None:
         """Load the ONNX INT8 quantized BGE-M3 encoder.
 
@@ -358,7 +369,6 @@ class EmbeddingService:
         self._encoder, so this is safe).
         """
         import os
-        import re
 
         import onnxruntime as ort
         from huggingface_hub import snapshot_download
@@ -371,25 +381,7 @@ class EmbeddingService:
         cache_dir = Path(hf_home) / "hub" / safe
         cache_dir.mkdir(parents=True, exist_ok=True)
 
-        revision = (
-            settings.hf_revision or os.environ.get("HF_REVISION") or self._ONNX_ENCODER_REVISION
-        )
-        if revision is None:
-            raise RuntimeError(
-                "ONNX encoder requires a pinned revision. "
-                "Set HF_REVISION env var to a verified commit hash, or restore "
-                "_ONNX_ENCODER_REVISION in embedding_service.py. "
-                "Refusing to download an unversioned HEAD checkpoint."
-            )
-        # Fail-closed: HF_REVISION must be a full 40-hex commit SHA. A short
-        # hash, branch name, or tag is mutable (resolves to a repo head) and
-        # is rejected before any download happens.
-        if not re.fullmatch(r"[0-9a-f]{40}", revision):
-            raise ValueError(
-                f"HF_REVISION must be a full 40-hex commit SHA, got {revision!r}. "
-                "Resolve a commit hash from the HF API and pin it; refusing to "
-                "load a mutable revision."
-            )
+        revision = self.onnx_encoder_revision()
 
         try:
             local_path = snapshot_download(

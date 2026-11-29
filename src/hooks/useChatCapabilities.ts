@@ -7,6 +7,7 @@ type CapabilityManifest = {
 };
 
 export type ChatCapabilities = {
+  comprehensionFeedback?: boolean;
   sereneMind: boolean;
   guidedMeditation: boolean;
   textAttachments: boolean;
@@ -23,6 +24,7 @@ export type ChatCapabilities = {
 };
 
 export const LOCAL_CHAT_CAPABILITIES: ChatCapabilities = {
+  comprehensionFeedback: false,
   sereneMind: true,
   guidedMeditation: true,
   textAttachments: true,
@@ -43,6 +45,7 @@ export function resolveChatCapabilities(manifest?: CapabilityManifest): ChatCapa
   const isAvailable = (key: string, fallback: boolean) =>
     features[key] === undefined ? fallback : features[key] === 'available';
   return {
+    comprehensionFeedback: isAvailable('comprehension_feedback', false),
     sereneMind: isAvailable('serene_mind', LOCAL_CHAT_CAPABILITIES.sereneMind),
     guidedMeditation: isAvailable('guided_meditation', LOCAL_CHAT_CAPABILITIES.guidedMeditation),
     textAttachments: isAvailable('text_attachments', LOCAL_CHAT_CAPABILITIES.textAttachments),

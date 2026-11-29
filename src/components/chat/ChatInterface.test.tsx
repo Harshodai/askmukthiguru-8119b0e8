@@ -63,6 +63,7 @@ vi.mock('@/hooks/useTextToSpeech', () => ({
 
 let msgIdCounter = 0;
 vi.mock('@/lib/chatStorage', () => ({
+  setIncognitoMode: vi.fn(),
   generateId: () => `test-msg-id-${++msgIdCounter}`,
   saveConversation: vi.fn(),
   loadConversation: vi.fn().mockReturnValue(null),
@@ -207,7 +208,7 @@ describe('ChatInterface', () => {
     );
 
     await waitFor(() => {
-      expect(setCurrentConversationId).toHaveBeenCalledWith('test-conv-id');
+      expect(setCurrentConversationId).toHaveBeenCalledWith('test-conv-id', expect.objectContaining({ key: 'guest' }));
     });
     const input = await screen.findByLabelText('Your message');
 
@@ -239,6 +240,8 @@ describe('ChatInterface', () => {
         undefined,
         'en',
         undefined,
+        undefined,
+        expect.objectContaining({ key: 'guest' }),
       );
     });
 
@@ -296,7 +299,7 @@ describe('ChatInterface', () => {
     );
 
     await waitFor(() => {
-      expect(setCurrentConversationId).toHaveBeenCalledWith('test-conv-id');
+      expect(setCurrentConversationId).toHaveBeenCalledWith('test-conv-id', expect.objectContaining({ key: 'guest' }));
     });
 
     const input = await screen.findByLabelText('Your message');
@@ -344,7 +347,7 @@ describe('ChatInterface', () => {
     );
 
     await waitFor(() => {
-      expect(setCurrentConversationId).toHaveBeenCalledWith('test-conv-id');
+      expect(setCurrentConversationId).toHaveBeenCalledWith('test-conv-id', expect.objectContaining({ key: 'guest' }));
     });
 
     const input = await screen.findByLabelText('Your message');
@@ -393,7 +396,7 @@ describe('ChatInterface', () => {
     );
 
     await waitFor(() => {
-      expect(setCurrentConversationId).toHaveBeenCalledWith('test-conv-id');
+      expect(setCurrentConversationId).toHaveBeenCalledWith('test-conv-id', expect.objectContaining({ key: 'guest' }));
     });
 
     const input = await screen.findByLabelText('Your message');

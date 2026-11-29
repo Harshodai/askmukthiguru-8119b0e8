@@ -7,7 +7,7 @@ import datetime as _dt
 import html
 import logging
 import re
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
@@ -287,8 +287,8 @@ async def get_core_memory_endpoint(
 @router.put("/memory/core")
 async def upsert_core_memory_endpoint(
     body: CoreMemoryWriteRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Save the user's explicit guiding note through the consent-gated backend."""
@@ -350,8 +350,8 @@ async def upsert_core_memory_endpoint(
 @router.post("/memory/add", response_model=GuruMemoryResponse)
 async def add_memory_endpoint(
     body: AddMemoryRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> GuruMemoryResponse:
     """Manually add an explicit memory."""
@@ -391,8 +391,8 @@ async def add_memory_endpoint(
 @router.post("/memory/forget")
 async def forget_memory_endpoint(
     body: ForgetMemoryRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Forget/delete a specific memory by its ID."""
@@ -429,8 +429,8 @@ async def forget_memory_endpoint(
 @router.post("/memory/edit")
 async def edit_memory_endpoint(
     body: EditMemoryRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Edit/correct a specific memory's text by its ID."""
@@ -470,8 +470,8 @@ async def edit_memory_endpoint(
 
 @router.delete("/memory/reflections")
 async def delete_all_reflections_endpoint(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Delete all of the user's episodic memories (reflections). Core facts are durable."""
@@ -486,8 +486,8 @@ async def delete_all_reflections_endpoint(
 
 @router.delete("/account/purge-memory")
 async def purge_account_memory_endpoint(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Erase every memory plane before account deletion may proceed.
@@ -511,8 +511,8 @@ async def purge_account_memory_endpoint(
 
 @router.post("/memory/regenerate-summary")
 async def regenerate_summary_endpoint(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Regenerate the `summary` column on episodic memories where it is null.
@@ -580,8 +580,8 @@ async def get_persona_endpoint(
 @limiter.limit(settings.memory_generation_rate_limit)
 async def regenerate_persona_endpoint(
     request: Request,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Regenerate the user's L3 persona from recent L1 atoms."""
@@ -607,8 +607,8 @@ async def regenerate_persona_endpoint(
 @limiter.limit(settings.memory_generation_rate_limit)
 async def reflect_endpoint(
     request: Request,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """On-demand full reflection: L1 → L3 persona + skills + reset turn counter."""
@@ -681,8 +681,8 @@ async def list_skills_endpoint(
 @limiter.limit(settings.memory_generation_rate_limit)
 async def regenerate_skills_endpoint(
     request: Request,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Regenerate skills from recent L1 atoms."""
@@ -959,6 +959,63 @@ async def export_knowledge_graph_endpoint(
     )
 
 
+class ComprehensionFeedback(BaseModel):
+    evidence_id: str = Field(min_length=1, max_length=256)
+    signal: Literal["understood", "needs_example"]
+    incognito: bool
+
+
+@router.post("/memory/comprehension-feedback")
+async def record_feedback(
+    body: ComprehensionFeedback,
+    user: dict = Depends(get_current_user_from_supabase),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict:
+    from services.evidence_governance import resolve_active_candidates
+    from services.seeker.consent import SIGNALS_TABLE
+
+    if body.incognito or not settings.seeker_comprehension_recovery_enabled:
+        raise HTTPException(
+            status_code=403, detail="Learning feedback is unavailable for this turn"
+        )
+    tenant_id = get_tenant_id_from_user(user)
+    with TenantContext.scope(tenant_id, user_id=user["id"]):
+        try:
+            receipt = await container.memory_outbox.active_consent(
+                user_id=user["id"], tenant_id=tenant_id
+            )
+            if not receipt:
+                raise HTTPException(status_code=403, detail="Memory consent is required")
+            candidates = await resolve_active_candidates([body.evidence_id])
+            if body.evidence_id not in candidates:
+                raise HTTPException(status_code=409, detail="The passage is no longer available")
+            await asyncio.to_thread(
+                lambda: (
+                    container.supabase_client.table(SIGNALS_TABLE)
+                    .insert(
+                        {
+                            "user_id": user["id"],
+                            "tenant_id": tenant_id,
+                            "consent_receipt_id": receipt["id"],
+                            "signal_type": body.signal,
+                            "strategy_used": "explicit_feedback",
+                            "confidence": 1.0,
+                            "evidence_id": body.evidence_id,
+                            "concept_name": "unspecified",
+                        }
+                    )
+                    .execute()
+                )
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503, detail="Learning feedback is temporarily unavailable"
+            ) from exc
+    return {"recorded": True}
+
+
 class MemoryConsentRequest(BaseModel):
     granted: bool
     consent_version: str = Field(default="memory-v1", pattern=r"^memory-v1$")
@@ -967,22 +1024,15 @@ class MemoryConsentRequest(BaseModel):
 @router.post("/memory/consent")
 async def set_memory_consent_endpoint(
     body: MemoryConsentRequest,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Record a revocable, versioned consent receipt for future memory writes."""
-    from services.tenant_context import TenantContext, get_tenant_id_from_user
-
     outbox = getattr(container, "memory_outbox", None)
     if outbox is None:
         raise HTTPException(status_code=503, detail="Durable memory storage is unavailable")
-    tenant_id = TenantContext.get()
-    user_scoped_tenant = get_tenant_id_from_user(user)
-    if user_scoped_tenant != tenant_id:
-        # Tenant identifiers can originate from request/user context. The
-        # mismatch is actionable without echoing either identifier to logs.
-        logger.info("Memory consent tenant context differed from resolved user tenant")
+    tenant_id = get_tenant_id_from_user(user)
     receipt = await outbox.record_consent(
         user_id=user["id"],
         tenant_id=tenant_id,
@@ -1097,8 +1147,8 @@ async def _delete_user_study_notebook_items(client: Any, user_id: str) -> int:
 
 @router.delete("/memory/all")
 async def delete_all_memory_endpoint(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Irreversibly erase every durable memory plane owned by this user.

@@ -26,6 +26,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from app.api.job_routes import _owns_job
 from app.assistant_authorization import authorize_chat_assistant
 from app.chat_uploads import MAX_SINGLE_BYTES, extract_chat_attachments
 from app.config import settings
@@ -47,7 +48,7 @@ from services.auth_service import (
 )
 from services.chat_context_budget import CONTEXT_ERROR_CODE, assess_conversation_context
 from services.cost_tracker import TokenAccumulator, get_cost_tracker, token_accumulator_var
-from services.tenant_context import TenantContext, set_tenant_from_request
+from services.tenant_context import TenantContext, get_tenant_id_from_user, set_tenant_from_request
 
 logger = logging.getLogger(__name__)
 
@@ -485,7 +486,10 @@ async def populate_server_side_history(
         # supabase-py v2 async mode) to eliminate thread pool pressure.
         # asyncio.to_thread() is correct but consumes a thread per call.
         resp = await asyncio.to_thread(
-            sc.table("conversations").select("user_id").eq("id", chat_body.session_id).execute
+            sc.table("conversations")
+            .select("user_id,tenant_id")
+            .eq("id", chat_body.session_id)
+            .execute
         )
         if not resp.data:
             # A missing row is a NEW conversation, not a forbidden one, and 404
@@ -507,8 +511,13 @@ async def populate_server_side_history(
             chat_body.messages = []
             return
 
-        owner_id = resp.data[0].get("user_id")
-        if str(owner_id) != str(user_id):
+        history_scope = resp.data[0]
+        tenant_id = get_tenant_id_from_user(user)
+        if (
+            not isinstance(history_scope, dict)
+            or str(history_scope.get("user_id")) != str(user_id)
+            or history_scope.get("tenant_id") != tenant_id
+        ):
             raise HTTPException(
                 status_code=403, detail="Unauthorized access to conversation history"
             )
@@ -519,8 +528,10 @@ async def populate_server_side_history(
         # limit must remain true after server-side hydration as well.
         msg_resp = await asyncio.to_thread(
             sc.table("chat_messages")
-            .select("role", "content")
+            .select("role,content,conversations!inner()")
             .eq("conversation_id", chat_body.session_id)
+            .eq("conversations.user_id", user_id)
+            .eq("conversations.tenant_id", tenant_id)
             .order("created_at", desc=True)
             .limit(50)
             .execute
@@ -531,6 +542,8 @@ async def populate_server_side_history(
 
         db_messages = []
         for row in rows:
+            if not isinstance(row, dict):
+                continue
             db_role = row.get("role", "user")
             role = "assistant" if db_role in ("guru", "assistant") else "user"
             content = row.get("content") or ""
@@ -590,6 +603,14 @@ def _reject_if_queue_unattended() -> None:
             detail = f"Service is not ready: {err}"
         logger.warning("Rejecting chat request — startup incomplete: %s", err or "in progress")
         raise HTTPException(status_code=503, detail=detail, headers={"Retry-After": "15"})
+
+
+def _queued_chat_user(user: dict) -> dict:
+    return {
+        "id": user.get("id", "anonymous"),
+        "is_anonymous": bool(user.get("is_anonymous")),
+        "tenant_id": get_tenant_id_from_user(user),
+    }
 
 
 def record_token_usage(endpoint: str):
@@ -921,17 +942,12 @@ async def chat_endpoint(
 
         _reject_if_queue_unattended()
         chat_body_dict = chat_body.model_dump()
-        user_dict = (
-            {"id": user.get("id", "anonymous"), "is_anonymous": bool(user.get("is_anonymous"))}
-            if user
-            else {"id": "anonymous", "is_anonymous": False}
-        )
         request_data = {
             "chat_body": chat_body_dict,
             # A pydantic private attribute does not survive model_dump(), so the
             # anonymous follow-up hint rides in the job payload (restored by the worker).
             "followup_hint_user_turn": chat_body._followup_hint_user_turn,
-            "user": user_dict,
+            "user": _queued_chat_user(user),
             "is_benchmark": False,
             # Lets the queued worker release the reservation when the job
             # fails; a successful job keeps it (commit on completion).
@@ -992,6 +1008,12 @@ async def chat_endpoint(
             while time.time() < deadline:
                 job = await container.job_queue.get_job(job_id)
                 if job and job["status"] == "completed" and job["result"]:
+                    from services.chat_evidence import queued_evidence_current
+
+                    if not await queued_evidence_current(job["result"], user):
+                        raise HTTPException(
+                            status_code=409, detail="The teaching evidence is no longer available."
+                        )
                     return ChatResponse(**job["result"])
                 if job and job["status"] == "failed":
                     from app.sanitization import sanitize_client_error
@@ -1267,16 +1289,11 @@ async def chat_stream_endpoint(
 
             _reject_if_queue_unattended()
             chat_body_dict = chat_body.model_dump()
-            user_dict = (
-                {"id": user.get("id", "anonymous"), "is_anonymous": bool(user.get("is_anonymous"))}
-                if user
-                else {"id": "anonymous", "is_anonymous": False}
-            )
             request_data = {
                 "chat_body": chat_body_dict,
                 # See the non-stream enqueue above: the hint is not part of model_dump().
                 "followup_hint_user_turn": chat_body._followup_hint_user_turn,
-                "user": user_dict,
+                "user": _queued_chat_user(user),
                 "is_benchmark": False,
                 # Lets the queued worker release the reservation when the job
                 # fails; a successful job keeps it (commit on completion).
@@ -1381,15 +1398,44 @@ async def chat_stream_poll(
 
     # Ownership check — return 404 on mismatch to avoid confirming existence.
     job_meta = await container.job_queue.get_job(job_id)
-    if not job_meta or str(job_meta.get("user_id") or "") != str(user.get("id") or ""):
+    if not job_meta or not _owns_job(job_meta, user):
         raise HTTPException(status_code=404, detail="Job not found or expired")
 
     import redis.asyncio as aioredis
+    from redis.exceptions import RedisError
 
     r = aioredis.from_url(settings.redis_url, decode_responses=True)
     stream_key = f"job:stream:{job_id}:events"
     requested_last_id = (request.headers.get("last-event-id") or "0").strip()
     last_event_id = requested_last_id if re.fullmatch(r"\d+-\d+", requested_last_id) else "0"
+    governed_stream = settings.is_production or settings.canonical_chat_local_enabled
+    from services.chat_evidence import queued_evidence_current
+
+    def _has_governed_evidence(data: str | None) -> bool:
+        if not data:
+            return False
+        try:
+            metadata = json.loads(data)
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(metadata, dict):
+            return False
+        for key in ("citations", "related_clips"):
+            items = metadata.get(key)
+            if isinstance(items, list) and any(
+                isinstance(item, dict) and item.get("evidence_id") for item in items
+            ):
+                return True
+        return False
+
+    async def _done_evidence_current(data: str | None) -> bool:
+        if data is None:
+            return False
+        try:
+            metadata = json.loads(data)
+        except (TypeError, ValueError):
+            return False
+        return isinstance(metadata, dict) and await queued_evidence_current(metadata, user)
 
     async def _sse():
         last_id = last_event_id
@@ -1449,6 +1495,9 @@ async def chat_stream_poll(
                         data = fields.get("data", "")
                         event_id = f"id: {entry_id}\n"
                         if data == "__COMPLETE__":
+                            if governed_stream:
+                                yield f"{event_id}event: error\ndata: Teaching response unavailable\n\n"
+                                return
                             fallback = last_done_data or json.dumps(
                                 {"grounding_state": "system_error"}
                             )
@@ -1463,6 +1512,9 @@ async def chat_stream_poll(
                                 evt = parsed.get("event", "status")
                                 dat = parsed.get("data", "")
                                 if evt == "done":
+                                    if not await _done_evidence_current(dat):
+                                        yield f"{event_id}event: error\ndata: Teaching response unavailable\n\n"
+                                        return
                                     # Keep reading: the worker publishes the answer
                                     # text as a "final" event right after "done"
                                     # (orchestrator.py). Returning here dropped it, the
@@ -1470,13 +1522,43 @@ async def chat_stream_poll(
                                     # to /api/chat (two jobs, two quota units).
                                     last_done_data = str(dat)
                                     done_seen_at = time.time()
+                                if evt == "final":
+                                    # A reconnect can start after done. Validate the
+                                    # preceding metadata before replaying any answer text
+                                    # whenever governed mode or governed evidence IDs exist.
+                                    metadata = last_done_data
+                                    if metadata is None:
+                                        try:
+                                            prior = await r.xrevrange(
+                                                stream_key, max=f"({entry_id}", count=1
+                                            )
+                                            preceding = (
+                                                json.loads(prior[0][1].get("data", ""))
+                                                if prior
+                                                else None
+                                            )
+                                        except (RedisError, ValueError, TypeError):
+                                            preceding = None
+                                        if (
+                                            isinstance(preceding, dict)
+                                            and preceding.get("event") == "done"
+                                        ):
+                                            metadata = preceding.get("data")
+                                    if (
+                                        governed_stream or _has_governed_evidence(metadata)
+                                    ) and not await _done_evidence_current(metadata):
+                                        yield f"{event_id}event: error\ndata: Teaching response unavailable\n\n"
+                                        return
+                                if governed_stream and evt not in {"done", "final", "status"}:
+                                    continue
                                 yield f"{event_id}event: {evt}\ndata: {dat}\n\n"
                                 if evt == "final":
                                     return
-                            else:
+                            elif not governed_stream:
                                 yield f"{event_id}event: token\ndata: {str(parsed)}\n\n"
                         except (json.JSONDecodeError, TypeError):
-                            yield f"{event_id}event: token\ndata: {data}\n\n"
+                            if not governed_stream:
+                                yield f"{event_id}event: token\ndata: {data}\n\n"
                 await asyncio.sleep(0.1)
             yield "event: error\ndata: Stream timeout\n\n"
         finally:
@@ -1569,23 +1651,27 @@ async def get_breath_teaching(
             else None
         )
 
+        from services.chat_evidence import serve_first_person_with_current_evidence
         from services.first_person_pipeline import serve_first_person
+        from services.tenant_context import TenantContext, get_tenant_id_from_user
 
-        result = await asyncio.wait_for(
-            serve_first_person(
-                pipeline,
-                query=query,
-                query_dense_vector=dense_vec,
-                query_sparse_vector=sparse_vec,
-                teacher_id="both",
-                max_clips=1,
-                retrieval_query=retrieval_query,
-                language="en",
-                # The first-person pipeline owns exact-cache reuse and revalidates cached citations and point servability.
-                cache_bypass=False,
-            ),
-            timeout=float(settings.pipeline_timeout),
-        )
+        with TenantContext.scope(get_tenant_id_from_user(user)):
+            result = await asyncio.wait_for(
+                serve_first_person_with_current_evidence(
+                    serve_first_person,
+                    pipeline,
+                    query=query,
+                    query_dense_vector=dense_vec,
+                    query_sparse_vector=sparse_vec,
+                    teacher_id="both",
+                    max_clips=1,
+                    retrieval_query=retrieval_query,
+                    language="en",
+                    # The first-person pipeline owns exact-cache reuse and revalidates cached citations and point servability.
+                    cache_bypass=False,
+                ),
+                timeout=float(settings.pipeline_timeout),
+            )
     except HTTPException:
         raise
     except TimeoutError as exc:
@@ -1633,7 +1719,11 @@ async def get_breath_teaching(
         ),
         None,
     )
-    if citation is None:
+    from services.chat_evidence import citations_current
+
+    with TenantContext.scope(get_tenant_id_from_user(user)):
+        current = citation is not None and await citations_current([citation], verbatim=True)
+    if not current:
         # An abstention or empty/invalid evidence result is not a reason to
         # generate a substitute teaching. Keep it visible as unavailable.
         raise HTTPException(

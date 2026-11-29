@@ -401,18 +401,26 @@ async def query_first_person_teaching(
         else None
     )
 
+    from services.chat_evidence import (
+        citations_current,
+        serve_first_person_with_current_evidence,
+    )
+    from services.tenant_context import TenantContext, get_tenant_id_from_user
+
     try:
-        result = await serve_first_person(
-            pipeline,
-            query=req.query,
-            query_dense_vector=dense_vec,
-            query_sparse_vector=sparse_vec,
-            teacher_id=req.teacher_id,
-            max_clips=req.max_clips,
-            retrieval_query=retrieval_query,
-            language=req_lang,
-            cache_bypass=req.cache_bypass,
-        )
+        with TenantContext.scope(get_tenant_id_from_user(user)):
+            result = await serve_first_person_with_current_evidence(
+                serve_first_person,
+                pipeline,
+                query=req.query,
+                query_dense_vector=dense_vec,
+                query_sparse_vector=sparse_vec,
+                teacher_id=req.teacher_id,
+                max_clips=req.max_clips,
+                retrieval_query=retrieval_query,
+                language=req_lang,
+                cache_bypass=req.cache_bypass,
+            )
     except Exception as e:
         # Anything that escapes the pipeline's own try/except (e.g. a
         # missing/unbuilt Qdrant collection) never leaks exception text.
@@ -427,29 +435,29 @@ async def query_first_person_teaching(
     payload = result.to_dict()
     if payload.get("editorial_set") is not None:
         payload["editorial_set"] = public_editorial_set_metadata(payload["editorial_set"])
-    if payload.get("citations") and not answer_matches_verbatim_citations(
-        payload.get("answer_text"), payload.get("citations")
-    ):
-        logger.error("[FirstPersonRoute] Refusing non-reconstructible first-person answer body")
-        payload = FirstPersonQueryResponse(
-            answer_text=_UNVERIFIED_ABSTAIN_TEXT,
-            citations=[],
-            status="abstained",
-            is_direct_answer=False,
-            latency_ms=result.latency_ms,
-            cached=result.cached,
-        ).model_dump()
-    elif payload.get("citations") and not await _output_rail_passes(container, result.answer_text):
-        # Same output rail the chat bridge applies before serving a clip. A
-        # blocked, missing or crashing rail abstains: no clip is served unchecked.
-        payload = FirstPersonQueryResponse(
-            answer_text=_UNVERIFIED_ABSTAIN_TEXT,
-            citations=[],
-            status="abstained",
-            is_direct_answer=False,
-            latency_ms=result.latency_ms,
-            cached=result.cached,
-        ).model_dump()
+
+    citations = payload.get("citations")
+    if citations:
+        reconstructible = answer_matches_verbatim_citations(payload.get("answer_text"), citations)
+        if not reconstructible:
+            logger.error("[FirstPersonRoute] Refusing non-reconstructible first-person answer body")
+        with TenantContext.scope(get_tenant_id_from_user(user)):
+            current = reconstructible and await citations_current(citations, verbatim=True)
+        # The rail still fails closed for a current and reconstructible clip.
+        if not current or not await _output_rail_passes(container, result.answer_text):
+            payload = FirstPersonQueryResponse(
+                answer_text=_UNVERIFIED_ABSTAIN_TEXT,
+                citations=[],
+                status="abstained",
+                is_direct_answer=False,
+                latency_ms=result.latency_ms,
+                cached=result.cached,
+            ).model_dump()
+    related_clips = payload.get("related_clips")
+    if related_clips:
+        with TenantContext.scope(get_tenant_id_from_user(user)):
+            if not await citations_current(related_clips, verbatim=True):
+                payload["related_clips"] = None
     _schedule_context_shadow(
         dense_vec,
         req.teacher_id,

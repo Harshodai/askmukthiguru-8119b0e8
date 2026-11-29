@@ -58,7 +58,7 @@ def run_live_benchmark(dataset_path: Path | None = None) -> dict[str, Any]:
 
     qc = QdrantClient(url="http://127.0.0.1:6333", timeout=10.0)
     qd_adapter = QdrantEvidenceAdapter(qc, "first_person_v13_shadow")
-    mg_adapter = MemgraphEvidenceAdapter(driver)
+    mg_adapter = MemgraphEvidenceAdapter(driver, tenant_id=settings.default_tenant_id)
     okf_adapter = OKFEvidenceAdapter()
 
     emb = EmbeddingService()

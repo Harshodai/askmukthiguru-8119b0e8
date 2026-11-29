@@ -35,7 +35,7 @@ from app.memory_consent import require_active_memory_consent
 from app.sanitization import sanitize_log_input
 from services.auth_service import get_current_user_from_supabase
 from services.cache.invalidation import invalidate_user_exact_cache
-from services.tenant_context import TenantContext, set_tenant_from_request
+from services.tenant_context import TenantContext, get_tenant_id_from_user, set_tenant_from_request
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +149,7 @@ class GDPRExportResponse(BaseModel):
     consent_receipts: list[dict[str, Any]]
     audit_events: list[dict[str, Any]]
     total_memories: int
+    comprehension_signals: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SeekerDashboardResponse(BaseModel):
@@ -367,12 +368,12 @@ async def _deindex_memory_vector(
 
 @router.get("/memory/canonical", response_model=CanonicalMemoryListResponse)
 async def list_canonical_memories(
-    _tenant: None = Depends(set_tenant_from_request),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     memory_type: Optional[str] = Query(None),
     status: str = Query("active"),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> CanonicalMemoryListResponse:
     """List the authenticated user's canonical memories with pagination and filters.
@@ -446,8 +447,8 @@ async def list_canonical_memories(
 @router.post("/memory/canonical", response_model=CanonicalMemoryResponse, status_code=201)
 async def create_canonical_memory(
     body: CanonicalMemoryCreate,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> CanonicalMemoryResponse:
     """Add a new explicit memory for the authenticated user.
@@ -557,8 +558,8 @@ async def create_canonical_memory(
 async def update_canonical_memory(
     memory_id: str,
     body: CanonicalMemoryUpdate,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> CanonicalMemoryResponse:
     """Edit an existing memory's statement.
@@ -683,8 +684,8 @@ async def update_canonical_memory(
 @router.delete("/memory/canonical/{memory_id}")
 async def delete_canonical_memory(
     memory_id: str,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Soft-delete a specific memory by setting status='deleted'.
@@ -799,8 +800,8 @@ async def delete_canonical_memory(
 
 @router.delete("/memory/canonical")
 async def delete_all_canonical_memories(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Delete canonical memory rows and vectors for this user.
@@ -890,8 +891,8 @@ async def delete_all_canonical_memories(
 @router.get("/memory/canonical/reasons", response_model=list[CanonicalMemoryReasonResponse])
 async def get_memory_reasons(
     limit: int = Query(20, ge=1, le=100),
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> list[CanonicalMemoryReasonResponse]:
     """Return provenance metadata for the user's memories.
@@ -973,8 +974,8 @@ async def get_memory_reasons(
 
 @router.get("/memory/consent")
 async def get_canonical_consent(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Read the current user's server-side memory consent; never trust browser state."""
@@ -984,7 +985,7 @@ async def get_canonical_consent(
     try:
         receipt = await outbox.active_consent(
             user_id=user["id"],
-            tenant_id=TenantContext.get(),
+            tenant_id=get_tenant_id_from_user(user),
         )
     except Exception:
         logger.exception(
@@ -1004,8 +1005,8 @@ async def get_canonical_consent(
 
 @router.get("/memory/export", response_model=GDPRExportResponse)
 async def export_canonical_memories(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> GDPRExportResponse:
     """GDPR data export: all memories, consent receipts, and audit events.
@@ -1014,7 +1015,7 @@ async def export_canonical_memories(
     """
     db = await _get_supabase(container)
     user_id = user["id"]
-    tenant_id = TenantContext.get()
+    tenant_id = get_tenant_id_from_user(user)
     now = datetime.now(UTC).isoformat()
 
     try:
@@ -1082,7 +1083,10 @@ async def export_canonical_memories(
                 "created_at": str(e.get("created_at", "")),
             }
 
+        from services.seeker.consent import export_comprehension_signals
+
         return GDPRExportResponse(
+            comprehension_signals=await export_comprehension_signals(db, user_id, tenant_id),
             user_id=user_id,
             exported_at=now,
             memories=[_sanitize_mem(m) for m in memories],
@@ -1104,8 +1108,8 @@ async def export_canonical_memories(
 
 @router.get("/memory/dashboard", response_model=SeekerDashboardResponse)
 async def get_seeker_dashboard(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> SeekerDashboardResponse:
     """Return the compact SeekerCoreDashboard (Layer 4) for the authenticated seeker.
@@ -1174,8 +1178,8 @@ async def get_seeker_dashboard(
 @router.get("/memory/core", response_model=SeekerCoreResponse)
 @router.get("/memory/dashboard/core", response_model=SeekerCoreResponse)
 async def get_seeker_core_memory(
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> SeekerCoreResponse:
     """Compatibility endpoint returning seeker core context string and fingerprint."""
@@ -1221,8 +1225,8 @@ async def get_seeker_core_memory(
 @router.post("/memory/dream", response_model=MemoryDreamResponse)
 async def dream_user_memories(
     payload: Optional[MemoryDreamRequest] = None,
-    _tenant: None = Depends(set_tenant_from_request),
     user: dict = Depends(get_current_user_from_supabase),
+    _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> MemoryDreamResponse:
     """Execute autonomous 5-stage memory dreaming consolidation for the current user.

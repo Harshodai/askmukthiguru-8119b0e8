@@ -43,7 +43,7 @@ const originalSignOut = supabase.auth.signOut;
 supabase.auth.signOut = async function (...args) {
   sessionStorage.setItem('auth_explicit_signout', 'true');
   clearMeditationResume();
-  void clearLocalChatData().catch((error) => {
+  void clearLocalChatData({ includeLegacy: false }).catch((error) => {
     console.warn('[SessionExpiredHandler] local chat purge failed:', error);
   });
   await unregisterPushDevice();
@@ -63,7 +63,9 @@ export const SessionExpiredHandler = () => {
 
   useEffect(() => {
     const { data: sub } = supabase.auth.onAuthStateChange(async (event, session) => {
-      const onProtected = PROTECTED_PREFIXES.some((p) => location.pathname.startsWith(p));
+      const onProtected =
+        location.pathname !== '/admin/login' &&
+        PROTECTED_PREFIXES.some((p) => location.pathname.startsWith(p));
 
       if (session?.user) {
         lastUserRef.current = session.user;
@@ -87,7 +89,7 @@ export const SessionExpiredHandler = () => {
 
       if (event === 'SIGNED_OUT') {
         const isExplicit = sessionStorage.getItem('auth_explicit_signout') === 'true';
-        void clearLocalChatData().catch((error) => {
+        void clearLocalChatData({ includeLegacy: false }).catch((error) => {
           console.warn('[SessionExpiredHandler] local chat purge failed:', error);
         });
         // Clear the explicit flag

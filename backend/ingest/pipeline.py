@@ -876,6 +876,7 @@ class IngestionPipeline:
         on_progress: Optional[Callable[[str, float], None]] = None,
         tags: Optional[list[str]] = None,
         assistant_slug: Optional[str] = None,
+        tenant_id: str | None = None,
     ) -> dict:
         """Main entry point: ingest content from any supported URL.
 
@@ -902,6 +903,7 @@ class IngestionPipeline:
                 on_progress=on_progress,
                 tags=tags,
                 assistant_slug=assistant_slug,
+                **({"tenant_id": tenant_id} if tenant_id else {}),
             )
             status = result.get("status", "unknown") if isinstance(result, dict) else "unknown"
             error_log = (
@@ -950,6 +952,7 @@ class IngestionPipeline:
         on_progress: Optional[Callable[[str, float], None]] = None,
         tags: Optional[list[str]] = None,
         assistant_slug: Optional[str] = None,
+        tenant_id: str | None = None,
     ) -> dict:
         """
         Strategy Pattern: Auto-detect URL type and route to the correct loader.
@@ -994,6 +997,64 @@ class IngestionPipeline:
                 "chunks_indexed": 0,
                 "summaries_created": 0,
             }
+
+        if is_yt and settings.canonical_evidence_timed_caption_intake_enabled:
+            if not isinstance(tenant_id, str) or not tenant_id.strip():
+                raise SafeIngestionAbort(
+                    "Canonical timed caption intake requires an explicit tenant"
+                )
+            tenant_id = tenant_id.strip()
+            if is_playlist_url(url) or is_channel_url(url):
+                videos = await asyncio.to_thread(get_playlist_video_urls, url)
+                if not videos:
+                    return {"status": "error", "message": "No videos found in playlist/channel"}
+                results = []
+                for video in videos:
+                    video_id = extract_video_id(video["url"])
+                    if video_id:
+                        results.append(
+                            await self._ingest_timed_youtube(
+                                video_id,
+                                tenant_id,
+                                tags,
+                                on_progress,
+                                allow_auto=not max_accuracy,
+                            )
+                        )
+                    else:
+                        results.append(
+                            {
+                                "status": "rejected",
+                                "message": "Could not extract video ID from URL",
+                                "source_url": video["url"],
+                                "chunks_indexed": 0,
+                            }
+                        )
+                successes = [result for result in results if result.get("status") == "success"]
+                failures = [result for result in results if result.get("status") != "success"]
+                if successes and not failures:
+                    batch_status = "success"
+                elif successes and failures:
+                    batch_status = "partial"
+                else:
+                    batch_status = "rejected"
+                return {
+                    "status": batch_status,
+                    "publication_state": "pending_review" if (successes and not failures) else None,
+                    "processed": len(successes),
+                    "failed": len(failures),
+                    "results": results,
+                    "chunks_indexed": 0,
+                    **(
+                        {"message": f"{len(successes)} succeeded, {len(failures)} failed"}
+                        if failures
+                        else {}
+                    ),
+                }
+            if video_id := extract_video_id(url):
+                return await self._ingest_timed_youtube(
+                    video_id, tenant_id, tags, on_progress, allow_auto=not max_accuracy
+                )
 
         if is_playlist_url(url) or is_channel_url(url):
             return await self._ingest_playlist(
@@ -1121,6 +1182,79 @@ class IngestionPipeline:
                     "chunks_indexed": 0,
                     "summaries_created": 0,
                 }
+
+    async def _ingest_timed_youtube(
+        self,
+        video_id: str,
+        tenant_id: str,
+        tags: list[str],
+        on_progress: Optional[Callable],
+        *,
+        allow_auto: bool,
+    ) -> dict:
+        from app.telemetry_db import _get_client
+        from ingest.caption_timing_intake import (
+            CaptionTimingIntakeError,
+            register_video_caption_track,
+        )
+        from ingest.youtube_loader import fetch_timed_youtube_captions
+        from services.evidence_governance import EvidenceGovernanceStore
+
+        client = _get_client()
+        if client is None:
+            raise SafeIngestionAbort("Canonical timed caption intake is unavailable")
+        source_url = f"https://www.youtube.com/watch?v={video_id}"
+        self._notify(on_progress, "Fetching timed source captions...", 0.1)
+        try:
+            language, cues = await asyncio.to_thread(
+                fetch_timed_youtube_captions, video_id, allow_auto=allow_auto
+            )
+            if not cues:
+                raise CaptionTimingIntakeError(
+                    "The video has no usable timed source captions",
+                    reasons=["missing_timed_source_captions"],
+                )
+            release, span_count = await asyncio.to_thread(
+                register_video_caption_track,
+                EvidenceGovernanceStore(client),
+                corpus_id=self._corpus_id,
+                tenant_id=tenant_id,
+                video_id=video_id,
+                title=f"YouTube video {video_id}",
+                language=language,
+                tags=tags,
+                cues=cues,
+            )
+        except CaptionTimingIntakeError as error:
+            reason = "timed_caption_intake:" + (
+                ",".join(error.reasons) if error.reasons else "invalid_caption_track"
+            )
+            rejection = {
+                "source_url": source_url,
+                "chunk_index": error.cue_index,
+                "gate_layer": "quality_gate_tier_1",
+                "gate_verdict": "rejected",
+                "reason": reason,
+                "gate_reason": reason,
+            }
+            await asyncio.to_thread(
+                client.table("corpus_gate_rejections").insert(rejection).execute
+            )
+            return {
+                "status": "rejected",
+                "message": str(error),
+                "source_url": source_url,
+                "chunks_indexed": 0,
+            }
+        self._notify(on_progress, "Timed captions registered for review.", 1.0)
+        return {
+            "status": "success",
+            "publication_state": "pending_review",
+            "source_url": source_url,
+            "release_id": release,
+            "spans_registered": span_count,
+            "chunks_indexed": 0,
+        }
 
     async def _ingest_social_media_video(
         self,
@@ -1335,6 +1469,7 @@ class IngestionPipeline:
         authority_tier: str = "primary",
         assistant_slug: Optional[str] = None,
         qdrant_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> dict:
         """
         Ingest raw text directly, bypassing any fetching/loaders.
@@ -1346,6 +1481,41 @@ class IngestionPipeline:
         does not touch the shared container instance other requests use. For isolated
         testing against a non-default collection without affecting live traffic.
         """
+
+        if (
+            settings.canonical_evidence_document_intake_enabled
+            and not qdrant_collection
+            and content_type == "document"
+        ):
+            if not isinstance(tenant_id, str) or not tenant_id.strip():
+                raise SafeIngestionAbort("Canonical document intake requires an explicit tenant")
+            tenant_id = tenant_id.strip()
+            from app.telemetry_db import _get_client
+            from ingest.canonical_document_intake import register_document
+
+            client = _get_client()
+            if client is None:
+                raise SafeIngestionAbort("Canonical document intake is unavailable")
+            release, span_count = await asyncio.to_thread(
+                register_document,
+                client,
+                tenant_id=tenant_id,
+                corpus_id=self._corpus_id,
+                source_identity=self._derive_source_identity(source_url=source_url),
+                source_url=source_url,
+                title=title,
+                text=text,
+                tags=tags or [],
+            )
+            self._notify(on_progress, "Canonical document registered for review.", 1.0)
+            return {
+                "status": "success",
+                "publication_state": "pending_review",
+                "source_url": source_url,
+                "release_id": release,
+                "spans_registered": span_count,
+                "chunks_indexed": 0,
+            }
 
         qdrant_override = None
         raptor_override = None

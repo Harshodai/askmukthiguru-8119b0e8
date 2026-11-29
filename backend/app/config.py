@@ -883,7 +883,15 @@ class Settings(BaseSettings):
     first_person_llm_provider: Literal["openrouter", "nim", "vllm"] = "openrouter"
 
     # --- Qdrant ---
+    canonical_evidence_collection: str = ""
+    canonical_evidence_document_intake_enabled: bool = False
+    canonical_evidence_timed_caption_intake_enabled: bool = False
+    canonical_evidence_okf_projection_enabled: bool = False
+    canonical_evidence_memgraph_projection_enabled: bool = False
+
     qdrant_url: str = "http://localhost:6333"
+    # Opt local integration stacks into the same canonical teaching path required in production.
+    canonical_chat_local_enabled: bool = False
     qdrant_collection: str = "spiritual_wisdom_contextual"
     qdrant_api_key: str = ""  # empty = no auth (current default); set to require API-key auth
     # T3-02 / DATA-06: Read-only Qdrant key for backend serving path.
@@ -2955,9 +2963,17 @@ class Settings(BaseSettings):
     # contexts, or abstains. Needs the judge active. It changes served answers,
     # so it may only be turned on through a registered graded run.
     first_person_comparative_judge_enabled: bool = False
-    # Persist editorial projects/audit to Supabase (needs migration
-    # 20261126120000_editorial_persistence.sql). Off = in-memory store, as before.
-    editorial_persistence_enabled: bool = False
+    # Directory root for editorial media source/artifact files (empty = disabled).
+    editorial_media_root: str = ""
+    # Editorial media artifact retention: disabled by default and completed/superseded
+    # TTLs remain unsigned (None) until explicitly approved by the owner.
+    editorial_media_retention_enabled: bool = False
+    editorial_media_completed_ttl_hours: int | None = None
+    editorial_media_superseded_ttl_hours: int | None = None
+    editorial_media_failed_grace_seconds: int = 0
+    editorial_media_invalidated_grace_seconds: int = 0
+    editorial_media_withdrawn_grace_seconds: int = 0
+    editorial_media_staging_orphan_grace_seconds: int = 900
 
 
 @lru_cache

@@ -126,13 +126,15 @@ _EXECUTOR_CANARY_TIMEOUT_S = 10
 # How long a request that arrives before the real app is loaded waits for it (cold start
 # after Railway sleep) before getting a 503. Boot takes ~25 s; keep it under Railway's edge timeout.
 _COLD_START_WAIT_S = 45.0
-_CELERY_ALLOWED_QUEUES = frozenset({"ingestion", "embedding", "indexing", "okf", "memory"})
+_CELERY_ALLOWED_QUEUES = frozenset(
+    {"ingestion", "embedding", "indexing", "okf", "memory", "editorial"}
+)
 # Cost mode: Railway cron starts a `celery-on-demand` run every 5 minutes. It
 # exits at once when nothing is queued, otherwise runs a worker until the queues
 # stay empty. It also drains `celery`, the default queue that holds unrouted
 # tasks (retention, win-back, cache prune); it is kept out of
 # _CELERY_ALLOWED_QUEUES because ops_gauges.CELERY_QUEUES must match that set.
-_ON_DEMAND_DEFAULT_QUEUES = "ingestion,embedding,indexing,okf,memory"
+_ON_DEMAND_DEFAULT_QUEUES = "ingestion,embedding,indexing,okf,memory,editorial"
 _ON_DEMAND_EXTRA_QUEUES = ["celery"]
 _ON_DEMAND_POLL_S = 15
 _ON_DEMAND_IDLE_POLLS = 4  # consecutive empty polls (~1 min) before the worker stops
@@ -147,6 +149,8 @@ _SCHEDULED_TASKS = (
     "tasks.retention_tasks.cleanup_retention_data",
     "tasks.ingest_tasks.sweep_stale_ingest_jobs",
     "tasks.event_media_tasks.purge_ended_event_media",
+    "tasks.evidence_outbox_tasks.drain_evidence_outbox",
+    "tasks.editorial_media_tasks.drain_editorial_render",
 )
 
 
@@ -845,7 +849,7 @@ def main() -> None:
 
         try:
             queues = _parse_celery_queues(
-                os.environ.get("CELERY_QUEUES", "ingestion,embedding,indexing,okf,memory")
+                os.environ.get("CELERY_QUEUES", _ON_DEMAND_DEFAULT_QUEUES)
             )
             celery_concurrency = _parse_celery_concurrency(
                 os.environ.get("CELERY_CONCURRENCY", "2")

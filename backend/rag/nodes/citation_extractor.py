@@ -172,6 +172,28 @@ def _is_youtube_url(source: str) -> bool:
         return False
 
 
+def _canonical_fields(doc: dict) -> dict:
+    """Carry the verified source revision through citation display and cache replay."""
+    if doc.get("knowledge_source") != "canonical_registry":
+        return {}
+    fields = {
+        key: doc[key]
+        for key in (
+            "evidence_id",
+            "source_id",
+            "source_version",
+            "content_hash",
+            "teacher_id",
+            "page_number",
+            "chapter",
+        )
+        if doc.get(key) is not None
+    }
+    fields["speaker_verified"] = doc.get("speaker_verified") is True
+    fields["speaker"] = doc.get("speaker") if fields["speaker_verified"] else None
+    return fields
+
+
 @log_metrics
 def extract_citations(state: GraphState) -> dict:
     """Map answer sentences to best-matching retrieved documents."""
@@ -260,7 +282,10 @@ def extract_citations(state: GraphState) -> dict:
                     clean_url = (
                         f"{clean_url}&t={sec}" if "?" in clean_url else f"{clean_url}?t={sec}"
                     )
-            elif is_book_source(clean_url):
+            elif (
+                is_book_source(clean_url)
+                and best_doc.get("knowledge_source") != "canonical_registry"
+            ):
                 clean_url = BOOK_FOUR_SACRED_SECRETS_URL
 
             c_type = (
@@ -309,6 +334,7 @@ def extract_citations(state: GraphState) -> dict:
                     "speaker_verified": is_verified,
                     "timestamp_seconds": ts_seconds,
                     "text_snippet": text_snippet,
+                    **_canonical_fields(best_doc),
                 }
             )
 
@@ -347,7 +373,10 @@ def extract_citations(state: GraphState) -> dict:
                                 if "?" in clean_url
                                 else f"{clean_url}?t={sec}"
                             )
-                    elif is_book_source(clean_url):
+                    elif (
+                        is_book_source(clean_url)
+                        and matched_doc.get("knowledge_source") != "canonical_registry"
+                    ):
                         clean_url = BOOK_FOUR_SACRED_SECRETS_URL
                     d_meta = (
                         matched_doc.get("metadata", {})
@@ -374,6 +403,7 @@ def extract_citations(state: GraphState) -> dict:
                                 or c_type in ("book", "concept_summary", "summary")
                             ),
                             "chunk_provenance": matched_doc.get("chunk_provenance", ""),
+                            **_canonical_fields(matched_doc),
                         }
                     )
                 else:
@@ -400,7 +430,10 @@ def extract_citations(state: GraphState) -> dict:
                                 if "?" in clean_url
                                 else f"{clean_url}?t={sec}"
                             )
-                    elif is_book_source(clean_url):
+                    elif (
+                        is_book_source(clean_url)
+                        and matched_doc.get("knowledge_source") != "canonical_registry"
+                    ):
                         clean_url = BOOK_FOUR_SACRED_SECRETS_URL
                     d_meta = (
                         matched_doc.get("metadata", {})
@@ -428,6 +461,7 @@ def extract_citations(state: GraphState) -> dict:
                         item["title"] = (
                             matched_doc.get("title") or d_meta.get("title") or "Spiritual Discourse"
                         )
+                    item.update(_canonical_fields(matched_doc))
                 enriched_established.append(item)
             else:
                 enriched_established.append(item)
@@ -463,7 +497,9 @@ def extract_citations(state: GraphState) -> dict:
                         clean_url = (
                             f"{clean_url}&t={sec}" if "?" in clean_url else f"{clean_url}?t={sec}"
                         )
-                elif is_book_source(clean_url):
+                elif (
+                    is_book_source(clean_url) and d.get("knowledge_source") != "canonical_registry"
+                ):
                     clean_url = BOOK_FOUR_SACRED_SECRETS_URL
 
                 d_meta = d.get("metadata", {}) if isinstance(d.get("metadata"), dict) else {}
@@ -503,6 +539,7 @@ def extract_citations(state: GraphState) -> dict:
                         "speaker_verified": is_verified,
                         "timestamp_seconds": ts_seconds,
                         "text_snippet": text_snippet,
+                        **_canonical_fields(d),
                     }
                 )
             if fallback_citations:

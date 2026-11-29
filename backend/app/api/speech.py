@@ -60,7 +60,8 @@ def _check_speech_rate_limit(
     if is_benchmark_request(request):
         return
     client_ip = request.client.host if request.client else "unknown"
-    entity_id = (user.get("id") if user else None) or client_ip
+    user_id = user.get("id") if user and not user.get("is_anonymous") else None
+    entity_id = user_id if user_id and user_id != "anonymous" else client_ip
     allowed, retry_after = limiter_instance.is_allowed(f"speech:{endpoint}:{entity_id}")
     if not allowed:
         raise HTTPException(

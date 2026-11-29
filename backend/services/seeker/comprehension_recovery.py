@@ -134,7 +134,7 @@ class ComprehensionRecoveryService:
         # Retrieve alternative verified explanations excluding prior evidence IDs
         candidates = self._retrieve_fn(concept or user_query, prior_evidence_ids)
         alt_candidates = [c for c in candidates if c.evidence_id not in set(prior_evidence_ids)]
-        chosen_evidence = (alt_candidates or candidates)[:3]
+        chosen_evidence = alt_candidates[:3]
 
         segments: list[ExplanationSegment] = []
         claim_mappings: list[ClaimEvidenceMapping] = []

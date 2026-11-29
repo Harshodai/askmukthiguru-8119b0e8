@@ -455,6 +455,7 @@ async def test_fetch_lag_line_is_logged_only_when_enabled_and_completed(monkeypa
         "job_id": "job_x",
         "status": "completed",
         "user_id": "anon:u",
+        "tenant_id": "oneness",
         "created_at": time.time() - 3.0,
         "completed_at": time.time() - 0.5,
         "error": None,
@@ -465,9 +466,10 @@ async def test_fetch_lag_line_is_logged_only_when_enabled_and_completed(monkeypa
     request.headers.get.return_value = None
     user = {"id": "anon:u"}
 
+    expected_job = {k: v for k, v in job.items() if k != "tenant_id"}
     monkeypatch.setattr(settings, "log_turn_trace_enabled", False)
     with caplog.at_level(logging.INFO, logger="app.api.job_routes"):
-        assert await job_routes.get_job("job_x", request, container, user) == job
+        assert await job_routes.get_job("job_x", request, container, user) == expected_job
     assert "JOB_RESULT_FETCHED" not in caplog.text
 
     monkeypatch.setattr(settings, "log_turn_trace_enabled", True)

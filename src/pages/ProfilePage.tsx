@@ -48,6 +48,7 @@ import {
 } from '@/lib/meditationStorage';
 import type { NormalizedSession } from '@/lib/meditationMetrics';
 import { loadConversations, type Conversation } from '@/lib/chatStorage';
+import { useChatHistoryGeneration } from '@/lib/chatHistoryScope';
 import { derivePersonalInsights, type PersonalInsight } from '@/lib/personalInsights';
 import { memoryApi, type GuruMemory } from '@/lib/memoryApi';
 import { NotesPanel } from '@/components/profile/NotesPanel';
@@ -147,7 +148,9 @@ const ProfilePage = () => {
   const [sessions, setSessions] = useState<NormalizedSession[]>(() =>
     loadMeditationSessions().map(toNormalized),
   );
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const historyGeneration = useChatHistoryGeneration();
+  const [history, setHistory] = useState<{ generation: number; conversations: Conversation[] }>();
+  const conversations = history?.generation === historyGeneration ? history.conversations : [];
   const [personalInsights, setPersonalInsights] = useState<PersonalInsight[]>([]);
 
   useEffect(() => {
@@ -230,7 +233,7 @@ const ProfilePage = () => {
     const reload = async () => {
       const convs = await loadConversations();
       if (!cancelled) {
-        setConversations(convs);
+        setHistory({ generation: historyGeneration, conversations: convs });
       }
     };
     reload();
@@ -241,7 +244,7 @@ const ProfilePage = () => {
       window.removeEventListener('storage', reload);
       window.removeEventListener('conversation:updated', reload);
     };
-  }, []);
+  }, [historyGeneration]);
 
   const handleAvatarPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

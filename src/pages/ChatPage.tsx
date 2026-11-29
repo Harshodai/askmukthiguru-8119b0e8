@@ -8,6 +8,8 @@ import { useBackendHealth } from '@/hooks/useBackendHealth';
 import { usePageMeta } from '@/hooks/usePageMeta';
 import { ArrowRight, Sparkles, RefreshCw } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
+import { getCachedChatHistoryScope, isCurrentChatHistoryScope, scopedChatKey, useChatHistoryGeneration } from '@/lib/chatHistoryScope';
+import { loadConversation } from '@/lib/chatStorage';
 import { BACKEND_URL } from '@/lib/backendUrl';
 import { requestBackendHealth } from '@/lib/chat/health';
 import { DISCLAIMER_ACCEPTED_EVENT, isDisclaimerAccepted } from '@/components/common/SafetyDisclaimer';
@@ -99,8 +101,9 @@ const ChatPage = () => {
   const { loading, user, mode } = useOptionalAuth();
   const isAnonymous = mode === 'anonymous';
   const [tourOpen, setTourOpen] = useState(false);
-  const [showContinuePrompt, setShowContinuePrompt] = useState(false);
-  const [lastConversationId, setLastConversationId] = useState<string | null>(null);
+  const historyGeneration = useChatHistoryGeneration();
+  const [continuation, setContinuation] = useState<{ generation: number; conversationId: string } | null>(null);
+  const lastConversationId = continuation?.generation === historyGeneration ? continuation.conversationId : null;
   const navigate = useNavigate();
   usePageMeta({
     title: t('chat.pageTitle'),
@@ -186,38 +189,40 @@ const ChatPage = () => {
 
   useEffect(() => {
     if (loading || isAnonymous) return;
+    const scope = getCachedChatHistoryScope();
+    if (!scope?.userId || !scope.token) return;
+    const lastSeenKey = scopedChatKey(scope, LAST_SEEN_KEY);
+    let cancelled = false;
     const checkMultiDevice = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        localStorage.removeItem(LAST_SEEN_KEY);
-        return;
-      }
       const { data: profile } = await supabase
         .from('profiles')
         .select('last_active_at, last_conversation_id, last_message_id')
-        .eq('id', session.user.id)
-        .single();
-      if (!profile?.last_conversation_id || !profile.last_active_at || !profile.last_message_id) return;
+        .eq('id', scope.userId!)
+        .single()
+        .setHeader('Authorization', `Bearer ${scope.token}`);
+      if (cancelled || !isCurrentChatHistoryScope(scope)
+        || !profile?.last_conversation_id || !profile.last_active_at || !profile.last_message_id) return;
       const serverLastActive = new Date(profile.last_active_at).getTime();
-      const localLastSeen = parseInt(localStorage.getItem(LAST_SEEN_KEY) || '0', 10);
-      if (serverLastActive > localLastSeen) {
-        setLastConversationId(profile.last_conversation_id);
-        setShowContinuePrompt(true);
+      const localLastSeen = parseInt(localStorage.getItem(lastSeenKey) || '0', 10);
+      if (serverLastActive > localLastSeen && await loadConversation(profile.last_conversation_id, scope)) {
+        if (cancelled || !isCurrentChatHistoryScope(scope)) return;
+        setContinuation({ generation: historyGeneration, conversationId: profile.last_conversation_id });
       }
-      localStorage.setItem(LAST_SEEN_KEY, Date.now().toString());
+      if (!cancelled && isCurrentChatHistoryScope(scope)) localStorage.setItem(lastSeenKey, Date.now().toString());
     };
-    checkMultiDevice();
-  }, [loading, isAnonymous]);
+    void checkMultiDevice();
+    return () => { cancelled = true; };
+  }, [loading, isAnonymous, historyGeneration]);
 
   const handleContinue = () => {
     if (lastConversationId) {
       navigate(`/chat?conversation=${lastConversationId}`);
     }
-    setShowContinuePrompt(false);
+    setContinuation(null);
   };
 
   const handleDismiss = () => {
-    setShowContinuePrompt(false);
+    setContinuation(null);
   };
 
   // No `loading` gate here: useOptionalAuth() resolves async and its anon-session
@@ -235,7 +240,7 @@ const ChatPage = () => {
         <ChatInterface />
       </div>
       <GuidedTour isOpen={tourOpen} onComplete={handleTourComplete} onDismiss={handleTourDismiss} />
-      <Dialog open={showContinuePrompt} onOpenChange={setShowContinuePrompt}>
+      <Dialog open={lastConversationId !== null} onOpenChange={(open) => { if (!open) setContinuation(null); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader className="gap-2">
             <DialogTitle className="text-center">{t('chat.continueTitle')}</DialogTitle>

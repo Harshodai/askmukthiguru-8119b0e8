@@ -22,7 +22,7 @@ from app.dependencies import ServiceContainer
 from app.log_safe import q_tag
 from app.orchestrator import _stream_done_metadata
 from app.pipeline import PipelineCoordinator
-from app.release_manifest import get_release_manifest
+from app.release_manifest import to_public_manifest_dict
 from app.sanitization import sanitize_log_input
 from app.schemas import ChatRequest
 from app.security_utils import is_benchmark_request
@@ -30,6 +30,8 @@ from app.telemetry_sink import QueryTrace
 from guardrails.lightweight_handler import _HARMFUL_PATTERNS
 from rag.memory import normalize_session_id
 from services.anon_quota_port import QuotaResult
+from services.chat_evidence import pipeline_evidence_current
+from services.tenant_context import TenantContext, get_tenant_id_from_user
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +155,12 @@ class ChatStreamRequestOrchestrator:
 
         pipeline_task.add_done_callback(_release_admission_slot)
 
+        async def evidence_current(result) -> bool:
+            with TenantContext.scope(
+                get_tenant_id_from_user(user), user_id=str(user.get("id") or "")
+            ):
+                return await pipeline_evidence_current(result)
+
         # Stream result as SSE
         async def _sse():
             _sse_seq = 0
@@ -171,6 +179,7 @@ class ChatStreamRequestOrchestrator:
             _stream_token_chunks = 0
             _t0 = asyncio.get_event_loop().time()
             completed = False
+            governed_stream = settings.is_production or settings.canonical_chat_local_enabled
             try:
                 yield _sse_event("status", "Query received, starting pipeline…")
                 initial_stage = json.dumps(
@@ -235,11 +244,13 @@ class ChatStreamRequestOrchestrator:
                     # Process streaming item
                     if isinstance(item, dict):
                         event_type = item.get("event", "status")
+                        if governed_stream and event_type not in {"status", "stage"}:
+                            continue
                         event_data = item.get("data", "")
                         if isinstance(event_data, (dict, list)):
                             event_data = json.dumps(event_data)
                         yield _sse_event(event_type, event_data)
-                    elif isinstance(item, str):
+                    elif isinstance(item, str) and not governed_stream:
                         _stream_token_chunks += 1
                         if not _ttft_recorded:
                             _ttft_val = asyncio.get_event_loop().time() - _t0
@@ -334,6 +345,9 @@ class ChatStreamRequestOrchestrator:
 
                 # Pipeline task completed
                 result = await pipeline_task
+                if not result.blocked and not await evidence_current(result):
+                    yield _sse_event("error", "Teaching response unavailable")
+                    return
                 completed = True
             except TimeoutError:
                 logger.error(
@@ -375,8 +389,9 @@ class ChatStreamRequestOrchestrator:
                         "blocked": True,
                         "block_reason": result.block_reason,
                         "intent": result.intent,
-                        "release_manifest": getattr(result, "release_manifest", None)
-                        or get_release_manifest().to_dict(),
+                        "release_manifest": to_public_manifest_dict(
+                            getattr(result, "release_manifest", None)
+                        ).model_dump(),
                     }
                 )
                 yield _sse_event("done", meta)
@@ -405,9 +420,12 @@ class ChatStreamRequestOrchestrator:
                 _pending = ""
 
             await self._claim_anon_quota(user, anon_quota)
+            if governed_stream and not await evidence_current(result):
+                yield _sse_event("error", "Teaching response unavailable")
+                return
 
             # Simulate streaming if no real-time tokens were received (e.g. cache hit)
-            if tokens_streamed == 0:
+            if not governed_stream and tokens_streamed == 0:
                 final = result.final_answer
                 for i in range(0, len(final), 20):
                     chunk = final[i : i + 20]
@@ -420,6 +438,11 @@ class ChatStreamRequestOrchestrator:
             # receive final text without authoritative metadata.
             meta = json.dumps(_stream_done_metadata(result))
             yield _sse_event("done", meta)
+
+            # The generator can be suspended after done while a release is withdrawn.
+            if governed_stream and not await evidence_current(result):
+                yield _sse_event("error", "Teaching response unavailable")
+                return
 
             # The pipeline may have normalized the raw streamed model text after
             # generation (for example, an evidence-aware refusal or bounded

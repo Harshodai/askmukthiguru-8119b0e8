@@ -1,4 +1,31 @@
 import { expect, type Page } from '@playwright/test';
+import { spawnSync } from 'node:child_process';
+
+export interface SupabaseConfig {
+  supabaseUrl: string;
+  anonKey: string;
+  serviceRoleKey: string;
+}
+
+export function discoverLocalSupabaseConfig(): SupabaseConfig {
+  let { SUPABASE_URL: url, SUPABASE_ANON_KEY: anonKey, SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey } = process.env;
+  if (!url || !anonKey || !serviceRoleKey) {
+    const result = spawnSync('supabase', ['status', '--output', 'json'], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    if (result.status !== 0 || !result.stdout?.includes('{')) {
+      throw new Error('Start local Supabase or supply its test credentials.');
+    }
+    const local = JSON.parse(result.stdout.slice(result.stdout.indexOf('{')));
+    ({ API_URL: url, ANON_KEY: anonKey, SERVICE_ROLE_KEY: serviceRoleKey } = local);
+  }
+  const endpoint = new URL(url ?? '');
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) || !anonKey || !serviceRoleKey) {
+    throw new Error('Synthetic account provisioning requires local Supabase.');
+  }
+  return { supabaseUrl: endpoint.origin, anonKey, serviceRoleKey };
+}
 
 export async function dismissSafetyDisclaimer(page: Page): Promise<void> {
   const dialog = page.locator('[role="dialog"][aria-labelledby="safety-disclaimer-title"]');

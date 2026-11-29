@@ -50,6 +50,9 @@ from app.release_manifest import get_release_manifest
 from app.sanitization import sanitize_log_input
 from app.schemas import ChatRequest
 from rag.memory import normalize_session_id
+from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
+from services.seeker.consent import requires_current_learning_state
+from services.tenant_context import TenantContext
 
 logger = logging.getLogger(__name__)
 
@@ -254,7 +257,11 @@ class ChatEngine:
         manifest = get_release_manifest()
         assistant_tag = assistant_slug or "default"
         msg_digest = hashlib.sha256(message.encode("utf-8")).hexdigest()[:16]
-        return f"rag:v3:{manifest.release_id}:{manifest.policy_version}:{language}:{assistant_tag}:{user_id}:{session_id}:{msg_digest}"
+        tenant_digest = hashlib.sha256(TenantContext.get().encode()).hexdigest()[:16]
+        return (
+            f"rag:v4:{manifest.release_id}:{manifest.policy_version}:{tenant_digest}:"
+            f"{language}:{assistant_tag}:{user_id}:{session_id}:{msg_digest}"
+        )
 
     async def _execute_batch(
         self,
@@ -275,8 +282,6 @@ class ChatEngine:
             message, user_id, session_id, assistant_slug, language
         )
 
-        coalescer = self._get_coalescer()
-
         async def _run():
             coordinator = self._get_coordinator()
             return await coordinator.execute(
@@ -289,12 +294,19 @@ class ChatEngine:
                 is_benchmark=is_benchmark,
             )
 
+        bypass_reuse = (
+            chat_request.incognito
+            or chat_request.cache_bypass
+            or requires_current_learning_state(user_id)
+        )
         try:
-            pipeline_result = (
-                await _run()
-                if chat_request.incognito
-                else await coalescer.get_or_run(coalesce_key, _run)
+            pipeline_result = await run_with_current_teaching_evidence(
+                None if bypass_reuse else self._get_coalescer(), coalesce_key, _run
             )
+        except TeachingEvidenceUnavailable as exc:
+            raise HTTPException(
+                status_code=409, detail="The teaching evidence is no longer available."
+            ) from exc
         except TimeoutError:
             logger.error("Pipeline timeout for user %s", sanitize_log_input(user_id))
             raise HTTPException(
@@ -522,89 +534,9 @@ class ChatEngine:
 
     @staticmethod
     def _coerce_citations(citations: Any) -> list[dict]:
-        """Coerce citation objects to the `{"url": str, "title": str | None}`
-        shape ChatResponse.citations (list[Citation]) expects.
+        from app.orchestrator import _coerce_citations
 
-        Mirrors `app.orchestrator._coerce_citations` — the graph's main path
-        already emits this shape with a real title, this stays defensive for
-        earlier-exit branches. Entries with no resolvable http(s) URL are
-        dropped, matching the graph's own citation contract.
-        """
-        from services.attribution import clean_wire_speaker
-
-        if not citations:
-            return []
-        out: list[dict] = []
-        seen: set[str] = set()
-        for c in citations:
-            if isinstance(c, dict):
-                source_url = c.get("source_url")
-                url = c.get("url")
-                title = c.get("title")
-                # GURU_DEMO_READINESS F4 §3B.3 item 4: mirrors
-                # app.orchestrator._coerce_citations -- see that copy for why
-                # this field carry-through matters.
-                chunk_provenance = c.get("chunk_provenance") or None
-                speaker = clean_wire_speaker(
-                    c.get("speaker"),
-                    c.get("speaker_verified")
-                    if isinstance(c.get("speaker_verified"), bool)
-                    else None,
-                    c.get("channel") or c.get("channel_name"),
-                )
-                speaker_verified = (
-                    c.get("speaker_verified")
-                    if isinstance(c.get("speaker_verified"), bool)
-                    else None
-                )
-                timestamp_seconds = c.get("timestamp_seconds")
-                if not isinstance(timestamp_seconds, (int, float)) or isinstance(
-                    timestamp_seconds, bool
-                ):
-                    # start_ms fallback (ms -> s); absent stays absent, never 0:00.
-                    start_ms = c.get("start_ms")
-                    timestamp_seconds = (
-                        float(start_ms) / 1000.0
-                        if isinstance(start_ms, (int, float)) and not isinstance(start_ms, bool)
-                        else None
-                    )
-                text_snippet = c.get("text_snippet") or None
-                transcript_status = c.get("transcript_status") or None
-                asr_artifacts = (
-                    list(c["asr_artifacts"]) if isinstance(c.get("asr_artifacts"), list) else None
-                )
-                http_url: str | None = None
-                for cand in (source_url, url):
-                    if cand and str(cand).startswith(("http://", "https://")):
-                        http_url = str(cand)
-                        break
-            else:
-                http_url = str(c) if str(c or "").startswith(("http://", "https://")) else None
-                title = None
-                chunk_provenance = None
-                speaker = None
-                speaker_verified = None
-                timestamp_seconds = None
-                text_snippet = None
-                transcript_status = None
-                asr_artifacts = None
-            if not http_url or http_url in seen:
-                continue
-            seen.add(http_url)
-            out.append(
-                {
-                    "url": http_url,
-                    "title": str(title).strip() if title else None,
-                    "chunk_provenance": chunk_provenance,
-                    "speaker": speaker,
-                    "speaker_verified": speaker_verified,
-                    "timestamp_seconds": timestamp_seconds,
-                    "text_snippet": text_snippet,
-                    "transcript_status": transcript_status,
-                    "asr_artifacts": asr_artifacts,
-                }
-            )
-        return out
+        return _coerce_citations(citations)
 
 
 if __name__ == "__main__":

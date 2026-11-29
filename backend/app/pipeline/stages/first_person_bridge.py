@@ -63,6 +63,7 @@ from services.first_person_rights import source_is_authoritatively_licensed
 from services.seeker.consent import (
     SIGNAL_ERRORS,
     active_consent_receipt_id,
+    comprehension_diversity_signals,
     record_comprehension_signal,
 )
 from services.user_profile_service import _is_persistable_user_id
@@ -936,6 +937,10 @@ async def _serve_question_parts(
     like a standalone question (no HyDE, to bound cost); only success/weak_match
     results with citations are kept.
     """
+    from services.chat_evidence import (
+        citations_current,
+        serve_first_person_with_current_evidence,
+    )
     from services.first_person_pipeline import serve_first_person
 
     async def _one(part: str) -> Any:
@@ -949,7 +954,8 @@ async def _serve_question_parts(
             return None
         sparse = _sparse_vector(encoded.get("sparse") if isinstance(encoded, dict) else None)
         try:
-            res = await serve_first_person(
+            res = await serve_first_person_with_current_evidence(
+                serve_first_person,
                 pipeline,
                 query=part,
                 retrieval_query=part,
@@ -963,8 +969,11 @@ async def _serve_question_parts(
         except (RuntimeError, ValueError, TypeError, KeyError, TimeoutError, OSError) as exc:
             logger.debug("[FirstPersonBridge] Part serve failed: %s", type(exc).__name__)
             return None
-        ok = str(getattr(res, "status", "")) in ("success", "weak_match") and bool(
-            getattr(res, "citations", None)
+        cits = getattr(res, "citations", None)
+        ok = (
+            str(getattr(res, "status", "")) in ("success", "weak_match")
+            and bool(cits)
+            and await citations_current(cits, verbatim=True)
         )
         return res if ok else None
 
@@ -1153,7 +1162,10 @@ class FirstPersonBridgeStage(Stage):
             if isinstance(check, dict) and check.get("blocked"):
                 continue
             kept.append(clip)
-        return kept or None
+        from services.chat_evidence import filter_current_verbatim_clips
+
+        filtered = await filter_current_verbatim_clips(kept)
+        return filtered or None
 
     async def _bridge(self, ctx: PipelineContext) -> PipelineResult | None:
         query = str(getattr(ctx, "user_msg", "") or "").strip()
@@ -1553,6 +1565,11 @@ class FirstPersonBridgeStage(Stage):
                     else [],
                 }
 
+        feedback_ids = await comprehension_diversity_signals(ctx, container)
+        if feedback_ids:
+            memory_signals = {**(memory_signals or {}), "deprioritize_evidence_ids": feedback_ids}
+            ctx.cache_bypass = True
+
         pipeline = _fp_pipeline(container)
         from services.first_person_pipeline import serve_first_person
 
@@ -1618,7 +1635,10 @@ class FirstPersonBridgeStage(Stage):
                     compassion=distress_compassion,
                 )
 
-            result = await serve_first_person(
+            from services.chat_evidence import serve_first_person_with_current_evidence
+
+            result = await serve_first_person_with_current_evidence(
+                serve_first_person,
                 pipeline,
                 query=query,
                 # retrieval_dense is the HyDE embedding when HyDE is active; otherwise
@@ -1761,7 +1781,14 @@ class FirstPersonBridgeStage(Stage):
             if getattr(settings, "first_person_grounded_synthesis_enabled", False):
                 raw_citations = getattr(result, "citations", None)
                 eligible_cits = _eligible_citations(raw_citations)
-                if eligible_cits and hasattr(ctx, "state") and isinstance(ctx.state, dict):
+                from services.chat_evidence import citations_current
+
+                if (
+                    eligible_cits
+                    and await citations_current(eligible_cits, verbatim=True)
+                    and hasattr(ctx, "state")
+                    and isinstance(ctx.state, dict)
+                ):
                     ctx.state["first_person_related_clips"] = eligible_cits
             logger.debug(
                 "[FirstPersonBridge] No direct answer (status=%s, posture=%s); GraphStage runs.",
@@ -1790,6 +1817,17 @@ class FirstPersonBridgeStage(Stage):
                 compassion=distress_compassion,
                 related=related,
                 error=getattr(result, "error", None),
+            )
+
+        from services.chat_evidence import citations_current
+
+        if not await citations_current(citations, verbatim=True):
+            return await self._abstain(
+                ctx,
+                status,
+                boundaries,
+                compassion=distress_compassion,
+                reason="canonical_evidence_unavailable",
             )
 
         # Faculty dual-mode: when not a direct answer and LLM fallback is enabled, pass
@@ -2114,6 +2152,16 @@ class FirstPersonBridgeStage(Stage):
         }
         if editorial_set is not None:
             verification["editorial_set"] = editorial_set
+        # Final withdrawal guard after output validation, content/persona checks, and Indic
+        # translation so a concurrent revocation cannot leak through or pollute memory/seen state.
+        if not await citations_current(citations, verbatim=True):
+            return await self._abstain(
+                ctx,
+                status,
+                boundaries,
+                compassion=distress_compassion,
+                reason="canonical_evidence_unavailable",
+            )
         # Dispatches consented canonical memory and outbox persistence asynchronously
         _dispatch_fp_memory(ctx, answer, citations)
         _signals_consented = bool(

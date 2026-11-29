@@ -10,7 +10,28 @@ import pytest
 from fastapi import UploadFile
 from httpx import Response
 
-from app.api.speech import SpeechTTSRequest, speech_to_text_endpoint, text_to_speech_endpoint
+from app.api.speech import (
+    SpeechTTSRequest,
+    _check_speech_rate_limit,
+    speech_to_text_endpoint,
+    text_to_speech_endpoint,
+)
+
+
+@pytest.mark.parametrize(
+    ("user", "expected"),
+    [
+        ({"id": "anonymous", "is_anonymous": True}, "speech:stt:192.0.2.5"),
+        ({"id": "seeker"}, "speech:stt:seeker"),
+    ],
+)
+def test_speech_limit_uses_client_address_for_anonymous_requests(user, expected):
+    request = MagicMock(headers={})
+    request.client.host = "192.0.2.5"
+    limiter = MagicMock()
+    limiter.is_allowed.return_value = (True, None)
+    _check_speech_rate_limit(request, limiter, "stt", user)
+    limiter.is_allowed.assert_called_once_with(expected)
 
 
 def _make_upload(content: bytes = b"RIFF....WAVEfmt ", filename: str = "voice.webm") -> UploadFile:

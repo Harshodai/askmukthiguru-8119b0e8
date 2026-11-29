@@ -34,6 +34,9 @@ class DoctrineCacheStage(Stage):
     name = "doctrine_cache"
 
     async def run(self, ctx) -> PipelineResult | None:  # noqa: ANN001  — ctx: PipelineContext
+        from services.chat_evidence import citations_current
+        from services.seeker.consent import requires_current_learning_state
+
         if getattr(settings, "latency_benchmark_cache_disabled", False):
             logger.debug("Doctrine cache disabled for local latency benchmark")
             return None
@@ -42,6 +45,8 @@ class DoctrineCacheStage(Stage):
         # Same per-request bypasses as CacheCheckStage: a doctrine hit is a
         # cached answer, so an evaluation cold path or an incognito chat skips it.
         if getattr(ctx, "cache_bypass", False) is True or getattr(ctx, "incognito", False) is True:
+            return None
+        if requires_current_learning_state(getattr(ctx, "user_id", None)):
             return None
         # A fuzzy answer cache cannot preempt current or contextual safety
         # assessment. Screen both the current turn and recent user messages
@@ -87,6 +92,8 @@ class DoctrineCacheStage(Stage):
             return None
         answer = hit.answer
         citations = hit.citations
+        if not await citations_current(citations):
+            return None
 
         # This stage short-circuits before TranslationStage ever runs (same
         # gap fixed in distress_stage.py's crisis-preemption path) — an Indic

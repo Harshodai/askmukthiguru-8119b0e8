@@ -260,3 +260,61 @@ async def test_direct_stream_sets_no_cache_and_no_buffering_headers():
 
     assert response.headers["cache-control"] == "no-cache"
     assert response.headers["x-accel-buffering"] == "no"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("withdrawal", ["before_done", "during_quota", "after_done", None])
+async def test_direct_governed_sse_withholds_teaching_until_freshness_check(
+    monkeypatch, withdrawal
+):
+    from app.stream_orchestrator import settings
+    from services import chat_evidence
+
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    active = withdrawal != "before_done"
+    monkeypatch.setattr(
+        chat_evidence,
+        "citations_current",
+        AsyncMock(side_effect=lambda rows, **kw: not rows or active),
+    )
+    orchestrator = ChatStreamRequestOrchestrator(_make_container())
+
+    async def claim(*args):
+        nonlocal active
+        if withdrawal == "during_quota":
+            active = False
+
+    monkeypatch.setattr(orchestrator, "_claim_anon_quota", claim)
+
+    async def execute(**kwargs):
+        queue = kwargs["stream_queue"]
+        await queue.put({"event": "status", "data": "Still working"})
+        await queue.put({"event": "teaching_preview", "data": "Unverified preview"})
+        await queue.put("Unverified draft")
+        return _FakePipelineResult(
+            final_answer="Evidence-backed final answer",
+            citations=[{"evidence_id": "reviewed-span"}],
+        )
+
+    request = MagicMock()
+    request.headers = {}
+    monkeypatch.setattr(orchestrator.coordinator, "execute", execute)
+    response = await orchestrator.orchestrate_stream(
+        request, ChatRequest(user_message="Teach me", messages=[]), MagicMock(), {"id": "u1"}
+    )
+
+    events = []
+    async for event in response.body_iterator:
+        events.append(event)
+        if event.startswith("event: done") and withdrawal == "after_done":
+            active = False
+    transcript = "".join(events)
+    assert "Still working" in transcript
+    assert "Unverified" not in transcript
+    assert "event: token" not in transcript
+    assert ("event: done" in transcript) == (withdrawal not in {"before_done", "during_quota"})
+    assert ("event: final" in transcript) == (withdrawal is None)
+    assert ("Evidence-backed final answer" in transcript) == (withdrawal is None)
+    assert ("event: error" in transcript) == (withdrawal is not None)
+    if withdrawal in {"before_done", "during_quota"}:
+        assert "reviewed-span" not in transcript

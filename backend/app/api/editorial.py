@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, Field, model_validator
 
+from app import telemetry_db
 from app.api.admin import _require_admin
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container_async
@@ -17,25 +20,53 @@ from domain.evidence_contract import EvidenceCandidate
 from services.editorial.editorial_service import (
     EditorialApprovalError,
     EditorialIntelligenceService,
+    EditorialProject,
     LaneResults,
     ScriptBlock,
 )
-from services.editorial.editorial_store import EditorialStoreError, SupabaseEditorialStore
+from services.editorial.editorial_store import (
+    EditorialStoreConflict,
+    EditorialStoreError,
+    SupabaseEditorialStore,
+)
+from services.editorial.media_captions import render_srt
+from services.editorial.media_render import (
+    EditorialMediaStore,
+    MediaRenderDenied,
+    MediaRenderUnavailable,
+    editorial_media_root,
+)
 from services.evidence_adapters import (
-    EvidenceFusionEngine,
     MemgraphEvidenceAdapter,
     OKFEvidenceAdapter,
     QdrantEvidenceAdapter,
 )
+from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
+from services.evidence_governance import (
+    EvidenceGovernanceStore,
+    EvidenceGovernanceUnavailable,
+    resolve_active_candidates,
+)
+from services.tenant_context import TenantContext, get_tenant_collection, get_tenant_id_from_user
+from services.unified_evidence_harness import UnifiedEvidenceHarness
 
 logger = logging.getLogger(__name__)
+
+
+async def _editorial_admin(admin: dict = Depends(_require_admin)) -> AsyncIterator[dict]:
+    with TenantContext.scope(get_tenant_id_from_user(admin)):
+        yield admin
 
 
 async def _store_errors_as_503() -> AsyncIterator[None]:
     """Router-wide: a persistence failure is a 503 on every editorial route, never a 500."""
     try:
         yield
-    except EditorialStoreError as exc:
+    except EditorialStoreConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except MediaRenderDenied as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (EditorialStoreError, EvidenceGovernanceUnavailable, MediaRenderUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
@@ -48,7 +79,10 @@ _EDITORIAL_SINGLETON: EditorialIntelligenceService | None = None
 
 def _actor(user: dict) -> str:
     """Acting user comes from the authenticated request, never from the body."""
-    return str(user.get("sub") or user.get("id") or user.get("email") or "")
+    identity = str(user.get("sub") or user.get("id") or "").strip()
+    if not identity:
+        raise HTTPException(status_code=403, detail="Authenticated editor identity required")
+    return identity
 
 
 def _lane_err(lane: str, exc: Exception) -> str:
@@ -70,133 +104,111 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
             return None
 
     def _search_fn(topic: str, teacher_scope: str | None, limit: int) -> list[EvidenceCandidate]:
-        ranked: dict[str, list[EvidenceCandidate]] = {}
         lane_errors: list[str] = []
-        q_vec: list[float] = []
         embedding = getattr(container, "embedding", None)
-        if embedding is not None:
-            q_vec = (
+        vector = []
+        if embedding is None:
+            lane_errors.append("embedding: service unavailable")
+        else:
+            vector = (
                 _guarded("embedding", lane_errors, lambda: list(embedding.encode([topic])[0])) or []
             )
-        else:
-            lane_errors.append("embedding: service unavailable")
 
-        qdrant_client = getattr(container, "qdrant_client", None)
-        if q_vec and qdrant_client is not None:
-            col = settings.first_person_context_collection or settings.first_person_collection
-            hits = _guarded(
-                "qdrant",
-                lane_errors,
-                lambda: QdrantEvidenceAdapter(qdrant_client, col).search(
-                    query_dense=q_vec,
-                    teacher_id=teacher_scope,
-                    limit=limit,
-                    raise_on_error=True,
-                ),
+        tenant_id = TenantContext.get()
+        collection = settings.canonical_evidence_collection or get_tenant_collection(
+            settings.first_person_context_collection or settings.first_person_collection,
+            tenant_id,
+        )
+        qdrant = getattr(container, "qdrant_client", None)
+        graph = getattr(container, "memgraph_driver", None)
+        okf = None
+        if settings.canonical_evidence_okf_projection_enabled:
+            client = getattr(getattr(container, "telemetry_sink", None), "client", None)
+            if client is not None:
+                okf = GovernedOKFEvidenceAdapter(
+                    client, tenant_id=tenant_id, corpus_id=settings.default_corpus_id
+                )
+        elif vector:
+            okf = OKFEvidenceAdapter()
+        harness = UnifiedEvidenceHarness(
+            qdrant_adapter=QdrantEvidenceAdapter(
+                qdrant, collection, tenant_id=tenant_id, corpus_id=settings.default_corpus_id
             )
-            if hits is not None:
-                ranked["qdrant"] = hits
-        elif q_vec:
-            lane_errors.append("qdrant: client unavailable")
-
-        if getattr(container, "memgraph_driver", None):
-            terms = [w for w in topic.split() if len(w) > 3][:5]
-            hits = _guarded(
-                "memgraph",
-                lane_errors,
-                lambda: MemgraphEvidenceAdapter(container.memgraph_driver).discover_by_concepts(
-                    terms or [topic], limit=limit, teacher_id=teacher_scope, raise_on_error=True
-                ),
-            )
-            if hits is not None:
-                ranked["memgraph"] = hits
-        else:
-            lane_errors.append("memgraph: driver unavailable")
-
-        if q_vec:
-            hits = _guarded(
-                "okf",
-                lane_errors,
-                lambda: OKFEvidenceAdapter().search(
-                    query_dense=q_vec,
-                    teacher_id=teacher_scope,
-                    limit=min(5, limit),
-                    raise_on_error=True,
-                ),
-            )
-            if hits is not None:
-                ranked["okf"] = hits
-
-        return LaneResults(EvidenceFusionEngine().fuse(ranked, limit=limit), lane_errors)
-
-    def _graph_fn(concepts: list[str]) -> list[dict[str, Any]]:
-        if not getattr(container, "memgraph_driver", None):
-            return []
-        return MemgraphEvidenceAdapter(container.memgraph_driver).get_concept_neighborhood(concepts)
+            if qdrant is not None
+            else None,
+            memgraph_adapter=MemgraphEvidenceAdapter(graph, tenant_id=tenant_id)
+            if graph is not None
+            else None,
+            okf_adapter=okf,
+        )
+        package = harness.retrieve_and_verify(
+            query=topic, query_dense=vector, teacher_scope=teacher_scope, research_mode=True
+        )
+        evidence = package.evidence_items[:limit]
+        evidence_ids = {item.evidence_id for item in evidence}
+        return LaneResults(
+            evidence,
+            [*lane_errors, *package.degraded_stores],
+            concept_relationships=package.concept_relationships,
+            potential_conflicts=[
+                conflict
+                for conflict in package.source_discovery.get("potential_conflicts", [])
+                if {conflict["evidence_a"], conflict["evidence_b"]} <= evidence_ids
+            ],
+        )
 
     def _ingestion_status_fn() -> dict[str, Any]:
+        books_indexed = False
+        try:
+            client = telemetry_db._get_client()
+            if client is not None:
+                tenant = TenantContext.get()
+                rows = list(
+                    getattr(
+                        client.table("canonical_evidence")
+                        .select("evidence_id")
+                        .eq("tenant_id", tenant)
+                        .eq("source_type", "book")
+                        .limit(20)
+                        .execute(),
+                        "data",
+                        None,
+                    )
+                    or []
+                )
+                candidate_ids = [
+                    str(r["evidence_id"])
+                    for r in rows
+                    if isinstance(r, dict) and r.get("evidence_id")
+                ]
+                if candidate_ids:
+                    active = EvidenceGovernanceStore(client).resolve(
+                        candidate_ids, corpus_id=settings.default_corpus_id, tenant_id=tenant
+                    )
+                    books_indexed = any(
+                        cand.rights_status == "licensed" for cand in active.values()
+                    )
+        except Exception:
+            books_indexed = False
         return {
-            "collection": settings.first_person_context_collection
+            "collection": settings.canonical_evidence_collection
+            or settings.first_person_context_collection
             or settings.first_person_collection,
-            "books_indexed": False,
+            "books_indexed": books_indexed,
         }
 
-    def _seeker_demand_fn() -> list[dict[str, Any]]:
-        try:
-            sink = getattr(container, "telemetry_sink", None)
-            client = getattr(sink, "client", None) if sink else None
-            if client is not None:
-                resp = (
-                    client.table("chat_queries")
-                    .select("route,query_text")
-                    .in_("route", ["first_person_abstain", "first_person_bridge"])
-                    .limit(100)
-                    .execute()
-                )
-                rows = list(getattr(resp, "data", None) or [])
-                if rows:
-                    topic_counts: dict[str, dict[str, Any]] = {}
-                    for r in rows:
-                        q = str(r.get("query_text") or "").strip()
-                        if not q:
-                            continue
-                        key = " ".join(q.split()[:5])
-                        bucket = topic_counts.setdefault(key, {"query_count": 0, "abstains": 0})
-                        bucket["query_count"] += 1
-                        if r.get("route") == "first_person_abstain":
-                            bucket["abstains"] += 1
-                    return [
-                        {
-                            "topic": t,
-                            "query_count": v["query_count"],
-                            "abstain_rate": v["abstains"] / max(1, v["query_count"]),
-                        }
-                        for t, v in sorted(
-                            topic_counts.items(), key=lambda kv: kv[1]["query_count"], reverse=True
-                        )
-                    ][:10]
-        except Exception as exc:
-            logger.debug("[EditorialAPI] seeker demand unavailable: %s", exc)
-        return []
-
     def _resolve_evidence(ids: list[str]) -> dict[str, EvidenceCandidate]:
-        client = getattr(container, "qdrant_client", None)
-        col = settings.first_person_context_collection or settings.first_person_collection
-        if client is None:
-            raise HTTPException(status_code=503, detail="Qdrant unavailable")
-        return QdrantEvidenceAdapter(client, col).fetch_by_ids(ids)
+        if not ids:
+            return {}
+        return asyncio.run(resolve_active_candidates(ids))
 
-    store = None
-    if settings.editorial_persistence_enabled:
-        sink = getattr(container, "telemetry_sink", None)
-        store = SupabaseEditorialStore(getattr(sink, "client", None))
+    sink = getattr(container, "telemetry_sink", None)
+    store = SupabaseEditorialStore(getattr(sink, "client", None))
 
     _EDITORIAL_SINGLETON = EditorialIntelligenceService(
         evidence_resolver=_resolve_evidence,
         store=store,
         search_fn=_search_fn,
-        concept_graph_fn=_graph_fn,
-        seeker_demand_fn=_seeker_demand_fn,
         ingestion_status_fn=_ingestion_status_fn,
         provenance_versions={
             "corpus_collection": settings.first_person_context_collection
@@ -222,7 +234,7 @@ class ProjectCreateRequest(BaseModel):
 
 
 class FactCheckRequest(BaseModel):
-    blocks: list[ScriptBlock]
+    blocks: list[ScriptBlock] = Field(max_length=32)
     # Deprecated: ignored as a source of truth. Only compared to the server record of the same id.
     evidence_pool: list[EvidenceCandidate] = Field(default_factory=list)
 
@@ -230,18 +242,20 @@ class FactCheckRequest(BaseModel):
 class ScriptAttachRequest(BaseModel):
     title: str = Field(min_length=2, max_length=200)
     topic: str = Field(min_length=2, max_length=300)
-    blocks: list[ScriptBlock]
+    blocks: list[ScriptBlock] = Field(max_length=32)
     evidence_pool: list[EvidenceCandidate] = Field(default_factory=list)
+    expected_script_id: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class ApprovalRequest(BaseModel):
+    script_id: str = Field(min_length=1, max_length=80)
     notes: str = Field(default="", max_length=2000)
 
 
 @router.post("/research")
 async def create_research_dossier(
     body: ResearchRequest,
-    _admin: dict = Depends(_require_admin),
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -258,7 +272,7 @@ async def create_research_dossier(
 @router.post("/opportunities")
 async def discover_content_opportunities(
     limit: int = 10,
-    _admin: dict = Depends(_require_admin),
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -269,7 +283,7 @@ async def discover_content_opportunities(
 @router.post("/fact-check")
 async def fact_check_script(
     body: FactCheckRequest,
-    _admin: dict = Depends(_require_admin),
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -277,66 +291,79 @@ async def fact_check_script(
     return {**report.model_dump(mode="json"), "evidence_pool_trust": "server"}
 
 
+async def _project_view(
+    svc: EditorialIntelligenceService, project: EditorialProject
+) -> dict[str, Any]:
+    return (await asyncio.to_thread(svc.project_read_views, [project]))[0]
+
+
 @router.get("/projects")
 async def list_editorial_projects(
-    _admin: dict = Depends(_require_admin),
+    response: Response,
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    return {"projects": [p.model_dump(mode="json") for p in svc.list_projects()]}
+    projects = await asyncio.to_thread(svc.list_projects)
+    response.headers["Cache-Control"] = "no-store"
+    return {"projects": await asyncio.to_thread(svc.project_read_views, projects)}
 
 
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
 async def create_editorial_project(
     body: ProjectCreateRequest,
-    _admin: dict = Depends(_require_admin),
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    proj = svc.create_project(
+    proj = await asyncio.to_thread(
+        svc.create_project,
         title=body.title,
         topic=body.topic,
         objective=body.objective,
         target_format=body.target_format,
         author_id=_actor(_admin),
     )
-    return proj.model_dump(mode="json")
+    return await _project_view(svc, proj)
 
 
 @router.get("/projects/{project_id}")
 async def get_editorial_project(
     project_id: str,
-    _admin: dict = Depends(_require_admin),
+    response: Response,
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    proj = svc.get_project(project_id)
+    proj = await asyncio.to_thread(svc.get_project, project_id)
     if proj is None:
         raise HTTPException(status_code=404, detail="Editorial project not found")
-    return proj.model_dump(mode="json")
+    response.headers["Cache-Control"] = "no-store"
+    return await _project_view(svc, proj)
 
 
 @router.post("/projects/{project_id}/script")
 async def attach_editorial_script(
     project_id: str,
     body: ScriptAttachRequest,
-    _admin: dict = Depends(_require_admin),
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    proj = svc.get_project(project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="Editorial project not found")
-    script = await asyncio.to_thread(
-        svc.build_verified_script,
-        title=body.title,
-        topic=body.topic,
-        blocks=body.blocks,
-        evidence_pool=body.evidence_pool,
-        trusted_evidence=proj.dossier.evidence_items if proj.dossier else [],
-    )
-    updated = svc.attach_script(project_id, script, actor_id=_actor(_admin))
-    out = updated.model_dump(mode="json")
+    try:
+        updated = await asyncio.to_thread(
+            svc.attach_script_revision,
+            project_id,
+            title=body.title,
+            topic=body.topic,
+            blocks=body.blocks,
+            evidence_pool=body.evidence_pool,
+            actor_id=_actor(_admin),
+            expected_script_id=body.expected_script_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Editorial project not found") from exc
+    out = await _project_view(svc, updated)
     out["evidence_pool_trust"] = "server"
     return out
 
@@ -345,11 +372,11 @@ async def attach_editorial_script(
 async def build_and_attach_dossier(
     project_id: str,
     body: ResearchRequest,
-    _admin: dict = Depends(_require_admin),
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    if svc.get_project(project_id) is None:
+    if await asyncio.to_thread(svc.get_project, project_id) is None:
         raise HTTPException(status_code=404, detail="Editorial project not found")
     dossier = await asyncio.to_thread(
         svc.generate_dossier,
@@ -358,55 +385,68 @@ async def build_and_attach_dossier(
         teacher_scope=body.teacher_scope,
         max_evidence=body.max_evidence,
     )
-    return svc.attach_dossier(project_id, dossier, actor_id=_actor(_admin)).model_dump(mode="json")
+    updated = await asyncio.to_thread(
+        svc.attach_dossier, project_id, dossier, actor_id=_actor(_admin)
+    )
+    return await _project_view(svc, updated)
 
 
 @router.post("/projects/{project_id}/brief")
 async def build_and_attach_brief(
     project_id: str,
-    _admin: dict = Depends(_require_admin),
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    proj = svc.get_project(project_id)
+    proj = await asyncio.to_thread(svc.get_project, project_id)
     if proj is None:
         raise HTTPException(status_code=404, detail="Editorial project not found")
     dossier = proj.dossier or await asyncio.to_thread(
         svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
     )
     brief = svc.generate_brief(dossier=dossier, target_format=proj.target_format)
-    return svc.attach_brief(project_id, brief, actor_id=_actor(_admin)).model_dump(mode="json")
+    updated = await asyncio.to_thread(svc.attach_brief, project_id, brief, actor_id=_actor(_admin))
+    return await _project_view(svc, updated)
 
 
 @router.post("/projects/{project_id}/outline")
 async def build_and_attach_outline(
     project_id: str,
-    _admin: dict = Depends(_require_admin),
+    _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    proj = svc.get_project(project_id)
+    proj = await asyncio.to_thread(svc.get_project, project_id)
     if proj is None:
         raise HTTPException(status_code=404, detail="Editorial project not found")
     dossier = proj.dossier or await asyncio.to_thread(
         svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
     )
     outline = svc.generate_outline(title=proj.title, dossier=dossier, brief=proj.brief)
-    return svc.attach_outline(project_id, outline, actor_id=_actor(_admin)).model_dump(mode="json")
+    updated = await asyncio.to_thread(
+        svc.attach_outline, project_id, outline, actor_id=_actor(_admin)
+    )
+    return await _project_view(svc, updated)
 
 
 @router.post("/projects/{project_id}/approve")
 async def approve_editorial_project(
     project_id: str,
     body: ApprovalRequest,
-    admin: dict = Depends(_require_admin),
+    admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
     reviewer = _actor(admin)
     try:
-        updated = svc.approve_project(project_id, reviewer_id=reviewer, notes=body.notes)
-        return updated.model_dump(mode="json")
+        updated = await asyncio.to_thread(
+            svc.approve_project,
+            project_id,
+            reviewer_id=reviewer,
+            notes=body.notes,
+            expected_script_id=body.script_id,
+        )
+        return await _project_view(svc, updated)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except EditorialApprovalError as exc:
@@ -416,15 +456,182 @@ async def approve_editorial_project(
 @router.post("/projects/{project_id}/publish")
 async def publish_editorial_project(
     project_id: str,
-    admin: dict = Depends(_require_admin),
+    admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    publisher = str(admin.get("sub") or admin.get("id") or admin.get("email") or "admin")
+    publisher = _actor(admin)
     try:
-        updated = svc.publish_project(project_id, publisher_id=publisher)
-        return updated.model_dump(mode="json")
+        updated = await asyncio.to_thread(svc.publish_project, project_id, publisher_id=publisher)
+        return await _project_view(svc, updated)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except EditorialApprovalError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class EditorialRenderSegmentRequest(BaseModel):
+    evidence_id: str = Field(min_length=1, max_length=256)
+    start_time_ms: int | None = Field(default=None, ge=0)
+    end_time_ms: int | None = Field(default=None, ge=1)
+
+
+class EditorialRenderRequest(BaseModel):
+    script_id: str = Field(min_length=1, max_length=80)
+    evidence_id: str | None = Field(default=None, min_length=1, max_length=256)
+    segments: list[EditorialRenderSegmentRequest] | None = Field(
+        default=None, min_length=2, max_length=16
+    )
+
+    @model_validator(mode="after")
+    def _validate_target(self) -> EditorialRenderRequest:
+        if (self.evidence_id is None) == (self.segments is None):
+            raise ValueError("Provide either evidence_id or segments, not both.")
+        if self.segments:
+            for seg in self.segments:
+                if (seg.start_time_ms is None) != (seg.end_time_ms is None):
+                    raise ValueError(
+                        "Provide both start_time_ms and end_time_ms when specifying a range."
+                    )
+                if (
+                    seg.start_time_ms is not None
+                    and seg.end_time_ms is not None
+                    and seg.end_time_ms <= seg.start_time_ms
+                ):
+                    raise ValueError("end_time_ms must exceed start_time_ms.")
+        return self
+
+
+def _media_store(container: ServiceContainer) -> EditorialMediaStore:
+    sink = getattr(container, "telemetry_sink", None)
+    return EditorialMediaStore(getattr(sink, "client", None))
+
+
+def _dispatch_editorial_render_drain() -> None:
+    """Wake the editorial worker immediately after queueing; Beat drain stays fallback."""
+    try:
+        from tasks.editorial_media_tasks import drain_editorial_render
+
+        drain_editorial_render.apply_async(retry=False, ignore_result=True)
+    except Exception:
+        logger.debug("Immediate editorial render drain dispatch skipped", exc_info=True)
+
+
+@router.post("/projects/{project_id}/renders", status_code=202)
+async def queue_editorial_render(
+    project_id: UUID,
+    body: EditorialRenderRequest,
+    background_tasks: BackgroundTasks,
+    admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    editorial_media_root()
+    store = _media_store(container)
+    if body.segments is not None:
+        job = await asyncio.to_thread(
+            store.enqueue_sequence,
+            project=str(project_id),
+            tenant=TenantContext.get(),
+            corpus=settings.default_corpus_id,
+            script=body.script_id,
+            segments=[seg.model_dump(exclude_none=True) for seg in body.segments],
+            actor=_actor(admin),
+        )
+    else:
+        assert body.evidence_id is not None
+        job = await asyncio.to_thread(
+            store.enqueue,
+            project=str(project_id),
+            tenant=TenantContext.get(),
+            corpus=settings.default_corpus_id,
+            evidence=body.evidence_id,
+            script=body.script_id,
+            actor=_actor(admin),
+        )
+    if job.get("state") == "queued":
+        background_tasks.add_task(_dispatch_editorial_render_drain)
+    return job
+
+
+@router.get("/projects/{project_id}/renders")
+async def list_editorial_renders(
+    project_id: UUID,
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    renders = await asyncio.to_thread(
+        _media_store(container).list_jobs, str(project_id), TenantContext.get()
+    )
+    return {"renders": renders}
+
+
+@router.get("/projects/{project_id}/renders/{job_id}/artifact")
+async def download_editorial_render(
+    project_id: UUID,
+    job_id: UUID,
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> FileResponse:
+    store = _media_store(container)
+    job = await asyncio.to_thread(store.get_job, str(project_id), TenantContext.get(), str(job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Editorial render not found")
+    artifact = await asyncio.to_thread(store.authorized_artifact, job, editorial_media_root())
+    return FileResponse(
+        artifact,
+        media_type="video/mp4",
+        filename=f"editorial-{job_id}.mp4",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/projects/{project_id}/renders/{job_id}/captions")
+async def download_editorial_render_captions(
+    project_id: UUID,
+    job_id: UUID,
+    format: Literal["vtt", "srt", "json"] = Query(default="vtt"),
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> Response:
+    store = _media_store(container)
+    job = await asyncio.to_thread(store.get_job, str(project_id), TenantContext.get(), str(job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Editorial render not found")
+    vtt_path, manifest = await asyncio.to_thread(
+        store.authorized_captions, job, editorial_media_root()
+    )
+    common_headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Caption-Status": str(manifest.get("caption_status") or "missing"),
+    }
+    if format == "json":
+        public_manifest = {
+            "job_id": manifest["job_id"],
+            "script_id": manifest["script_id"],
+            "job_kind": manifest["job_kind"],
+            "sequence_digest": manifest.get("sequence_digest"),
+            "format": "vtt",
+            "total_duration_ms": manifest["total_duration_ms"],
+            "caption_status": manifest["caption_status"],
+            "cue_count": manifest["cue_count"],
+            "segments": manifest["segments"],
+            "cues": manifest["cues"],
+            "missing_segments": manifest["missing_segments"],
+        }
+        return JSONResponse(content=public_manifest, headers=common_headers)
+    if format == "srt":
+        return Response(
+            content=render_srt(manifest),
+            media_type="application/x-subrip; charset=utf-8",
+            headers={
+                **common_headers,
+                "Content-Disposition": f'attachment; filename="editorial-{job_id}.srt"',
+            },
+        )
+    return FileResponse(
+        vtt_path,
+        media_type="text/vtt; charset=utf-8",
+        filename=f"editorial-{job_id}.vtt",
+        headers=common_headers,
+    )

@@ -48,6 +48,62 @@ async def test_in_memory_coalescer_concurrency():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("graph_result", [False, True])
+async def test_coalesced_chat_rechecks_governed_evidence_after_withdrawal(
+    monkeypatch, graph_result
+):
+    from app.pipeline.result import PipelineResult
+    from services import chat_evidence
+
+    active = True
+
+    async def citations_current(citations, *, verbatim=False):
+        return not citations or active
+
+    monkeypatch.setattr(chat_evidence, "citations_current", citations_current)
+    citations = [{"evidence_id": "withdrawn-span"}]
+    if graph_result:
+        warm_result = {"citations": [], "first_person_related_clips": citations}
+    else:
+        warm_result = PipelineResult(final_answer="Withdrawn teaching", citations=citations)
+    fresh_result = PipelineResult(final_answer="No current evidence")
+    run = AsyncMock(side_effect=[warm_result, fresh_result, warm_result])
+    coalescer = _InMemoryCoalescer()
+    resolve = chat_evidence.run_with_current_teaching_evidence
+
+    assert await resolve(coalescer, "same-turn", run) is warm_result
+    active = False
+    assert await resolve(coalescer, "same-turn", run) is fresh_result
+    with pytest.raises(chat_evidence.TeachingEvidenceUnavailable):
+        await resolve(coalescer, "same-turn", run)
+    fresh_run = AsyncMock(return_value=warm_result)
+    with pytest.raises(chat_evidence.TeachingEvidenceUnavailable):
+        await resolve(None, "same-turn", fresh_run)
+    fresh_run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_current_evidence_preserves_official_web_lane_without_bypassing_teaching(monkeypatch):
+    from services import chat_evidence
+
+    monkeypatch.setattr(chat_evidence.settings, "canonical_chat_local_enabled", True)
+    resolve = AsyncMock(return_value={})
+    monkeypatch.setattr(chat_evidence, "resolve_active_candidates", resolve)
+    official = {
+        "intent": "LIVE_LOGISTICS",
+        "verification": {"method": "official_live_web_results", "passed": True},
+        "citations": [{"source_url": "https://example.invalid/event"}],
+    }
+
+    assert await chat_evidence.pipeline_evidence_current(official)
+    assert not await chat_evidence.pipeline_evidence_current({**official, "intent": "QUERY"})
+    assert not await chat_evidence.pipeline_evidence_current(
+        {**official, "citations": [{"evidence_id": "withdrawn-span"}]}
+    )
+    resolve.assert_awaited_once_with(["withdrawn-span"])
+
+
+@pytest.mark.asyncio
 async def test_in_memory_coalescer_cancellation_shield():
     """When the first caller of _InMemoryCoalescer is cancelled, the shared task must continue
     running and the second caller must receive the completed result (AMK-A-003)."""

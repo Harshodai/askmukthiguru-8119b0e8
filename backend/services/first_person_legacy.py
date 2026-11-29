@@ -449,6 +449,18 @@ class LegacyStoreServingMixin:
             ).may_serve
         ]
         verified_clips = apply_injection_screen(verified_clips, lane="legacy")
+        from services.chat_evidence import filter_current_verbatim_clips_sync
+
+        governed_kept = filter_current_verbatim_clips_sync(verified_clips)
+        if len(governed_kept) < len(verified_clips):
+            dropped = len(verified_clips) - len(governed_kept)
+            n_quarantined += dropped
+            FIRST_PERSON_QUARANTINED_TOTAL.inc(dropped)
+            logger.info(
+                "[FirstPersonPipeline] Filtered %d clip(s) failing canonical governance check.",
+                dropped,
+            )
+        verified_clips = governed_kept
         if dedup_limit:
             # T4-01 (RET-01): Gate first, then dedup per video.
             verified_clips = deduplicate_clips_by_video(
@@ -1455,6 +1467,14 @@ class LegacyStoreServingMixin:
             clip_url = f"https://www.youtube.com/watch?v={video_id}&t={start_sec}s"
             return {
                 "point_id": clip.get("point_id"),
+                **(
+                    {
+                        "evidence_id": clip["evidence_id"],
+                        "source_version": clip.get("source_version"),
+                    }
+                    if clip.get("evidence_id")
+                    else {}
+                ),
                 "video_id": video_id,
                 "start_ms": clip["start_ms"],
                 "end_ms": clip["end_ms"],

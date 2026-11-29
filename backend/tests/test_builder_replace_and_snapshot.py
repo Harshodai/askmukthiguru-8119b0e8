@@ -149,6 +149,8 @@ def test_builder_takes_snapshot_before_first_write(monkeypatch, tmp_path):
         str(rights_file),
         "--target-collection",
         "first_person_test_v10",
+        "--run-manifest",
+        str(tmp_path / "run_manifest.json"),
         "--no-dry-run",
         "--allow-live-target",
     ]
@@ -247,6 +249,8 @@ def test_builder_per_video_replace_deletes_stale_points(monkeypatch, tmp_path):
         str(rights_file),
         "--target-collection",
         "first_person_test_v10",
+        "--run-manifest",
+        str(tmp_path / "run_manifest.json"),
         "--replace-existing",
         "--no-dry-run",
         "--allow-live-target",

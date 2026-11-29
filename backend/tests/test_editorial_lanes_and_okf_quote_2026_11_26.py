@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 import app.api.editorial as editorial_api
+import services.evidence_governance as governance
 from domain.evidence_contract import (
     ClaimEvidenceMapping,
     EpistemicCategory,
@@ -37,7 +38,7 @@ class _Embedding:
 class _QdrantAdapter:
     seen: dict[str, Any] = {}
 
-    def __init__(self, client: Any, collection: str) -> None:
+    def __init__(self, client: Any, collection: str, **_: Any) -> None:
         _QdrantAdapter.seen = {"client": client, "collection": collection}
 
     def search(self, **_: Any) -> list[EvidenceCandidate]:
@@ -55,6 +56,16 @@ def _reset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(editorial_api, "QdrantEvidenceAdapter", _QdrantAdapter)
     monkeypatch.setattr(editorial_api, "OKFEvidenceAdapter", _OkfBoom)
 
+    async def resolve(ids: list[str]) -> dict[str, EvidenceCandidate]:
+        assert ids == ["q1"]
+        return {
+            "q1": _ev("q1", "qdrant").model_copy(
+                update={"retrieval_source": "canonical", "rights_status": "licensed"}
+            )
+        }
+
+    monkeypatch.setattr(governance, "resolve_active_candidates", resolve)
+
 
 def test_search_uses_real_attributes_and_reports_failed_lane() -> None:
     real_client = object()
@@ -68,8 +79,8 @@ def test_search_uses_real_attributes_and_reports_failed_lane() -> None:
     dossier = svc.generate_dossier(topic="stillness practice")
     assert _QdrantAdapter.seen["client"] is real_client
     assert [e.evidence_id for e in dossier.evidence_items] == ["q1"]
-    assert "okf: RuntimeError: okf exploded" in dossier.lane_errors
-    assert "memgraph: driver unavailable" in dossier.lane_errors
+    assert "okf:RuntimeError" in dossier.lane_errors
+    assert "memgraph:unavailable" in dossier.lane_errors
 
 
 def test_missing_embedding_is_reported_not_silent() -> None:
@@ -132,7 +143,7 @@ class _BoomClient:
 
 
 class _BoomDriver:
-    def session(self) -> Any:
+    def session(self, **_: Any) -> Any:
         raise ConnectionError("bolt down")
 
 
@@ -145,7 +156,7 @@ def test_real_qdrant_adapter_failure_lands_in_lane_errors(monkeypatch) -> None:
     monkeypatch.setattr(editorial_api, "_EDITORIAL_SINGLETON", None)
     svc = editorial_api.get_editorial_service(_real_container(qdrant_client=_BoomClient()))  # type: ignore[arg-type]
     d = svc.generate_dossier(topic="stillness practice")
-    assert any(e.startswith("qdrant: ConnectionError: qdrant down") for e in d.lane_errors)
+    assert "qdrant:ConnectionError" in d.lane_errors
 
 
 def test_real_memgraph_adapter_failure_lands_in_lane_errors(monkeypatch) -> None:
@@ -153,7 +164,7 @@ def test_real_memgraph_adapter_failure_lands_in_lane_errors(monkeypatch) -> None
     monkeypatch.setattr(editorial_api, "_EDITORIAL_SINGLETON", None)
     c = SimpleNamespace(embedding=_Embedding(), qdrant_client=None, memgraph_driver=_BoomDriver())
     d = editorial_api.get_editorial_service(c).generate_dossier(topic="stillness practice")  # type: ignore[arg-type]
-    assert any(e.startswith("memgraph: ConnectionError: bolt down") for e in d.lane_errors)
+    assert "memgraph:ConnectionError" in d.lane_errors
 
 
 def test_real_okf_loader_unavailable_lands_in_lane_errors(monkeypatch, tmp_path) -> None:
@@ -164,7 +175,7 @@ def test_real_okf_loader_unavailable_lands_in_lane_errors(monkeypatch, tmp_path)
     monkeypatch.setattr(editorial_api, "_EDITORIAL_SINGLETON", None)
     c = _real_container(qdrant_client=None)
     d = editorial_api.get_editorial_service(c).generate_dossier(topic="stillness practice")  # type: ignore[arg-type]
-    assert "okf: RuntimeError: OKF compiled index unavailable" in d.lane_errors
+    assert "okf:RuntimeError" in d.lane_errors
 
 
 def test_qdrant_raise_on_error_keeps_first_error() -> None:

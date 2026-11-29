@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 
 from app.api import editorial as editorial_api
-from app.config import settings
 from domain.evidence_contract import EvidenceCandidate
 from services.editorial.editorial_service import (
     EditorialApprovalError,
@@ -16,6 +15,7 @@ from services.editorial.editorial_service import (
     ScriptBlock,
 )
 from services.editorial.editorial_store import (
+    EditorialStoreConflict,
     EditorialStoreError,
     InMemoryEditorialStore,
     SupabaseEditorialStore,
@@ -30,25 +30,22 @@ class FakeClient:
         self.fail = fail
         self._t = ""
         self._op: tuple[str, Any] = ("select", None)
-        self._eq: tuple[str, Any] | None = None
+        self._filters: dict[str, Any] = {}
 
     def table(self, name: str) -> FakeClient:
-        self._t, self._op, self._eq = name, ("select", None), None
+        self._t, self._op, self._filters = name, ("select", None), {}
         return self
 
-    def upsert(self, row: dict[str, Any]) -> FakeClient:
-        self._op = ("upsert", row)
-        return self
-
-    def insert(self, row: dict[str, Any]) -> FakeClient:
-        self._op = ("insert", row)
+    def rpc(self, name: str, args: dict[str, Any]) -> FakeClient:
+        assert name == "commit_editorial_project"
+        self._op = ("commit", args)
         return self
 
     def select(self, _cols: str) -> FakeClient:
         return self
 
     def eq(self, col: str, val: Any) -> FakeClient:
-        self._eq = (col, val)
+        self._filters[col] = val
         return self
 
     def limit(self, _n: int) -> FakeClient:
@@ -59,12 +56,26 @@ class FakeClient:
             raise ConnectionError("supabase down")
         rows = self.tables.setdefault(self._t, [])
         kind, row = self._op
-        if kind == "upsert":
-            rows[:] = [r for r in rows if r["id"] != row["id"]] + [row]
-        elif kind == "insert":
-            rows.append(row)
-        elif self._eq:
-            return SimpleNamespace(data=[r for r in rows if r[self._eq[0]] == self._eq[1]])
+        if kind == "commit":
+            snapshot, entry = row["p_snapshot"], row["p_entry"]
+            projects = self.tables.setdefault("editorial_projects", [])
+            project_id = snapshot["project_id"]
+            previous = next((r["snapshot"] for r in projects if r["id"] == project_id), None)
+            expected = row["p_expected_updated_at"]
+            if (previous["updated_at"].replace("Z", "+00:00") if previous else None) != expected:
+                from postgrest.exceptions import APIError
+
+                raise APIError({"code": "40001", "message": "stale snapshot"})
+            projects[:] = [r for r in projects if r["id"] != project_id] + [
+                {"id": project_id, "tenant_id": snapshot["tenant_id"], "snapshot": snapshot}
+            ]
+            self.tables.setdefault("editorial_audit_log", []).append(entry)
+        elif self._filters:
+            return SimpleNamespace(
+                data=[
+                    r for r in rows if all(r[key] == value for key, value in self._filters.items())
+                ]
+            )
         return SimpleNamespace(data=list(rows))
 
 
@@ -87,7 +98,11 @@ def _ev() -> EvidenceCandidate:
 
 
 def _svc(store: Any = None) -> EditorialIntelligenceService:
-    return EditorialIntelligenceService(search_fn=lambda t, s, n: [_ev()], store=store)
+    return EditorialIntelligenceService(
+        search_fn=lambda t, s, n: [_ev()],
+        evidence_resolver=lambda ids: {"ev-1": _ev()} if "ev-1" in ids else {},
+        store=store,
+    )
 
 
 def _good_script(svc: EditorialIntelligenceService) -> Any:
@@ -103,18 +118,15 @@ def _good_script(svc: EditorialIntelligenceService) -> Any:
                 evidence_ids=["ev-1"],
             )
         ],
-        trusted_evidence=[_ev()],
     )
 
 
-def test_flag_default_off_uses_in_memory_store() -> None:
-    assert settings.editorial_persistence_enabled is False
+def test_direct_service_can_use_in_memory_store() -> None:
     assert isinstance(_svc()._store, InMemoryEditorialStore)
 
 
-def test_flag_on_selects_supabase_store(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_http_service_uses_supabase_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(editorial_api, "_EDITORIAL_SINGLETON", None)
-    monkeypatch.setattr(settings, "editorial_persistence_enabled", True)
     client = FakeClient()
     container = SimpleNamespace(telemetry_sink=SimpleNamespace(client=client))
     svc = editorial_api.get_editorial_service(container)  # type: ignore[arg-type]
@@ -142,7 +154,7 @@ def test_supabase_round_trip_and_audit_rows() -> None:
 
 def test_adapter_error_is_raised_not_swallowed() -> None:
     svc = _svc(SupabaseEditorialStore(FakeClient(fail=True)))
-    with pytest.raises(ConnectionError):
+    with pytest.raises(EditorialStoreError):
         svc.create_project(title="Title", topic="S", author_id="alice")
 
 
@@ -197,7 +209,6 @@ def test_approval_still_requires_verified_claims() -> None:
                 evidence_ids=["ev-1"],
             )
         ],
-        trusted_evidence=[_ev()],
     )
     svc.attach_script(proj.project_id, bad)
     with pytest.raises(EditorialApprovalError):
@@ -266,3 +277,30 @@ def test_migration_revokes_all_privileges_from_public_roles() -> None:
         "REVOKE ALL ON public.editorial_projects, public.editorial_dossiers, "
         "public.editorial_scripts, public.editorial_approvals FROM PUBLIC, anon, authenticated"
     ) in flat
+
+
+def test_stale_write_does_not_overwrite_review_or_append_audit() -> None:
+    client = FakeClient()
+    store = SupabaseEditorialStore(client)
+    svc = _svc(store)
+    proj = svc.create_project(title="Title", topic="S", author_id="alice")
+    svc.attach_script(proj.project_id, _good_script(svc), actor_id="alice")
+    with pytest.raises(EditorialStoreConflict):
+        store.commit(proj, proj.audit_log[-1], previous=proj)
+    assert svc.get_project(proj.project_id).status == "review"
+    assert len(client.tables["editorial_audit_log"]) == 2
+
+
+def test_replacement_invalidates_approval_and_prevents_approving_a_stale_revision() -> None:
+    svc = _svc()
+    proj = svc.create_project(title="Title", topic="S", author_id="alice")
+    first = _good_script(svc)
+    svc.attach_script(proj.project_id, first, actor_id="alice")
+    svc.approve_project(proj.project_id, reviewer_id="bob", expected_script_id=first.script_id)
+    revised = svc.attach_script(proj.project_id, _good_script(svc), actor_id="alice")
+    assert revised.approved_by is None and revised.approved_at is None
+    assert revised.approved_script_id is None
+    with pytest.raises(EditorialApprovalError, match="revision changed"):
+        svc.approve_project(proj.project_id, reviewer_id="bob", expected_script_id=first.script_id)
+    with pytest.raises(EditorialApprovalError, match="approval"):
+        svc.publish_project(proj.project_id, publisher_id="bob")

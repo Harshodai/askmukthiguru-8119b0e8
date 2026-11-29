@@ -1,0 +1,111 @@
+"""Materialize searchable, reviewed OKF notes independently of the legacy bundle."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from typing import Any
+
+from domain.evidence_contract import EvidenceCandidate
+
+
+class GovernedOKFProjection:
+    def __init__(self, client: Any, embed: Callable[[str], list[float]]) -> None:
+        self._client = client
+        self._embed = embed
+
+    def apply(self, delivery: dict[str, Any]) -> None:
+        lease = {"p_id": delivery["id"], "p_token": delivery["delivery_token"]}
+        snapshot = self._client.rpc("read_evidence_okf_projection", lease).execute().data
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot["evidence_id"] != delivery["evidence_id"]
+            or snapshot["release_id"] != delivery["release_id"]
+        ):
+            raise ValueError("OKF delivery has no current authorized projection snapshot")
+
+        notes = []
+        for note in snapshot["notes"]:
+            embedding = self._embed(f"{note['title']}\n\n{note['body']}")
+            if not embedding or not any(embedding) or not all(map(math.isfinite, embedding)):
+                raise ValueError("Invalid embedding for reviewed OKF note")
+            notes.append(
+                {
+                    "review_id": note["review_id"],
+                    "revision_id": note["revision_id"],
+                    "embedding": embedding,
+                }
+            )
+        written = (
+            self._client.rpc("write_evidence_okf_projection", {**lease, "p_notes": notes})
+            .execute()
+            .data
+        )
+        if written is not True:
+            raise RuntimeError("OKF review changed or delivery lease expired during projection")
+
+
+class GovernedOKFEvidenceAdapter:
+    """Discover canonical evidence through curated notes without returning note text as evidence."""
+
+    def __init__(self, client: Any, *, tenant_id: str, corpus_id: str) -> None:
+        if not tenant_id or not corpus_id:
+            raise ValueError("OKF discovery requires an explicit tenant and corpus")
+        self._client = client
+        self._tenant_id = tenant_id
+        self._corpus_id = corpus_id
+
+    def search(
+        self,
+        *,
+        query_dense: list[float],
+        teacher_id: str | None = None,
+        limit: int = 5,
+        min_similarity: float = 0.40,
+        include_unverified: bool = False,
+        raise_on_error: bool = False,
+    ) -> list[EvidenceCandidate]:
+        if not query_dense or limit <= 0:
+            return []
+        teacher = (teacher_id or "").strip().lower()
+        try:
+            rows = (
+                self._client.rpc(
+                    "search_evidence_okf_projection",
+                    {
+                        "p_tenant_id": self._tenant_id,
+                        "p_corpus_id": self._corpus_id,
+                        "p_vector": query_dense,
+                        "p_limit": limit,
+                        "p_floor": min_similarity,
+                        "p_teacher_id": None if teacher in {"", "both", "all"} else teacher,
+                    },
+                )
+                .execute()
+                .data
+            )
+            return [
+                EvidenceCandidate(
+                    evidence_id=row["evidence_id"],
+                    source_id=row["source_id"],
+                    source_type=row["source_type"],
+                    source_version=row["source_version"],
+                    teacher_id=row["teacher_id"],
+                    text="",
+                    retrieval_source="okf",
+                    rights_status="licensed",
+                    retrieval_score=row["retrieval_score"],
+                    concepts=row["concepts"],
+                    provenance={
+                        "discovery_only": True,
+                        "source_hash": row["source_hash"],
+                        "okf_title": row["title"],
+                        "review_ref": row["review_ref"],
+                    },
+                )
+                for row in rows
+            ]
+        except Exception:
+            if raise_on_error:
+                raise
+            return []

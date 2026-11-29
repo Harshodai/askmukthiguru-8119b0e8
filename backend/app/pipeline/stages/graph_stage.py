@@ -27,6 +27,9 @@ from app.pipeline.stages.base import Stage
 from app.release_manifest import get_release_manifest
 from rag.graph import create_initial_state
 from rag.timeout_utils import TimeoutBudget, budget_var
+from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
+from services.seeker.consent import requires_current_learning_state
+from services.tenant_context import TenantContext
 from services.user_profile_service import _is_persistable_user_id
 
 if TYPE_CHECKING:
@@ -130,8 +133,9 @@ def _coalesce_key(
     two clips personalized in the same session would coalesce onto one run.
     """
     digest = hashlib.sha256(user_msg_en.encode("utf-8")).hexdigest()[:16]
+    tenant_digest = hashlib.sha256(TenantContext.get().encode()).hexdigest()[:16]
     return (
-        f"{user_id}:{session_id}:{lang_code}:{digest}:{history_hash}:"
+        f"{tenant_digest}:{user_id}:{session_id}:{lang_code}:{digest}:{history_hash}:"
         f"{config_fingerprint}:{meditation_step}:{attachment_fingerprint}:"
         f"{personalize_fingerprint}"
     )
@@ -609,8 +613,16 @@ class GraphStage(Stage):
                 raise TimeoutError(
                     "Pipeline admission deadline expired before GraphStage execution"
                 )
-            result = await asyncio.wait_for(
-                coalescer.get_or_run(
+            bypass_reuse = (
+                ctx.incognito is True
+                or ctx.cache_bypass is True
+                or requires_current_learning_state(ctx.user_id)
+            )
+            work = (
+                run()
+                if bypass_reuse
+                else run_with_current_teaching_evidence(
+                    coalescer,
                     _coalesce_key(
                         user_id,
                         session_id,
@@ -623,8 +635,14 @@ class GraphStage(Stage):
                         personalize_fp,
                     ),
                     run,
-                ),
-                timeout=remaining_timeout,
+                )
+            )
+            result = await asyncio.wait_for(work, timeout=remaining_timeout)
+        except TeachingEvidenceUnavailable:
+            return PipelineResult(
+                final_answer="The teaching evidence is no longer available. Please try again.",
+                intent="ERROR",
+                route_decision="evidence_unavailable",
             )
         except TimeoutError:
             logger.warning(

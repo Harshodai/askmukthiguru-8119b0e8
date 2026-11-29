@@ -17,6 +17,10 @@ if [ "$(id -u)" -eq 0 ]; then
     # Ensure compliance and audit logs directory is writable by appuser
     mkdir -p /app/logs
     chown -R appuser:appuser /app/logs || echo "Warning: Could not chown /app/logs"
+    if [ "${EDITORIAL_MEDIA_ROOT:-}" = "/app/editorial-media" ]; then
+        mkdir -p /app/editorial-media/sources /app/editorial-media/artifacts
+        chown appuser:appuser /app/editorial-media/artifacts
+    fi
 else
     echo "Running as non-root user $(id -un); skipping chown operations."
     mkdir -p /app/data

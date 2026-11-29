@@ -52,6 +52,7 @@ from app.pipeline.stages.cache_stage import (
 from app.pipeline.stages.context import PipelineContext
 from app.pipeline.stages.graph_stage import _coalesce_key
 from services.cache.hot_cache_adapter import hot_cache
+from services.tenant_context import TenantContext
 
 USER_A = "00000000-0000-0000-0000-00000000000a"
 USER_B = "00000000-0000-0000-0000-00000000000b"
@@ -255,6 +256,8 @@ def test_graph_coalescer_key_is_seeker_scoped():
     key_b = _coalesce_key(USER_B, "sess", *args)
     assert key_a != key_b
     assert USER_A in key_a and USER_A not in key_b
+    with TenantContext.scope("different-tenant"):
+        assert _coalesce_key(USER_A, "sess", *args) != key_a
 
 
 def test_chat_engine_coalesce_key_is_seeker_scoped():
@@ -268,6 +271,8 @@ def test_chat_engine_coalesce_key_is_seeker_scoped():
     key_b = engine._build_coalesce_key("what is meditation", USER_B, "sess", None, "en")
     assert key_a != key_b
     assert USER_A in key_a and USER_B in key_b
+    with TenantContext.scope("different-tenant"):
+        assert engine._build_coalesce_key("what is meditation", USER_A, "sess", None, "en") != key_a
 
 
 def test_personalize_scope_is_per_seeker_and_bounded():
@@ -431,16 +436,19 @@ def test_memory_consent_write_uses_frontend_post_contract():
     Regression for the consent-toggle dead end: a PUT-only route made both
     opt-in and revocation fail with 405 despite the frontend contract being POST.
     """
-    from services.tenant_context import TenantContext, set_tenant_from_request
+    from services.tenant_context import set_tenant_from_request
 
     outbox = AsyncMock()
     outbox.record_consent.return_value = {"id": "consent-receipt-test"}
     container = SimpleNamespace(memory_outbox=outbox)
 
     async def _tenant_for_test():
-        TenantContext.set("tenant-consent-test", user_id=USER_A)
+        TenantContext.set("ambient-tenant", user_id=USER_A)
 
-    app.dependency_overrides[get_current_user_from_supabase] = lambda: {"id": USER_A}
+    app.dependency_overrides[get_current_user_from_supabase] = lambda: {
+        "id": USER_A,
+        "tenant_id": "tenant-consent-test",
+    }
     app.dependency_overrides[get_container] = lambda: container
     app.dependency_overrides[set_tenant_from_request] = _tenant_for_test
     try:

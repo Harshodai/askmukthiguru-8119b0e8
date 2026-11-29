@@ -1,0 +1,177 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { EditorialRenderPlayer, type CaptionManifest } from "@/admin/components/EditorialRenderPlayer";
+
+const mockFetchWithAuthResponse = vi.fn();
+
+vi.mock("@/admin/lib/api", () => ({
+  fetchWithAuthResponse: (...args: unknown[]) => mockFetchWithAuthResponse(...args),
+}));
+
+const sampleManifest: CaptionManifest = {
+  job_id: "job-1",
+  script_id: "scr-1",
+  job_kind: "sequence",
+  sequence_digest: "a".repeat(64),
+  format: "vtt",
+  total_duration_ms: 2500,
+  caption_status: "partial",
+  cue_count: 1,
+  segments: [
+    {
+      position: 0,
+      evidence_id: "ev-a",
+      source_id: "src-a",
+      speaker: "preethaji",
+      language: "en",
+      source_start_time_ms: 200,
+      source_end_time_ms: 2200,
+      requested_start_time_ms: 250,
+      requested_end_time_ms: 1250,
+      output_start_ms: 0,
+      output_end_ms: 1000,
+      is_clipped: true,
+      caption_coverage: "cue_backed",
+      missing_reason: null,
+      missing_ranges: [],
+      cue_count: 1,
+    },
+    {
+      position: 1,
+      evidence_id: "ev-b",
+      source_id: "src-b",
+      speaker: "krishnaji",
+      language: "en",
+      source_start_time_ms: 300,
+      source_end_time_ms: 2500,
+      requested_start_time_ms: 500,
+      requested_end_time_ms: 2000,
+      output_start_ms: 1000,
+      output_end_ms: 2500,
+      is_clipped: true,
+      caption_coverage: "missing",
+      missing_reason: "clipped_range_requires_cue_timestamps",
+      missing_ranges: [
+        {
+          source_start_time_ms: 500,
+          source_end_time_ms: 2000,
+          output_start_ms: 1000,
+          output_end_ms: 2500,
+        },
+      ],
+      cue_count: 0,
+    },
+  ],
+  cues: [
+    {
+      cue_index: 0,
+      segment_position: 0,
+      evidence_id: "ev-a",
+      source_id: "src-a",
+      speaker: "preethaji",
+      language: "en",
+      source_start_time_ms: 250,
+      source_end_time_ms: 1250,
+      output_start_ms: 0,
+      output_end_ms: 1000,
+      text: "Observe without division.",
+      precision: "cue_backed",
+    },
+  ],
+  missing_segments: [
+    {
+      position: 1,
+      evidence_id: "ev-b",
+      caption_coverage: "missing",
+      missing_reason: "clipped_range_requires_cue_timestamps",
+      missing_ranges: [
+        {
+          source_start_time_ms: 500,
+          source_end_time_ms: 2000,
+          output_start_ms: 1000,
+          output_end_ms: 2500,
+        },
+      ],
+    },
+  ],
+};
+
+describe("EditorialRenderPlayer accessible playback and captions", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn((_blob: Blob) => `blob:mock-${Math.random()}`),
+      revokeObjectURL: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("renders accessible controls, toggles captions, surfaces missing coverage, and navigates segments", async () => {
+    mockFetchWithAuthResponse.mockImplementation(async (path: string) => {
+      if (path.endsWith("/artifact")) {
+        return { blob: async () => new Blob(["mp4"], { type: "video/mp4" }) };
+      }
+      if (path.endsWith("/captions")) {
+        return {
+          blob: async () =>
+            new Blob(["WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n<v preethaji>Observe without division.</v>\n"], {
+              type: "text/vtt",
+            }),
+        };
+      }
+      if (path.endsWith("/captions?format=json")) {
+        return { json: async () => sampleManifest };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    render(<EditorialRenderPlayer projectId="proj-1" renderId="job-1" />);
+
+    const video = await screen.findByTestId("editorial-preview-video");
+    expect(video.querySelector("track[kind='captions']")).not.toBeNull();
+
+    expect(screen.getByTestId("caption-coverage-badge")).toHaveTextContent("Captions: partial coverage");
+    expect(screen.getByTestId("missing-caption-coverage")).toHaveTextContent("clipped_range_requires_cue_timestamps");
+    expect(screen.getByTestId("active-caption-readout")).toHaveTextContent("Observe without division.");
+
+    // Toggle captions off and back on via accessible button.
+    const captionToggle = screen.getByRole("button", { name: /toggle captions/i });
+    expect(captionToggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(captionToggle);
+    expect(captionToggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("active-caption-readout")).toBeNull();
+    fireEvent.click(captionToggle);
+    expect(captionToggle).toHaveAttribute("aria-pressed", "true");
+
+    // Navigate to segment #2 (missing caption coverage) via Next Segment button.
+    const nextBtn = screen.getByRole("button", { name: /next segment/i });
+    fireEvent.click(nextBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId("active-caption-readout")).toHaveTextContent(
+        "No source-backed caption cue for this clipped range (ev-b).",
+      );
+      expect(screen.getByTestId("segment-live-announcement")).toHaveTextContent(
+        "Jumped to segment 2 of 2: krishnaji, 1.00s to 2.50s",
+      );
+    });
+
+    // Keyboard shortcut 'c' toggles captions on the player container.
+    const player = screen.getByRole("region", { name: /editorial render preview player/i });
+    fireEvent.keyDown(player, { key: "c" });
+    expect(captionToggle).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("surfaces authorization denial errors cleanly without crashing", async () => {
+    mockFetchWithAuthResponse.mockRejectedValue(
+      new Error("API error: 422 Current preview grant unavailable"),
+    );
+
+    render(<EditorialRenderPlayer projectId="proj-1" renderId="job-denied" />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("422");
+  });
+});

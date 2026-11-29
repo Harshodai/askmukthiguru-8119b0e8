@@ -190,11 +190,11 @@ def upload_client(tmp_path, monkeypatch, decisions_dir):
     from services.tenant_context import set_tenant_from_request
 
     jobs = _FakeJobs()
+    monkeypatch.setattr(ingest_api.settings, "qdrant_collection", "spiritual_wisdom_contextual")
     container = SimpleNamespace(
         supabase_client=jobs,
         qdrant=object(),
         embedding=object(),
-        settings=SimpleNamespace(qdrant_collection="spiritual_wisdom_contextual"),
         graph_db=None,
     )
     monkeypatch.setattr(ingest_api, "_video_storage_dir", lambda: str(tmp_path))
@@ -260,29 +260,27 @@ def test_upload_success_stamps_points_and_returns_media_url(upload_client, monke
     import ingest.video_pipeline as vp
 
     stamped_calls = []
+    ingest_targets = []
 
-    class _FakeQdrantClient:
-        def set_payload(self, collection_name, payload, points):
-            stamped_calls.append((collection_name, payload, points))
-
-    class _FakeQdrantManager:
-        @property
-        def client(self):
-            return _FakeQdrantClient()
+    class _FakeQdrant:
+        def set_payload(self, *, collection, payload, points):
+            stamped_calls.append((collection, payload, points))
 
     class _SuccessPipeline:
         def __init__(self, *a, **k):
             pass
 
-        async def ingest_video(self, _path, **_kwargs):
+        async def ingest_video(self, _path, **kwargs):
+            ingest_targets.append(kwargs["collection_name"])
             return SimpleNamespace(chunks_ingested=2, point_ids=["point-1", "point-2"])
 
     monkeypatch.setattr(vp, "VideoPipeline", _SuccessPipeline)
-    import services.qdrant.client as qc
-
-    monkeypatch.setattr(qc, "QdrantClientManager", _FakeQdrantManager)
+    from app.dependencies import get_container_async
 
     client, _ = upload_client
+    container = client.app.dependency_overrides[get_container_async]()
+    container.qdrant = _FakeQdrant()
+    monkeypatch.setattr(ingest_api.settings, "first_person_collection", "first_person_v13")
     content = b"fake video bytes for deterministic hash"
     resp = client.post(
         "/api/ingest/upload-video",
@@ -299,9 +297,35 @@ def test_upload_success_stamps_points_and_returns_media_url(upload_client, monke
     assert len(stamped_calls) == 1
     coll_name, payload, points = stamped_calls[0]
     assert coll_name == "spiritual_wisdom_contextual"
+    assert ingest_targets == [coll_name]
+    assert "domain_rights_status" not in payload
     assert points == ["point-1", "point-2"]
     assert payload["source_type"] == "direct_video"
     assert payload["media_url"] == f"/api/media/videos/{data['video_id']}"
     assert payload["title"] == "Masterclass on Suffering"
     assert payload["speaker"] == "Sri Krishnaji"
     assert set(payload["tags"]) == {"ego", "peace"}
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "",
+        "  ",
+        "first_person",
+        "FIRST_PERSON_v13",
+        "fp_context_v2",
+        "private-alias",
+        "evidence-alias",
+    ],
+)
+def test_upload_rejects_protected_or_unconfigured_targets(upload_client, monkeypatch, target):
+    client, _ = upload_client
+    monkeypatch.setattr(ingest_api.settings, "first_person_context_collection", "private-alias")
+    monkeypatch.setattr(ingest_api.settings, "canonical_evidence_collection", "evidence-alias")
+    monkeypatch.setattr(ingest_api.settings, "qdrant_collection", target)
+    response = client.post(
+        "/api/ingest/upload-video",
+        files={"file": ("test.mp4", b"test", "video/mp4")},
+    )
+    assert response.status_code == 503

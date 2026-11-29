@@ -29,9 +29,11 @@ vi.mock('@/lib/chat', () => ({
 
 import { EngagementCard } from '@/components/chat/InlineActions';
 import { submitFeedbackToBackend } from '@/lib/chat';
+import { captureChatHistoryScope } from '@/lib/chatHistoryScope';
 
 describe('EngagementCard', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await captureChatHistoryScope();
     vi.clearAllMocks();
   });
 
@@ -62,6 +64,7 @@ describe('EngagementCard', () => {
     await waitFor(() => expect(submitFeedbackToBackend).toHaveBeenCalledTimes(1));
     expect(submitFeedbackToBackend).toHaveBeenCalledWith(
       expect.objectContaining({ rating: 1, answer: 'Test answer', query: 'What is truth?' }),
+      expect.objectContaining({ historyScope: expect.objectContaining({ key: 'guest' }) }),
     );
   });
 

@@ -29,6 +29,7 @@
 
 import { useCallback, useRef, useState } from 'react';
 import { translateText } from '@/lib/chat/transport';
+import type { ChatHistoryScope } from '@/lib/chatHistoryScope';
 
 const CACHE_MAX = 200;
 
@@ -57,9 +58,12 @@ async function backendTranslate(
   text: string,
   fromCode: string,
   toCode: string,
+  historyScope?: ChatHistoryScope,
 ): Promise<string> {
   if (!text.trim()) return text;
-  const result = await translateText(text, toCode, fromCode);
+  const result = historyScope
+    ? await translateText(text, toCode, fromCode, { historyScope })
+    : await translateText(text, toCode, fromCode);
   if (!result || result === text) return text;
   return result;
 }
@@ -69,6 +73,7 @@ export interface UseAutoTranslateOptions {
   languageCode: string;
   /** If true, will also translate AI responses back to the user's language. */
   autoTranslateResponse?: boolean;
+  historyScope?: ChatHistoryScope;
 }
 
 export interface UseAutoTranslateResult {
@@ -94,6 +99,7 @@ const TO_BACKEND: Record<string, string> = {
 export function useAutoTranslate({
   languageCode,
   autoTranslateResponse = false,
+  historyScope,
 }: UseAutoTranslateOptions): UseAutoTranslateResult {
   const [isTranslating, setIsTranslating] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
@@ -110,7 +116,7 @@ export function useAutoTranslate({
     setIsTranslating(true);
     setLastError(null);
     try {
-      const result = await backendTranslate(text, langTag, 'en-IN');
+      const result = await backendTranslate(text, langTag, 'en-IN', historyScope);
       cacheRef.current.set(cacheKey, result);
       return result;
     } catch (err) {
@@ -121,7 +127,7 @@ export function useAutoTranslate({
     } finally {
       setIsTranslating(false);
     }
-  }, [isActive, languageCode, langTag]);
+  }, [isActive, languageCode, langTag, historyScope]);
 
   const translateFromEnglish = useCallback(async (text: string): Promise<string> => {
     if (!isActive || !autoTranslateResponse || !text.trim()) return text;
@@ -132,7 +138,7 @@ export function useAutoTranslate({
     setIsTranslating(true);
     setLastError(null);
     try {
-      const result = await backendTranslate(text, 'en-IN', langTag);
+      const result = await backendTranslate(text, 'en-IN', langTag, historyScope);
       cacheRef.current.set(cacheKey, result);
       return result;
     } catch (err) {
@@ -143,7 +149,7 @@ export function useAutoTranslate({
     } finally {
       setIsTranslating(false);
     }
-  }, [isActive, autoTranslateResponse, languageCode, langTag]);
+  }, [isActive, autoTranslateResponse, languageCode, langTag, historyScope]);
 
   return { translateToEnglish, translateFromEnglish, isTranslating, isActive, lastError };
 }

@@ -422,6 +422,57 @@ def _fetch_youtube_captions_api(
 # ============================================================
 
 
+def fetch_timed_youtube_captions(video_id: str, *, allow_auto: bool) -> tuple[str, list[dict]]:
+    """Fetch source timing from the captions API before any transcript cleaning."""
+    from decimal import ROUND_HALF_UP, Decimal
+
+    from youtube_transcript_api import NoTranscriptFound, TranscriptsDisabled, YouTubeTranscriptApi
+
+    from ingest.caption_timing_intake import CaptionTimingIntakeError
+
+    _apply_proxy()
+    languages = settings.transcript_languages_list
+    try:
+        transcripts = YouTubeTranscriptApi().list(video_id)
+        try:
+            selected = transcripts.find_manually_created_transcript(languages)
+        except NoTranscriptFound:
+            if not allow_auto:
+                return "", []
+            selected = transcripts.find_generated_transcript(languages)
+    except (NoTranscriptFound, TranscriptsDisabled):
+        return "", []
+
+    cues = []
+    for index, snippet in enumerate(selected.fetch()):
+        if type(snippet.start) not in (int, float) or type(snippet.duration) not in (int, float):
+            raise CaptionTimingIntakeError(
+                "Invalid source caption timing", reasons=["invalid_cue_timing"], cue_index=index
+            )
+        start = Decimal(str(snippet.start))
+        duration = Decimal(str(snippet.duration))
+        if not start.is_finite() or not duration.is_finite() or start < 0 or duration <= 0:
+            raise CaptionTimingIntakeError(
+                "Invalid source caption timing", reasons=["invalid_cue_timing"], cue_index=index
+            )
+        text = snippet.text
+        if not isinstance(text, str):
+            raise CaptionTimingIntakeError(
+                "Invalid source caption text", reasons=["invalid_cue_text"], cue_index=index
+            )
+        if text.strip():
+            cues.append(
+                {
+                    "start_time_ms": int((start * 1000).to_integral_value(rounding=ROUND_HALF_UP)),
+                    "end_time_ms": int(
+                        ((start + duration) * 1000).to_integral_value(rounding=ROUND_HALF_UP)
+                    ),
+                    "text": text,
+                }
+            )
+    return selected.language_code, cues
+
+
 def _tier3_ytdlp_subtitles(video_id: str, languages: list[str]) -> Optional[str]:
     """
     Download subtitles via yt-dlp and parse VTT/SRT format.

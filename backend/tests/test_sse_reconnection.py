@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.api.chat import chat_stream_poll
+from services.tenant_context import get_tenant_id_from_user
 
 
 class ReplayRedis:
@@ -38,7 +39,7 @@ class ReplayRedis:
 
 class Queue:
     async def get_job(self, job_id):
-        return {"job_id": job_id, "user_id": "user-1"}
+        return {"job_id": job_id, "user_id": "user-1", "tenant_id": get_tenant_id_from_user(None)}
 
 
 @pytest.mark.asyncio

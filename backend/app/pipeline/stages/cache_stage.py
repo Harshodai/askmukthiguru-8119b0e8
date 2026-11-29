@@ -21,7 +21,9 @@ from app.pipeline.stages.distress_stage import has_crisis_keywords
 from app.release_manifest import get_release_manifest
 from app.route_taxonomy import RoutingProvenance, record_routing_decision
 from app.routing_primitives import is_deterministic_greeting
+from services.chat_evidence import citations_current, response_evidence_current
 from services.hot_cache import hot_cache
+from services.seeker.consent import requires_current_learning_state
 
 if TYPE_CHECKING:
     from app.pipeline.stages.context import PipelineContext
@@ -184,6 +186,10 @@ class CacheCheckStage(Stage):
             ctx.route_metadata["cache_policy"] = "bypass"
             logger.debug("Cache read skipped: per-request cache_bypass")
             return None
+        if requires_current_learning_state(ctx.user_id):
+            # Feedback is loaded later at the first-person bridge. Shared answers
+            # cannot account for this user's request for a different passage.
+            return None
         if ctx.incognito:
             logger.debug("Cache read skipped for incognito request")
             return None
@@ -287,6 +293,8 @@ class CacheCheckStage(Stage):
             hot_hit = hot_cache.get(cache_key)
             if hot_hit is not None:
                 response, citations, cached_intent = hot_hit
+                if not await citations_current(citations):
+                    return None
                 if cached_intent.upper() in ("CASUAL", "GREETING"):
                     return None
                 CACHE_OPERATIONS.labels(cache_type="hot", result="hit").inc()
@@ -367,6 +375,8 @@ class CacheCheckStage(Stage):
             if cache_hit is not None:
                 SEARCH_PATH_TOTAL.labels(path="p90").inc()
                 response, citations, cached_intent = cache_hit
+                if not await citations_current(citations):
+                    return None
                 output_check = await container.guardrails.check_output(response)
                 final_response = (
                     output_check["moderated_response"] if output_check["blocked"] else response
@@ -476,6 +486,15 @@ class CacheCheckStage(Stage):
                         "Semantic cache returned a teaching answer; discarding hit (exact cache only for teachings per CQ-003)"
                     )
                     cached = None
+
+        if cached is not None:
+            cached_route = cached.get("route_metadata") or {}
+            if not isinstance(cached_route, dict):
+                return None
+            if not await response_evidence_current(cached) or not await response_evidence_current(
+                cached_route
+            ):
+                return None
 
         if cached is not None:
             REQUEST_COUNT.labels(status="cache_hit").inc()

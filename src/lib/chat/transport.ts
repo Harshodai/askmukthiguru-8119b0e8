@@ -2,6 +2,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { loadProfile } from '@/lib/profileStorage';
 import { getCurrentConfig } from './config';
 import { getAccessToken, refreshAccessToken } from './auth';
+import { assertCurrentChatHistoryScope, scopedChatAccessToken, type ChatHistoryScope } from '../chatHistoryScope';
 import { getAnonSessionToken, refreshAnonSessionToken } from './anonSession';
 import { isAnonTokenRejected } from './anonRejected';
 import { buildAssistantContext } from './assistant';
@@ -76,20 +77,23 @@ export interface ChatUploadResult {
 export const uploadChatAttachment = async (
   file: File,
   language?: string,
+  historyScope?: ChatHistoryScope,
 ): Promise<ChatUploadResult> => {
   const { endpoint } = getCurrentConfig();
   if (!endpoint) throw new Error('Chat upload is not configured');
   const uploadEndpoint = endpoint.replace(/\/api\/chat\/?$/, '/api/chat/upload');
-  const token = await getAccessToken();
+  const token = historyScope ? scopedChatAccessToken(historyScope) : await getAccessToken();
   const anonSessionToken = token ? null : await getAnonSessionToken();
   const form = new FormData();
   form.append('files', file, file.name);
   if (language) form.append('language_code', language);
   if (anonSessionToken) form.append('session_id', anonSessionToken);
+  assertCurrentChatHistoryScope(historyScope);
   const response = await fetch(uploadEndpoint, {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     body: form,
+    ...(historyScope ? { signal: historyScope.signal } : {}),
   });
   if (!response.ok) {
     let detail = `Upload failed: ${response.status}`;
@@ -120,6 +124,7 @@ export const sendMessage = async (
   attachmentContext?: string,
   languageOverride?: string,
   personalizeTeaching?: PersonalizeTeachingRef,
+  historyScope?: ChatHistoryScope,
 ): Promise<AIResponse> => {
   const { provider, endpoint, systemPrompt } = getCurrentConfig();
 
@@ -128,10 +133,10 @@ export const sendMessage = async (
   }
 
   if (provider === 'custom' && endpoint) {
-    const token = await getAccessToken();
+    let token = historyScope ? scopedChatAccessToken(historyScope) : await getAccessToken();
     // M5: anonymous users must echo a server-signed token, not a
     // client-asserted conversation id (backend rejects unsigned ids).
-    let effectiveSessionId = (await getAnonSessionToken()) ?? sessionId;
+    let effectiveSessionId = ((!historyScope || !token) && await getAnonSessionToken()) || sessionId;
 
     const buildBody = () => buildRequestBody(
       systemPrompt,
@@ -151,6 +156,9 @@ export const sendMessage = async (
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 120_000);
+    const abortForSessionChange = () => controller.abort();
+    if (historyScope?.signal.aborted) abortForSessionChange();
+    historyScope?.signal.addEventListener('abort', abortForSessionChange, { once: true });
 
     // fetchWithRetry, not bare fetch: this is the fallback the UI drops to when
     // streaming fails, and the admission semaphore (max_concurrent_chat) sheds
@@ -158,8 +166,9 @@ export const sendMessage = async (
     // a bare fetch here turned a survivable shed into a visible error for the
     // seeker. Retries only 429/502/503/504 — a 401 still falls through to the
     // token-refresh branch below.
-    const doFetch = (signal?: AbortSignal) =>
-      fetchWithRetry(
+    const doFetch = (signal?: AbortSignal) => {
+      assertCurrentChatHistoryScope(historyScope);
+      return fetchWithRetry(
         endpoint,
         {
           method: 'POST',
@@ -173,6 +182,7 @@ export const sendMessage = async (
         signal || controller.signal,
         BACKPRESSURE_ONLY_STATUSES,
       );
+    };
 
     const startMs = Date.now();
     try {
@@ -193,7 +203,8 @@ export const sendMessage = async (
       // queued-job response from the retry is polled like the first attempt.
       if (response.status === 401 && token) {
         const newToken = await refreshAccessToken();
-        if (newToken) {
+        if (newToken && (!historyScope || newToken === scopedChatAccessToken(historyScope))) {
+          token = newToken;
           response = await fetch(endpoint, {
             method: 'POST',
             headers: {
@@ -201,6 +212,7 @@ export const sendMessage = async (
               Authorization: `Bearer ${newToken}`,
             },
             body: buildBody(),
+            ...(historyScope ? { signal: controller.signal } : {}),
           });
         }
       }
@@ -208,6 +220,7 @@ export const sendMessage = async (
       // Queue integration: 202 Accepted → poll job endpoint until completed/failed
       if (response.status === 202) {
         const jobData = await response.json();
+        assertCurrentChatHistoryScope(historyScope);
         publishQuota(jobData.quota);
         const jobId = jobData.job_id;
         if (!jobId) {
@@ -222,8 +235,10 @@ export const sendMessage = async (
         const pollStart = Date.now();
         let pollDelayMs = 250;
         while (Date.now() - pollStart < 120_000) {
+          assertCurrentChatHistoryScope(historyScope);
           try {
             const pollResp = await fetch(pollUrl, {
+              ...(historyScope ? { signal: controller.signal } : {}),
               headers: {
                 ...(token ? { Authorization: `Bearer ${token}` } : {}),
                 ...(effectiveSessionId ? { 'X-Session-Id': effectiveSessionId } : {}),
@@ -408,6 +423,7 @@ export const sendMessage = async (
       };
     } finally {
       clearTimeout(timeoutId);
+      historyScope?.signal.removeEventListener('abort', abortForSessionChange);
     }
   }
 
@@ -422,7 +438,7 @@ export const sendMessage = async (
 
 export const generateConversationTitle = async (
   firstUserMessage: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; historyScope?: ChatHistoryScope },
 ): Promise<string> => {
   const { provider, endpoint } = getCurrentConfig();
   const fallback = firstUserMessage.trim().slice(0, 48);
@@ -432,7 +448,7 @@ export const generateConversationTitle = async (
   // Custom endpoint (calls synchronous /chat/title)
   if (provider === 'custom' && endpoint) {
     try {
-      const token = await getAccessToken();
+      const token = options?.historyScope ? scopedChatAccessToken(options.historyScope) : await getAccessToken();
       const titleUrl = endpoint.endsWith('/chat')
         ? endpoint + '/title'
         : endpoint.replace(/\/$/, '') + '/chat/title';
@@ -446,7 +462,7 @@ export const generateConversationTitle = async (
         body: JSON.stringify({
           first_message: firstUserMessage,
         }),
-        signal: options?.signal,
+        signal: options?.signal ?? options?.historyScope?.signal,
       });
 
       if (!response.ok) return fallback;
@@ -482,14 +498,14 @@ export const submitFeedbackToBackend = async (payload: {
   rating: number;
   feedback_text?: string;
   metadata_json?: Record<string, unknown>;
-}, options?: { signal?: AbortSignal }) => {
+}, options?: { signal?: AbortSignal; historyScope?: ChatHistoryScope }) => {
   const { provider, endpoint } = getCurrentConfig();
   if (provider !== 'custom' || !endpoint) return;
 
   // The router is registered at `/api/feedback/`; without the trailing slash
   // production answers 307 to an http:// URL (mixed content, drops Authorization).
   const feedbackEndpoint = endpoint.replace(/\/chat\/?$/, '/feedback/');
-  const token = await getAccessToken();
+  const token = options?.historyScope ? scopedChatAccessToken(options.historyScope) : await getAccessToken();
 
   let res: Response;
   try {
@@ -500,7 +516,7 @@ export const submitFeedbackToBackend = async (payload: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(payload),
-      signal: options?.signal,
+      signal: options?.signal ?? options?.historyScope?.signal,
     });
   } catch (err) {
     // Aborts are caller-initiated cancellations — surface them unchanged.
@@ -514,13 +530,13 @@ export const translateText = async (
   text: string,
   targetLanguage: string,
   sourceLanguage: string = 'en-IN',
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; historyScope?: ChatHistoryScope },
 ): Promise<string | null> => {
   const { endpoint } = getCurrentConfig();
   if (!endpoint) return null;
 
   try {
-    const token = await getAccessToken();
+    const token = options?.historyScope ? scopedChatAccessToken(options.historyScope) : await getAccessToken();
     const baseUrl = endpoint.replace(/\/api\/chat\/?$/, '');
     const translateUrl = `${baseUrl}/api/translate`;
 
@@ -535,7 +551,7 @@ export const translateText = async (
         source_language_code: sourceLanguage,
         target_language_code: targetLanguage,
       }),
-      signal: options?.signal,
+      signal: options?.signal ?? options?.historyScope?.signal,
     });
 
     if (!response.ok) return null;
@@ -560,14 +576,14 @@ export const queueMemoryExtraction = async (payload: {
   userMessage: string;
   assistantMessage: string;
   conversationId?: string;
-}): Promise<void> => {
+}, historyScope?: ChatHistoryScope): Promise<void> => {
   try {
   if (!memoryExtractionEnabled) return;
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return;
-    const userId = session.user?.id;
+    const session = historyScope ? null : (await supabase.auth.getSession()).data.session;
+    const token = historyScope ? scopedChatAccessToken(historyScope) : session?.access_token;
+    const userId = historyScope?.userId ?? session?.user?.id;
     if (!userId) return;
-    const metadataTenant = session.user?.app_metadata?.tenant_id;
+    const metadataTenant = historyScope?.tenantId ?? session?.user?.app_metadata?.tenant_id;
     const tenantId =
       typeof metadataTenant === 'string' && metadataTenant.trim()
         ? metadataTenant.trim()
@@ -576,7 +592,7 @@ export const queueMemoryExtraction = async (payload: {
     // The extraction worker must be able to prove which consent grant permitted
     // this specific payload. Never queue text when consent is absent, stale, or
     // unreadable, and never let a later re-grant retroactively authorize it.
-    const { data: receipt, error: consentError } = await supabase
+    const consent = supabase
       .from('memory_consent_receipts')
       .select('id,granted,revoked_at,event_sequence')
       .eq('user_id', userId)
@@ -585,6 +601,9 @@ export const queueMemoryExtraction = async (payload: {
       .order('event_sequence', { ascending: false })
       .limit(1)
       .maybeSingle();
+    const { data: receipt, error: consentError } = await (historyScope && token
+      ? consent.setHeader('Authorization', `Bearer ${token}`)
+      : consent);
     if (
       consentError ||
       !receipt ||
@@ -593,7 +612,8 @@ export const queueMemoryExtraction = async (payload: {
       typeof receipt.id !== 'string'
     ) return;
 
-    const { error: queueError } = await supabase.from('pending_extractions').insert({
+    assertCurrentChatHistoryScope(historyScope);
+    const insert = supabase.from('pending_extractions').insert({
       user_id: userId,
       tenant_id: tenantId,
       consent_receipt_id: receipt.id,
@@ -605,6 +625,9 @@ export const queueMemoryExtraction = async (payload: {
       status: 'pending',
       attempts: 0,
     });
+    const { error: queueError } = await (historyScope && token
+      ? insert.setHeader('Authorization', `Bearer ${token}`)
+      : insert);
     if (queueError) {
       // Do not log the payload, provider error body, or personal text.
       console.warn('[memory-extraction] queue insert failed', queueError.code ?? 'db_error');

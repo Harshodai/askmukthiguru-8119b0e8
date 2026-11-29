@@ -161,6 +161,7 @@ def orchestrate_ingestion(
     tags: Optional[list[str]] = None,
     max_accuracy: bool = True,
     assistant_slug: Optional[str] = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Orchestrate the full ingestion pipeline using the unified IngestionPipeline."""
     logger.info(f"Orchestrating ingestion for: {video_url}")
@@ -191,11 +192,21 @@ def orchestrate_ingestion(
                 on_progress=progress_cb,
                 tags=tags or ["general"],
                 assistant_slug=assistant_slug,
+                **({"tenant_id": tenant_id} if tenant_id else {}),
             )
         )
 
         if isinstance(result, dict) and result.get("status") == "error":
             raise RuntimeError(result.get("message", "Ingestion failed"))
+
+        if isinstance(result, dict) and result.get("status") in ("rejected", "partial"):
+            if job_id:
+                update_job_progress(
+                    job_id,
+                    "failed",
+                    error_message=result.get("message") or f"Ingestion {result.get('status')}",
+                )
+            return result
 
         chunks_indexed = 0
         if isinstance(result, dict):
@@ -206,12 +217,13 @@ def orchestrate_ingestion(
                 job_id, "completed", progress_pct=100, chunks_indexed=chunks_indexed
             )
 
-        # Invalidate response cache after successful ingestion
-        try:
-            container.exact_cache.invalidate_all()
-            container.semantic_cache.invalidate_all()
-        except Exception as cache_e:
-            logger.warning(f"Failed to invalidate cache: {cache_e}")
+        # A review candidate has no serving impact until activation.
+        if not isinstance(result, dict) or result.get("publication_state") != "pending_review":
+            try:
+                container.exact_cache.invalidate_all()
+                container.semantic_cache.invalidate_all()
+            except Exception as cache_e:
+                logger.warning(f"Failed to invalidate cache: {cache_e}")
 
         return {
             "status": "success",
@@ -243,6 +255,7 @@ def ingest_document_task(
     speaker: str = "Unknown",
     assistant_slug: Optional[str] = None,
     qdrant_collection: Optional[str] = None,
+    tenant_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Ingest already-extracted document text (e.g. an uploaded PDF or local transcript) through the
     full pipeline: hierarchical chunking, embed, Qdrant, RAPTOR, LightRAG, OKF.
@@ -275,6 +288,7 @@ def ingest_document_task(
                 tags=tags or ["general"],
                 assistant_slug=assistant_slug,
                 qdrant_collection=qdrant_collection,
+                **({"tenant_id": tenant_id} if tenant_id else {}),
             )
         )
 
@@ -290,7 +304,9 @@ def ingest_document_task(
 
         # Skip live-cache invalidation for isolated-collection test writes —
         # they didn't touch what production chat actually retrieves from.
-        if not qdrant_collection:
+        if not qdrant_collection and (
+            not isinstance(result, dict) or result.get("publication_state") != "pending_review"
+        ):
             try:
                 container.exact_cache.invalidate_all()
                 container.semantic_cache.invalidate_all()
@@ -326,6 +342,7 @@ def ingest_playlist(
     job_id: str = None,
     max_accuracy: bool = True,
     assistant_slug: Optional[str] = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Process a playlist: extract video URLs, create ingest_jobs for each, and chain them as a Celery chord."""
     from celery import chord
@@ -391,6 +408,7 @@ def ingest_playlist(
                     "tags": tags,
                     "max_accuracy": max_accuracy,
                     "assistant_slug": assistant_slug,
+                    **({"tenant_id": tenant_id} if tenant_id else {}),
                 },
             )
         )
@@ -466,6 +484,7 @@ def playlist_complete(
     fail_count = 0
     rejected_count = 0
     indexed_chunks = 0
+    published_success = False
 
     for r in results:
         if not r:
@@ -475,6 +494,12 @@ def playlist_complete(
         if status == "success":
             success_count += 1
             indexed_chunks += r.get("indexing", {}).get("count", 0)
+            details = r.get("result")
+            if (
+                not isinstance(details, dict)
+                or details.get("publication_state") != "pending_review"
+            ):
+                published_success = True
         elif status == "rejected":
             rejected_count += 1
         else:
@@ -483,7 +508,7 @@ def playlist_complete(
     msg = f"Playlist ingestion completed: {success_count}/{total_count} succeeded, {rejected_count} rejected by quality gate, {fail_count} failed."
     logger.info(msg)
 
-    if success_count > 0:
+    if published_success:
         post_ingestion_maintenance.delay(trigger="playlist_complete")
 
     if parent_job_id:

@@ -19,6 +19,13 @@ import {
   deleteConversation,
 } from '@/lib/chatStorage';
 import type { MessageError, MessageErrorKind } from '@/lib/chatStorage';
+import {
+  getCachedChatHistoryScope,
+  isCurrentChatHistoryScope,
+  scopedChatKey,
+  useChatHistoryGeneration,
+  type ChatHistoryScope,
+} from '@/lib/chatHistoryScope';
 import { useAnswerAnnouncement } from '@/lib/answerAnnouncement';
 import { focusWhenFree } from '@/lib/focusWhenFree';
 import { chatErrorBus } from '@/lib/chatErrorBus';
@@ -90,6 +97,7 @@ import { useSereneMind } from '@/components/common/SereneMindProvider';
 import { GuidedMeditationFlow } from '@/components/meditation/GuidedMeditationFlow';
 import React from 'react';
 import { createPortal } from 'react-dom';
+import { ComprehensionFeedback } from './ComprehensionFeedback';
 import { MessageList } from './MessageList';
 import { SlashCommandMenu, type SlashCommandId } from './SlashCommandMenu';
 import { downloadConversationAsMarkdown } from '@/lib/exportConversation';
@@ -156,6 +164,12 @@ const speakableMessageText = (message?: Message): string => {
 };
 
 export const ChatInterface = () => {
+  const generation = useChatHistoryGeneration();
+  return <ScopedChatInterface key={generation} historyScope={getCachedChatHistoryScope()} />;
+};
+
+const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope | null }) => {
+  const checkpointKey = historyScope && scopedChatKey(historyScope, 'askmukthiguru_stream_checkpoint');
   const { toast } = useToast();
   const { capabilities: chatCapabilities } = useChatCapabilities();
   const { greetingContext } = useVisitContext();
@@ -304,6 +318,7 @@ export const ChatInterface = () => {
   const [attachedFiles, setAttachedFiles] = useState<{ id: string; name: string; content: string }[]>([]);
 
   const handleAddFile = useCallback(async (file: File | { name: string; content: string }): Promise<boolean> => {
+    if (!historyScope || !isCurrentChatHistoryScope(historyScope)) return false;
     if (attachedFiles.length >= CHAT_MAX_ATTACHMENTS) {
       toast({
         title: t('chat.attachmentTooLarge'),
@@ -316,7 +331,8 @@ export const ChatInterface = () => {
     let name: string;
     let content: string;
     if (!('content' in file)) {
-      const processed = await uploadChatAttachment(file, getAIConfig().language || 'en');
+      const processed = await uploadChatAttachment(file, getAIConfig().language || 'en', historyScope ?? undefined);
+      if (!historyScope || !isCurrentChatHistoryScope(historyScope)) return false;
       name = file.name;
       content = processed.attachment_context;
     } else {
@@ -350,7 +366,7 @@ export const ChatInterface = () => {
       }
     ]);
     return true;
-  }, [attachedFiles, toast]);
+  }, [attachedFiles, historyScope, t, toast]);
 
   const handleRemoveFile = useCallback((id: string) => {
     setAttachedFiles(prev => prev.filter(f => f.id !== id));
@@ -379,6 +395,7 @@ export const ChatInterface = () => {
   // Auto-translate: non-English user text → English before AI call
   const { translateToEnglish, isActive: translateActive } = useAutoTranslate({
     languageCode: currentLanguage,
+    historyScope: historyScope ?? undefined,
   });
   const { isCollapsed: sidebarCollapsed, toggle: toggleSidebar } = useSidebarCollapsed();
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -434,6 +451,12 @@ export const ChatInterface = () => {
   const isVoiceModeOpenRef = useRef(false);
   /** AbortController for the in-flight streaming request — Stop button calls .abort(). */
   const streamControllerRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    streamControllerRef.current?.abort();
+  }, []);
+  useEffect(() => () => {
+    if (isIncognito) setIncognitoMode(false);
+  }, [isIncognito]);
   /** The current background job ID running on the backend. */
   const currentJobIdRef = useRef<string | null>(null);
   const tokenBufferRef = useRef('');
@@ -626,15 +649,15 @@ export const ChatInterface = () => {
     if (profileLoading) return;
     let cancelled = false;
     (async () => {
-      const currentId = await getCurrentConversationId();
+      const currentId = await getCurrentConversationId(historyScope);
       let conversation: Conversation | null = null;
 
       if (currentId) {
-        conversation = await loadConversation(currentId);
+        conversation = await loadConversation(currentId, historyScope);
       }
 
       if (!conversation) {
-        const existingConversations = await loadConversations();
+        const existingConversations = await loadConversations(historyScope);
         if (existingConversations.length > 0) {
           conversation = existingConversations[0];
         } else {
@@ -666,15 +689,16 @@ export const ChatInterface = () => {
       setMessages([welcomeMessage]);
     }
 
-    await setCurrentConversationId(conversation.id);
+    await setCurrentConversationId(conversation.id, historyScope);
 
     // ── Restore partial stream checkpoint ─────────────────────────────
     try {
-      const raw = sessionStorage.getItem('askmukthiguru_stream_checkpoint');
+      const raw = checkpointKey && sessionStorage.getItem(checkpointKey);
       if (raw) {
         const cp = JSON.parse(raw) as { conversationId: string; messageId: string; content: string; timestamp: number };
         const age = Date.now() - cp.timestamp;
-        if (age < 60_000 && cp.conversationId === conversation.id && cp.content.length > 20) {
+        if (historyScope && isCurrentChatHistoryScope(historyScope)
+          && age < 60_000 && cp.conversationId === conversation.id && cp.content.length > 20) {
           const restoredMsg: Message = {
             id: cp.messageId,
             role: 'guru',
@@ -686,7 +710,9 @@ export const ChatInterface = () => {
             return [...prev, restoredMsg];
           });
         }
-        sessionStorage.removeItem('askmukthiguru_stream_checkpoint');
+        if (checkpointKey && historyScope && isCurrentChatHistoryScope(historyScope)) {
+          sessionStorage.removeItem(checkpointKey);
+        }
       }
     } catch { /* non-fatal */ }
 
@@ -804,6 +830,7 @@ export const ChatInterface = () => {
     interimTranscript,
     isListening,
     isSupported: voiceSupported,
+    transportMode: voiceTransportMode,
     error: voiceError,
     clearError: clearVoiceError,
     startListening,
@@ -1026,13 +1053,15 @@ export const ChatInterface = () => {
       const performSave = async () => {
         isSavingRef.current = true;
         try {
-          await saveConversation(updatedConversation);
-          if (mySaveId === latestSaveIdRef.current) {
+          await saveConversation(updatedConversation, true, historyScope);
+          if (historyScope && isCurrentChatHistoryScope(historyScope) && mySaveId === latestSaveIdRef.current) {
             setCurrentConversation(updatedConversation);
             setRefreshTrigger(prev => prev + 1);
           }
            // DB trigger `touch_user_last_message` handles profile columns on chat message insert.
-          try { localStorage.setItem('askmukthiguru_last_seen', Date.now().toString()); } catch { /* storage may be unavailable (private browsing, quota, disabled) -- best-effort */ }
+          if (historyScope && isCurrentChatHistoryScope(historyScope)) {
+            try { localStorage.setItem(scopedChatKey(historyScope, 'askmukthiguru_last_seen'), Date.now().toString()); } catch { /* storage may be unavailable (private browsing, quota, disabled) -- best-effort */ }
+          }
         } finally {
           if (mySaveId === latestSaveIdRef.current) {
             isSavingRef.current = false;
@@ -1048,7 +1077,7 @@ export const ChatInterface = () => {
           .then(performSave);
       }
     }
-  }, [messages, isIncognito]);
+  }, [messages, isIncognito, historyScope]);
 
   // Track unread messages when we are not near the bottom
   useEffect(() => {
@@ -1078,6 +1107,7 @@ export const ChatInterface = () => {
     if (e && 'preventDefault' in e) {
       e.preventDefault();
     }
+    if (!historyScope || !isCurrentChatHistoryScope(historyScope)) return;
     const textToSend = (overrideText !== undefined && overrideText !== '') ? overrideText : inputValue;
     const turnLanguage = options.languageOverride ?? currentLanguage;
     const decision = decideSubmit({
@@ -1224,6 +1254,8 @@ export const ChatInterface = () => {
       }
     }
 
+    if (!isCurrentChatHistoryScope(historyScope)) return;
+
     // Keep uploaded material separate from the user question. The backend treats
     // it as bounded, untrusted evidence instead of mixing it into personal memory.
     // An explicit (even empty) override wins: a drained queued turn must never
@@ -1259,7 +1291,7 @@ export const ChatInterface = () => {
     // questions in different scripts deduplicate properly.
     const cacheInput = attachmentContext ? `${aiText}\n${attachmentContext}` : aiText;
     const allMsgs = [...messageHistory, { role: 'user' as const, content: cacheInput }];
-    const cacheKey = `${turnLanguage}:${hashMessages(allMsgs)}`;
+    const cacheKey = `${historyScope.generation}:${turnLanguage}:${hashMessages(allMsgs)}`;
 
     const drainNextQueuedMessage = () => {
       const nextMsg = queuedMessagesRef.current[0];
@@ -1318,11 +1350,11 @@ export const ChatInterface = () => {
     ) {
       titleGenerationRef.current.add(currentConversation.id);
       // Title generation uses the original user text (their language), which is more natural
-      generateConversationTitle(userMessage.content).then(async (title) => {
-        if (currentConversationRef.current?.id === currentConversation.id && !currentConversationRef.current?.isTemporary) {
+      generateConversationTitle(userMessage.content, { historyScope }).then(async (title) => {
+        if (isCurrentChatHistoryScope(historyScope) && currentConversationRef.current?.id === currentConversation.id && !currentConversationRef.current?.isTemporary) {
           const updated = { ...currentConversationRef.current, preview: title, updatedAt: new Date() };
           setCurrentConversation(updated);
-          await saveConversation(updated);
+          await saveConversation(updated, true, historyScope);
         }
         setRefreshTrigger((prev) => prev + 1);
       }).catch(() => {
@@ -1351,6 +1383,7 @@ export const ChatInterface = () => {
     // streaming-prep block (a `let` there is invisible to catch → TDZ error).
     let streamedFinalText: string | null = null;
     let gotFirstToken = false;
+    let removeScopeAbortListener: (() => void) | undefined;
 
 
     if (!isAwaitingSereneMind) {
@@ -1360,6 +1393,9 @@ export const ChatInterface = () => {
         // Fresh AbortController for this turn — Stop button calls .abort().
         const controller = new AbortController();
         streamControllerRef.current = controller;
+        const abortForScopeChange = () => controller.abort();
+        historyScope.signal.addEventListener('abort', abortForScopeChange, { once: true });
+        removeScopeAbortListener = () => historyScope.signal.removeEventListener('abort', abortForScopeChange);
 
         const stream = sendMessageStreaming(
           requestHistory,
@@ -1377,6 +1413,8 @@ export const ChatInterface = () => {
           attachmentContext,
           turnLanguage,
           options.personalizeTeaching,
+          undefined,
+          historyScope,
         );
 
         // Show pipeline thinking pills — start with Safety check active immediately to eliminate blank gap
@@ -1403,9 +1441,10 @@ export const ChatInterface = () => {
         // sessionStorage would leak "confidential" content the incognito
         // banner explicitly promises not to save.
         checkpointInterval = setInterval(() => {
-          if (!isIncognito && !currentConversation?.isTemporary && fullContent.length > 20) {
+          if (checkpointKey && historyScope && isCurrentChatHistoryScope(historyScope)
+            && !isIncognito && !currentConversation?.isTemporary && fullContent.length > 20) {
             try {
-              sessionStorage.setItem('askmukthiguru_stream_checkpoint', JSON.stringify({
+              sessionStorage.setItem(checkpointKey, JSON.stringify({
                 conversationId: currentConversation?.id ?? '',
                 messageId: streamingGuruId,
                 content: fullContent,
@@ -1871,6 +1910,7 @@ openSereneMind('audio', true);
           }
         }
       } finally {
+        removeScopeAbortListener?.();
         clearInterval(checkpointInterval);
         rafScheduledRef.current = false;
         tokenBufferRef.current = '';
@@ -1889,12 +1929,16 @@ openSereneMind('audio', true);
           inputRef.current.focus();
         }
         try {
-          sessionStorage.removeItem('askmukthiguru_stream_checkpoint');
+          if (historyScope && isCurrentChatHistoryScope(historyScope)) {
+            if (checkpointKey) sessionStorage.removeItem(checkpointKey);
+          }
         } catch {
           // Storage can be unavailable in hardened browser modes.
         }
       }
     }
+
+    if (!historyScope || !isCurrentChatHistoryScope(historyScope)) return;
 
     if (streamingWorked) {
       if (contextExhaustedThisTurn) {
@@ -1912,7 +1956,7 @@ openSereneMind('audio', true);
             userMessage: userMessage.content,
             assistantMessage: fullContent,
             conversationId: requestSessionId,
-          }).catch(() => {
+          }, historyScope).catch(() => {
             // Memory enrichment is best-effort and must never break chat.
           });
         }
@@ -1946,8 +1990,10 @@ openSereneMind('audio', true);
         attachmentContext,
         turnLanguage,
         options.personalizeTeaching,
+        historyScope,
       );
 
+      if (!isCurrentChatHistoryScope(historyScope)) return;
       setIsTyping(false);
 
       if (isAwaitingSereneMind) {
@@ -2394,7 +2440,7 @@ const handleNewConversation = useCallback(async (continuationSummary?: string) =
   if (isIncognito) {
     clearResponseCache();
     try {
-      sessionStorage.removeItem('askmukthiguru_stream_checkpoint');
+      if (checkpointKey) sessionStorage.removeItem(checkpointKey);
     } catch { /* sessionStorage may be unavailable in private browsing */ }
     setIsIncognito(false);
     setIncognitoMode(false);
@@ -2424,22 +2470,22 @@ const handleNewConversation = useCallback(async (continuationSummary?: string) =
     newConversation.summary = safeContinuationSummary.trim().slice(0, 4000);
   }
 
-  await saveConversation(newConversation);
+  await saveConversation(newConversation, true, historyScope);
 
   setCurrentConversation(newConversation);
-  await setCurrentConversationId(newConversation.id);
+  await setCurrentConversationId(newConversation.id, historyScope);
   setMessages([welcomeMessage]);
   setRecommendedCourse(null);
   setConversationContextExhausted(false);
   setInputValue('');
   setRefreshTrigger(prev => prev + 1);
-}, [stopSpeaking, isIncognito, currentConversation?.isTemporary, messages, profile.prePracticeLog, selected?.slug]);
+}, [stopSpeaking, isIncognito, currentConversation?.isTemporary, messages, profile.prePracticeLog, selected?.slug, historyScope, checkpointKey]);
 
 const handleNewIncognitoConversation = async () => {
   stopSpeaking();
   clearResponseCache();
   try {
-    sessionStorage.removeItem('askmukthiguru_stream_checkpoint');
+    if (checkpointKey) sessionStorage.removeItem(checkpointKey);
   } catch { /* sessionStorage may be unavailable in private browsing */ }
   setIsIncognito(true);
   setIncognitoMode(true);
@@ -2466,7 +2512,7 @@ const handleCloseIncognito = async () => {
   stopSpeaking();
   clearResponseCache();
   try {
-    sessionStorage.removeItem('askmukthiguru_stream_checkpoint');
+    if (checkpointKey) sessionStorage.removeItem(checkpointKey);
   } catch { /* sessionStorage may be unavailable in private browsing */ }
   setIsIncognito(false);
   setIncognitoMode(false);
@@ -2478,13 +2524,13 @@ const handleSelectConversation = useCallback(async (conversation: Conversation) 
   if (isIncognito) {
     clearResponseCache();
     try {
-      sessionStorage.removeItem('askmukthiguru_stream_checkpoint');
+      if (checkpointKey) sessionStorage.removeItem(checkpointKey);
     } catch { /* sessionStorage may be unavailable in private browsing */ }
     setIsIncognito(false);
     setIncognitoMode(false);
   }
   setCurrentConversation(conversation);
-  await setCurrentConversationId(conversation.id);
+  await setCurrentConversationId(conversation.id, historyScope);
   setMessages(conversation.messages);
   setRecommendedCourse(null);
   setConversationContextExhausted(false);
@@ -2495,7 +2541,7 @@ const handleSelectConversation = useCallback(async (conversation: Conversation) 
       scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
     }
   });
-}, [stopSpeaking, isIncognito]);
+}, [stopSpeaking, isIncognito, historyScope, checkpointKey]);
 
 // Deep link: /chat?conversation=<id>. ChatPage's multi-device "Continue here"
 // prompt navigates to this URL while /chat is already mounted, so React Router
@@ -2508,7 +2554,7 @@ useEffect(() => {
   if (!requestedConversationId) return;
   let cancelled = false;
   (async () => {
-    const conv = await loadConversation(requestedConversationId);
+    const conv = await loadConversation(requestedConversationId, historyScope);
     if (cancelled || !conv) return;
     await handleSelectConversation(conv);
     setSearchParams(
@@ -2521,10 +2567,10 @@ useEffect(() => {
     );
   })();
   return () => { cancelled = true; };
-}, [requestedConversationId, handleSelectConversation, setSearchParams]);
+}, [requestedConversationId, handleSelectConversation, historyScope, setSearchParams]);
 
 const handleDeleteConversation = async (id: string) => {
-  await deleteConversation(id);
+  await deleteConversation(id, historyScope);
   window.dispatchEvent(new CustomEvent('conversation:updated'));
   if (currentConversation?.id === id) {
     await handleNewConversation();
@@ -2641,6 +2687,9 @@ useSwipeGesture({
   enabled: !showMobileSheet,
 });
 
+const latestReply = messages[messages.length - 1];
+const feedbackEvidenceId = latestReply?.role === 'guru' && !latestReply.blocked
+  ? latestReply.citations?.[0]?.evidenceId : undefined;
 const isLandingMode = messages.length <= 1 && messages[0]?.role === 'guru';
 
 // NEW-A11Y-6 (A11Y-08): sending swaps the landing composer for the chat composer
@@ -2972,6 +3021,11 @@ return (
                 />
 
 
+                {chatCapabilities.comprehensionFeedback && memoryConsent === true && hasAuthenticatedSession
+                  && !isIncognito && !currentConversation?.isTemporary && !isStreaming && !isTyping && feedbackEvidenceId && (
+                    <ComprehensionFeedback key={latestReply.id + feedbackEvidenceId} evidenceId={feedbackEvidenceId} />
+                  )}
+
                 {/* Single authoritative thinking indicator */}
                 {(thinkingVisible || isStreaming || isTyping || showInstantPill) && (
                   <div className="flex items-start gap-2">
@@ -3127,44 +3181,6 @@ return (
       />
 
       {/* Floating indicators that appear above the scroll area */}
-      <AnimatePresence>
-        {isListening && (
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 10 }}
-            className="absolute left-4 right-4 md:left-1/2 md:-translate-x-1/2 bottom-24 z-30 flex flex-col md:max-w-2xl gap-2 p-3 rounded-xl bg-zinc-950/95 border border-emerald-500/30 shadow-xl backdrop-blur-md"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="relative flex h-2 w-2">
-                  <span className="motion-safe:animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                </span>
-                <span className="text-[10px] text-emerald-400 font-semibold tracking-wider uppercase">
-                  {currentLanguage === 'en' ? t('chat.voiceStreaming', 'Voice streaming') : t('chat.voiceRecording', 'Voice recording')}
-                </span>
-              </div>
-              {/* Animated Audio Equalizer Bars */}
-              <div className="flex items-end gap-1 h-4 px-1" aria-hidden="true">
-                <div className="w-1 bg-emerald-400/90 rounded-full h-2.5 animate-bounce [animation-delay:0.1s]" />
-                <div className="w-1 bg-emerald-400/90 rounded-full h-4 animate-bounce [animation-delay:0.2s]" />
-                <div className="w-1 bg-emerald-400/90 rounded-full h-3 animate-bounce [animation-delay:0.3s]" />
-                <div className="w-1 bg-emerald-400/90 rounded-full h-4.5 animate-bounce [animation-delay:0.15s]" />
-                <div className="w-1 bg-emerald-400/90 rounded-full h-2 animate-bounce [animation-delay:0.25s]" />
-              </div>
-            </div>
-            {interimTranscript ? (
-              <p className="text-sm text-zinc-100 font-medium leading-relaxed">
-                {interimTranscript}
-              </p>
-            ) : (
-              <p className="text-xs text-muted-foreground italic">{t('chat.startSpeaking')}</p>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       <AnimatePresence>
         {isSpeaking && (
           <motion.div

@@ -146,7 +146,9 @@ def test_generate_ffmpeg_concat_filter_multi_segment() -> None:
     assert "-i /path/to/video1.mp4" in cmd
     assert "-i /path/to/video2.mp4" in cmd
     assert "-i /path/to/soul_sync_diagram.png" in cmd
-    assert "acrossfade=d=0.05:c1=tri:c2=tri" in cmd
+    assert "afade=t=out:st=9.95:d=0.05" in cmd
+    assert "afade=t=in:d=0.05" in cmd
+    assert "concat=n=2:v=1:a=1[outv][outa]" in cmd
     assert "scale=1920:1080" in cmd
     assert "final_answer.mp4" in cmd
 

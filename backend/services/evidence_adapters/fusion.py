@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from domain.evidence_contract import EvidenceCandidate
@@ -27,7 +27,7 @@ class EvidenceFusionEngine:
     """Fuses ranked lists from independent retrieval adapters via RRF with canonical ID deduplication.
 
     Invariant: an evidence unit returned by all three systems (Qdrant, Memgraph, OKF)
-    is merged into a single EvidenceCandidate with ``corroborating_sources`` populated,
+    is merged into a single EvidenceCandidate with ``retrieval_lanes`` populated,
     never counted as three independent sources.
     """
 
@@ -36,7 +36,7 @@ class EvidenceFusionEngine:
 
     def fuse(
         self,
-        ranked_lists: dict[str, Iterable[EvidenceCandidate]],
+        ranked_lists: Mapping[str, Iterable[EvidenceCandidate]],
         *,
         limit: int = 20,
     ) -> list[EvidenceCandidate]:
@@ -73,6 +73,7 @@ class EvidenceFusionEngine:
                 cand.model_copy(
                     update={
                         "rrf_score": round(rrf_scores[k], 6),
+                        "retrieval_lanes": list(sources_map[k]),
                         "corroborating_sources": list(sources_map[k]),
                     }
                 )
@@ -82,6 +83,18 @@ class EvidenceFusionEngine:
     @staticmethod
     def _merge_pair(primary: EvidenceCandidate, incoming: EvidenceCandidate) -> EvidenceCandidate:
         """Preserve the highest-authority verification/provenance fields across corroborating systems."""
+        if primary.source_id != incoming.source_id:
+            return primary
+        if primary.source_version != incoming.source_version:
+            primary_version = primary.source_version.split(".")
+            incoming_version = incoming.source_version.split(".")
+            if all(
+                part.isascii() and part.isdecimal() and len(part) <= 12
+                for part in [*primary_version, *incoming_version]
+            ):
+                if tuple(map(int, incoming_version)) > tuple(map(int, primary_version)):
+                    return incoming
+            return primary
         prefer_incoming = (not primary.speaker_verified and incoming.speaker_verified) or (
             primary.retrieval_source != "qdrant" and incoming.retrieval_source == "qdrant"
         )

@@ -253,6 +253,7 @@ def test_editorial_workflow_blocks_misattributed_scripts_and_requires_human_appr
 
     svc = EditorialIntelligenceService(
         search_fn=lambda topic, tscope, lim: [ev],
+        evidence_resolver=lambda ids: {ev.evidence_id: ev} if ev.evidence_id in ids else {},
         seeker_demand_fn=lambda: [{"topic": "Sufkor", "query_count": 42, "abstain_rate": 0.9}],
         ingestion_status_fn=lambda: {"books_indexed": False},
     )
@@ -285,7 +286,6 @@ def test_editorial_workflow_blocks_misattributed_scripts_and_requires_human_appr
                 evidence_ids=["ev-ed-1"],
             )
         ],
-        trusted_evidence=[ev],
     )
     assert bad_script.verification.passed is False
     svc.attach_script(proj.project_id, bad_script)
@@ -311,7 +311,6 @@ def test_editorial_workflow_blocks_misattributed_scripts_and_requires_human_appr
                 text="Notice how this connects directly to daily relationship conflicts.",
             ),
         ],
-        trusted_evidence=[ev],
     )
     svc.attach_script(proj.project_id, good_script)
     approved = svc.approve_project(

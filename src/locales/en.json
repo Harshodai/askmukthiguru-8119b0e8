@@ -397,6 +397,11 @@
     "saving": "Saving…"
   },
   "chat": {
+    "comprehensionPrompt": "Was the first passage clear?",
+    "comprehensionUnderstood": "I understood it",
+    "comprehensionExample": "I need another example",
+    "comprehensionError": "Feedback could not be saved. Try again.",
+    "comprehensionSaved": "Learning feedback saved.",
     "quotaLeft": "{{remaining}} of {{limit}} free questions left today",
     "pageTitle": "Spiritual Guidance Chat & Sourced Teachings | AskMukthiGuru",
     "pageDescription": "Ask a spiritual reflection question. Explore source-linked teacher excerpts when available, with honest limits and optional personal practice. Not therapy.",

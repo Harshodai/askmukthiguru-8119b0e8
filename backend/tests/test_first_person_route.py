@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.dependencies import get_container_async
 from app.main import app
+from domain.evidence_contract import EvidenceCandidate
 from services.embedding_service import EmbeddingService
 from services.first_person_pipeline import FirstPersonPipelineResult
 
@@ -38,6 +39,7 @@ def _enable_route(monkeypatch):
 
 def test_first_person_route_disabled_by_mode(monkeypatch):
     monkeypatch.setattr(settings, "first_person_mode", "disabled")
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: None)
     resp = client.post("/api/first-person/query", json={"query": "What is suffering?"})
     assert resp.status_code == 404
     assert "disabled" in resp.json()["detail"]
@@ -46,6 +48,7 @@ def test_first_person_route_disabled_by_mode(monkeypatch):
 def test_first_person_route_disabled_by_flag(monkeypatch):
     """(g) flag off -> 404, even when first_person_mode is enabled."""
     monkeypatch.setattr(settings, "first_person_route_enabled", False)
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: None)
     resp = client.post("/api/first-person/query", json={"query": "What is suffering?"})
     assert resp.status_code == 404
 
@@ -127,7 +130,28 @@ def test_route_missing_collection_is_503():
         app.dependency_overrides.pop(get_container_async, None)
 
 
-def test_first_person_route_success():
+@pytest.mark.parametrize("evidence_status", ["legacy", "active", "withdrawn"])
+def test_first_person_route_rechecks_canonical_citations(monkeypatch, evidence_status):
+    from unittest.mock import AsyncMock
+
+    governed = evidence_status != "legacy"
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", governed)
+    evidence_id = "registered-passage"
+    text = "Suffering is resistance to what is."
+    evidence = EvidenceCandidate(
+        evidence_id=evidence_id,
+        source_id="vid1",
+        source_url="https://youtube.com/watch?v=vid1",
+        teacher_id="preethaji",
+        speaker_verified=True,
+        text=text,
+        start_time=10,
+        end_time=15,
+        retrieval_source="fixture",
+        rights_status="licensed",
+    )
+    resolve = AsyncMock(return_value={evidence_id: evidence} if evidence_status == "active" else {})
+    monkeypatch.setattr("services.chat_evidence.resolve_active_candidates", resolve)
     mock_embedding = create_autospec(EmbeddingService, instance=True)
 
     async def _encode(_text):
@@ -144,10 +168,15 @@ def test_first_person_route_success():
         with patch("app.api.first_person.FirstPersonPipeline") as mock_pipeline_cls:
             mock_pipeline = mock_pipeline_cls.return_value
             mock_pipeline.execute.return_value = FirstPersonPipelineResult(
-                answer_text="Suffering is resistance to what is.",
+                answer_text=text,
                 citations=[
                     {
                         "video_id": "vid1",
+                        **(
+                            {"evidence_id": evidence_id, "source_version": evidence.source_version}
+                            if governed
+                            else {}
+                        ),
                         "start_ms": 10000,
                         "end_ms": 15000,
                         "timestamp_seconds": 10,
@@ -174,7 +203,17 @@ def test_first_person_route_success():
             )
         assert resp.status_code == 200
         data = resp.json()
+        if governed:
+            resolve.assert_awaited_once_with([evidence_id])
+        else:
+            resolve.assert_not_awaited()
+        if evidence_status == "withdrawn":
+            assert data["status"] == "abstained"
+            assert data["citations"] == []
+            assert text not in data["answer_text"]
+            return
         assert data["status"] == "success"
+        assert data["answer_text"] == text
         assert data["is_direct_answer"] is True
         assert len(data["citations"]) == 1
         assert data["citations"][0]["speaker"] == "Sri Preethaji"
@@ -183,7 +222,8 @@ def test_first_person_route_success():
         app.dependency_overrides.pop(get_container_async, None)
 
 
-def test_first_person_route_rejects_empty_query():
+def test_first_person_route_rejects_empty_query(monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: None)
     resp = client.post("/api/first-person/query", json={"query": ""})
     assert resp.status_code == 422  # Pydantic validation error
 
@@ -286,8 +326,10 @@ def test_non_english_query_is_embedded_in_english_and_both_forms_reach_pipeline(
 def test_non_english_request_never_adds_generated_teaching_gloss():
     translation = _FakeTranslation()
     resp, _, _ = _route_with(translation, {"query": "What is love?", "language": "hi"})
-    cit = resp.json()["citations"][0]
-    assert cit["verbatim_text"] == "Love is a state within you."
+    assert resp.status_code == 200
+    body = resp.json()
+    cit = body["citations"][0]
+    assert body["answer_text"] == cit["verbatim_text"] == "Love is a state within you."
     assert "translated_text" not in cit
     assert "translated_language" not in cit
 

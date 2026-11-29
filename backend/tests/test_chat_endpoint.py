@@ -144,20 +144,23 @@ def mock_get_container():
         "total_chunks": 100,
     }
 
-    # Mock Supabase client validating table, columns, and .eq() arguments
+    # Model a conversation whose tenant provenance has been verified by the database.
     def mock_table(table_name):
         query_mock = MagicMock()
         if table_name == "conversations":
 
             def select_fn(cols):
+                assert cols == "user_id,tenant_id"
                 sel_mock = MagicMock()
 
                 def eq_fn(field, val):
+                    assert field == "id"
                     eq_mock = MagicMock()
-                    if field == "id" and val == "test-session":
-                        eq_mock.execute.return_value.data = [{"user_id": "test-user-id"}]
-                    else:
-                        eq_mock.execute.return_value.data = []
+                    eq_mock.execute.return_value.data = (
+                        [{"user_id": "test-user-id", "tenant_id": "oneness"}]
+                        if val == "test-session"
+                        else []
+                    )
                     return eq_mock
 
                 sel_mock.eq = eq_fn
@@ -165,25 +168,11 @@ def mock_get_container():
 
             query_mock.select = select_fn
         elif table_name == "chat_messages":
-
-            def select_fn(*args, **kwargs):
-                sel_mock = MagicMock()
-
-                def eq_fn(field, val):
-                    eq_mock = MagicMock()
-
-                    def order_fn(sort_col, desc=False):
-                        ord_mock = MagicMock()
-                        ord_mock.execute.return_value.data = []
-                        return ord_mock
-
-                    eq_mock.order = order_fn
-                    return eq_mock
-
-                sel_mock.eq = eq_fn
-                return sel_mock
-
-            query_mock.select = select_fn
+            query = query_mock.select.return_value
+            query.eq.return_value = query
+            query.order.return_value = query
+            query.limit.return_value = query
+            query.execute.return_value.data = []
         return query_mock
 
     mock_supabase = MagicMock()
@@ -227,6 +216,50 @@ def test_chat_endpoint_success(mock_log_query_trace):
     assert "response" in data
     assert data["response"] == "This is a mocked response"
     assert data.get("blocked") is not True
+
+
+@pytest.mark.parametrize("endpoint", ["/api/chat", "/api/chat/v2"])
+@pytest.mark.parametrize("fresh_path", ["incognito", "cache_bypass", "learning"])
+def test_chat_batch_withholds_evidence_withdrawn_before_response(monkeypatch, endpoint, fresh_path):
+    from app.api.chat import limiter
+    from app.pipeline.pipeline_coordinator import PipelineCoordinator
+    from app.pipeline.result import PipelineResult
+    from services import chat_evidence
+
+    withdrawn = False
+
+    async def execute(*args, **kwargs):
+        nonlocal withdrawn
+        withdrawn = True
+        return PipelineResult(
+            final_answer="Formerly active teaching",
+            citations=[{"evidence_id": "withdrawn-span"}],
+        )
+
+    async def current_records(*args, **kwargs):
+        assert withdrawn
+        return {}
+
+    monkeypatch.setattr(limiter, "enabled", False)
+    monkeypatch.setattr(PipelineCoordinator, "execute", execute)
+    monkeypatch.setattr(chat_evidence, "resolve_active_candidates", current_records)
+    for module in ("app.orchestrator", "app.chat_engine"):
+        monkeypatch.setattr(
+            f"{module}.requires_current_learning_state", lambda _user: fresh_path == "learning"
+        )
+    payload = {
+        "user_message": "What is mindfulness?",
+        "session_id": "test-session",
+        "messages": [],
+    }
+    if fresh_path != "learning":
+        payload[fresh_path] = True
+
+    response = client.post(endpoint, json=payload)
+
+    assert response.status_code == 409, response.text
+    assert "Formerly active teaching" not in response.text
+    assert "withdrawn-span" not in response.text
 
 
 @patch("app.main.telemetry_sink.log_query_trace")
@@ -379,7 +412,9 @@ def test_chat_endpoint_cache_hit_with_guardrails(mock_log_query_trace):
         "total_chunks": 100,
     }
     mock_supabase = MagicMock()
-    mock_supabase.table().select().eq().execute.return_value.data = [{"user_id": "test-user-id"}]
+    mock_supabase.table().select().eq().execute.return_value.data = [
+        {"user_id": "test-user-id", "tenant_id": "oneness"}
+    ]
     mock_supabase.table().select().eq().order().execute.return_value.data = []
     mock_container.supabase_client = mock_supabase
     mock_container.job_queue = None
@@ -620,7 +655,9 @@ def test_chat_endpoint_unauthorized_conversation_owner():
 
             def eq_fn(field, val):
                 eq_mock = MagicMock()
-                eq_mock.execute.return_value.data = [{"user_id": "different-user-id"}]
+                eq_mock.execute.return_value.data = [
+                    {"user_id": "different-user-id", "tenant_id": "oneness"}
+                ]
                 return eq_mock
 
             sel_mock.eq = eq_fn

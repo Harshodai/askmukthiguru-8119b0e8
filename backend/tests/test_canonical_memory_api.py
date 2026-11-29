@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
 # ---------------------------------------------------------------------------
@@ -1293,6 +1293,52 @@ class TestSeekerDashboardAndDreamingEndpoints:
         assert "evicted_count" in data
         assert "superseded_count" in data
         assert "decayed_count" in data
+
+
+def test_list_canonical_memories_sets_non_default_tenant_before_handler():
+    """set_tenant_from_request must run after user auth so TenantContext sees request.state.user."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api.canonical_memory import (
+        get_container_async,
+        get_current_user_from_supabase,
+        router,
+    )
+    from services.tenant_context import TenantContext
+
+    seen_tenants: list[str] = []
+
+    app = FastAPI()
+    app.include_router(router)
+    memories = [
+        _make_memory_row(
+            "mem-t1", user_id="test-user-001", tenant_id="tenant-b", statement="Tenant B memory"
+        )
+    ]
+    fake_sb = _FakeSupabase(memories=memories)
+    original_table = fake_sb.table
+
+    def _capturing_table(name: str):
+        seen_tenants.append(TenantContext.get())
+        return original_table(name)
+
+    fake_sb.table = _capturing_table
+
+    async def _auth(request: Request):
+        user = {**_make_user(), "tenant_id": "tenant-b"}
+        request.state.user = user
+        return user
+
+    async def _container():
+        return _FakeContainer(supabase=fake_sb)
+
+    app.dependency_overrides[get_current_user_from_supabase] = _auth
+    app.dependency_overrides[get_container_async] = _container
+
+    resp = TestClient(app).get("/memory/canonical")
+    assert resp.status_code == 200, resp.text
+    assert seen_tenants and all(t == "tenant-b" for t in seen_tenants)
 
 
 # ---------------------------------------------------------------------------

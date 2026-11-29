@@ -254,6 +254,8 @@ class SourceSpan(BaseModel):
     guru_id: str = Field(min_length=1)
     video_id: str = Field(min_length=1)
     source_asset_id: str = Field(min_length=1)
+    evidence_id: str | None = None
+    source_version: str | None = None
     source_span_id: str = Field(min_length=1)
     parent_unit_id: str = Field(min_length=1)
     turn_id: str = Field(min_length=1)

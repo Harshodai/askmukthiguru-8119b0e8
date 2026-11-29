@@ -61,6 +61,8 @@ describe('personalize teaching helper (T-B14)', () => {
 describe('personalizeTeaching survives save → load (T-B14 persistence)', () => {
   it('keeps the ref through the zod MessageSchema parse on load', async () => {
     const { saveChatHistory, loadChatHistory, clearLocalChatData } = await import('@/lib/chatStorage');
+    const { captureChatHistoryScope } = await import('@/lib/chatHistoryScope');
+    await captureChatHistoryScope();
     await clearLocalChatData();
     try {
       saveChatHistory([{

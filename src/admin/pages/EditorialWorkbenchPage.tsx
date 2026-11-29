@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BookOpen, CheckCircle2, FileSearch, FileText, Lightbulb, ShieldAlert, Sparkles } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -6,7 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { fetchWithAuth } from "@/admin/lib/api";
+import { fetchWithAuth, fetchWithAuthResponse } from "@/admin/lib/api";
+import { EditorialRenderPlayer } from "@/admin/components/EditorialRenderPlayer";
 
 interface EvidenceItem {
   evidence_id: string;
@@ -29,6 +30,7 @@ interface DossierResponse {
   underexplored_angles: string[];
   evidence_items: EvidenceItem[];
   lane_errors?: string[];
+  potential_conflicts?: Array<{ evidence_a: string; evidence_b: string }>;
 }
 
 interface OpportunityItem {
@@ -72,21 +74,61 @@ interface OutlineSectionSummary {
   notes: string;
 }
 
+interface EditorialRenderSegment {
+  position: number;
+  evidence_id: string;
+  start_time_ms: number;
+  end_time_ms: number;
+  output_start_ms?: number;
+  output_end_ms?: number;
+}
+
+interface EditorialRender {
+  id: string;
+  script_id: string;
+  evidence_id: string | null;
+  job_kind?: "single" | "sequence";
+  sequence_digest?: string | null;
+  segment_count?: number;
+  segments?: EditorialRenderSegment[];
+  state: "queued" | "rendering" | "completed" | "failed" | "invalidated";
+  caption_status?: "complete" | "partial" | "missing" | null;
+  caption_cue_count?: number | null;
+}
+
+interface SequenceDraftItem {
+  block_id: string;
+  evidence_id: string;
+  start_time_ms: string;
+  end_time_ms: string;
+}
+
 interface EditorialProject {
   project_id: string;
   title: string;
   topic: string;
   status: string;
   approved_by?: string | null;
+  approved_script_id?: string | null;
+  script_evidence_status: "no_script" | "eligible" | "ineligible" | "unavailable";
+  dossier?: DossierResponse | null;
+  dossier_evidence_status?: "saved_snapshot" | null;
+  script?: { script_id: string; blocks: ScriptBlock[]; verification: FactCheckResponse } | null;
   brief?: BriefSummary | null;
   outline?: { outline_id: string; sections: OutlineSectionSummary[] } | null;
 }
 
+function withUnavailableScriptEvidence(project: EditorialProject): EditorialProject {
+  return project.script ? { ...project, script_evidence_status: "unavailable" } : project;
+}
+
 export default function EditorialWorkbenchPage() {
+  const [activeTab, setActiveTab] = useState("research");
   const [topic, setTopic] = useState("Dissolving suffering and emotional hurt");
   const [objective, setObjective] = useState("Create a deeply sourced 10-minute teaching exploration");
   const [teacherScope, setTeacherScope] = useState("");
   const [dossier, setDossier] = useState<DossierResponse | null>(null);
+  const [savedDossier, setSavedDossier] = useState(false);
   const [opportunities, setOpportunities] = useState<OpportunityItem[]>([]);
   const [scriptText, setScriptText] = useState("");
   const [blockType, setBlockType] = useState<ScriptBlock["block_type"]>("exact_quote");
@@ -95,6 +137,10 @@ export default function EditorialWorkbenchPage() {
   const [factCheck, setFactCheck] = useState<FactCheckResponse | null>(null);
   const [activeProject, setActiveProject] = useState<EditorialProject | null>(null);
   const [approvalNotes, setApprovalNotes] = useState("");
+  const [projects, setProjects] = useState<EditorialProject[]>([]);
+  const [renders, setRenders] = useState<EditorialRender[]>([]);
+  const [previewRenderId, setPreviewRenderId] = useState<string | null>(null);
+  const [sequenceDraft, setSequenceDraft] = useState<SequenceDraftItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -112,6 +158,7 @@ export default function EditorialWorkbenchPage() {
         }),
       });
       setDossier(res);
+      setSavedDossier(false);
       if (res.lane_errors && res.lane_errors.length > 0) {
         setError(`Some evidence lanes failed: ${res.lane_errors.join("; ")}`);
       }
@@ -178,17 +225,35 @@ export default function EditorialWorkbenchPage() {
         method: "POST",
         body: JSON.stringify({ title: topic, topic, objective }),
       });
-      await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/dossier`, {
+      setActiveProject(created);
+      setRenders([]);
+      setPreviewRenderId(null);
+      setSequenceDraft([]);
+      setProjects((current) => [created, ...current]);
+      const researched = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/dossier`, {
         method: "POST",
         body: JSON.stringify({ topic, objective, teacher_scope: teacherScope || null, max_evidence: 15 }),
       });
-      await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/brief`, {
+      setActiveProject(researched);
+      if (researched.dossier) {
+        const projectDossier = researched.dossier;
+        setDossier(projectDossier);
+        setSavedDossier(true);
+        setSelectedEvidenceId((current) => projectDossier.evidence_items.some(
+          (item) => item.evidence_id === current,
+        ) ? current : (projectDossier.evidence_items[0]?.evidence_id ?? ""));
+      }
+      const briefed = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/brief`, {
         method: "POST",
       });
+      setActiveProject(briefed);
       const outlined = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/outline`, {
         method: "POST",
       });
       setActiveProject(outlined);
+      setProjects((current) => current.map((project) =>
+        project.project_id === outlined.project_id ? outlined : project
+      ));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create editorial brief & outline");
     } finally {
@@ -196,8 +261,9 @@ export default function EditorialWorkbenchPage() {
     }
   };
 
-  const attachAndApproveProject = async () => {
-    if (!activeProject || !dossier) return;
+  const attachProjectScript = async (append = false) => {
+    const hasDossier = Boolean(dossier || activeProject?.dossier);
+    if (!activeProject || (append ? !activeProject.script : !hasDossier)) return;
     if (blockType === "exact_quote" && !attributedTeacher.trim()) {
       setError("Attributed teacher is required for an exact quote.");
       return;
@@ -206,31 +272,238 @@ export default function EditorialWorkbenchPage() {
     setError(null);
     try {
       const block: ScriptBlock = {
-        block_id: "b1",
+        block_id: append ? crypto.randomUUID() : "b1",
         block_type: blockType,
         text: scriptText,
         teacher_attributed: blockType === "editorial_narration" ? null : attributedTeacher || null,
         evidence_ids: selectedEvidenceId ? [selectedEvidenceId] : [],
       };
-      await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${activeProject.project_id}/script`, {
+      const updated = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${activeProject.project_id}/script`, {
         method: "POST",
         body: JSON.stringify({
           title: activeProject.title,
           topic: activeProject.topic,
-          blocks: [block],
+          blocks: append ? [...(activeProject.script?.blocks ?? []), block] : [block],
+          ...(activeProject.script ? { expected_script_id: activeProject.script.script_id } : {}),
         }),
       });
-      const approved = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${activeProject.project_id}/approve`, {
-        method: "POST",
-        body: JSON.stringify({ notes: approvalNotes || "Human verified against canonical evidence" }),
-      });
-      setActiveProject(approved);
+      setActiveProject(updated);
+      setRenders([]);
+      setPreviewRenderId(null);
+      setSequenceDraft([]);
+      setProjects((current) => current.map((project) =>
+        project.project_id === updated.project_id ? updated : project
+      ));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Approval blocked by verification gate");
+      setError(e instanceof Error ? e.message : "Failed to attach script");
     } finally {
       setLoading(false);
     }
   };
+
+  const loadProjects = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await fetchWithAuth<{ projects: EditorialProject[] }>("/api/editorial/projects");
+      setProjects(result.projects);
+      setActiveProject((current) => result.projects.find(
+        (project) => project.project_id === current?.project_id
+      ) ?? null);
+    } catch (e) {
+      setProjects((current) => current.map(withUnavailableScriptEvidence));
+      setActiveProject((current) => current && withUnavailableScriptEvidence(current));
+      setError(e instanceof Error ? e.message : "Failed to load editorial projects");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const transitionProject = async (action: "approve" | "publish") => {
+    if (!activeProject) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const updated = await fetchWithAuth<EditorialProject>(
+        `/api/editorial/projects/${activeProject.project_id}/${action}`,
+        {
+          method: "POST",
+          ...(action === "approve" ? { body: JSON.stringify({ script_id: activeProject.script?.script_id, notes: approvalNotes }) } : {}),
+        },
+      );
+      setActiveProject(updated);
+      setProjects((current) => current.map((project) =>
+        project.project_id === updated.project_id ? updated : project
+      ));
+      setApprovalNotes("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Editorial transition failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadRenders = async (evidenceId?: string) => {
+    if (!activeProject?.script) return;
+    const path = `/api/editorial/projects/${activeProject.project_id}/renders`;
+    setLoading(true);
+    setError(null);
+    try {
+      if (evidenceId) {
+        await fetchWithAuth<EditorialRender>(path, {
+          method: "POST",
+          body: JSON.stringify({ script_id: activeProject.script.script_id, evidence_id: evidenceId }),
+        });
+      }
+      const result = await fetchWithAuth<{ renders: EditorialRender[] }>(path);
+      setRenders(result.renders);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The editorial renders could not be loaded");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const queueSequenceRender = async () => {
+    if (!activeProject?.script || sequenceDraft.length < 2) return;
+    const path = `/api/editorial/projects/${activeProject.project_id}/renders`;
+    setLoading(true);
+    setError(null);
+    try {
+      const segments = sequenceDraft.map((item, index) => {
+        const start = item.start_time_ms.trim();
+        const end = item.end_time_ms.trim();
+        if (!start && !end) return { evidence_id: item.evidence_id };
+        const startMs = Number(start);
+        const endMs = Number(end);
+        if (!/^\d+$/.test(start) || !/^\d+$/.test(end) ||
+            !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || endMs <= startMs) {
+          throw new Error(`Enter a start and end time in milliseconds for clip ${index + 1}.`);
+        }
+        return { evidence_id: item.evidence_id, start_time_ms: startMs, end_time_ms: endMs };
+      });
+      await fetchWithAuth<EditorialRender>(path, {
+        method: "POST",
+        body: JSON.stringify({ script_id: activeProject.script.script_id, segments }),
+      });
+      const result = await fetchWithAuth<{ renders: EditorialRender[] }>(path);
+      setRenders(result.renders);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The multi-clip sequence render could not be queued");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const addBlockToSequence = (block: ScriptBlock) => {
+    if (block.block_type !== "exact_quote" || block.evidence_ids.length !== 1) return;
+    setSequenceDraft((current) => current.length >= 16 ? current : [
+      ...current,
+      {
+        block_id: block.block_id,
+        evidence_id: block.evidence_ids[0],
+        start_time_ms: "",
+        end_time_ms: "",
+      },
+    ]);
+  };
+
+  const moveSequenceItem = (index: number, delta: -1 | 1) => {
+    setSequenceDraft((current) => {
+      const nextIndex = index + delta;
+      if (nextIndex < 0 || nextIndex >= current.length) return current;
+      const copy = [...current];
+      const [item] = copy.splice(index, 1);
+      copy.splice(nextIndex, 0, item);
+      return copy;
+    });
+  };
+
+  const downloadRender = async (renderId: string) => {
+    if (!activeProject) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const path = `/api/editorial/projects/${activeProject.project_id}/renders/${renderId}/artifact`;
+      const response = await fetchWithAuthResponse(path);
+      const href = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = `editorial-${renderId}.mp4`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The editorial artifact could not be downloaded");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const downloadCaptions = async (renderId: string, format: "vtt" | "srt" | "json" = "vtt") => {
+    if (!activeProject) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const suffix = format === "vtt" ? "" : `?format=${format}`;
+      const path = `/api/editorial/projects/${activeProject.project_id}/renders/${renderId}/captions${suffix}`;
+      const response = await fetchWithAuthResponse(path);
+      const href = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = `editorial-${renderId}.${format === "json" ? "captions.json" : format}`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The editorial captions could not be downloaded");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const evidenceStatus = activeProject?.script_evidence_status;
+  const scriptEligible = evidenceStatus === "eligible";
+  const activeProjectId = activeProject?.project_id;
+  const hasPendingRender = renders.some(
+    (render) => render.state === "queued" || render.state === "rendering",
+  );
+
+  useEffect(() => {
+    if (!activeProjectId || !hasPendingRender) return;
+    let cancelled = false;
+    let activeRequest: AbortController | undefined;
+    let timer: number;
+    const poll = async () => {
+      const request = new AbortController();
+      activeRequest = request;
+      const deadline = window.setTimeout(() => request.abort(), 10_000);
+      let keepPolling = true;
+      try {
+        const result = await fetchWithAuth<{ renders: EditorialRender[] }>(
+          `/api/editorial/projects/${activeProjectId}/renders`,
+          { signal: request.signal },
+        );
+        if (!cancelled) {
+          setRenders(result.renders);
+          keepPolling = result.renders.some(
+            (render) => render.state === "queued" || render.state === "rendering",
+          );
+        }
+      } catch {
+        // Manual Refresh Renders remains available on transient errors.
+      } finally {
+        window.clearTimeout(deadline);
+        activeRequest = undefined;
+      }
+      if (!cancelled && keepPolling) timer = window.setTimeout(poll, 1000);
+    };
+    timer = window.setTimeout(poll, 1000);
+    return () => {
+      cancelled = true;
+      activeRequest?.abort();
+      window.clearTimeout(timer);
+    };
+  }, [activeProjectId, hasPendingRender]);
+
 
   return (
     <div className="space-y-6">
@@ -242,12 +515,12 @@ export default function EditorialWorkbenchPage() {
       </div>
 
       {error && (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
           {error}
         </div>
       )}
 
-      <Tabs defaultValue="research">
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="research" className="gap-1.5">
             <FileSearch className="h-4 w-4" /> Research Dossier
@@ -307,9 +580,24 @@ export default function EditorialWorkbenchPage() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Verified Evidence & Timestamps ({dossier.evidence_items.length})</CardTitle>
+                  <CardTitle className="text-base">{savedDossier ? "Saved Evidence & Timestamps" : "Verified Evidence & Timestamps"} ({dossier.evidence_items.length})</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 max-h-[420px] overflow-y-auto">
+                  {savedDossier && <p className="text-sm text-muted-foreground">Saved research snapshot. Source eligibility may have changed.</p>}
+                  {Boolean(dossier.potential_conflicts?.length) && (
+                    <div className="rounded-md border p-3 text-sm" role="note">
+                      <p className="font-medium">Sources may disagree. Review both excerpts before making a claim.</p>
+                      <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
+                        {dossier.potential_conflicts?.map(({ evidence_a, evidence_b }) => (
+                          <li key={`${evidence_a}:${evidence_b}`}>
+                            {dossier.evidence_items.find((item) => item.evidence_id === evidence_a)?.source_title || evidence_a}
+                            {" and "}
+                            {dossier.evidence_items.find((item) => item.evidence_id === evidence_b)?.source_title || evidence_b}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {dossier.evidence_items.map((ev) => (
                     <div key={ev.evidence_id} className="rounded-md border p-3 space-y-1.5 text-sm">
                       <div className="flex items-center justify-between gap-2">
@@ -321,6 +609,22 @@ export default function EditorialWorkbenchPage() {
                         </div>
                       </div>
                       <p className="text-muted-foreground text-xs leading-relaxed">{ev.text}</p>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="font-mono text-[11px] text-muted-foreground truncate">{ev.evidence_id}</span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setSelectedEvidenceId(ev.evidence_id);
+                            if (ev.teacher_id) setAttributedTeacher(ev.teacher_id);
+                            setScriptText(ev.text);
+                            setActiveTab("script");
+                          }}
+                        >
+                          Use in Script
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </CardContent>
@@ -339,7 +643,7 @@ export default function EditorialWorkbenchPage() {
             </CardHeader>
             <CardContent className="space-y-3">
               {opportunities.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No seeker demand clusters loaded yet.</p>
+                <p className="text-sm text-muted-foreground">Seeker demand clusters are unavailable.</p>
               ) : (
                 opportunities.map((o, idx) => (
                   <div key={idx} className="rounded-md border p-3 space-y-1 text-sm">
@@ -393,24 +697,228 @@ export default function EditorialWorkbenchPage() {
                 <Button variant="outline" onClick={createAndBuildProjectBrief} disabled={loading}>
                   Create Project, Brief & Outline
                 </Button>
-                <Button variant="secondary" onClick={attachAndApproveProject} disabled={loading || !activeProject || !dossier}>
-                  Human Approve Script
+                <Button variant="secondary" onClick={() => attachProjectScript()} disabled={loading || !activeProject || (!dossier && !activeProject?.dossier)}>
+                  Attach Script for Review
                 </Button>
+                {activeProject?.script && (
+                  <Button variant="secondary" onClick={() => attachProjectScript(true)} disabled={loading || activeProject.script.blocks.length >= 32}>
+                    Append Block for Review
+                  </Button>
+                )}
               </div>
-              <Input
-                value={approvalNotes}
-                onChange={(e) => setApprovalNotes(e.target.value)}
-                placeholder="Human reviewer approval notes (required audit record)"
-              />
-
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" onClick={loadProjects} disabled={loading}>Load Projects</Button>
+                {projects.length > 0 && (
+                  <select
+                    className="rounded-md border bg-background p-2 text-sm"
+                    aria-label="Choose an editorial project"
+                    value={activeProject?.project_id ?? ""}
+                    disabled={loading}
+                    onChange={(event) => {
+                      const project = projects.find((candidate) => candidate.project_id === event.target.value) ?? null;
+                      setActiveProject(project);
+                      setDossier(project?.dossier ?? null);
+                      setSavedDossier(project?.dossier_evidence_status === "saved_snapshot" || Boolean(project?.dossier));
+                      setSelectedEvidenceId(project?.dossier?.evidence_items[0]?.evidence_id ?? "");
+                      setApprovalNotes("");
+                      setRenders([]);
+                      setPreviewRenderId(null);
+                      setSequenceDraft([]);
+                    }}
+                  >
+                    <option value="">Choose a project</option>
+                    {projects.map((project) => (
+                      <option key={project.project_id} value={project.project_id}>
+                        {project.title} · {project.status}{project.script && project.script_evidence_status !== "eligible" ? " (historical)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
               {activeProject && (
                 <div className="rounded-md border p-3 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-medium">Project: {activeProject.title}</span>
-                    <Badge variant={activeProject.status === "approved" ? "default" : "secondary"}>
-                      {activeProject.status}
+                    <Badge variant={activeProject.status === "approved" && scriptEligible ? "default" : "secondary"}>
+                      {activeProject.status}{activeProject.script && !scriptEligible ? " (historical)" : ""}
                     </Badge>
                   </div>
+                  {activeProject.script && (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                        <span data-testid="active-script-revision">
+                          Script Revision: <code className="font-mono">{activeProject.script.script_id}</code>
+                        </span>
+                        {activeProject.approved_script_id && (
+                          <span data-testid="approved-script-revision">
+                            Approved Revision: <code className="font-mono">{activeProject.approved_script_id}</code>
+                          </span>
+                        )}
+                      </div>
+                      <p role="status" className={scriptEligible ? "text-muted-foreground" : "font-medium"}>
+                        {scriptEligible
+                          ? "Script evidence is currently eligible."
+                          : evidenceStatus === "ineligible"
+                            ? "Script evidence is ineligible. Attach a verified revision to continue."
+                            : "Current script evidence eligibility could not be confirmed. Load projects to check again."}
+                      </p>
+                      <p className="text-muted-foreground">Saved verification: {activeProject.script.verification.summary}</p>
+                      <ul className="space-y-2">
+                        {activeProject.script.blocks.map((block) => (
+                          <li key={block.block_id} className="rounded-md border p-2">
+                            <p className="font-medium">{block.block_type.replaceAll("_", " ")}</p>
+                            <p className="whitespace-pre-wrap">{block.text}</p>
+                            {block.teacher_attributed && <p>Attributed to {block.teacher_attributed}</p>}
+                            {block.evidence_ids.length > 0 && <p>Evidence IDs {block.evidence_ids.join(", ")}</p>}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {activeProject.status === "review" && scriptEligible && (
+                    <>
+                      <p>A separate editor must approve this script.</p>
+                      <Input
+                        aria-label="Reviewer notes"
+                        placeholder="Reviewer notes"
+                        value={approvalNotes}
+                        onChange={(event) => setApprovalNotes(event.target.value)}
+                      />
+                      <Button onClick={() => transitionProject("approve")} disabled={loading}>
+                        Approve Attached Script
+                      </Button>
+                    </>
+                  )}
+                  {activeProject.status === "approved" && scriptEligible && (
+                    <Button onClick={() => transitionProject("publish")} disabled={loading}>
+                      Mark Project Published
+                    </Button>
+                  )}
+                  {(activeProject.status === "approved" || activeProject.status === "published") &&
+                    activeProject.script && scriptEligible && (
+                      <div className="space-y-3">
+                        <p>Render a clip or an ordered multi-clip sequence from approved exact quotes with licensed media assets.</p>
+                        <div className="flex flex-wrap gap-2">
+                          {activeProject.script.blocks.map((block) => (
+                            block.block_type === "exact_quote" && block.evidence_ids.length === 1 && (
+                              <div key={block.block_id} className="flex items-center gap-1">
+                                <Button
+                                  variant="outline"
+                                  onClick={() => loadRenders(block.evidence_ids[0])}
+                                  disabled={loading}
+                                >
+                                  Render Clip {block.block_id}
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  onClick={() => addBlockToSequence(block)}
+                                  disabled={loading || sequenceDraft.length >= 16}
+                                >
+                                  + Sequence {block.block_id}
+                                </Button>
+                              </div>
+                            )
+                          ))}
+                          <Button variant="outline" onClick={() => loadRenders()} disabled={loading}>
+                            Refresh Renders
+                          </Button>
+                        </div>
+                        {sequenceDraft.length > 0 && (
+                          <div className="rounded-md border p-2.5 space-y-2 bg-muted/20">
+                            <p className="font-medium">Ordered Multi-Clip Sequence ({sequenceDraft.length} segments)</p>
+                            {sequenceDraft.map((item, idx) => (
+                              <div key={`${item.block_id}-${idx}`} className="flex flex-wrap items-center gap-2">
+                                <Badge variant="outline">#{idx + 1} {item.block_id}</Badge>
+                                <span className="font-mono text-[11px]">{item.evidence_id}</span>
+                                <Input
+                                  aria-label={`Segment ${idx + 1} start ms`}
+                                  placeholder="start_ms (optional)"
+                                  className="w-32 h-7 text-xs"
+                                  value={item.start_time_ms}
+                                  onChange={(e) => setSequenceDraft((cur) => cur.map((row, i) => i === idx ? { ...row, start_time_ms: e.target.value } : row))}
+                                />
+                                <Input
+                                  aria-label={`Segment ${idx + 1} end ms`}
+                                  placeholder="end_ms (optional)"
+                                  className="w-32 h-7 text-xs"
+                                  value={item.end_time_ms}
+                                  onChange={(e) => setSequenceDraft((cur) => cur.map((row, i) => i === idx ? { ...row, end_time_ms: e.target.value } : row))}
+                                />
+                                <Button variant="ghost" size="sm" onClick={() => moveSequenceItem(idx, -1)} disabled={idx === 0}>
+                                  Up
+                                </Button>
+                                <Button variant="ghost" size="sm" onClick={() => moveSequenceItem(idx, 1)} disabled={idx === sequenceDraft.length - 1}>
+                                  Down
+                                </Button>
+                                <Button variant="ghost" size="sm" onClick={() => setSequenceDraft((cur) => cur.filter((_, i) => i !== idx))}>
+                                  Remove
+                                </Button>
+                              </div>
+                            ))}
+                            <Button onClick={queueSequenceRender} disabled={loading || sequenceDraft.length < 2}>
+                              Render Ordered Sequence ({sequenceDraft.length})
+                            </Button>
+                          </div>
+                        )}
+                        {renders.filter((render) => render.script_id === activeProject.script?.script_id).map((render) => (
+                          <div key={render.id} className="rounded-md border p-2 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant="outline">{render.job_kind ?? "single"}</Badge>
+                              <Badge variant="secondary">{render.state}</Badge>
+                              <Badge variant="outline" data-testid={`render-revision-${render.id}`}>
+                                rev {render.script_id}
+                              </Badge>
+                              {render.caption_status && (
+                                <Badge variant="outline">captions: {render.caption_status}</Badge>
+                              )}
+                              {render.state === "completed" && (
+                                <>
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    aria-expanded={previewRenderId === render.id}
+                                    onClick={() =>
+                                      setPreviewRenderId((cur) => (cur === render.id ? null : render.id))
+                                    }
+                                    disabled={loading}
+                                  >
+                                    {previewRenderId === render.id ? "Hide Preview" : "Preview & Captions"}
+                                  </Button>
+                                  <Button variant="outline" onClick={() => downloadRender(render.id)} disabled={loading}>
+                                    Download MP4
+                                  </Button>
+                                  <Button variant="outline" onClick={() => downloadCaptions(render.id, "vtt")} disabled={loading}>
+                                    Download VTT
+                                  </Button>
+                                  <Button variant="outline" onClick={() => downloadCaptions(render.id, "srt")} disabled={loading}>
+                                    Download SRT
+                                  </Button>
+                                  <Button variant="outline" onClick={() => downloadCaptions(render.id, "json")} disabled={loading}>
+                                    Download JSON
+                                  </Button>
+                                </>
+                              )}
+                            </div>
+                            {render.segments && render.segments.length > 0 && (
+                              <ul className="text-[11px] text-muted-foreground space-y-0.5 pl-2">
+                                {render.segments.map((seg) => (
+                                  <li key={`${render.id}-${seg.position}`}>
+                                    #{seg.position + 1} · {seg.evidence_id} ({seg.start_time_ms}–{seg.end_time_ms}ms → {seg.output_start_ms ?? 0}–{seg.output_end_ms ?? 0}ms)
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {render.state === "completed" && previewRenderId === render.id && (
+                              <EditorialRenderPlayer
+                                projectId={activeProject.project_id}
+                                renderId={render.id}
+                                onClose={() => setPreviewRenderId(null)}
+                              />
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   {activeProject.brief && (
                     <p className="text-muted-foreground">Brief Angle: {activeProject.brief.differentiating_angle}</p>
                   )}

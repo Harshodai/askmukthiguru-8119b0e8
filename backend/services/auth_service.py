@@ -727,6 +727,8 @@ async def get_current_user_from_supabase(
     # Always try auth strategies first (covers X-Test-Key backdoor without Bearer token)
     user = await auth_bridge.get_user(request, token)
     if user:
+        if request is not None:
+            request.state.user = user
         return user
     # No auth succeeded — fall back to anonymous in dev mode
     if not settings.is_production:
@@ -795,6 +797,8 @@ async def get_optional_user(
             status_code=403,
             detail="Access restricted to verified @gmail.com, @hotmail.com, or @outlook.com accounts.",
         )
+    if request is not None:
+        request.state.user = user
     return user
 
 

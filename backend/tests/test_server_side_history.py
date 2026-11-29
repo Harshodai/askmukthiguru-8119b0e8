@@ -5,6 +5,7 @@ from fastapi import HTTPException
 
 from app.api.chat import populate_server_side_history
 from app.schemas import ChatRequest, MessagePayload
+from services.tenant_context import get_tenant_id_from_user
 
 
 @pytest.mark.asyncio
@@ -77,7 +78,7 @@ async def test_populate_server_side_history_success():
     # Mock conversation check
     mock_conv_query = MagicMock()
     mock_conv_resp = MagicMock()
-    mock_conv_resp.data = [{"user_id": "user-123"}]
+    mock_conv_resp.data = [{"user_id": "user-123", "tenant_id": get_tenant_id_from_user(user)}]
     mock_conv_query.execute.return_value = mock_conv_resp
 
     # Mock messages fetch (desc=True returns newest first)
@@ -97,9 +98,8 @@ async def test_populate_server_side_history_success():
             return m
         elif name == "chat_messages":
             m = MagicMock()
-            m.select.return_value.eq.return_value.order.return_value.limit.return_value = (
-                mock_msg_query
-            )
+            scoped = m.select.return_value.eq.return_value.eq.return_value.eq.return_value
+            scoped.order.return_value.limit.return_value = mock_msg_query
             return m
         return MagicMock()
 

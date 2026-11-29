@@ -82,6 +82,7 @@ vi.mock('@/lib/aiService', () => ({
 }));
 
 vi.mock('@/lib/chatStorage', () => ({
+  setIncognitoMode: vi.fn(),
   generateId: () => 'test-msg-id',
   saveConversation: vi.fn(async () => {}),
   loadConversation: vi.fn(async () => null),
@@ -279,6 +280,8 @@ describe('ChatInterface (regression)', () => {
         undefined,
         'en',
         undefined,
+        undefined,
+        expect.objectContaining({ key: 'guest' }),
       );
     });
   });
@@ -325,6 +328,7 @@ describe('ChatInterface (regression)', () => {
         undefined,
         'en',
         undefined,
+        expect.objectContaining({ key: 'guest' }),
       );
     });
   });
@@ -371,6 +375,7 @@ describe('ChatInterface (regression)', () => {
         undefined,
         'en',
         undefined,
+        expect.objectContaining({ key: 'guest' }),
       );
     });
   });

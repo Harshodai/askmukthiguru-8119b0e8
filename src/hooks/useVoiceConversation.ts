@@ -361,7 +361,9 @@ export function useVoiceConversation({
       try {
         const token = await getAccessToken();
         const form = new FormData();
-        form.append('file', new Blob(chunks, { type: (recorder.mimeType || 'audio/webm').split(';')[0] }), 'voice.webm');
+        const mimeType = (recorder.mimeType || chunks[0]?.type || 'audio/webm').split(';')[0];
+        const extension = mimeType === 'audio/x-m4a' ? 'm4a' : mimeType.split('/')[1] || 'webm';
+        form.append('file', new Blob(chunks, { type: mimeType }), `voice.${extension}`);
         form.append('language_code', `${STT_LANGUAGES.has(currentLanguage) ? currentLanguage : 'en'}-IN`);
         const resp = await fetch(`${BACKEND_URL_OR_LOCAL}/api/speech/stt`, {
           method: 'POST',

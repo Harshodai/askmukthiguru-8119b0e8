@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render } from '@testing-library/react';
 
-const { navigateMock, onAuthStateChangeMock, isEmailAllowedMock, signOutMock, toastErrorMock, getSessionMock } = vi.hoisted(() => ({
+const { navigateMock, useLocationMock, onAuthStateChangeMock, isEmailAllowedMock, signOutMock, toastErrorMock, getSessionMock } = vi.hoisted(() => ({
   navigateMock: vi.fn(),
+  useLocationMock: vi.fn(() => ({ pathname: '/chat', search: '' })),
   onAuthStateChangeMock: vi.fn(() => ({
     data: { subscription: { unsubscribe: vi.fn() } },
   })),
@@ -14,7 +15,7 @@ const { navigateMock, onAuthStateChangeMock, isEmailAllowedMock, signOutMock, to
 
 vi.mock('react-router-dom', () => ({
   useNavigate: () => navigateMock,
-  useLocation: () => ({ pathname: '/chat', search: '' }),
+  useLocation: () => useLocationMock(),
 }));
 
 vi.mock('@/integrations/supabase/client', () => ({
@@ -44,6 +45,8 @@ import { PUSH_DEVICE_STORAGE_KEY } from '@/components/common/PushNotificationsMa
 describe('SessionExpiredHandler', () => {
   beforeEach(() => {
     navigateMock.mockReset();
+    useLocationMock.mockReset();
+    useLocationMock.mockReturnValue({ pathname: '/chat', search: '' });
     onAuthStateChangeMock.mockClear();
     isEmailAllowedMock.mockReset();
     isEmailAllowedMock.mockReturnValue(true);
@@ -155,5 +158,24 @@ describe('SessionExpiredHandler', () => {
     await supabase.auth.signOut();
 
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not redirect away from /admin/login when non-admin denial calls signOut', async () => {
+    useLocationMock.mockReturnValue({ pathname: '/admin/login', search: '?redirect=%2Fadmin%2Feditorial' });
+    let authCallback: any;
+    (onAuthStateChangeMock as any).mockImplementation((callback) => {
+      authCallback = callback;
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+
+    render(<SessionExpiredHandler />);
+
+    await authCallback('SIGNED_IN', { user: { email: 'seeker@gmail.com' } });
+    sessionStorage.setItem('auth_explicit_signout', 'true');
+    await authCallback('SIGNED_OUT', null);
+
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    expect(navigateMock).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('auth_explicit_signout')).toBeNull();
   });
 });

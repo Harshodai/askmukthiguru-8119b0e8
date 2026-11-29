@@ -318,6 +318,10 @@ async def test_doctrine_cache_hit_attaches_manifest():
         assert res.release_manifest is not None
         assert res.release_manifest["release_id"] == get_release_manifest().release_id
 
+        mock_cache.lookup.return_value.citations[0]["evidence_id"] = "withdrawn-span"
+        with patch("services.chat_evidence.resolve_active_candidates", return_value={}):
+            assert await stage.run(ctx) is None
+
 
 @pytest.mark.asyncio
 async def test_cache_stage_hits_attach_manifest():
@@ -496,7 +500,9 @@ def test_stream_done_metadata_includes_manifest():
     )
     meta = _stream_done_metadata(res)
     assert "release_manifest" in meta
-    assert meta["release_manifest"] == manifest_dict
+    assert meta["release_manifest"] == {
+        key: manifest_dict[key] for key in ("release_id", "policy_version", "schema_version")
+    }
 
 
 @pytest.mark.asyncio
@@ -749,8 +755,8 @@ def test_chat_engine_coalesce_key_scoped_by_release_id():
     set_release_manifest(m2)
     k2 = engine._build_coalesce_key("What is meditation?", "user_1", "sess_1", None, "en")
 
-    assert "rag:v3:rel-A:pol-1:" in k1
-    assert "rag:v3:rel-B:pol-1:" in k2
+    assert "rag:v4:rel-A:pol-1:" in k1
+    assert "rag:v4:rel-B:pol-1:" in k2
     assert k1 != k2
 
     set_release_manifest(None)

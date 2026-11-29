@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container_async
 from services.auth_service import get_optional_user, require_scoped_identity, resolve_anon_identity
+from services.tenant_context import get_tenant_id_from_user
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,8 @@ router = APIRouter(prefix="/api/jobs", tags=["Jobs"])
 def _owns_job(job: dict, user: dict) -> bool:
     owner = str(job.get("user_id") or "")
     uid = str(user.get("id") or "")
-    return bool(owner) and bool(uid) and owner == uid
+    tenant = job.get("tenant_id")
+    return bool(owner) and owner == uid and tenant == get_tenant_id_from_user(user)
 
 
 @router.get("/{job_id}")
@@ -35,13 +37,19 @@ async def get_job(
     user = resolve_anon_identity(user, session_id)
     require_scoped_identity(user)
     job = await container.job_queue.get_job(job_id)
-    owner = str(job.get("user_id") or "") if job else ""
-    uid = str(user.get("id") or "")
-    if job is None or not (bool(owner) and bool(uid) and owner == uid):
+    if job is None or not _owns_job(job, user):
         # Return 404 on mismatch to avoid confirming existence.
         raise HTTPException(status_code=404, detail="Job not found or expired")
+    if job.get("status") == "completed" and isinstance(job.get("result"), dict):
+        from services.chat_evidence import queued_evidence_current
+
+        if not await queued_evidence_current(job["result"], user):
+            raise HTTPException(
+                status_code=409, detail="The teaching evidence is no longer available."
+            )
+    job = dict(job)
+    job.pop("tenant_id", None)
     if job.get("error"):
-        job = dict(job)
         from app.sanitization import sanitize_client_error
 
         job["error"] = sanitize_client_error(job["error"])
@@ -84,9 +92,7 @@ async def cancel_job(
     user = resolve_anon_identity(user, session_id)
     require_scoped_identity(user)
     job = await container.job_queue.get_job(job_id)
-    owner = str(job.get("user_id") or "") if job else ""
-    uid = str(user.get("id") or "")
-    if job is None or not (bool(owner) and bool(uid) and owner == uid):
+    if job is None or not _owns_job(job, user):
         raise HTTPException(status_code=404, detail="Job not found or already processing")
     cancelled = await container.job_queue.cancel_job(job_id)
     if not cancelled:

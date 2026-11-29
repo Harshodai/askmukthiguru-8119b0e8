@@ -1,0 +1,72 @@
+# Disposable service integration. All ports and data stay within this project.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ../../../supabase/migrations:/migrations:ro
+      - ./evidence_fixture_bootstrap.sql:/docker-entrypoint-initdb.d/01-evidence.sql:ro
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+  editorial-integration-rest:
+    image: postgrest/postgrest:v14.3
+    environment:
+      PGRST_DB_URI: postgresql://postgres@db/postgres
+      PGRST_DB_ANON_ROLE: service_role
+      PGRST_JWT_SECRET: disposable-conversation-history-fixture-secret
+    depends_on:
+      db:
+        condition: service_healthy
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    tmpfs: [/qdrant/storage]
+  chat-redis:
+    image: redis:7-alpine
+  memgraph:
+    image: memgraph/memgraph-mage:latest@sha256:97383094cd266c1091e69ead8db91e162b0feb356cae438dd0422ce8559d514f
+    tmpfs: ["/var/lib/memgraph:uid=101,gid=101"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'RETURN 1;\n' | mgconsole --output-format=csv"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  tests:
+    image: backend-backend:latest
+    entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
+    command:
+      - tests/integration/test_governed_corpus_projection_journey.py
+      - tests/integration/test_editorial_postgrest.py
+      - tests/integration/test_chat_registered_evidence.py
+      - tests/integration/test_chat_learning_journey.py
+      - tests/test_seeker_feedback_postgrest.py
+    working_dir: /workspace/backend
+    environment:
+      EDITORIAL_DISPOSABLE_POSTGREST: "1"
+      CHAT_DISPOSABLE_EVIDENCE: "1"
+      CONVERSATION_HISTORY_FIXTURE_SECRET: disposable-conversation-history-fixture-secret
+      CORPUS_DISPOSABLE_EVIDENCE: "1"
+      SEEKER_POSTGREST_FIXTURE: "editorial-integration"
+      IS_PRODUCTION: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      editorial-integration-rest:
+        condition: service_started
+      qdrant:
+        condition: service_started
+      memgraph:
+        condition: service_healthy
+      chat-redis:
+        condition: service_started
+networks:
+  default:
+    internal: true

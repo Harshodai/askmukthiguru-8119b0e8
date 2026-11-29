@@ -1,0 +1,222 @@
+# AskMukthiGuru goal acceptance audit (Historical Pre-Reconciliation Snapshot)
+
+> [!WARNING]
+> **Historical Pre-Reconciliation Artifact — Superseded for PR #130 Evaluation.**
+> This file records the **2026-11-28 pre-reconciliation** matrix (`bbfc62712` / `85ca520cd`). Its counts (**22 verified / 41 partial / 2 open engineering / 8 external approval**) do NOT apply to the reconciled PR #130 branch (`codex/evidence-pr129-reconciled-20261129`). For current PR #130 status and exact-head verification, see `docs/engineering/IMPLEMENTATION_MASTER_REGISTER.md` and `docs/engineering/RAILWAY_PRERELEASE_RUNBOOK_PR130.md`.
+
+The local matrix below applies to the pre-reconciliation worktree. The independent Antigravity snapshot uses a stricter acceptance standard and records a separate count. A locally verified criterion does not establish hosted acceptance. Counts use one status per requirement.
+
+## Readiness and critical path
+
+- **Technical merge NO-GO.** GitHub main was reverified at `bbfc627124924e01e679ff89c9d169badbf9e007` (PR #127). The isolated candidate initially reconciled `5367ee6ca` with 28 overlaps and 11 textual conflicts. The new upstream delta touches 25 files and adds two textual conflicts. Preserve upstream first-person source-only behavior and authenticated admin requests, then rerun exact-revision gates. The private preservation commit is `85ca520cd3fdee44a7c18d405306f3fcab7a24ed`.
+- **Railway pre-release candidate requires validation.** The existing `production`-named environment is the pre-release target. The latest read-only deployment lookup returned SUCCESS for both app and worker on `bbfc62712492`. Verify the goal candidate's configuration, migrations, queues, durable shared media access, smoke and rollback. [P]
+- **Production NO_GO.** Required source rights, span attribution, safety and clinical review, native-language and devices, gold labels, hosted recovery and production authorization are incomplete. [H]
+
+| Ordered checkpoint | Estimate | Confidence and assumptions |
+|---|---:|---|
+| Preserve shared edits and upstream tip, isolate replay, produce reviewable commits | 4–12 engineering hours | Medium. One integration lead with parallel read-only review. Conflicts in startup, chat, queue and first-person are likely. |
+| Run exact-revision lint/build/security, bounded backend batches, migrations, frontend and local journeys | 1–3 engineering days after candidate | Medium-low. About 15,653 collected backend cases in prior checkout. Prior aggregate runs showed failures and exit 137. An interrupted batch stays incomplete. |
+| Prepare approved Railway staging cutover and validate health, workers, grants, restore and rollback | 1–3 engineering days after merge candidate and isolated resources | Low. Requires authorization for changes to the existing pre-release target, durable media architecture, eligible sources and a rollback target. No production operation is part of this estimate. |
+| Complete approved-corpus evaluation and external gates | 2–6+ weeks after reviewers, approved data and devices are available | Low. No committed date. Engineering can prepare packets and fixture runs in parallel. |
+
+## §26 acceptance matrix
+
+Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**, and **8 external approval or external acceptance**. A verified row requires a direct evidence path within its stated environment. Partial has meaningful implemented or verified evidence but an unmet criterion. Open engineering has no qualifying verification of the stated outcome. External rows have a named human, device, or release-data dependency.
+
+### §26.1 Canonical evidence and source governance
+
+| Box | Original criterion | Status | Evidence and remaining scope |
+|---|---|---|---|
+| 26.1.1 | Canonical evidence is durably persisted. | Verified | Canonical rows persisted and joined across disposable PostgreSQL and PostgREST. [G][G] |
+| 26.1.2 | Source identity and versioning are consistent across the application. | Partial | Lifecycle and audited serving carry source IDs and versions. Prove every legacy and new caller on the reconciled revision. [G][J] |
+| 26.1.3 | Rights decisions come from an authoritative governance process. | External approval | Rights register and release gate exist. Release-manifest owner dispositions remain unsigned or incomplete. [G][H] |
+| 26.1.4 | Speaker-verification decisions have independently auditable provenance. | External approval | Span-level reviewed attribution is exercised with fixtures. Independently auditable production evidence is unsigned. [G][H] |
+| 26.1.5 | Exact quotations can be reconstructed from authoritative source material. | Partial | Canonical text, audio spans and captions matched synthetic artifact coordinates. Validate actual source material and speaker labels. [G][M] |
+| 26.1.6 | Corrections preserve original evidence and version history. | Verified | Disposable correction created another version and preserved original text and source history. [G] |
+| 26.1.7 | Source withdrawal propagates to all relevant stores. | Partial | SQL revocation, Qdrant, Memgraph, OKF, chat cache/queue and media denials have fixture evidence. Prove any remaining serving paths and deployed rollout together. [G][J][M] |
+| 26.1.8 | Outbox delivery is durable, idempotent and restart-safe. | Verified | PostgreSQL leases and replay, projection crash retry and stale acknowledgement fencing were executed on disposable data. [G] |
+| 26.1.9 | Reconciliation detects actual cross-store drift. | Partial | Cross-store fixture projections are checked and governed retrieval detects Qdrant point drift. An approved-corpus reconciliation run across every projection remains open. [G][Q] |
+| 26.1.10 | Corpus releases are fingerprinted, validated and reversible. | Partial | Scoped fingerprints and source rollback drill exist. Run validated release and rollback for the approved governed corpus. [G][Q][R] |
+
+### §26.2 Knowledge graph and ontology
+
+| Box | Original criterion | Status | Evidence and remaining scope |
+|---|---|---|---|
+| 26.2.1 | Teaching units have useful, provenance-backed concept and topic relationships. | Partial | Approved concept links passed locally. Confirm useful coverage of concept and topic relationships in representative approved teaching units. [G][A] |
+| 26.2.2 | Canonical concepts and multilingual aliases are consistent. | Open engineering | Multilingual ontology alias consistency lacks a complete automated comparison and approved alias review evidence. [A] |
+| 26.2.3 | Graph traversal is bounded, tenant-safe and rights-aware. | Partial | Governed fixture query paths enforce tenant, eligibility and bounded traversal. Cover every production discovery path on exact commit. [G][A] |
+| 26.2.4 | Cross-video and book-to-video discovery works against real approved data. | External approval | The specification explicitly requires real approved data. Rights and speaker-certified cross-video and book-to-video cases are unavailable in current evidence. [G][H] |
+| 26.2.5 | Unverified graph relationships cannot appear as authoritative teaching evidence. | Verified | Governed graph returns identifiers. Canonical rules reject unverified or withdrawn records and downstream text cannot substitute for a quote. [G][E] |
+| 26.2.6 | OKF has a functional reviewed publishing lifecycle. | Partial | Reviewed OKF projection, correction and withdrawal worked locally. Run scoped publishing lifecycle with approved content and deployment roles. [G][A] |
+| 26.2.7 | Graph contribution is measured against vector-only retrieval. | Open engineering | Run a held-out graph-versus-vector-only ablation on the same approved corpus and report contribution. [Q] |
+
+### §26.3 Unified AI runtime and harness
+
+| Box | Original criterion | Status | Evidence and remaining scope |
+|---|---|---|---|
+| 26.3.1 | Normal chat uses the authoritative evidence contract. | Partial | Signed local chat and governed teaching retrieval pass. First-person and legacy paths still require parity checks against current main and deployed config. [J][A] |
+| 26.3.2 | Editorial research uses the same evidence verification rules. | Verified | Live editorial Auth, server-side quote resolution and shared evidence rules passed the disposable browser-to-worker route. [E] |
+| 26.3.3 | Retrieval planning uses semantic understanding and source-aware context. | Partial | Semantic planner and source/teacher filters are wired. Measure compound, multilingual and source-aware behavior on held-out cases. [A][Q] |
+| 26.3.4 | Multiple evidence stores are fused and deduplicated correctly. | Verified | The Qdrant, Memgraph and OKF fixture resolves canonical IDs across stores, including replay and stale projection removal. Multi-source relevance is a separate open gate. [G][Q] |
+| 26.3.5 | Claims and citations are verified against trusted evidence. | Partial | Exact quotes, attribution, citation freshness and stale rejection passed targeted suites. Semantic entailment and independent source support remain incomplete. [G][J][E] |
+| 26.3.6 | Interpretation, synthesis and application remain epistemically distinct. | Partial | The shared epistemic types and editorial mapping exist. Verify support labels and disclosures across actual runtime and consumers. [A][E] |
+| 26.3.7 | Missing evidence results in appropriate uncertainty or abstention. | Partial | Stale and missing-evidence fixtures abstain. Release-scale answerable versus unanswerable and multilingual calibration remain open. [J][Q][H] |
+| 26.3.8 | Store failures produce measurable and honest degradation. | Partial | Lane error handling, bounded timeouts and limited degradation tests exist. Run cross-service failure scenarios on the reconciled candidate. [G][Q][R] |
+| 26.3.9 | Runtime behavior is observable, bounded and replayable. | Partial | Governed runtime observes traces, budgets and queue controls. Reproduce live end-to-end correlation and deterministic replay on the candidate. [A][R] |
+
+### §26.4 Unified ingestion and data engineering
+
+| Box | Original criterion | Status | Evidence and remaining scope |
+|---|---|---|---|
+| 26.4.1 | Supported source formats use a common source-lifecycle contract. | Partial | Document and opted-in timed video/playlist use canonical lifecycle. Reconcile remaining sources, scheduler and CLI scopes. [G] |
+| 26.4.2 | Ingestion has durable checkpoints and idempotent retry. | Partial | Source retry and projection fencing passed in isolation. Prove durable checkpoints across the complete ingestion catalog. [G] |
+| 26.4.3 | ASR, transcript alignment and segmentation have measured quality. | Partial | Timed-cue alignment and media offsets passed fixture tests. Representative ASR, alignment and segmentation quality measurements remain open. [G][M][Q] |
+| 26.4.4 | Content corrections and source updates propagate correctly. | Partial | Original/correction, stale-read denial and worker re-projection passed disposable tests. Cover all supported source adapters. [G] |
+| 26.4.5 | Partial ingestion cannot silently become successful completion. | Partial | Malformed and missing tenant paths fail in timed intake and persist policy rejections. Demonstrate no partial-success reporting for all batch adapters. [G] |
+| 26.4.6 | The system can resume safely after worker failure. | Partial | Lease replay and rendering recovery passed. Repeat against actual ingestion workers and cross-store delivery at scale. [G][M] |
+| 26.4.7 | Source lineage can be reconstructed from original source to served evidence. | Partial | Test registry, outbox, citations and media manifest link synthetic originals to consumed records. Audit lineage for the release corpus. [G][J][M] |
+
+### §26.5 Seeker Second Brain and learning
+
+| Box | Original criterion | Status | Evidence and remaining scope |
+|---|---|---|---|
+| 26.5.1 | Personal memory is consent-controlled. | Verified | Signed consent receipt, revoke, export and erasure exercised against isolated PostgreSQL/PostgREST. [J] |
+| 26.5.2 | Comprehension recovery is connected to the actual chat journey. | Verified | Real signed-in orchestrator used prior context and applied seeker feedback on the next request. [J] |
+| 26.5.3 | Understanding and confusion feedback can be recorded through supported workflows. | Verified | Supported feedback endpoints and UI checks cover understanding/confusion, incognito denial and consent revocation. [J] |
+| 26.5.4 | Future explanations can adapt to valid learning-state information. | Verified | The signed chat journey observed ranking changes and restoration after revocation. [J] |
+| 26.5.5 | Personal knowledge relationships are separate from teacher knowledge. | Partial | Tenant, user and teacher-evidence boundaries exist. Verify the live Personal Wisdom graph and provenance against consented records. [J][A] |
+| 26.5.6 | Memory deletion, export, retention and isolation are verified. | Partial | Deletion, export, tenant isolation and browser stale-response isolation passed. Verify retention and downstream deletion of derived records end to end. [J] |
+| 26.5.7 | Temporary conversations do not contaminate persistent memory. | Verified | Temporary or incognito turns were denied persistent feedback and excluded from personal learning in the signed journey. [J] |
+
+### §26.6 Editorial Intelligence
+
+| Box | Original criterion | Status | Evidence and remaining scope |
+|---|---|---|---|
+| 26.6.1 | Editorial projects and artifacts persist in the database. | Verified | Real PostgreSQL/PostgREST stores projects and atomic audit snapshots. [E] |
+| 26.6.2 | Research dossiers use server-authoritative evidence. | Verified | Research and claim verification resolve server-side evidence and reject stale/revoked source references. [E] |
+| 26.6.3 | Content opportunity discovery uses meaningful demand and corpus coverage data. | Partial | Opportunity scorer and demand controls exist. Prove meaningful actual demand plus corpus coverage and privacy at production granularity. [E][A] |
+| 26.6.4 | Briefs and outlines retain source references. | Verified | Browser-to-API editorial journey exercised dossier, brief and outline source references. [E] |
+| 26.6.5 | Scripts use claim-level evidence mapping. | Verified | Persisted revisions carry block-level claim/evidence identifiers, with exact quotes verified against the registry. Semantic fidelity remains separately open. [E] |
+| 26.6.6 | Human approval is authenticated and auditable. | Verified | Real local AAL2 browser Auth enforced two actors, current revision and audited approval. [E] |
+| 26.6.7 | Revisions and publication states survive application restarts. | Partial | Durable project/publication records and media worker restarts were tested. Explicit application restart verification for project revision and publication is pending. [E][M] |
+| 26.6.8 | Editorial output can be securely exported and handed to production workflows. | Partial | Secured MP4/VTT/SRT/JSON downloads work locally. Prove all requested editorial exports and authorized production handoff. [E][M] |
+
+### §26.7 Media and product experience
+
+| Box | Original criterion | Status | Evidence and remaining scope |
+|---|---|---|---|
+| 26.7.1 | Clip discovery works against approved evidence. | Partial | Clip discovery worked with approved synthetic evidence in the live Workbench. Validate against approved release corpus. [E][M] |
+| 26.7.2 | Pedagogical sequencing is explainable. | Partial | Ordered sequence, edit offsets and provenance are visible and tested. Validate learning objectives, pacing and evidence-based sequence explanation. [E][M] |
+| 26.7.3 | Asynchronous media rendering works in an authorized test environment. | Verified | Authorized local Workbench called Celery and FFmpeg and rendered single and ordered clips. [M] |
+| 26.7.4 | Rendered artifacts retain source provenance. | Verified | Preview manifests, cue and segment coordinates and source binding were tested, including withdrawal denial. [M] |
+| 26.7.5 | Chat and source navigation work end to end. | Partial | Signed chat route and browser source interactions have local evidence. The full deployed browser-to-real approved-corpus/provider journey remains unverified. [J] |
+| 26.7.6 | Personal Wisdom displays real relationships. | Partial | Personal data separation and graph UI components exist. Verify real consented relationships through the user-facing Personal Wisdom path. [J][A] |
+| 26.7.7 | Voice behavior accurately reflects the actual transport and supported capabilities. | Partial | Capability, permissions and interruption checks pass with emulated transports. Live microphone, native STT/TTS and hosted transport checks remain. [H][J] |
+| 26.7.8 | Multilingual behavior has language-specific validation. | External approval | Locale checks and emulation pass. Native-speaker review and language-specific approved acceptance artifacts remain external. [H] |
+| 26.7.9 | Supported mobile journeys have been tested. | External approval | Desktop and mobile emulation have detailed evidence. Physical iOS and Android hardware sign-offs remain pending. [H] |
+
+### §26.8 Evaluation, safety and quality
+
+| Box | Original criterion | Status | Evidence and remaining scope |
+|---|---|---|---|
+| 26.8.1 | Human-reviewed gold datasets exist for critical scenarios. | External approval | Review packets exist. An independent held-out gold set for critical scenarios remains unsigned. [Q][H] |
+| 26.8.2 | Retrieval and answer evaluation are reproducible. | Partial | Fingerprint runner produced a disposable unsigned report with fixed vectors. Combined evaluator and real encoder hit memory limits, and approved answer-quality runs remain open. [Q] |
+| 26.8.3 | Citation and attribution correctness are measured. | Partial | Local measures and targeted fixture assertions exist. No signed, release-wide citation and attribution measurement. [Q][H] |
+| 26.8.4 | Crisis and distress behavior has appropriate qualified review. | External approval | Safety review packets exist. Qualified clinical sign-off remains mandatory and open. [H] |
+| 26.8.5 | Cross-store and multi-turn regressions are covered. | Verified | Cross-store withdrawal and signed multi-turn regressions exist and were exercised locally. [G][J] |
+| 26.8.6 | Adversarial and prompt-injection tests exist. | Verified | Dedicated adversarial and prompt-injection tests exist, including direct injection screening and graph-content boundaries. [T] |
+| 26.8.7 | Quality gates prevent regressions from being silently promoted. | Partial | Quality workflows and refusal gates exist. Prove complete candidate CI and reviewer thresholds before promotion. [Q][T][H] |
+
+### §26.9 Reliability and operations
+
+| Box | Original criterion | Status | Evidence and remaining scope |
+|---|---|---|---|
+| 26.9.1 | Complete frontend and backend CI workflows run automatically. | Partial | Frontend, backend, migration and fixture workflows exist. Exact candidate CI did not run and the full backend was not completed. [T][R] |
+| 26.9.2 | Security and dependency checks are integrated. | Verified | Repository workflows include CodeQL/security and dependency checks. This confirms integration of checks, with exact candidate CI tracked separately. [T] |
+| 26.9.3 | Important workflows have distributed tracing and operational metrics. | Partial | Trace and metric code plus historical correlation evidence exist. Confirm candidate coverage for chat, worker, outbox and media jobs. [R] |
+| 26.9.4 | SLOs are defined and measured. | Partial | Per-tier SLOs and metrics exist. Candidate-load distributions and staged alert validation are pending. [S][R] |
+| 26.9.5 | Load and soak tests have documented results. | Partial | Historical load results and nightly jobs exist. Run bounded and sustained workload against the candidate and retain measurements. [S][R] |
+| 26.9.6 | Failure-injection tests verify recovery. | Partial | Projection crash retry and media worker recovery passed locally. Required service/provider outage matrix is incomplete. [G][M][R] |
+| 26.9.7 | Backup and isolated restoration have been demonstrated. | Verified | Isolated PostgreSQL, Qdrant, Memgraph and Redis backup restoration was demonstrated. Hosted scheduled artifacts remain independently unverified. [R] |
+| 26.9.8 | Deployment, rollback and recovery runbooks are accurate. | Partial | Migration, Railway and rollback docs exist. Verify against reconciled topology, hosted credentials and a named rollback target. [R] |
+| 26.9.9 | Human and operational release approvals are recorded. | External approval | Operational, rights, attribution, clinical and device approvals for the candidate remain open. [H][R] |
+
+## Numbered requirements by specification
+
+Overlapping requirements retain their attachment labels. This map shows the checkpoint for each numbered section, and does not add to the independent 120-item denominator.
+
+| Attachment and section | Status | Evidence or remaining work |
+|---|---|---|
+| A §1 Primary mission | Partial | Real app and worker journeys exist. Whole product release acceptance remains open. [G] |
+| A §2 Execution rules | Partial | Disposable services and preservation checkpoint are evidenced. Exact candidate gates remain. [G] |
+| A §3 Architecture | Partial | Canonical registry and adapters operate. Hosted topology and some legacy routes remain. [A] |
+| A §4 Critical trust | Partial | Rights, attribution, withdrawal, tenant, and citation controls have fixture evidence. Final adversarial regression remains. [G] |
+| A §5 Knowledge base | Partial | Reviewed fixture ontology and evidence lifecycle work. Actual corpus coverage and independent attribution are pending. [G][H] |
+| A §6 Unified runtime | Partial | Batch, direct SSE and queued SSE have focused evidence. Comparative and live hosted testing remain. [J] |
+| A §7 Ingestion | Partial | Documents and timed video batch work. Restore, file-format breadth and operational scheduling need release evidence. [G] |
+| A §8 Seeker intelligence | Partial | Consent and comprehension ranking were exercised. Personal knowledge graph end-to-end acceptance remains. [J] |
+| A §9 Editorial Intelligence | Partial | Workbench, evidence-bound script, separate approval and media worker passed locally. Release content acceptance remains. [M] |
+| A §10 Media | Partial | Real FFmpeg, captions, revocation, retry and operator retention controls verified on synthetic data. Physical playback and retention authorization remain. [M][H] |
+| A §11 Seeker UX | Partial | Chromium and emulated mobile journeys exist. Native speech, language and physical access need acceptance. [H] |
+| A §12 Expansion | Partial | Foundations exist. Dedicated retreats, research workspace and media library remain open engineering. [A] |
+| A §13 Safety and privacy | Partial | Local boundary, tenant, consent and stale evidence checks exist. Clinical and adversarial acceptance remain. [H][J] |
+| A §14 Evaluation | Partial | Fingerprinted mechanical evaluation and unsigned packet exist. Independent gold and approved corpus remain. [Q] |
+| A §15 Production engineering | Partial | Local worker and restore drills passed. Staged load, soak and alerts remain. [R] |
+| A §16 Contract consistency | Partial | Public citation, SSE, admin and media contracts have focused checks. Candidate-wide compatibility remains. [T] |
+| A §17 Strategy | Partial | All Phase 0–9 are mapped below. |
+| A §18 Testing | Partial | Local suites and isolated drills exist. Exact candidate full gates remain. [T] |
+| A §19 External approvals | External approval | Use owner and reviewer packets. [H] |
+| B §11 Frontend, voice and mobile | Partial | Desktop and device emulation verified. Physical permissions, hardware speech and independent locale review remain. [H] |
+| B §12 Media platform | Partial | Actual AAL2 browser-to-worker render and withdrawal passed. Pedagogical and release-media acceptance remain. [M] |
+| B §13 Next product surfaces | Partial | Foundations for learning paths, language, archive, demand and organizations. Retreats, research workspace and media library remain open. [A] |
+| B §14 Safety, privacy and trust | Partial | Consent, export, erase and crisis fixtures exist. Clinical and release privacy gates remain. [H][J] |
+| B §15 Engineering evaluation | Partial | Machine evaluation and dataset fingerprints operate. Approved labels and real release corpus remain. [Q] |
+| B §16 Reliability and scale | Partial | Retry, failure and local restore evidence exist. Hosted restore and soak remain. [R] |
+| B §17 CI/CD | Partial | Workflows exist. Exact reconciled revision, complete backend shards and full browser verification remain. [T] |
+| B §18 Migrations and infra | Partial | Disposable migrations and adapters ran. Isolated Railway environment and migration/rollback rehearsal remain. [R] |
+| B §19 Observability | Partial | Existing signals and upstream logging fixes are present. Correlated candidate load and alert checks remain. [R] |
+| B §20 Security and governance | Partial | RLS, AAL2, signed jobs, withdrawal and rights gates have local evidence. Full security and approval gates remain. [T][H] |
+| B §21 End-to-end integration | Partial | Runtime, lifecycle, learner and editorial fixture journeys exist. Hosted whole-system and approved-source journeys remain. [G][J][M] |
+| B §22 Strategy | Partial | Phases A–F are mapped below. |
+| B §23 Autonomous execution | Verified within this worktree | Register, preservation snapshots, reproducible runs and active follow-through exist. [G] |
+| B §24 Git and change management | Partial | Private snapshot and latest-main reconciliation are in progress. Clean candidate, CI and PR review remain. |
+| B/C §25 Human approvals | External approval | §25.1 local work is authorized, §25.2 blockers remain identified, and §25.3 requires evidence before readiness claims. [H] |
+| C §26 Definition of done | Partial | See the exact 73 rows above and the separate independent snapshot counts below. |
+| C §27 Final deliverables | Partial | §27.1 summary, §27.2 matrix, §27.3 architecture, §27.4 evidence, §27.5 verdicts and §27.6 owner actions have working artifacts. Final exact revision and release proof remain. [A][G][H] |
+| C §28 Immediate execution | Partial | Specs, local topology, architecture and owner plan were reviewed. Implementation and verification continue through reconciliation and release gates. [A][G] |
+
+## Implementation phases
+
+| Phase | Status | Evidence and remaining work |
+|---|---|---|
+| 0 Ground truth | Partial | Local architecture and verified GitHub/Railway inspection exist. Refresh runtime inventory on candidate. |
+| 1 Security and integrity | Partial | Canonical, citation, tenant and workflow safety tests. Final independent high-risk review remains. |
+| 2 Durable data | Partial | Disposable lifecycle, rights controls and outbox. Staging migration and backfill decisions remain. |
+| 3 Graph and ingestion | Partial | Three-store fixture projection and reviewed sub-cues. Independent ontology and release-corpus coverage remain. |
+| 4 Real runtime | Partial | Governed runtime, correction and replay fixtures. Full candidate tests and staging live-browser evidence remain. |
+| 5 Seeker intelligence | Partial | Consent, feedback, filtering and privacy fixtures. Hosted end-to-end and Personal Knowledge Graph verification remain. |
+| 6 Editorial intelligence | Partial | Local two-actor workflow and worker passed. Candidate and real approved-content acceptance remain. |
+| 7 Media | Partial | Real single, ordered and bounded FFmpeg, captions and withdrawal. Hosted durable storage and physical accessibility remain. |
+| 8 Expansion and UX | Partial | Implemented foundations and emulated checks. Product expansions and hardware acceptance remain. |
+| 9 Evaluation and release | Partial | Fixture evaluator and local restore passed. Complete candidate gates, approved evaluation and release decisions remain. |
+
+B §22 Phase A maps to 0, B to 1–2, C to 3–4, D to 5–8, E to 9, and F to the remaining expansion scope in 8. All six remain partial. The eight goal directives are scoped in the approved plan, preservation and architecture evidence, workstream matrix, numbered sections, verification and release gates above. [A][G]
+
+## Independent snapshot classification
+
+The Antigravity ledger applies to `1f4ed657487ba261243343a54d1d7308054b5549`. It classifies **23 verified, 82 partial, 5 open engineering, and 10 external approvals across 120 non-overlapping items**. Its §26 subset is **16 verified, 47 partial, 2 open engineering, and 8 external**. The difference from the local §26 matrix reflects stricter reruns and unresolved regressions. Neither count is an exact-reconciled-revision acceptance result.
+
+- Critical path is latest-main reconciliation, evidence/stream regression review, exact-revision type and full backend/frontend gates, then Railway staging provisioning and validation. Rights, attribution, clinical, language, physical-device and hosted approval gates follow independently.
+- Checkpoint ranges above are planning estimates. The published candidate, exact CI evidence and signed acceptance rows establish actual completion.
+
+[A]: ../architecture/2026-11-26-master-audit-and-evolution.md
+[E]: COMPREHENSIVE_REMEDIATION_PR_REGISTER.md
+[G]: IMPLEMENTATION_MASTER_REGISTER.md
+[H]: RELEASE_ACCEPTANCE_HANDOFF_2026-11-28.md
+[J]: ../../backend/tests/integration/test_chat_learning_journey.py
+[M]: EDITORIAL_MULTICLIP_AND_VOICE_ACCEPTANCE_HANDOFF_2026-11-27.md
+[Q]: ../../scripts/ops/run_governed_retrieval_eval.py
+[R]: IMPLEMENTATION_MASTER_REGISTER.md
+[S]: IMPLEMENTATION_MASTER_REGISTER.md
+[T]: ../../.github/workflows
+[P]: RAILWAY_PRE_RELEASE_CHECKLIST_2026-11-28.md

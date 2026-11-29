@@ -28,6 +28,7 @@ from services.auth_service import (
     require_aal2,
     require_admin,
 )
+from services.tenant_context import get_tenant_id_from_user
 
 
 def _mock_request(session_id: str | None = None):
@@ -44,7 +45,15 @@ def _mock_container(job_owner: str | None):
     (or None to simulate a missing job). cancel_job always succeeds."""
     container = MagicMock()
     container.job_queue = MagicMock()
-    job = {"user_id": job_owner, "id": "job1"} if job_owner is not None else None
+    job = (
+        {
+            "user_id": job_owner,
+            "id": "job1",
+            "tenant_id": get_tenant_id_from_user({"id": job_owner}),
+        }
+        if job_owner is not None
+        else None
+    )
     container.job_queue.get_job = AsyncMock(return_value=job)
     container.job_queue.cancel_job = AsyncMock(return_value=True)
     container.job_queue.get_request_data = AsyncMock(return_value={})
@@ -191,14 +200,16 @@ async def test_job_routes_enforce_ownership():
         assert exc.value.status_code == 404, fn.__name__
 
 
-def test_concept_graph_requires_admin():
+@pytest.mark.asyncio
+async def test_concept_graph_requires_admin():
     from app.api.chat import get_concept_graph
 
     assert _requires_supabase_user(get_concept_graph), (
         "REGRESSION: /admin/concept-graph must require auth."
     )
-    src = inspect.getsource(get_concept_graph)
-    assert "is_superuser" in src, "/admin/concept-graph must enforce is_superuser."
+    with pytest.raises(HTTPException) as denied:
+        await get_concept_graph(container=MagicMock(), user={"id": "ordinary-user"})
+    assert denied.value.status_code == 403
 
 
 def test_circuit_breaker_endpoints_admin_only():
@@ -352,11 +363,13 @@ def test_require_scoped_identity_rejects_unscoped_anonymous():
 def test_job_routes_owns_job_logic():
     from app.api.job_routes import _owns_job
 
+    job = {"user_id": "usr_123", "tenant_id": "tenant-a"}
     # Matching and non-empty -> True
-    assert _owns_job({"user_id": "usr_123"}, {"id": "usr_123"}) is True
+    assert _owns_job(job, {"id": "usr_123", "tenant_id": "tenant-a"}) is True
 
     # Mismatched -> False
-    assert _owns_job({"user_id": "usr_123"}, {"id": "usr_456"}) is False
+    assert _owns_job(job, {"id": "usr_456", "tenant_id": "tenant-a"}) is False
+    assert _owns_job(job, {"id": "usr_123", "tenant_id": "tenant-b"}) is False
 
     # Empty user_id -> False
     assert _owns_job({"user_id": ""}, {"id": "usr_123"}) is False
@@ -370,6 +383,24 @@ def test_job_routes_owns_job_logic():
     assert _owns_job({"user_id": ""}, {"id": ""}) is False
     assert _owns_job({"user_id": None}, {"id": None}) is False
     assert _owns_job({}, {}) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_scope", [{}, {"tenant_id": None}, {"tenant_id": "another-tenant"}])
+async def test_poll_reconnect_and_cancel_deny_unproven_job_scope(stored_scope):
+    from app.api.chat import chat_stream_poll
+    from app.api.job_routes import cancel_job, get_job
+
+    container = _mock_container(job_owner="usr_123")
+    container.job_queue.get_job.return_value = {"user_id": "usr_123", **stored_scope}
+    user = {"id": "usr_123"}
+
+    for endpoint in (get_job, chat_stream_poll, cancel_job):
+        with pytest.raises(HTTPException) as exc:
+            await endpoint("job1", _mock_request(), container=container, user=user)
+        assert exc.value.status_code == 404
+
+    container.job_queue.cancel_job.assert_not_awaited()
 
 
 if __name__ == "__main__":

@@ -21,13 +21,21 @@ describe('ChatHeader memory badge', () => {
     expect(screen.queryByTestId('personalization-badge')).toBeNull();
   });
 
-  it('shows Paused only when consent is known to be off', () => {
+  it('shows Paused only when consent is known to be off and stays visible on mobile', () => {
     renderHeader(false);
-    expect(screen.getByTestId('personalization-badge').textContent).toContain('Memory Paused');
+    const badge = screen.getByTestId('personalization-badge');
+    expect(badge.className).not.toContain('hidden sm:inline-flex');
+    expect(badge.className).toContain('inline-flex');
+    expect(badge.textContent).toContain('Paused');
+    expect(badge.textContent).toContain('Memory Paused');
   });
 
-  it('shows Active when consent is granted', () => {
+  it('shows Active when consent is granted and stays visible on mobile', () => {
     renderHeader(true);
-    expect(screen.getByTestId('personalization-badge').textContent).toContain('Memory Active');
+    const badge = screen.getByTestId('personalization-badge');
+    expect(badge.className).not.toContain('hidden sm:inline-flex');
+    expect(badge.className).toContain('inline-flex');
+    expect(badge.textContent).toContain('Active');
+    expect(badge.textContent).toContain('Memory Active');
   });
 });

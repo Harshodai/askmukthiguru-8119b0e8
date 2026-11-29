@@ -377,7 +377,7 @@ function ChatComposerInner({
                       )}
                     </DropdownMenuItem>
                   )}
-                  {onOpenVoiceMode && (
+                  {actionCapabilities.voiceInput && onOpenVoiceMode && (
                     <DropdownMenuItem onClick={onOpenVoiceMode}>
                       <AudioLines className="w-4 h-4 mr-2 text-ojas" />
                       {t('chat.voiceMode', 'Voice Mode')}
