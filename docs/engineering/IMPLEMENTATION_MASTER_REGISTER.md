@@ -41,6 +41,13 @@ Use the disposable Compose project above to verify migrations and worker behavio
 
 ## Next integration milestone
 
+### November 29 published integration
+
+- The integration branch `codex/evidence-pr129-reconciled-20261129` includes verified GitHub main `53dbb7dc1`. The shared checkout remains preserved. Sol retained the current first-person reconstruction, canonical evidence and output gates through the two PR 128/129 conflicts.
+- Frozen revision `405a2d29b` passed 127 focused backend tests with one skip, TypeScript, pinned Ruff, and the Supabase schema guard (102 tables and 33 RPCs). The preceding exact regression checkpoint passed 93 frontend tests. The frozen `9dbd5a530` checkpoint passed all 1,366 selected frontend tests with six skips. The disposable Redis, Celery and FFmpeg editorial lifecycle passed two tests on `2c5587f53`.
+- Terra's six Chromium, emulated Pixel and emulated iPhone browser checks covered eligible, ineligible and unavailable editorial scripts, render progress and completion, and denial after a failed eligibility refresh. Tests used real local Supabase AAL2 with synthetic accounts and fixture-backed application API responses. The browser regression is included in the branch.
+- Continue with exact merged-revision backend coverage, the type ratchet, and live local browser-to-worker revocation and concurrency checks. The earlier pinned mypy comparison returned 1,733 errors on `bbfc62712` and 1,745 on `b05779872` against a ceiling of 1,326. Release approval, approved evaluation data, physical-device and hosted recovery evidence remain open.
+
 ### November 29 merge and evidence checkpoint
 
 - The shared worktree is preserved. GitHub main was verified read-only at `bbfc627124924e01e679ff89c9d169badbf9e007` (PR #127). Railway's pre-release target, named `production`, reports successful app and worker deployments on the same SHA. The private candidate initially reconciled PR #126. PR #127 adds 25 upstream file changes and two textual conflicts in first-person API and admin fetch. Reconciliation is assigned in isolation. Follow the [overlap ledger](MAIN_RECONCILIATION_2026-11-28.md), [acceptance audit](GOAL_ACCEPTANCE_AUDIT_2026-11-28.md) and [Railway checklist](RAILWAY_PRE_RELEASE_CHECKLIST_2026-11-28.md).
