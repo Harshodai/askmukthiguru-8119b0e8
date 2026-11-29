@@ -104,7 +104,11 @@ def run(args: argparse.Namespace) -> dict:
 
     from app.config import settings
     from app.telemetry_db import _get_client
-    from evaluation.governed_retrieval import evaluate_candidates, evidence_fingerprint
+    from evaluation.governed_retrieval import (
+        evaluate_candidates,
+        evaluate_vector_vs_graph_ablation,
+        evidence_fingerprint,
+    )
     from services.embedding_service import EmbeddingService, get_embedding_service
     from services.evidence_adapters import MemgraphEvidenceAdapter, QdrantEvidenceAdapter
     from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
@@ -166,9 +170,18 @@ def run(args: argparse.Namespace) -> dict:
             ),
             config=config,
         )
-        report = evaluate_candidates(
-            items, get_embedding_service().encode_single, harness, research_mode=True
-        )
+        encode_fn = get_embedding_service().encode_single
+        if getattr(args, "ablation", False):
+            ablation = evaluate_vector_vs_graph_ablation(
+                items, encode_fn, harness, research_mode=True
+            )
+            report = ablation["combined_report"]
+            report["graph_ablation"] = {
+                "summary": ablation["summary"],
+                "per_item": ablation["per_item"],
+            }
+        else:
+            report = evaluate_candidates(items, encode_fn, harness, research_mode=True)
         final_fingerprint = collection_fingerprint(
             vector_store, args.collection, args.tenant, args.corpus
         )
@@ -214,6 +227,11 @@ def main() -> int:
     parser.add_argument("--memgraph-url", required=True)
     parser.add_argument("--output", type=Path, required=True, help="New JSON output file")
     parser.add_argument("--packet-dir", type=Path, help="New directory for independent review")
+    parser.add_argument(
+        "--ablation",
+        action="store_true",
+        help="Also run vector-only baseline harness to measure graph/OKF contribution",
+    )
     args = parser.parse_args()
     if not args.collection.startswith("governed_evidence_"):
         parser.error("--collection must identify a governed evidence collection")

@@ -123,3 +123,77 @@ def evaluate_candidates(
         "observations": observations,
         "candidate_cases_for_human_review": candidates,
     }
+
+
+def evaluate_vector_vs_graph_ablation(
+    items: list[dict[str, Any]],
+    embed: Callable[[str], list[float]],
+    harness: UnifiedEvidenceHarness,
+    *,
+    research_mode: bool = False,
+) -> dict[str, Any]:
+    """Compare vector-only retrieval against the configured multi-store harness.
+
+    Builds a vector-only UnifiedEvidenceHarness using ``harness.qdrant_adapter``
+    with ``memgraph_adapter=None`` and ``okf_adapter=None`` so corpus
+    contribution from graph/OKF lanes can be measured without altering state.
+    """
+    vector_harness = UnifiedEvidenceHarness(
+        qdrant_adapter=harness.qdrant_adapter,
+        memgraph_adapter=None,
+        okf_adapter=None,
+        resolve_candidates=harness.resolve_candidates,
+        config=harness.config,
+    )
+    vector_report = evaluate_candidates(items, embed, vector_harness, research_mode=research_mode)
+    combined_report = evaluate_candidates(items, embed, harness, research_mode=research_mode)
+
+    vec_obs = {row["item_id"]: row for row in vector_report["observations"]}
+    comb_obs = {row["item_id"]: row for row in combined_report["observations"]}
+    vec_cases = {row["item_id"]: row for row in vector_report["candidate_cases_for_human_review"]}
+    comb_cases = {
+        row["item_id"]: row for row in combined_report["candidate_cases_for_human_review"]
+    }
+
+    per_item: list[dict[str, Any]] = []
+    added_evidence_total = 0
+    top1_changed_count = 0
+    for item in items:
+        item_id = item["id"]
+        v_ids = list(vec_obs.get(item_id, {}).get("evidence_ids") or [])
+        c_ids = list(comb_obs.get(item_id, {}).get("evidence_ids") or [])
+        added = [eid for eid in c_ids if eid not in v_ids]
+        added_evidence_total += len(added)
+        v_top = (vec_cases.get(item_id) or {}).get("top_evidence_id", "")
+        c_top = (comb_cases.get(item_id) or {}).get("top_evidence_id", "")
+        if v_top != c_top:
+            top1_changed_count += 1
+        per_item.append(
+            {
+                "item_id": item_id,
+                "vector_only_status": (vec_cases.get(item_id) or {}).get("status", "error"),
+                "combined_status": (comb_cases.get(item_id) or {}).get("status", "error"),
+                "vector_only_count": len(v_ids),
+                "combined_count": len(c_ids),
+                "added_evidence_ids": added,
+                "top1_changed": v_top != c_top,
+            }
+        )
+
+    return {
+        "combined_report": combined_report,
+        "summary": {
+            "total_cases": len(items),
+            "vector_only_answered": sum(
+                1 for row in vec_cases.values() if row.get("status") == "answered"
+            ),
+            "combined_answered": sum(
+                1 for row in comb_cases.values() if row.get("status") == "answered"
+            ),
+            "graph_added_evidence_count": added_evidence_total,
+            "top1_changed_count": top1_changed_count,
+            "vector_only_mechanical_passed": vector_report["mechanical_passed"],
+            "combined_mechanical_passed": combined_report["mechanical_passed"],
+        },
+        "per_item": per_item,
+    }

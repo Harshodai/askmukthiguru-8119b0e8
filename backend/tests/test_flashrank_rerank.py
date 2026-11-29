@@ -55,6 +55,7 @@ async def test_rerank_with_flashrank(monkeypatch):
 
     monkeypatch.setattr(settings, "cross_encoder_cutoff", 0, raising=False)
     monkeypatch.setattr(settings, "use_cross_encoder_only", False)
+    monkeypatch.setattr(settings, "rag_quantized_reranker_enabled", False, raising=False)
 
     # Set up mock flashrank output structure
     mock_ranker = MagicMock()

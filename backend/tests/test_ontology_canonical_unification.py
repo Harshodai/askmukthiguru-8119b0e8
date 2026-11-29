@@ -166,3 +166,17 @@ def test_doctrine_synonyms_alignment_with_canonical_id():
         # Each primary entry in DOCTRINE_SYNONYMS should resolve to its canonical entity
         canon = domain_canonical_entity_id(required_key)
         assert canon == REQUIRED_CORE_ENTITIES[required_key]
+
+
+def test_all_defined_aliases_are_idempotent_and_consistent_across_layers():
+    """Every defined alias in CANONICAL_ENTITY_ALIASES resolves idempotently across layers."""
+    from domain.spiritual_ontology import CANONICAL_ENTITY_ALIASES
+
+    assert CANONICAL_ENTITY_ALIASES
+    for alias, expected_canonical in CANONICAL_ENTITY_ALIASES.items():
+        assert alias == alias.strip().lower(), f"Alias '{alias}' must be normalized lowercase"
+        d_res = domain_canonical_entity_id(alias)
+        s_res = service_canonical_entity_id(alias)
+        r_res = rag_canonical_entity_id(alias)
+        assert d_res == s_res == r_res == expected_canonical
+        assert domain_canonical_entity_id(expected_canonical) == expected_canonical

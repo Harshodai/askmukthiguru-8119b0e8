@@ -157,3 +157,76 @@ def test_cli_reports_mechanical_failure_without_creating_review_packet(monkeypat
         cli.main()
     assert refused.value.code == 2
     assert json.loads(output.read_text(encoding="utf-8")) == result
+
+
+def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch):
+    from evaluation.governed_retrieval import evaluate_vector_vs_graph_ablation
+
+    vec_item = SimpleNamespace(
+        evidence_id="vec-only-1",
+        source_id="src-vec",
+        source_version="1",
+        content_hash="hash-v",
+        teacher_id="preethaji",
+        speaker_verified=True,
+        rights_status="licensed",
+        provenance={"rights_basis_ref": "ok"},
+        source_url="https://example.invalid/v",
+        start_time=0,
+        text="Vector passage.",
+    )
+    graph_item = SimpleNamespace(
+        evidence_id="graph-added-2",
+        source_id="src-graph",
+        source_version="1",
+        content_hash="hash-g",
+        teacher_id="preethaji",
+        speaker_verified=True,
+        rights_status="licensed",
+        provenance={"rights_basis_ref": "ok"},
+        source_url="https://example.invalid/g",
+        start_time=10,
+        text="Graph discovered passage.",
+    )
+
+    class _FakeHarness:
+        def __init__(
+            self, *, qdrant_adapter, memgraph_adapter, okf_adapter, resolve_candidates, config
+        ):
+            self.qdrant_adapter = qdrant_adapter
+            self.memgraph_adapter = memgraph_adapter
+            self.okf_adapter = okf_adapter
+            self.resolve_candidates = resolve_candidates
+            self.config = config
+
+        def retrieve_and_verify(self, *, query, query_dense, research_mode=False):
+            items = [vec_item] if self.memgraph_adapter is None else [graph_item, vec_item]
+            return package(evidence=items)
+
+    monkeypatch.setattr("evaluation.governed_retrieval.UnifiedEvidenceHarness", _FakeHarness)
+    base = _FakeHarness(
+        qdrant_adapter=object(),
+        memgraph_adapter=object(),
+        okf_adapter=object(),
+        resolve_candidates=object(),
+        config=object(),
+    )
+    ablation = evaluate_vector_vs_graph_ablation(
+        [
+            {
+                "id": "case-1",
+                "query": "What connects stillness and breath?",
+                "expected_status": "answered",
+            }
+        ],
+        lambda _: [1.0, 0.0],
+        base,
+        research_mode=True,
+    )
+    assert ablation["summary"]["total_cases"] == 1
+    assert ablation["summary"]["vector_only_answered"] == 1
+    assert ablation["summary"]["combined_answered"] == 1
+    assert ablation["summary"]["graph_added_evidence_count"] == 1
+    assert ablation["summary"]["top1_changed_count"] == 1
+    assert ablation["per_item"][0]["added_evidence_ids"] == ["graph-added-2"]
+    assert ablation["combined_report"]["mechanical_passed"] is True
