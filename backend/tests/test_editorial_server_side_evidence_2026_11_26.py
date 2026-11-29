@@ -240,3 +240,40 @@ def test_opportunities_do_not_read_private_queries(_fresh_singleton: None) -> No
         editorial_api.discover_content_opportunities(_admin={}, container=container)
     )
     assert result == {"opportunities": []}
+
+
+@pytest.mark.parametrize("has_licensed_book", [False, True])
+def test_editorial_ingestion_status_reports_governed_books_dynamically(
+    _fresh_singleton: None, monkeypatch: pytest.MonkeyPatch, has_licensed_book: bool
+) -> None:
+    from app import telemetry_db
+    from services.evidence_governance import EvidenceGovernanceStore
+
+    class _Query:
+        def select(self, *_a):
+            return self
+
+        def eq(self, *_a):
+            return self
+
+        def limit(self, *_a):
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[{"evidence_id": "book-ev-1"}] if has_licensed_book else [])
+
+    class _BookClient:
+        def table(self, name: str):
+            assert name == "canonical_evidence"
+            return _Query()
+
+    monkeypatch.setattr(telemetry_db, "_get_client", lambda: _BookClient())
+    licensed_book = _ev("book-ev-1").model_copy(update={"rights_status": "licensed"})
+    monkeypatch.setattr(
+        EvidenceGovernanceStore,
+        "resolve",
+        lambda self, ids, **_k: {"book-ev-1": licensed_book} if has_licensed_book else {},
+    )
+    svc = editorial_api.get_editorial_service(_container(None))
+    status = svc._ingestion_status_fn()
+    assert status["books_indexed"] is has_licensed_book

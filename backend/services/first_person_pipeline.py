@@ -6011,6 +6011,13 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                             }
                         )
                     assembled_answer_text = " ".join(s.verbatim_text.strip() for s in served_spans)
+                    if not _span_failed_gate and citations:
+                        from services.chat_evidence import citations_current
+
+                        if not await citations_current(citations, verbatim=True):
+                            fp_reject("canonical_evidence")
+                            _failed_gates.append("canonical_evidence")
+                            _span_failed_gate = True
                     assembled_safety = first_person_evidence_policy.assess_contextual_safety(
                         query, assembled_answer_text, retrieval_query=retrieval_query
                     )

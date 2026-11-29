@@ -937,6 +937,10 @@ async def _serve_question_parts(
     like a standalone question (no HyDE, to bound cost); only success/weak_match
     results with citations are kept.
     """
+    from services.chat_evidence import (
+        citations_current,
+        serve_first_person_with_current_evidence,
+    )
     from services.first_person_pipeline import serve_first_person
 
     async def _one(part: str) -> Any:
@@ -950,7 +954,8 @@ async def _serve_question_parts(
             return None
         sparse = _sparse_vector(encoded.get("sparse") if isinstance(encoded, dict) else None)
         try:
-            res = await serve_first_person(
+            res = await serve_first_person_with_current_evidence(
+                serve_first_person,
                 pipeline,
                 query=part,
                 retrieval_query=part,
@@ -964,8 +969,11 @@ async def _serve_question_parts(
         except (RuntimeError, ValueError, TypeError, KeyError, TimeoutError, OSError) as exc:
             logger.debug("[FirstPersonBridge] Part serve failed: %s", type(exc).__name__)
             return None
-        ok = str(getattr(res, "status", "")) in ("success", "weak_match") and bool(
-            getattr(res, "citations", None)
+        cits = getattr(res, "citations", None)
+        ok = (
+            str(getattr(res, "status", "")) in ("success", "weak_match")
+            and bool(cits)
+            and await citations_current(cits, verbatim=True)
         )
         return res if ok else None
 
@@ -1626,7 +1634,10 @@ class FirstPersonBridgeStage(Stage):
                     compassion=distress_compassion,
                 )
 
-            result = await serve_first_person(
+            from services.chat_evidence import serve_first_person_with_current_evidence
+
+            result = await serve_first_person_with_current_evidence(
+                serve_first_person,
                 pipeline,
                 query=query,
                 # retrieval_dense is the HyDE embedding when HyDE is active; otherwise

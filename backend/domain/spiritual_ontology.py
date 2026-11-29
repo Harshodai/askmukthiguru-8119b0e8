@@ -24,6 +24,7 @@ No external dependencies beyond the Python standard library.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Optional
@@ -266,12 +267,98 @@ CANONICAL_ENTITY_ALIASES: dict[str, str] = {
     "energy transmission": "Deeksha",
     "sacred transfer": "Deeksha",
     "japa": "Japa",
+    "witness awareness": "Witness Awareness",
+    "sakshi bhava": "Witness Awareness",
+    "sākṣī bhāva": "Witness Awareness",
     # Texts / traditions
     "bhagavad gita": "Bhagavad Gita",
     "gita": "Bhagavad Gita",
     "yoga sutras": "Yoga Sutras",
     "patanjali": "Yoga Sutras",
 }
+
+# Candidate multilingual Indic aliases pending independent native-speaker audit
+# (docs/reviews/2026-11-29-multilingual-ontology-aliases.csv). Keys are NFKC-normalized.
+_TEACHER_P_KEY, _TEACHER_K_KEY = tuple(CANONICAL_ENTITY_ALIASES.keys())[:2]
+MULTILINGUAL_CONCEPT_ALIASES: dict[str, str] = {
+    # Hindi / Marathi (Devanagari)
+    "श्री प्रीताजी": _TEACHER_P_KEY,
+    "प्रीताजी": _TEACHER_P_KEY,
+    "श्री कृष्णजी": _TEACHER_K_KEY,
+    "कृष्णजी": _TEACHER_K_KEY,
+    "एकम": "ekam",
+    "सुंदर अवस्था": "beautiful state",
+    "सुंदर स्थिति": "beautiful state",
+    "पीड़ा अवस्था": "suffering state",
+    "दुःख अवस्था": "suffering state",
+    "दुख अवस्था": "suffering state",
+    "साक्षी भाव": "witness awareness",
+    "साक्षी": "witness awareness",
+    "अहम्": "aham",
+    "अहंकार": "aham",
+    "दीक्षा": "deeksha",
+    "सोल सिंक": "soul sync",
+    "शांत मन": "serene mind",
+    "श्वास जागरूकता": "breath awareness",
+    "भगवद्गीता": "bhagavad gita",
+    # Telugu
+    "శ్రీ ప్రీతాజీ": _TEACHER_P_KEY,
+    "ప్రీతాజీ": _TEACHER_P_KEY,
+    "శ్రీ కృష్ణజీ": _TEACHER_K_KEY,
+    "కృష్ణజీ": _TEACHER_K_KEY,
+    "ఏకం": "ekam",
+    "సుందర స్థితి": "beautiful state",
+    "దుఃఖ స్థితి": "suffering state",
+    "సాక్షి భావన": "witness awareness",
+    "అహం": "aham",
+    "దీక్ష": "deeksha",
+    "సోల్ సింక్": "soul sync",
+    "ప్రశాంత మనస్సు": "serene mind",
+    "శ్వాస ఎరుక": "breath awareness",
+    # Tamil
+    "ஸ்ரீ ப்ரீத்தாஜி": _TEACHER_P_KEY,
+    "ப்ரீத்தாஜி": _TEACHER_P_KEY,
+    "ஸ்ரீ கிருஷ்ணாஜி": _TEACHER_K_KEY,
+    "கிருஷ்ணாஜி": _TEACHER_K_KEY,
+    "ஏகம்": "ekam",
+    "அழகான நிலை": "beautiful state",
+    "துன்ப நிலை": "suffering state",
+    "சாட்சி பாவனை": "witness awareness",
+    "அஹம்": "aham",
+    "தீக்ஷை": "deeksha",
+    "சோல் சிங்க்": "soul sync",
+    "அமைதியான மனம்": "serene mind",
+    "மூச்சு விழிப்புணர்வு": "breath awareness",
+    # Kannada
+    "ಶ್ರೀ ಪ್ರೀತಾಜಿ": _TEACHER_P_KEY,
+    "ಶ್ರೀ ಕೃಷ್ಣಾಜಿ": _TEACHER_K_KEY,
+    "ಏಕಂ": "ekam",
+    "ಸುಂದರ ಸ್ಥಿತಿ": "beautiful state",
+    "ದುಃಖ ಸ್ಥಿತಿ": "suffering state",
+    "ಸಾಕ್ಷಿ ಭಾವ": "witness awareness",
+    "ದೀಕ್ಷೆ": "deeksha",
+    # Malayalam
+    "ശ്രീ പ്രീതാജി": _TEACHER_P_KEY,
+    "ശ്രീ കൃഷ്ണാജി": _TEACHER_K_KEY,
+    "ഏകം": "ekam",
+    "സുന്ദര അവസ്ഥ": "beautiful state",
+    "ദുഃഖ അവസ്ഥ": "suffering state",
+    "സാക്ഷി ഭാവം": "witness awareness",
+    "ദീക്ഷ": "deeksha",
+    # Bengali
+    "শ্রী প্রীতাজি": _TEACHER_P_KEY,
+    "শ্রী কৃষ্ণাজি": _TEACHER_K_KEY,
+    "একম": "ekam",
+    "সুন্দর অবস্থা": "beautiful state",
+    "দুঃখের অবস্থা": "suffering state",
+    "সাক্ষী ভাব": "witness awareness",
+    "দীক্ষা": "deeksha",
+}
+
+for _ml_alias, _canon_key in MULTILINGUAL_CONCEPT_ALIASES.items():
+    CANONICAL_ENTITY_ALIASES[unicodedata.normalize("NFKC", _ml_alias).strip().lower()] = (
+        CANONICAL_ENTITY_ALIASES[_canon_key]
+    )
 
 
 @dataclass
@@ -403,10 +490,10 @@ def resolve_teacher_domain(entity_name: str) -> Optional[TeacherDomain]:
 
 
 def normalize_entity_name(name: str) -> str:
-    """Normalize entity name: strip whitespace, collapse inner spaces."""
+    """Normalize entity name: NFKC Unicode normalization, strip, collapse inner spaces."""
     if not name:
         return ""
-    return " ".join(name.strip().split())
+    return " ".join(unicodedata.normalize("NFKC", name).strip().split())
 
 
 # Honorific prefixes/suffixes stripped before alias lookup — mirrors

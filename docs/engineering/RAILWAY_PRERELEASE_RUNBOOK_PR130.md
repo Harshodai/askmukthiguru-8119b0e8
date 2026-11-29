@@ -16,10 +16,10 @@ Observed read-only on `2026-11-29`:
 | Worker service (`celery-worker`, `9ac523d7-4eae-4db5-9b2a-37906634203b`) | Deploy `33e819f9-023e-4858-bf36-c3d2d8fe9238` (`53dbb7dc1`), `SERVICE_TYPE='celery-on-demand'`, **`cronSchedule="0 0 * * *"`**, `restartPolicyType="NEVER"`, `CELERY_CONCURRENCY=1`, `CELERY_SHUTDOWN_GRACE_SECONDS=20`, `drainingSeconds=30`, `2 vCPU / 3 GB` |
 | Managed stores (`resilient-embrace` / `production`) | `Redis` (`0.5 vCPU / 500 MB`, `--save 60 1`), `Memgraph` (`1 vCPU / 1 GB`), `Qdrant` (`1 vCPU / 1.5 GB`) |
 
-### Merge Impact
+### Merge Impact & Safe-to-Merge Guard
 - Merging PR #130 into `main` triggers immediate Railway builds/deploys for both `askmukthiguru-8119b0e8` and `celery-worker` because both watch `/backend/**` on `branch="main"`.
-- New flags in `backend/app/config.py` default off/empty (`CANONICAL_EVIDENCE_COLLECTION=""`, `CANONICAL_EVIDENCE_*_ENABLED=false`, `CANONICAL_CHAT_LOCAL_ENABLED=false`, `EDITORIAL_MEDIA_ROOT=""`, `EDITORIAL_MEDIA_RETENTION_ENABLED=false`, `EDITORIAL_MEDIA_*_TTL_HOURS=None`).
-- Outbox drains and editorial media renders only run on the daily cron unless `celery-worker` is moved to continuous mode, and files under `EDITORIAL_MEDIA_ROOT` require shared durable storage or object-storage backing to be readable by the API container.
+- New flags in `backend/app/config.py` default off/empty (`CANONICAL_EVIDENCE_COLLECTION=""`, `CANONICAL_EVIDENCE_*_ENABLED=false`, `CANONICAL_CHAT_LOCAL_ENABLED=false`, `EDITORIAL_MEDIA_ROOT=""`, `EDITORIAL_MEDIA_RETENTION_ENABLED=false`, `EDITORIAL_MEDIA_*_TTL_HOURS=None`). While un-provisioned, production serving remains strictly fail-safe (no canonical Qdrant write, no media retention deletions), yet PR #130 MUST NOT be merged (`NO-GO`) until the owner authorizes the Railway pre-release window or pauses auto-deploy on `main` while applying the 13 migrations (`20261126130000`–`20261128121000`), switching `celery-worker` from `0 0 * * *` cron to continuous mode, and attaching shared `EDITORIAL_MEDIA_ROOT` storage.
+- See [GOAL_ACCEPTANCE_AUDIT_2026-11-28.md](GOAL_ACCEPTANCE_AUDIT_2026-11-28.md) for the historical pre-reconciliation baseline; current PR #130 verification lives on the exact head commit status checks and `docs/engineering/IMPLEMENTATION_MASTER_REGISTER.md`.
 
 ---
 

@@ -1651,23 +1651,27 @@ async def get_breath_teaching(
             else None
         )
 
+        from services.chat_evidence import serve_first_person_with_current_evidence
         from services.first_person_pipeline import serve_first_person
+        from services.tenant_context import TenantContext, get_tenant_id_from_user
 
-        result = await asyncio.wait_for(
-            serve_first_person(
-                pipeline,
-                query=query,
-                query_dense_vector=dense_vec,
-                query_sparse_vector=sparse_vec,
-                teacher_id="both",
-                max_clips=1,
-                retrieval_query=retrieval_query,
-                language="en",
-                # The first-person pipeline owns exact-cache reuse and revalidates cached citations and point servability.
-                cache_bypass=False,
-            ),
-            timeout=float(settings.pipeline_timeout),
-        )
+        with TenantContext.scope(get_tenant_id_from_user(user)):
+            result = await asyncio.wait_for(
+                serve_first_person_with_current_evidence(
+                    serve_first_person,
+                    pipeline,
+                    query=query,
+                    query_dense_vector=dense_vec,
+                    query_sparse_vector=sparse_vec,
+                    teacher_id="both",
+                    max_clips=1,
+                    retrieval_query=retrieval_query,
+                    language="en",
+                    # The first-person pipeline owns exact-cache reuse and revalidates cached citations and point servability.
+                    cache_bypass=False,
+                ),
+                timeout=float(settings.pipeline_timeout),
+            )
     except HTTPException:
         raise
     except TimeoutError as exc:

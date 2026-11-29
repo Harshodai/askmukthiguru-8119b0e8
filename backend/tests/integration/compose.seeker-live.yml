@@ -1,0 +1,108 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ../../../supabase/migrations:/migrations:ro
+      - ./evidence_fixture_bootstrap.sql:/docker-entrypoint-initdb.d/01-evidence.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  editorial-integration-rest:
+    image: postgrest/postgrest:v14.3
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://postgres:postgres@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: service_role
+      PGRST_JWT_SECRET: disposable-conversation-history-fixture-secret
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+
+  seeker-redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+
+  seeker-api:
+    image: backend-backend:latest
+    depends_on:
+      db:
+        condition: service_healthy
+      editorial-integration-rest:
+        condition: service_started
+      seeker-redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${SEEKER_LIVE_API_PORT:-18422}:8000"
+    networks:
+      - default
+      - browser
+    environment:
+      REDIS_URL: redis://seeker-redis:6379/8
+      CELERY_BROKER_URL: redis://seeker-redis:6379/5
+      SUPABASE_URL: ${SEEKER_LIVE_SUPABASE_URL:-http://host.docker.internal:54321}
+      SUPABASE_KEY: ${SEEKER_LIVE_SUPABASE_ANON_KEY:?SEEKER_LIVE_SUPABASE_ANON_KEY is required}
+      SEEKER_LIVE_POSTGREST_URL: http://editorial-integration-rest:3000
+      SEEKER_LIVE_QDRANT_URL: http://qdrant:6333
+      QDRANT_URL: http://qdrant:6333
+      DEFAULT_CORPUS_ID: oneness
+      DEFAULT_TENANT_ID: oneness
+      EMBEDDING_BACKEND: onnx_int8
+      HF_HOME: /app/model_cache/huggingface
+      OMP_NUM_THREADS: "1"
+      MALLOC_ARENA_MAX: "2"
+      EMBEDDING_DIMENSION: "1024"
+      CANONICAL_CHAT_LOCAL_ENABLED: "true"
+      SEEKER_COMPREHENSION_RECOVERY_ENABLED: "true"
+      FIRST_PERSON_COLLECTION: first_person_v1
+      FIRST_PERSON_CONTEXT_HARNESS_ENABLED: "false"
+      FIRST_PERSON_CHAT_BRIDGE_ENABLED: "true"
+      FIRST_PERSON_ROUTE_ENABLED: "true"
+      FIRST_PERSON_MODE: retrieval_only
+      FIRST_PERSON_HYDE_ENABLED: "false"
+      FIRST_PERSON_LLM_RERANK_ENABLED: "false"
+      FIRST_PERSON_LLM_FALLBACK_ENABLED: "false"
+      FIRST_PERSON_RELEVANCE_GATE_ENABLED: "false"
+      FIRST_PERSON_ANSWERABILITY_CHECK_ENABLED: "false"
+      QUEUE_ENABLED: "false"
+      IS_PRODUCTION: "false"
+      JWT_SECRET: disposable-seeker-live-jwt-secret
+      OPENROUTER_API_KEY: disposable-test-key
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: /workspace/backend
+      HOME: /tmp
+    volumes:
+      - ../../..:/workspace:ro
+    tmpfs: ["/tmp:mode=1777", "/workspace/backend/data:mode=1777"]
+    working_dir: /workspace/backend
+    entrypoint: ["uvicorn"]
+    command:
+      [
+        "tests.integration.seeker_live_app:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--workers",
+        "1",
+      ]
+
+networks:
+  browser: {}

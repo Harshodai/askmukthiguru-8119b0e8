@@ -180,3 +180,39 @@ def test_all_defined_aliases_are_idempotent_and_consistent_across_layers():
         r_res = rag_canonical_entity_id(alias)
         assert d_res == s_res == r_res == expected_canonical
         assert domain_canonical_entity_id(expected_canonical) == expected_canonical
+
+
+def test_multilingual_indic_aliases_and_review_packet_parity():
+    """NFKC normalization, 6-script Indic aliases, and human review packet stay consistent."""
+    import csv
+    import unicodedata
+    from pathlib import Path
+
+    from domain.spiritual_ontology import MULTILINGUAL_CONCEPT_ALIASES
+
+    assert MULTILINGUAL_CONCEPT_ALIASES
+    # NFD/NFKC equivalence on combining characters
+    nfd_hindi = unicodedata.normalize("NFD", "श्री कृष्णजी")
+    assert domain_canonical_entity_id(nfd_hindi) == "Sri Krishnaji"
+
+    packet_path = (
+        Path(__file__).resolve().parents[2]
+        / "docs"
+        / "reviews"
+        / "2026-11-29-multilingual-ontology-aliases.csv"
+    )
+    assert packet_path.exists()
+    with packet_path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) >= 35
+    languages = {row["language"] for row in rows}
+    assert {"hi", "te", "ta", "kn", "ml", "mr", "bn"} <= languages
+    for row in rows:
+        # Never pre-sign human review packets
+        assert row["reviewer_decision"] == ""
+        assert (
+            domain_canonical_entity_id(row["script_alias"])
+            == service_canonical_entity_id(row["script_alias"])
+            == rag_canonical_entity_id(row["script_alias"])
+            == row["canonical_entity"]
+        )

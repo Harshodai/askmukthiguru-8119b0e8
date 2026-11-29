@@ -86,6 +86,77 @@ async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
         return False
 
 
+async def filter_current_verbatim_clips(clips: list[dict]) -> list[dict]:
+    """Filter candidate verbatim clips against canonical active/licensed PostgreSQL records.
+
+    Non-production legacy corpora without any ``evidence_id`` pass through untouched
+    unless ``canonical_chat_local_enabled`` or ``is_production`` is set (matching
+    ``citations_current`` parity rules). Fails closed when governance lookup errors.
+    """
+    if not clips:
+        return []
+    governed_required = bool(settings.is_production or settings.canonical_chat_local_enabled)
+    has_evidence_ids = any(isinstance(c, dict) and c.get("evidence_id") for c in clips)
+    if not governed_required and not has_evidence_ids:
+        return list(clips)
+    ids: list[str] = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            continue
+        eid = clip.get("evidence_id")
+        if isinstance(eid, str) and eid.strip() and eid not in ids:
+            ids.append(eid)
+    if not ids:
+        return []
+    try:
+        records = await asyncio.wait_for(resolve_active_candidates(ids), timeout=3.0)
+    except (EvidenceGovernanceUnavailable, TimeoutError, ValueError, TypeError):
+        logger.warning("Canonical candidate filtering unavailable; failing closed")
+        return []
+    kept: list[dict] = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            continue
+        eid = clip.get("evidence_id")
+        if isinstance(eid, str) and eid in records and _current(clip, records[eid], verbatim=True):
+            kept.append(clip)
+    return kept
+
+
+def filter_current_verbatim_clips_sync(clips: list[dict]) -> list[dict]:
+    """Synchronous bridge to ``filter_current_verbatim_clips`` for sync worker-thread pipelines."""
+    if not clips:
+        return []
+    governed_required = bool(settings.is_production or settings.canonical_chat_local_enabled)
+    has_evidence_ids = any(isinstance(c, dict) and c.get("evidence_id") for c in clips)
+    if not governed_required and not has_evidence_ids:
+        return list(clips)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(filter_current_verbatim_clips(clips))
+    logger.warning("Sync canonical filter called on active event loop; failing closed")
+    return []
+
+
+async def serve_first_person_with_current_evidence(serve_fn, pipeline, **kwargs):
+    """Run ``serve_first_person`` and bypass stale cached hits after evidence withdrawal."""
+    result = await serve_fn(pipeline, **kwargs)
+    if bool(getattr(result, "cached", False)) and kwargs.get("cache_bypass") is not True:
+        citations = getattr(result, "citations", None) or []
+        related = getattr(result, "related_clips", None) or []
+        cits_ok = (not citations) or await citations_current(citations, verbatim=True)
+        rel_ok = (not related) or await citations_current(related, verbatim=True)
+        if not (cits_ok and rel_ok):
+            logger.info(
+                "[ChatEvidence] Bypassing stale first-person exact cache hit after canonical drift"
+            )
+            retry_kwargs = {**kwargs, "cache_bypass": True}
+            retry_kwargs.pop("answerability_prefetch", None)
+            result = await serve_fn(pipeline, **retry_kwargs)
+    return result
+
+
 async def response_evidence_current(payload: dict) -> bool:
     """Validate primary and related evidence in the caller's verified tenant scope."""
     citations = payload.get("citations") or []

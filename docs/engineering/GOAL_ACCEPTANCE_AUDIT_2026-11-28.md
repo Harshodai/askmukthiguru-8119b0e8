@@ -1,4 +1,8 @@
-# AskMukthiGuru goal acceptance audit
+# AskMukthiGuru goal acceptance audit (Historical Pre-Reconciliation Snapshot)
+
+> [!WARNING]
+> **Historical Pre-Reconciliation Artifact — Superseded for PR #130 Evaluation.**
+> This file records the **2026-11-28 pre-reconciliation** matrix (`bbfc62712` / `85ca520cd`). Its counts (**22 verified / 41 partial / 2 open engineering / 8 external approval**) do NOT apply to the reconciled PR #130 branch (`codex/evidence-pr129-reconciled-20261129`). For current PR #130 status and exact-head verification, see `docs/engineering/IMPLEMENTATION_MASTER_REGISTER.md` and `docs/engineering/RAILWAY_PRERELEASE_RUNBOOK_PR130.md`.
 
 The local matrix below applies to the pre-reconciliation worktree. The independent Antigravity snapshot uses a stricter acceptance standard and records a separate count. A locally verified criterion does not establish hosted acceptance. Counts use one status per requirement.
 

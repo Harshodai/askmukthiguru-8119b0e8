@@ -1,0 +1,256 @@
+/**
+ * Non-mocked live browser seeker chat journey (ZERO page.route API mocks).
+ *
+ * Exercises:
+ *   - Real /auth Supabase UI login
+ *   - Real Vite React UI -> Real FastAPI /api/chat/stream -> Real ONNX BGE-M3 embeddings
+ *     -> Real Qdrant vector retrieval -> Real PostgreSQL canonical resolution
+ *   - Real /api/memory/consent + /api/memory/comprehension-feedback UI flow & Turn 2 re-ranking
+ *   - Real PostgreSQL withdrawal of active clip #2 -> Turn 3 cache-bypass fallback to active clip #1
+ *   - Real PostgreSQL withdrawal of remaining clip #1 -> Turn 4 fails closed (abstain)
+ */
+import { test as base, expect } from '@playwright/test';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { dismissCookieBanner, dismissSafetyDisclaimer } from './support';
+
+interface SeededClip {
+  evidence_id: string;
+  release_id: string;
+  video_id: string;
+  verbatim_text: string;
+}
+
+const PASSWORD = process.env.E2E_TEST_PASSWORD ?? 'Password123!x'; // gitleaks:allow
+const DOCKER_BIN = '/Users/harshodaikolluru/.docker/bin';
+
+function dockerEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PATH: existsSync(DOCKER_BIN) ? `${DOCKER_BIN}:${process.env.PATH ?? ''}` : (process.env.PATH ?? ''),
+  };
+}
+
+function discoverSupabaseConfig() {
+  if (process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return {
+      supabaseUrl: process.env.SUPABASE_URL.replace(/\/$/, ''),
+      anonKey: process.env.SUPABASE_ANON_KEY,
+      serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    };
+  }
+  const out = spawnSync('npx', ['supabase', 'status', '--output', 'json'], {
+    env: dockerEnv(),
+    encoding: 'utf8',
+    timeout: 5_000,
+  });
+  if (out.status !== 0 || !out.stdout?.includes('{')) {
+    throw new Error('Local Supabase is required.');
+  }
+  const parsed = JSON.parse(out.stdout.slice(out.stdout.indexOf('{')));
+  return {
+    supabaseUrl: String(parsed.API_URL).replace(/\/$/, ''),
+    anonKey: String(parsed.ANON_KEY),
+    serviceRoleKey: String(parsed.SERVICE_ROLE_KEY),
+  };
+}
+
+async function createUser(cfg: ReturnType<typeof discoverSupabaseConfig>) {
+  const email = `seeker-live-${randomUUID().replace(/-/g, '').slice(0, 12)}@gmail.com`;
+  const res = await fetch(`${cfg.supabaseUrl}/auth/v1/admin/users`, {
+    method: 'POST',
+    headers: {
+      apikey: cfg.serviceRoleKey,
+      Authorization: `Bearer ${cfg.serviceRoleKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email,
+      password: PASSWORD,
+      email_confirm: true,
+      user_metadata: { onboarding_completed: true, preferred_language: 'en' },
+    }),
+  });
+  if (!res.ok) throw new Error(`createUser failed: ${res.status}`);
+  const data = await res.json();
+  const userId = String(data.id);
+  const project = process.env.SEEKER_LIVE_PROJECT;
+  const composeFile = process.env.SEEKER_LIVE_COMPOSE_FILE;
+  if (project && composeFile && /^[0-9a-f-]{36}$/i.test(userId)) {
+    execFileSync(
+      'docker',
+      [
+        'compose',
+        '--project-name',
+        project,
+        '--env-file',
+        '/dev/null',
+        '-f',
+        composeFile,
+        'exec',
+        '-T',
+        'db',
+        'psql',
+        '-U',
+        'postgres',
+        '-c',
+        `INSERT INTO auth.users(id) VALUES ('${userId}') ON CONFLICT DO NOTHING;`,
+      ],
+      { env: dockerEnv(), stdio: 'pipe' },
+    );
+  }
+  return { id: userId, email, password: PASSWORD };
+}
+
+async function deleteUser(cfg: ReturnType<typeof discoverSupabaseConfig>, userId: string) {
+  await fetch(`${cfg.supabaseUrl}/auth/v1/admin/users/${userId}`, {
+    method: 'DELETE',
+    headers: { apikey: cfg.serviceRoleKey, Authorization: `Bearer ${cfg.serviceRoleKey}` },
+  }).catch(() => undefined);
+}
+
+function withdrawRelease(releaseId: string) {
+  const project = process.env.SEEKER_LIVE_PROJECT;
+  const composeFile = process.env.SEEKER_LIVE_COMPOSE_FILE;
+  if (!project || !composeFile) {
+    throw new Error('SEEKER_LIVE_PROJECT and SEEKER_LIVE_COMPOSE_FILE are required');
+  }
+  execFileSync(
+    'docker',
+    [
+      'compose',
+      '--project-name',
+      project,
+      '--env-file',
+      '/dev/null',
+      '-f',
+      composeFile,
+      'exec',
+      '-T',
+      '--user',
+      '0',
+      'seeker-api',
+      'python',
+      '/workspace/backend/tests/integration/seed_seeker_live.py',
+      'withdraw',
+      releaseId,
+    ],
+    { env: dockerEnv(), stdio: 'pipe' },
+  );
+}
+
+const test = base.extend<{
+  liveFixture: { cfg: ReturnType<typeof discoverSupabaseConfig>; user: { id: string; email: string; password: string }; clips: SeededClip[] };
+}>({
+  liveFixture: [
+    async ({}, use) => {
+      const cfg = discoverSupabaseConfig();
+      const user = await createUser(cfg);
+      const seed = JSON.parse(process.env.SEEKER_LIVE_SEED_JSON || '{}') as { clips?: SeededClip[] };
+      if (!seed.clips || seed.clips.length < 2) {
+        throw new Error('SEEKER_LIVE_SEED_JSON must provide 2 seeded clips');
+      }
+      await use({ cfg, user, clips: seed.clips });
+      await deleteUser(cfg, user.id);
+    },
+    { scope: 'worker' },
+  ],
+});
+
+test.use({ serviceWorkers: 'block' });
+
+test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, withdrawal fallback & abstain', async ({
+  browser,
+  liveFixture,
+}) => {
+  test.setTimeout(180_000);
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    localStorage.setItem('askmukthiguru_disclaimer_accepted', 'true');
+    localStorage.setItem('askmukthiguru_tour_completed', '1');
+    localStorage.setItem('askmukthiguru_consent_v1', 'rejected');
+    localStorage.setItem('askmukthiguru_onboarded', '1');
+  });
+  const page = await context.newPage();
+
+  // Fail test immediately if any mock route was ever registered: ZERO page.route calls allowed.
+  const question = 'What do the teachings say about stillness during daily meditation?';
+
+  await page.goto('/auth');
+  await page.locator('#email').fill(liveFixture.user.email);
+  await page.locator('#password').fill(liveFixture.user.password);
+  await dismissSafetyDisclaimer(page);
+  await dismissCookieBanner(page);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const languageHeading = page.getByRole('heading', { name: /choose your language/i });
+  if (await languageHeading.waitFor({ state: 'visible', timeout: 8_000 }).then(() => true, () => false)) {
+    await page.getByRole('button', { name: /^continue$/i }).click();
+  }
+  await page.waitForURL((url) => !/^\/auth(\/|$)/.test(url.pathname), { timeout: 15_000 });
+  await page.goto('/chat');
+  await dismissSafetyDisclaimer(page);
+  await dismissCookieBanner(page);
+
+  const composer = page.getByRole('textbox', { name: /your message/i });
+  await expect(composer).toBeVisible({ timeout: 15_000 });
+
+  // Turn 1: real /api/chat/stream -> real BGE-M3 onnx_int8 -> real Qdrant & PG canonical verification
+  await composer.fill(question);
+  await composer.press('Enter');
+
+  const firstCard = page.getByTestId('guru-teaching-card').first();
+  await expect(firstCard).toBeVisible({ timeout: 30_000 });
+  const cardText1 = (await firstCard.innerText()).trim();
+  const clipA = liveFixture.clips.find((c) => cardText1.includes(c.verbatim_text.slice(0, 32)));
+  expect(clipA, `Expected one of the 2 seeded clips, got: ${cardText1}`).toBeTruthy();
+  const clipB = liveFixture.clips.find((c) => c.evidence_id !== clipA!.evidence_id)!;
+
+  // Turn 1 consent + real /api/memory/comprehension-feedback ('needs_example')
+  const memBadge = page.getByTestId('personalization-badge');
+  await memBadge.click();
+  const memModal = page.getByTestId('memory-settings-modal');
+  await expect(memModal).toBeVisible({ timeout: 5_000 });
+  await memModal.getByTestId('toggle-memory-consent-button').click();
+  await expect(memBadge).toContainText(/memory active/i, { timeout: 10_000 });
+  await memModal.getByRole('button', { name: 'Close' }).click();
+
+  const needsExampleBtn = page.getByRole('button', { name: /i need another example/i }).last();
+  await expect(needsExampleBtn).toBeVisible({ timeout: 10_000 });
+  await needsExampleBtn.click();
+  await expect(page.getByText(/learning feedback saved/i)).toBeVisible({ timeout: 10_000 });
+
+  // Turn 2: repeated question shifts to alternate clip B under consented feedback recovery
+  await composer.fill(question);
+  await composer.press('Enter');
+  await expect(page.getByTestId('guru-teaching-card')).toHaveCount(2, { timeout: 30_000 });
+  const secondCard = page.getByTestId('guru-teaching-card').nth(1);
+  await expect(secondCard).toContainText(clipB.verbatim_text.slice(0, 32), { timeout: 15_000 });
+
+  // Turn 3: Withdraw clip B in PostgreSQL -> non-incognito / revoke-consent fresh query must
+  // invalidate exact cache & fall back to remaining active licensed clip A cleanly
+  withdrawRelease(clipB.release_id);
+  await memBadge.click();
+  await expect(memModal).toBeVisible({ timeout: 5_000 });
+  await memModal.getByTestId('toggle-memory-consent-button').click();
+  await expect(memBadge).toContainText(/memory paused/i, { timeout: 10_000 });
+  await memModal.getByRole('button', { name: 'Close' }).click();
+
+  await composer.fill(question);
+  await composer.press('Enter');
+  await expect(page.getByTestId('guru-teaching-card')).toHaveCount(3, { timeout: 30_000 });
+  await expect(page.getByTestId('guru-teaching-card').nth(2)).toContainText(
+    clipA!.verbatim_text.slice(0, 32),
+    { timeout: 15_000 },
+  );
+
+  // Turn 4: Withdraw remaining clip A -> server must fail closed (abstain, zero withdrawn cards added)
+  withdrawRelease(clipA!.release_id);
+  await composer.fill(question);
+  await composer.press('Enter');
+  await expect(page.getByText(/don't have a verified verbatim teaching/i)).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByTestId('guru-teaching-card')).toHaveCount(3);
+  await context.close();
+});

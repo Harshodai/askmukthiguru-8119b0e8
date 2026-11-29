@@ -12,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, s
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
+from app import telemetry_db
 from app.api.admin import _require_admin
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container_async
@@ -41,7 +42,11 @@ from services.evidence_adapters import (
     QdrantEvidenceAdapter,
 )
 from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
-from services.evidence_governance import EvidenceGovernanceUnavailable, resolve_active_candidates
+from services.evidence_governance import (
+    EvidenceGovernanceStore,
+    EvidenceGovernanceUnavailable,
+    resolve_active_candidates,
+)
 from services.tenant_context import TenantContext, get_tenant_collection, get_tenant_id_from_user
 from services.unified_evidence_harness import UnifiedEvidenceHarness
 
@@ -153,10 +158,43 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
         )
 
     def _ingestion_status_fn() -> dict[str, Any]:
+        books_indexed = False
+        try:
+            client = telemetry_db._get_client()
+            if client is not None:
+                tenant = TenantContext.get()
+                rows = list(
+                    getattr(
+                        client.table("canonical_evidence")
+                        .select("evidence_id")
+                        .eq("tenant_id", tenant)
+                        .eq("source_type", "book")
+                        .limit(20)
+                        .execute(),
+                        "data",
+                        None,
+                    )
+                    or []
+                )
+                candidate_ids = [
+                    str(r["evidence_id"])
+                    for r in rows
+                    if isinstance(r, dict) and r.get("evidence_id")
+                ]
+                if candidate_ids:
+                    active = EvidenceGovernanceStore(client).resolve(
+                        candidate_ids, corpus_id=settings.default_corpus_id, tenant_id=tenant
+                    )
+                    books_indexed = any(
+                        cand.rights_status == "licensed" for cand in active.values()
+                    )
+        except Exception:
+            books_indexed = False
         return {
-            "collection": settings.first_person_context_collection
+            "collection": settings.canonical_evidence_collection
+            or settings.first_person_context_collection
             or settings.first_person_collection,
-            "books_indexed": False,
+            "books_indexed": books_indexed,
         }
 
     def _resolve_evidence(ids: list[str]) -> dict[str, EvidenceCandidate]:
