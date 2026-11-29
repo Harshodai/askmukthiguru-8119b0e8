@@ -475,4 +475,81 @@ test.describe('Editorial Workbench Multi-Clip UI', () => {
       await context.close();
     }
   });
+  test('guards historical evidence and follows queued renders to completion', async ({ context, adminFixture }) => {
+    test.setTimeout(90_000);
+    await context.addInitScript(() => {
+      localStorage.setItem('askmukthiguru_disclaimer_accepted', 'true');
+      localStorage.setItem('askmukthiguru_tour_completed', '1');
+      localStorage.setItem('askmukthiguru_consent_v1', 'rejected');
+    });
+    const page = await context.newPage();
+    const projectId = randomUUID();
+    const jobId = randomUUID();
+    let evidenceStatus: 'ineligible' | 'unavailable' | 'eligible' = 'ineligible';
+    let failProjects = false;
+    let renderReads = 0;
+    let renderPosts = 0;
+    const project = {
+      project_id: projectId, title: 'Historical evidence', topic: 'Stillness', status: 'approved',
+      approved_by: 'reviewer-1',
+      script: {
+        script_id: 'scr-status-1',
+        blocks: [{ block_id: 'b1', block_type: 'exact_quote', text: 'A source excerpt.', teacher_attributed: 'preethaji', evidence_ids: ['ev-1'] }],
+        verification: { passed: true, unsupported_count: 0, misattributed_count: 0, quote_mismatch_count: 0, summary: 'Previously verified.' },
+      },
+    };
+    await page.route(/\/api\/editorial\/projects/, async (route) => {
+      const url = route.request().url();
+      if (url.endsWith('/projects') && route.request().method() === 'GET') {
+        if (failProjects) return route.fulfill({ status: 503, json: { detail: 'Temporarily unavailable' } });
+        return route.fulfill({ status: 200, json: { projects: [{ ...project, script_evidence_status: evidenceStatus }] } });
+      }
+      if (url.endsWith(`/projects/${projectId}/renders`)) {
+        if (route.request().method() === 'POST') {
+          renderPosts++;
+          return route.fulfill({ status: 202, json: { id: jobId, script_id: 'scr-status-1', state: 'queued' } });
+        }
+        renderReads++;
+        const state = renderReads === 1 ? 'queued' : renderReads === 2 ? 'rendering' : 'completed';
+        return route.fulfill({ status: 200, json: { renders: [{ id: jobId, script_id: 'scr-status-1', job_kind: 'single', state }] } });
+      }
+      await route.continue();
+    });
+    try {
+      await signInAdmin(page, adminFixture.admin);
+      await page.getByRole('tab', { name: /script & fact-check/i }).click();
+      const load = page.getByRole('button', { name: /load projects/i });
+      await load.click();
+      const select = page.getByLabel('Choose an editorial project');
+      await select.selectOption(projectId);
+      await expect(page.getByRole('status').filter({ hasText: /script evidence is ineligible/i })).toBeVisible();
+      await expect(page.getByText('approved (historical)', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: /render clip|mark project published/i })).toHaveCount(0);
+
+      evidenceStatus = 'unavailable';
+      await load.click();
+      await expect(page.getByRole('status').filter({ hasText: /eligibility could not be confirmed/i })).toBeVisible();
+      await expect(page.getByRole('button', { name: /render clip|mark project published/i })).toHaveCount(0);
+
+      evidenceStatus = 'eligible';
+      await load.click();
+      await expect(page.getByRole('status').filter({ hasText: /script evidence is currently eligible/i })).toBeVisible();
+      await page.getByRole('button', { name: 'Render Clip b1' }).click();
+      await expect(page.getByText('queued', { exact: true })).toBeVisible();
+      await expect(page.getByText('rendering', { exact: true })).toBeVisible({ timeout: 5_000 });
+      await expect(page.getByText('completed', { exact: true })).toBeVisible({ timeout: 5_000 });
+      await expect(page.getByRole('button', { name: /download mp4/i })).toBeVisible();
+      expect(renderPosts).toBe(1);
+      expect(renderReads).toBeGreaterThanOrEqual(3);
+
+      failProjects = true;
+      await load.click();
+      await expect(page.getByRole('status').filter({ hasText: /eligibility could not be confirmed/i })).toBeVisible();
+      await expect(page.getByRole('button', { name: /render clip|download mp4|mark project published/i })).toHaveCount(0);
+      expect(renderPosts).toBe(1);
+    } finally {
+      await context.close();
+    }
+  });
+
 });
