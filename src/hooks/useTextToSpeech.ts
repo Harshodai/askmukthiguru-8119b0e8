@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { LANGUAGES } from '@/components/chat/LanguageSelector';
 import { BACKEND_URL_OR_LOCAL } from '@/lib/backendUrl';
 import { getAccessToken } from '@/lib/chat/auth';
-import { normalizeForSpeech } from '@/lib/audio/spokenTextNormalizer';
+import { normalizeForSpeech, SARVAM_TTS_MAX_CHARS, splitForSarvamTTS } from '@/lib/audio/spokenTextNormalizer';
 import { StreamingAudioQueue, unlockAudioPlayback } from '@/lib/audio/StreamingAudioQueue';
 
 export { unlockAudioPlayback };
@@ -271,25 +271,11 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
   }, [getStreamingQueue]);
 
   /**
-   * Synthesize and enqueue an individual sentence incrementally (streaming TTS).
-   * Guaranteed strictly in-order via pendingAudioMap and sequence counter.
+   * Synthesize exactly one provider-safe chunk. The sequence number is reserved
+   * before any awaits, so overlapping sentence streams cannot reorder chunks.
    */
-  const speakSentence = useCallback(
-    async (sentence: string, isLast = false, langOverride?: string): Promise<void> => {
-      const clean = normalizeForSpeech(sentence);
-      if (!clean) {
-        if (isLast) {
-          totalSentencesRef.current = nextSeqRef.current;
-          flushOrderedQueue();
-        }
-        return;
-      }
-
-      const seq = nextSeqRef.current++;
-      if (isLast) {
-        totalSentencesRef.current = nextSeqRef.current;
-      }
-
+  const synthesizeSentenceChunk = useCallback(
+    async (clean: string, seq: number, langOverride?: string): Promise<void> => {
       const generation = generationRef.current;
       const controller = new AbortController();
       pendingRequestsRef.current.add(controller);
@@ -348,6 +334,42 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
   );
 
   /**
+   * Preserve every spoken word while limiting each Sarvam request to 500
+   * characters. Reserve all positions synchronously, then synthesize at most
+   * two chunks in parallel; playback remains ordered by sequence number.
+   */
+  const speakSentence = useCallback(
+    async (sentence: string, isLast = false, langOverride?: string): Promise<void> => {
+      const chunks = splitForSarvamTTS(sentence);
+      if (!chunks.length) {
+        if (isLast) {
+          totalSentencesRef.current = nextSeqRef.current;
+          flushOrderedQueue();
+        }
+        return;
+      }
+      const generation = generationRef.current;
+      const firstSeq = nextSeqRef.current;
+      nextSeqRef.current += chunks.length;
+      if (isLast) {
+        totalSentencesRef.current = nextSeqRef.current;
+      }
+
+      let nextIndex = 0;
+      const worker = async () => {
+        while (nextIndex < chunks.length && generation === generationRef.current) {
+          const index = nextIndex++;
+          await synthesizeSentenceChunk(chunks[index], firstSeq + index, langOverride);
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(2, chunks.length) }, () => worker()),
+      );
+    },
+    [synthesizeSentenceChunk, flushOrderedQueue],
+  );
+
+  /**
    * Finalizes streaming audio queue when all sentences have been dispatched.
    */
   const finishStream = useCallback(() => {
@@ -386,7 +408,17 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
       }
 
       const cleanText = normalizeForSpeech(text);
-      if (!cleanText.trim()) return;
+      if (!cleanText.trim()) {
+        pendingRequestsRef.current.delete(controller);
+        return;
+      }
+      if (cleanText.length > SARVAM_TTS_MAX_CHARS) {
+        // The monolithic path used to send up to 5,000 chars in ONE request,
+        // which Sarvam rejects (>500). Reuse the ordered incremental player.
+        pendingRequestsRef.current.delete(controller);
+        await speakSentence(cleanText, true, langOverride);
+        return;
+      }
 
       try {
         setIsSpeaking(true);
@@ -402,7 +434,7 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify({
-            text: cleanText.slice(0, 5000),
+            text: cleanText,
             target_language_code: langOverride || lang,
             speaker: speaker || 'priya',
           }),
@@ -477,7 +509,7 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
         playNativeTTS(cleanText, langOverride);
       }
     },
-    [isSupported, playNativeTTS, lang, speaker, cancelPending]
+    [isSupported, playNativeTTS, lang, speaker, cancelPending, speakSentence]
   );
 
   const stop = useCallback(() => {
