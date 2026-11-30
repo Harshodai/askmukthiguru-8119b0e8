@@ -37,31 +37,78 @@ _REDIS_QUERY_PATTERNS = (
 )
 
 
+def _resolve_qdrant_api_key() -> str | None:
+    key = os.getenv("QDRANT_API_KEY")
+    if key:
+        return key
+    settings = _load_settings()
+    val = getattr(settings, "qdrant_api_key", None) if settings else None
+    return str(val) if val else None
+
+
+def _is_qdrant_forbidden(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    msg = str(exc).lower()
+    return status == 403 or "403" in msg or "global access is required" in msg
+
+
 def _flush_qdrant(qdrant_url: str, collection_names: Iterable[str]) -> dict[str, str]:
-    """Delete and recreate only known semantic-cache collections."""
+    """Delete and recreate only known semantic-cache collections.
+
+    Uses ``QDRANT_API_KEY`` when available and falls back to deleting all points
+    inside existing collections if collection-level delete/create returns 403
+    under a collection-scoped RBAC key.
+    """
     try:
         from qdrant_client import QdrantClient
-        from qdrant_client.models import Distance, VectorParams
+        from qdrant_client.models import Distance, Filter, FilterSelector, VectorParams
     except ImportError:
         logger.warning("qdrant_client not installed — skipping Qdrant flush.")
         return {name: "qdrant_client_unavailable" for name in collection_names}
 
     results: dict[str, str] = {}
+    api_key = _resolve_qdrant_api_key()
     try:
-        client = QdrantClient(url=qdrant_url, timeout=10)
+        client = QdrantClient(url=qdrant_url, api_key=api_key, timeout=10)
         collections = {c.name for c in client.get_collections().collections}
         for name in collection_names:
-            if name in collections:
-                client.delete_collection(name)
-                logger.info("Deleted Qdrant semantic-cache collection %s", name)
+            existed = name in collections
+            if existed:
+                try:
+                    client.delete_collection(name)
+                    logger.info("Deleted Qdrant semantic-cache collection %s", name)
+                except Exception as del_exc:
+                    if not _is_qdrant_forbidden(del_exc):
+                        raise
+                    client.delete(
+                        collection_name=name,
+                        points_selector=FilterSelector(filter=Filter()),
+                        wait=True,
+                    )
+                    results[name] = "cleared_points"
+                    logger.info(
+                        "Cleared points in Qdrant semantic-cache collection %s (collection-scoped key)",
+                        name,
+                    )
+                    continue
             else:
                 logger.info("Qdrant semantic-cache collection %s was absent", name)
-            client.create_collection(
-                collection_name=name,
-                vectors_config=VectorParams(size=1024, distance=Distance.COSINE),
-            )
-            results[name] = "recreated"
-            logger.info("Recreated empty Qdrant semantic-cache collection %s", name)
+            try:
+                client.create_collection(
+                    collection_name=name,
+                    vectors_config=VectorParams(size=1024, distance=Distance.COSINE),
+                )
+                results[name] = "recreated"
+                logger.info("Recreated empty Qdrant semantic-cache collection %s", name)
+            except Exception as create_exc:
+                if _is_qdrant_forbidden(create_exc) and not existed:
+                    results[name] = "absent"
+                    logger.info(
+                        "Qdrant semantic-cache collection %s absent (collection-scoped key)",
+                        name,
+                    )
+                else:
+                    raise
     except Exception as exc:
         logger.error("Qdrant query-cache flush failed: %s", exc)
         for name in collection_names:

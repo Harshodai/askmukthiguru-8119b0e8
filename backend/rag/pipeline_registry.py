@@ -28,11 +28,15 @@ This is the DISPATCH registry. ``rag.node_registry`` remains the node-function
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
 from rag.states import GraphState
+
+logger = logging.getLogger(__name__)
+
 
 # Route callables are typed loosely: a route returns whatever
 # add_conditional_edges accepts — a node name, END, or a list of Send().
@@ -95,11 +99,20 @@ def _first_person_claims(state: GraphState) -> bool:
         return False
     if state.get("personalize_clip") or state.get("general_knowledge_mode"):
         return False
+    question = str(state.get("question") or "").strip()
+    if question:
+        try:
+            from app.config import settings
+            from rag.nodes.intent import _is_logistics_query
+
+            if getattr(settings, "live_logistics_enabled", False) and _is_logistics_query(question):
+                return False
+        except (ImportError, AttributeError, TypeError) as exc:
+            logger.debug("Could not classify live logistics query: %s", type(exc).__name__)
     if state.get("domain_route") == "teaching":
         # Explicit upstream teaching-lane decision (OffTopicStage): claim it so
         # the answer is a clip or the static abstain, never general prose.
         return True
-    question = str(state.get("question") or "").strip()
     if not question:
         # Preserve legacy direct graph invocations that do not seed a question.
         return True

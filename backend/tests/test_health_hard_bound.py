@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -82,7 +83,9 @@ def test_health_endpoint_returns_within_hard_bound_even_if_a_check_hangs(monkeyp
 
     async def _drive():
         start = time.monotonic()
-        resp = await health_module.health_endpoint(request=object(), container=object())
+        resp = await health_module.health_endpoint(
+            request=SimpleNamespace(headers={}), container=object()
+        )
         elapsed = time.monotonic() - start
         return resp, elapsed
 

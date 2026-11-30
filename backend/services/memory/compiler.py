@@ -187,13 +187,25 @@ def _load_okf_entries() -> list[dict[str, Any]]:
     ]
 
 
+_EMBED_BATCH_SIZE = 16
+
+
 def _embed_texts(texts: list[str]) -> list[list[float]]:
-    """Return dense embeddings using the project's EmbeddingService."""
+    """Return dense embeddings in bounded batches to prevent OOM in Celery/API containers."""
+    if not texts:
+        return []
+    import gc
+
     from services.embedding_service import get_embedding_service
 
     svc = get_embedding_service()
-    # Blocking call — run in thread so caller can await if desired
-    return svc.encode(texts)
+    if len(texts) <= _EMBED_BATCH_SIZE:
+        return svc.encode(texts)
+    out: list[list[float]] = []
+    for start in range(0, len(texts), _EMBED_BATCH_SIZE):
+        out.extend(svc.encode(texts[start : start + _EMBED_BATCH_SIZE]))
+        gc.collect()
+    return out
 
 
 def apply_updated_defaults(

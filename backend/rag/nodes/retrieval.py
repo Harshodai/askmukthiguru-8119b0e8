@@ -17,7 +17,7 @@ from app.metrics import (
     GUARDRAILS_BLOCKED,
     RETRIEVAL_SCORE_HISTOGRAM,
 )
-from app.tracing import trace_rag_node
+from app.tracing import rag_span, trace_rag_node
 from domain.spiritual_ontology import resolve_teacher_domain
 from guardrails.lightweight_handler import contains_prompt_injection
 from rag.context_graph import plan_context_graph
@@ -1369,9 +1369,20 @@ async def retrieve_for_single_query(
 
     tasks = [summary_task, chunk_task]
 
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+    async with rag_span(
+        "rag.retrieval.qdrant_hybrid",
+        query_length=len(query_for_embedding),
+        query_tier=query_tier,
+        fusion_strategy=fusion_strat,
+        grouped_search=hasattr(qdrant, "search_groups"),
+        candidate_limit=chunk_limit,
+    ) as span:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
     summary_results = results[0] if not isinstance(results[0], Exception) else []
     chunk_results = results[1] if not isinstance(results[1], Exception) else []
+    if span:
+        span.set_attribute("rag.summary_results", len(summary_results))
+        span.set_attribute("rag.chunk_results", len(chunk_results))
 
     resolved_chunks = []
     seen_parents = set()
@@ -2020,7 +2031,14 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
             _compute_query_for_embedding(q, chat_history, hyde_text) for q in primary_queries
         ]
         try:
-            batched = await asyncio.to_thread(embedder.encode_batch, primary_query_texts)
+            async with rag_span(
+                "rag.retrieval.embed_queries",
+                query_count=len(primary_query_texts),
+                retrieval_lane=retrieval_lane,
+            ) as span:
+                batched = await asyncio.to_thread(embedder.encode_batch, primary_query_texts)
+                if span:
+                    span.set_attribute("rag.embedding_count", len(batched.get("dense", [])))
             precomputed_embeddings = [
                 {"dense": batched["dense"][i], "sparse": batched["sparse"][i]}
                 for i in range(len(primary_queries))
@@ -2132,7 +2150,14 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
     if bm25_task is not None:
         await emit_status(config, "Searching keyword index...", node="retrieve_documents")
         try:
-            bm25_results = await bm25_task
+            async with rag_span(
+                "rag.retrieval.bm25",
+                retrieval_lane=retrieval_lane,
+                result_limit=getattr(settings, "bm25_result_limit", 10),
+            ) as span:
+                bm25_results = await bm25_task
+                if span:
+                    span.set_attribute("rag.result_count", len(bm25_results))
             logger.info(f"BM25 sparse search returned {len(bm25_results)} results")
         except Exception as bm25_err:
             logger.warning(f"BM25 sparse search failed (non-fatal): {bm25_err}")
@@ -2608,9 +2633,16 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
         try:
             graph_budget = float(getattr(settings, "rag_graph_context_timeout", 3.0))
             lane_trace["kg_context_chars"] = 0
-            graph_context = await asyncio.wait_for(
-                query_neo4j_subgraph(base_question, scope=scope), timeout=graph_budget
-            )
+            async with rag_span(
+                "rag.retrieval.neo4j_context",
+                retrieval_lane=retrieval_lane,
+                timeout_seconds=graph_budget,
+            ) as span:
+                graph_context = await asyncio.wait_for(
+                    query_neo4j_subgraph(base_question, scope=scope), timeout=graph_budget
+                )
+                if span:
+                    span.set_attribute("rag.context_chars", len(graph_context or ""))
             if graph_context and graph_context.strip():
                 graph_doc = {
                     "text": (

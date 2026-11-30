@@ -417,6 +417,7 @@ def test_editorial_join_rejects_below_minimum_without_rewriting(monkeypatch):
     import asyncio
 
     monkeypatch.setattr(settings, "first_person_relevance_gate_enabled", True)
+    monkeypatch.setattr(settings, "first_person_relevance_min_score", 3)
 
     def _rejecting_evaluator(*args, **kwargs):
         kwargs["scores_out"].append(2)

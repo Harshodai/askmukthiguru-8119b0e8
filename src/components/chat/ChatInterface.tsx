@@ -54,7 +54,7 @@ import { hapticAudio } from '@/lib/audio/hapticAudio';
 
 
 import { derivePrePracticeInsights } from '@/lib/profileStorage';
-import { sendMessage, sendMessageStreaming, uploadChatAttachment, MessagePayload, StreamChunk, generateConversationTitle, queueMemoryExtraction, setLanguage as setAILanguage, ProactiveSereneMindTrigger, RecommendedCourse, getAIConfig } from '@/lib/aiService';
+import { sendMessage, sendMessageStreaming, uploadChatAttachment, MessagePayload, StreamChunk, generateConversationTitle, queueMemoryExtraction, setLanguage as setAILanguage, ProactiveSereneMindTrigger, getAIConfig } from '@/lib/aiService';
 import {
   PERSONALIZE_TEACHING_PROMPT,
   personalizeTeachingEnabled,
@@ -62,7 +62,6 @@ import {
 } from '@/lib/chat/personalize';
 import type { BackendMetadata, LiveLogisticsEvent, GuidancePlan, AnswerEvidence, GroundingState, TeachingPreview } from '@/lib/chat/types';
 import { FluidTokenPacer } from '@/lib/streaming/FluidTokenPacer';
-import { getCourse } from '@/lib/healingCourses';
 import { supabase } from '@/integrations/supabase/client';
 import { getLastCompletedMeditationTimestamp, loadMeditationSessions } from '@/lib/meditationStorage';
 import { hashMessages, getCachedResponse, setCachedResponse, clearResponseCache } from '@/lib/responseCache';
@@ -106,7 +105,6 @@ import { useAssistants } from '@/hooks/useAssistants';
 import { ChatComposer } from './ChatComposer';
 import { QuotaAuthPrompt } from './QuotaAuthPrompt';
 import { QuotaCounter } from './QuotaCounter';
-import { HealingPathCard, type HealingCourseRecommendation, type UserTurn } from './HealingPathCard';
 import { useAutoTranslate } from '@/hooks/useAutoTranslate';
 
 import { buildPersonalisedWelcome } from './ChatHelpers';
@@ -236,30 +234,6 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     setResponsePreferences({ ...DEFAULT_RESPONSE_PREFERENCES });
   }, []);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [recommendedCourse, setRecommendedCourse] = useState<HealingCourseRecommendation | null>(null);
-  const userTurnHistory = useMemo<UserTurn[]>(
-    () =>
-      messages
-        .filter((m) => m.role === 'user')
-        .slice(-5)
-        .map((m) => ({
-          text: m.content,
-          timestamp: m.timestamp instanceof Date ? m.timestamp.getTime() : new Date(m.timestamp).getTime(),
-        })),
-    [messages],
-  );
-  const mapRecommendedCourse = useCallback(
-    (raw: RecommendedCourse | null | undefined): HealingCourseRecommendation | null => {
-      if (!raw?.slug) return null;
-      return {
-        slug: raw.slug,
-        title: getCourse(raw.slug)?.title ?? raw.slug,
-        reason: raw.reason ?? '',
-        trigger_signal: raw.signal ?? 'general',
-      };
-    },
-    [],
-  );
   const [sourcesPanelOpen, setSourcesPanelOpen] = useState(false);
   const [sourcesFilterMessageId, setSourcesFilterMessageId] = useState<string | null>(null);
   const [showPersonalizeModal, setShowPersonalizeModal] = useState(false);
@@ -1499,7 +1473,6 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
         let streamedBlockReason: string | null = null;
         let streamedProactiveSereneMind: ProactiveSereneMindTrigger | null = null;
         let streamedFollowUpSuggestions: string[] = [];
-        let streamedRecommendedCourse: RecommendedCourse | null = null;
         let streamedConfidenceScore: number | null = null;
         let streamedConfidenceReason: string | null = null;
         let streamedLiveLogisticsEvents: LiveLogisticsEvent[] = [];
@@ -1649,7 +1622,6 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
             streamedBlockReason = chunk.blockReason ?? null;
             streamedProactiveSereneMind = chunk.proactiveSereneMind ?? null;
             streamedFollowUpSuggestions = chunk.followUpSuggestions ?? [];
-            streamedRecommendedCourse = chunk.recommendedCourse ?? null;
             streamedConfidenceScore = chunk.confidenceScore ?? null;
             streamedConfidenceReason = chunk.confidenceReason ?? null;
             streamedLiveLogisticsEvents = chunk.liveLogisticsEvents ?? [];
@@ -1814,7 +1786,6 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
             setMeditationStep(streamedMedStep);
           }
 
-          setRecommendedCourse(mapRecommendedCourse(streamedRecommendedCourse));
 
           // Trigger Serene Mind based on response signals
           if (streamedBlocked) {
@@ -2171,8 +2142,6 @@ openSereneMind('audio', true);
         if (response.meditationStep !== undefined) {
           setMeditationStep(response.meditationStep);
         }
-
-        setRecommendedCourse(mapRecommendedCourse(response.recommendedCourse));
 
         if (response.intent === 'MEDITATION' || response.intent === 'MEDITATION_CONTINUE') {
           // Voluntary request: non-gated
@@ -2543,7 +2512,6 @@ const handleNewConversation = useCallback(async (continuationSummary?: string) =
   setCurrentConversation(newConversation);
   await setCurrentConversationId(newConversation.id, historyScope);
   setMessages([welcomeMessage]);
-  setRecommendedCourse(null);
   setConversationContextExhausted(false);
   setInputValue('');
   setRefreshTrigger(prev => prev + 1);
@@ -2571,7 +2539,6 @@ const handleNewIncognitoConversation = async () => {
 
   setCurrentConversation(newConversation);
   setMessages([welcomeMessage]);
-  setRecommendedCourse(null);
   setConversationContextExhausted(false);
   setRefreshTrigger(prev => prev + 1);
 };
@@ -2600,7 +2567,6 @@ const handleSelectConversation = useCallback(async (conversation: Conversation) 
   setCurrentConversation(conversation);
   await setCurrentConversationId(conversation.id, historyScope);
   setMessages(conversation.messages);
-  setRecommendedCourse(null);
   setConversationContextExhausted(false);
   // Scroll to bottom when switching conversations
   isNearBottomRef.current = true;
@@ -3169,15 +3135,6 @@ return (
                 remaining={quotaMeta.remaining}
                 totalLimit={quotaMeta.totalLimit}
                 retryAfterSeconds={quotaMeta.retryAfterSeconds}
-              />
-            )}
-            {!isTyping && !isStreaming && !showInstantPill && (
-              <HealingPathCard
-                lastUserText={[...messages].reverse().find((m) => m.role === 'user')?.content ?? ''}
-                recommendedCourse={recommendedCourse}
-                userTurnHistory={userTurnHistory}
-                onAskGuru={(prompt) => handleSubmit(undefined, prompt)}
-                onOpenSereneMind={() => openSereneMind('audio')}
               />
             )}
             <QueuedMessagesTray

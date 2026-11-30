@@ -208,8 +208,24 @@ export function TraceDrawer({ queryId, onClose }: Props) {
                 </div>
               </div>
               <div>
-                <div className="text-xs text-muted-foreground">Model</div>
-                <div className="font-mono text-xs">{trace.query?.model || "unknown"}</div>
+                <div className="text-xs text-muted-foreground">Route · Tier</div>
+                <div className="font-mono text-xs flex flex-wrap items-center gap-1.5">
+                  <span>{trace.query?.route_decision || "standard"}</span>
+                  {trace.query?.query_tier && (
+                    <Badge variant="outline" className="text-[10px] h-5">
+                      {trace.query.query_tier}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-muted-foreground">
+                  {trace.query?.route_decision === "off_topic_domain_boundary" ||
+                  trace.query?.route_decision?.startsWith("first_person_")
+                    ? "Auxiliary Model (classifier/judge)"
+                    : "Model"}
+                </div>
+                <div className="font-mono text-xs">{trace.query?.model || "none"}</div>
               </div>
               <div>
                 <div className="text-xs text-muted-foreground">Tokens</div>
@@ -229,30 +245,55 @@ export function TraceDrawer({ queryId, onClose }: Props) {
 
             {/* Judge */}
             <section>
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-sm font-medium">Judge scores (RAGAS)</h3>
-                {trace.response && (
-                  <HallucinationBadge flag={!!trace.response.hallucination_flag} />
-                )}
-              </div>
-              {trace.response ? (
-                <>
-                  <div className="grid grid-cols-2 gap-3">
-                    <JudgeScoreBar label="Faithfulness" value={trace.response.faithfulness ?? 0} />
-                    <JudgeScoreBar label="Answer relevancy" value={trace.response.answer_relevancy ?? 0} />
-                    <JudgeScoreBar label="Context precision" value={trace.response.context_precision ?? 0} />
-                    <JudgeScoreBar label="Context recall" value={trace.response.context_recall ?? 0} />
-                  </div>
-                  {trace.response.judge_reasoning && (
-                    <div className="text-xs text-muted-foreground mt-3 italic">
-                      Judge: "{trace.response.judge_reasoning}" (confidence{" "}
-                      {fmtPct(trace.response.confidence ?? 0)})
+              {(() => {
+                const resp = trace.response;
+                const hasJudgeScores = Boolean(
+                  resp &&
+                    (resp.answer_relevancy != null ||
+                      resp.context_precision != null ||
+                      resp.context_recall != null ||
+                      (resp.faithfulness != null && resp.faithfulness > 0) ||
+                      resp.judge_reasoning),
+                );
+                return (
+                  <>
+                    <div className="flex items-center justify-between mb-2">
+                      <h3 className="text-sm font-medium">Judge scores (RAGAS)</h3>
+                      {resp ? (
+                        hasJudgeScores ? (
+                          <HallucinationBadge flag={!!resp.hallucination_flag} />
+                        ) : (
+                          <Badge variant="outline">Not evaluated</Badge>
+                        )
+                      ) : null}
                     </div>
-                  )}
-                </>
-              ) : (
-                <div className="text-xs text-muted-foreground">No response or judge scores recorded.</div>
-              )}
+                    {resp ? (
+                      hasJudgeScores ? (
+                        <>
+                          <div className="grid grid-cols-2 gap-3">
+                            <JudgeScoreBar label="Faithfulness" value={resp.faithfulness ?? null} />
+                            <JudgeScoreBar label="Answer relevancy" value={resp.answer_relevancy ?? null} />
+                            <JudgeScoreBar label="Context precision" value={resp.context_precision ?? null} />
+                            <JudgeScoreBar label="Context recall" value={resp.context_recall ?? null} />
+                          </div>
+                          {resp.judge_reasoning && (
+                            <div className="text-xs text-muted-foreground mt-3 italic">
+                              Judge: "{resp.judge_reasoning}" (confidence{" "}
+                              {fmtPct(resp.confidence ?? 0)})
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="text-xs text-muted-foreground">
+                          RAGAS judge did not run on this route (deterministic boundary or verbatim clip).
+                        </div>
+                      )
+                    ) : (
+                      <div className="text-xs text-muted-foreground">No response or judge scores recorded.</div>
+                    )}
+                  </>
+                );
+              })()}
             </section>
 
             <Separator />

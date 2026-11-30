@@ -325,15 +325,41 @@ def supabase_client():
         pytest.skip(f"Supabase client initialization failed: {e}")
 
 
+_MANAGED_TEST_LOOP = None
+
+
+def _install_managed_test_loop():
+    """Replace and close only loops created by this fixture."""
+    global _MANAGED_TEST_LOOP
+    if _MANAGED_TEST_LOOP is not None and not _MANAGED_TEST_LOOP.is_closed():
+        _MANAGED_TEST_LOOP.close()
+    _MANAGED_TEST_LOOP = asyncio.new_event_loop()
+    asyncio.set_event_loop(_MANAGED_TEST_LOOP)
+
+
+def _ensure_current_event_loop():
+    """Keep get_event_loop() usable after tests that call asyncio.run()."""
+    global _MANAGED_TEST_LOOP
+    try:
+        current = asyncio.get_event_loop()
+    except RuntimeError:
+        current = None
+    if current is None or current.is_closed():
+        _MANAGED_TEST_LOOP = asyncio.new_event_loop()
+        asyncio.set_event_loop(_MANAGED_TEST_LOOP)
+
+
 @pytest.fixture(autouse=True)
 def _restore_event_loop():
-    # ponytail: asyncio.run() closes and unsets the thread's current event loop;
+    # asyncio.run() closes and unsets the thread's current event loop;
     # downstream tests using get_event_loop() then raise RuntimeError. Keep a
-    # current loop alive before and after each test so cross-file ordering works.
-    asyncio.set_event_loop(asyncio.new_event_loop())
+    # current loop alive before and after each test, but close every loop that
+    # this fixture created before replacing it so thousands of tests do not
+    # leak selector file descriptors.
+    _install_managed_test_loop()
     yield
     _close_global_redis_pool()
-    asyncio.set_event_loop(asyncio.new_event_loop())
+    _ensure_current_event_loop()
 
 
 def _close_global_redis_pool():

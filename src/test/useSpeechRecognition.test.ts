@@ -162,6 +162,52 @@ describe('useSpeechRecognition native cleanup', () => {
 
     expect(mockRecognition.abort).toHaveBeenCalledTimes(1);
   });
+
+  it('falls back to MediaRecorder recording mode on SpeechRecognition network error', async () => {
+    const mockStop = vi.fn();
+    const mockStart = vi.fn();
+    const mockTrackStop = vi.fn();
+    const mockGetUserMedia = vi.fn().mockResolvedValue({
+      getTracks: () => [{ stop: mockTrackStop }],
+    });
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: mockGetUserMedia },
+    });
+    class MockMediaRecorder {
+      static isTypeSupported = () => true;
+      mimeType = 'audio/webm';
+      ondataavailable: ((e: unknown) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start = mockStart;
+      stop = mockStop;
+    }
+    Object.defineProperty(window, 'MediaRecorder', {
+      configurable: true,
+      value: MockMediaRecorder,
+    });
+
+    const onError = vi.fn();
+    const { result } = renderHook(() =>
+      useSpeechRecognition({ useSarvam: false, onError })
+    );
+
+    await act(async () => {
+      result.current.startListening();
+    });
+    await act(async () => {
+      mockRecognition.onerror?.({ error: 'network', message: 'network' });
+    });
+
+    expect(result.current.transportMode).toBe('recording');
+    expect(result.current.error).toBeNull();
+    expect(onError).not.toHaveBeenCalled();
+    expect(mockGetUserMedia).toHaveBeenCalledWith({ audio: true });
+    expect(mockStart).toHaveBeenCalledTimes(1);
+
+    delete (window as { MediaRecorder?: unknown }).MediaRecorder;
+  });
 });
 
 describe('LanguageSelector', () => {

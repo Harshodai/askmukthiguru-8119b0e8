@@ -10,7 +10,13 @@ Requires Redis (already in docker-compose.yml) as broker + backend.
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 from typing import Any
+
+_BACKEND_ROOT = str(Path(__file__).resolve().parent)
+if _BACKEND_ROOT not in sys.path:
+    sys.path.insert(0, _BACKEND_ROOT)
 
 # Apply thread-count caps (OMP/MKL/BLIS/OpenBLAS) before any heavy import.
 # configure_threading() is also called from app/main.py for the uvicorn process;

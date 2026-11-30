@@ -3237,30 +3237,9 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         # the same ceiling the retrieval itself used.
         bounded_limit = int(max_clips) if int(max_clips) > 0 else len(contexts)
         primary = list(contexts[:bounded_limit])
-        merged: list[ParentContext] = list(primary) + list(contexts[bounded_limit:])
+        tail = list(contexts[bounded_limit:])
 
-        if enrich_enabled:
-            merged = _widen(primary) + list(contexts[bounded_limit:])
-            widened_count = sum(
-                1
-                for before, after in zip(primary, merged[: len(primary)])
-                if _span_count([after]) > _span_count([before])
-            )
-            logger.debug(
-                "[FirstPersonPipeline] enrichment window: %d/%d context(s) widened, %d -> %d span(s)",
-                widened_count,
-                len(primary),
-                _span_count(primary),
-                _span_count(merged[: len(primary)]),
-            )
-
-        # --- OKF concept expansion (Component 3, flag-gated, default OFF) ---
-        # The curated doctrine matrix is a mtime-cached ndarray (48x0.04 ms, no network,
-        # no daemon). Matched entry tags/titles become ONE extra payload-filtered
-        # retrieval pass. Appended AFTER the vector parents and still gated by the
-        # harness, so this is additive only: it can never reorder, drop or replace a
-        # primary context and it never generates text (serving invariant #3).
-        if okf_enabled and query_dense_vector:
+        def _fetch_okf_contexts() -> tuple[list[str], list[ParentContext]]:
             from services.first_person_context_store import (  # noqa: PLC0415
                 FirstPersonContextStoreError,
             )
@@ -3280,59 +3259,39 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     ),
                 )
             except (ImportError, OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
-                # Additive: never delay or break serving. Concrete types only (exception
-                # ratchet): a missing compiled.json, a numpy import failure, or a shape
-                # mismatch. An unexpected programming error is NOT swallowed here.
                 logger.debug(
                     "[FirstPersonPipeline] OKF concept expansion failed: %s; no concepts",
                     type(exc).__name__,
                 )
-                okf_terms = []
-
-            if okf_terms:
-                try:
-                    okf_contexts: list[ParentContext] = ctx_store.retrieve(
-                        query_dense=query_dense_vector,
-                        query_sparse=query_sparse_vector,
-                        guru_id=teacher_id,
-                        limit_parents=max_clips,
-                        spans_per_parent=max_spans,
-                        concept_ids=okf_terms,
-                    )
-                except (
-                    FirstPersonContextStoreError,
-                    OSError,
-                    ValueError,
-                    TypeError,
-                    KeyError,
-                    RuntimeError,
-                ) as exc:
-                    logger.debug(
-                        "[FirstPersonPipeline] OKF concept retrieval failed: %s; "
-                        "keeping primary contexts",
-                        type(exc).__name__,
-                    )
-                    okf_contexts = []
-
-                seen_okf_ids = {_parent_id(ctx) for ctx in merged if _parent_id(ctx)}
-                okf_appended: list[ParentContext] = []
-                for ctx in okf_contexts or []:
-                    parent_id = _parent_id(ctx)
-                    if parent_id and parent_id in seen_okf_ids:
-                        continue
-                    if parent_id:
-                        seen_okf_ids.add(parent_id)
-                    okf_appended.append(ctx)
-                logger.debug(
-                    "[FirstPersonPipeline] OKF expansion: %d concept(s) -> %d extra context(s)",
-                    len(okf_terms),
-                    len(okf_appended),
+                return [], []
+            if not okf_terms:
+                return [], []
+            try:
+                retrieved = ctx_store.retrieve(
+                    query_dense=query_dense_vector,
+                    query_sparse=query_sparse_vector,
+                    guru_id=teacher_id,
+                    limit_parents=max_clips,
+                    spans_per_parent=max_spans,
+                    concept_ids=okf_terms,
                 )
-                if okf_appended:
-                    bounded_okf = okf_appended[:bounded_limit]
-                    merged = merged + (_widen(bounded_okf) if enrich_enabled else bounded_okf)
+                return okf_terms, retrieved
+            except (
+                FirstPersonContextStoreError,
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                RuntimeError,
+            ) as exc:
+                logger.debug(
+                    "[FirstPersonPipeline] OKF concept retrieval failed: %s; "
+                    "keeping primary contexts",
+                    type(exc).__name__,
+                )
+                return okf_terms, []
 
-        if graph_enabled:
+        def _fetch_graph_contexts() -> tuple[list[str], list[ParentContext]]:
             try:
                 concepts = expand_query_concepts(
                     retrieval_query,
@@ -3348,53 +3307,108 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     "[FirstPersonPipeline] expand_query_concepts failed: %s; no graph concepts",
                     type(exc).__name__,
                 )
-                concepts = []
-
-            if concepts:
-                # Additive filter: the primary unfiltered pass above stays authoritative,
-                # because an untagged span would never match a concept filter.
-                try:
-                    extra_contexts: list[ParentContext] = ctx_store.retrieve(
-                        query_dense=query_dense_vector,
-                        query_sparse=query_sparse_vector,
-                        guru_id=teacher_id,
-                        limit_parents=max_clips,
-                        spans_per_parent=max_spans,
-                        concept_ids=concepts,
-                    )
-                except Exception as exc:
-                    logger.debug(
-                        "[FirstPersonPipeline] graph-expanded retrieval failed: %s; keeping primary contexts",
-                        type(exc).__name__,
-                    )
-                    extra_contexts = []
-
-                seen_parent_ids = {_parent_id(ctx) for ctx in merged if _parent_id(ctx)}
-                appended: list[ParentContext] = []
-                for ctx in extra_contexts or []:
-                    parent_id = _parent_id(ctx)
-                    if parent_id and parent_id in seen_parent_ids:
-                        continue
-                    if parent_id:
-                        seen_parent_ids.add(parent_id)
-                    appended.append(ctx)
-                logger.debug(
-                    "[FirstPersonPipeline] graph expansion: %d concept(s) -> %d extra context(s) appended",
-                    len(concepts),
-                    len(appended),
+                return [], []
+            if not concepts:
+                return [], []
+            try:
+                extra_contexts = ctx_store.retrieve(
+                    query_dense=query_dense_vector,
+                    query_sparse=query_sparse_vector,
+                    guru_id=teacher_id,
+                    limit_parents=max_clips,
+                    spans_per_parent=max_spans,
+                    concept_ids=concepts,
                 )
-                if appended:
-                    bounded_extras = appended[:bounded_limit]
-                    merged = merged + (_widen(bounded_extras) if enrich_enabled else bounded_extras)
+                return concepts, extra_contexts
+            except Exception as exc:
+                logger.debug(
+                    "[FirstPersonPipeline] graph-expanded retrieval failed: %s; keeping primary contexts",
+                    type(exc).__name__,
+                )
+                return concepts, []
+
+        run_okf = bool(okf_enabled and query_dense_vector)
+        okf_terms: list[str] = []
+        okf_contexts: list[ParentContext] = []
+        concepts: list[str] = []
+        extra_contexts: list[ParentContext] = []
+
+        # Run independent expansion I/O (primary Qdrant enrichment + OKF + Memgraph graph)
+        # concurrently instead of paying their network round-trips serially.
+        active_branches = int(enrich_enabled) + int(run_okf) + int(graph_enabled)
+        if active_branches > 1:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=active_branches,
+                thread_name_prefix="fp-expand-join",
+            ) as pool:
+                f_widen = pool.submit(_widen, primary) if enrich_enabled else None
+                f_okf = pool.submit(_fetch_okf_contexts) if run_okf else None
+                f_graph = pool.submit(_fetch_graph_contexts) if graph_enabled else None
+                widened_primary = f_widen.result() if f_widen is not None else list(primary)
+                if f_okf is not None:
+                    okf_terms, okf_contexts = f_okf.result()
+                if f_graph is not None:
+                    concepts, extra_contexts = f_graph.result()
+        else:
+            widened_primary = _widen(primary) if enrich_enabled else list(primary)
+            if run_okf:
+                okf_terms, okf_contexts = _fetch_okf_contexts()
+            if graph_enabled:
+                concepts, extra_contexts = _fetch_graph_contexts()
+
+        merged: list[ParentContext] = list(widened_primary) + tail
+        if enrich_enabled:
+            widened_count = sum(
+                1
+                for before, after in zip(primary, merged[: len(primary)])
+                if _span_count([after]) > _span_count([before])
+            )
+            logger.debug(
+                "[FirstPersonPipeline] enrichment window: %d/%d context(s) widened, %d -> %d span(s)",
+                widened_count,
+                len(primary),
+                _span_count(primary),
+                _span_count(merged[: len(primary)]),
+            )
+
+        extra_to_widen: list[ParentContext] = []
+        seen_ids = {_parent_id(ctx) for ctx in merged if _parent_id(ctx)}
+
+        def _dedupe_bounded(candidates: list[ParentContext]) -> list[ParentContext]:
+            picked: list[ParentContext] = []
+            for ctx in candidates or []:
+                pid = _parent_id(ctx)
+                if pid and pid in seen_ids:
+                    continue
+                if pid:
+                    seen_ids.add(pid)
+                picked.append(ctx)
+            return picked
+
+        if okf_terms:
+            okf_appended = _dedupe_bounded(okf_contexts)
+            logger.debug(
+                "[FirstPersonPipeline] OKF expansion: %d concept(s) -> %d extra context(s)",
+                len(okf_terms),
+                len(okf_appended),
+            )
+            if okf_appended:
+                extra_to_widen.extend(okf_appended[:bounded_limit])
+
+        if concepts:
+            appended = _dedupe_bounded(extra_contexts)
+            logger.debug(
+                "[FirstPersonPipeline] graph expansion: %d concept(s) -> %d extra context(s) appended",
+                len(concepts),
+                len(appended),
+            )
+            if appended:
+                extra_to_widen.extend(appended[:bounded_limit])
 
         # --- Phase-5 TeachingUnit graph expansion (flag-gated, default OFF) ---
-        tu_graph_enabled = bool(
-            getattr(settings, "first_person_teaching_unit_graph_enabled", False)
-        )
         if tu_graph_enabled:
-            # Collect seed span_ids from primary merged contexts.
             seed_span_ids: list[str] = []
-            for ctx in merged:
+            for ctx in [*merged, *extra_to_widen]:
                 for span in getattr(ctx, "spans", None) or []:
                     sid = getattr(span, "source_span_id", None) or getattr(span, "span_id", None)
                     if isinstance(sid, str) and sid:
@@ -3436,23 +3450,17 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                         )
                         tu_contexts = []
 
-                    seen_tu_ids = {_parent_id(ctx) for ctx in merged if _parent_id(ctx)}
-                    tu_appended: list[ParentContext] = []
-                    for ctx in tu_contexts or []:
-                        pid = _parent_id(ctx)
-                        if pid and pid in seen_tu_ids:
-                            continue
-                        if pid:
-                            seen_tu_ids.add(pid)
-                        tu_appended.append(ctx)
+                    tu_appended = _dedupe_bounded(tu_contexts)
                     logger.debug(
                         "[FirstPersonPipeline] TU expansion: %d span neighbours -> %d extra context(s)",
                         len(tu_neighbors),
                         len(tu_appended),
                     )
                     if tu_appended:
-                        bounded_tu = tu_appended[:bounded_limit]
-                        merged = merged + (_widen(bounded_tu) if enrich_enabled else bounded_tu)
+                        extra_to_widen.extend(tu_appended[:bounded_limit])
+
+        if extra_to_widen:
+            merged = merged + (_widen(extra_to_widen) if enrich_enabled else extra_to_widen)
 
         # SLA Latency Protection: Bound merged candidate pool so downstream judge does not fan out.
         if getattr(settings, "first_person_memgraph_sizing_enabled", True):
