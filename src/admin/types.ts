@@ -62,6 +62,8 @@ export interface ChatQuery {
   cost_estimate: number;
   latency_ms: number;
   status: QueryStatus;
+  route_decision?: string;
+  query_tier?: string;
   created_at: ISODate;
 }
 

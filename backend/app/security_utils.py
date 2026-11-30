@@ -256,6 +256,7 @@ def build_csp(nonce: str) -> str:
         f"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.gstatic.com; "
         f"font-src 'self' https://fonts.gstatic.com; "
         f"img-src 'self' data: https:; "
+        f"media-src 'self' data: blob:; "
         f"connect-src 'self' https://api.sarvam.ai https://*.supabase.co wss://*.supabase.co; "
         f"frame-ancestors 'none';"
     )

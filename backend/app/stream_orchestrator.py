@@ -538,7 +538,9 @@ class ChatStreamRequestOrchestrator:
                     session_id=session_id,
                     user_id=user_id,
                     query_text=user_msg,
-                    model=result.model_used or "unknown",
+                    model=result.model_used
+                    or getattr(result, "telemetry_model", None)
+                    or "unknown",
                     latency_ms=result.latency_ms,
                     prompt_tokens=getattr(result, "prompt_tokens", None),
                     completion_tokens=getattr(result, "completion_tokens", None),
@@ -558,7 +560,7 @@ class ChatStreamRequestOrchestrator:
                     spans=result.spans,
                     trigger_events=result.trigger_events,
                     safety_events=result.safety_events,
-                    provider=result.model_provider,
+                    provider=result.model_provider or getattr(result, "telemetry_provider", None),
                     route_decision=result.route_decision,
                     cache_hit=result.cache_hit,
                     tokens_per_second=round(

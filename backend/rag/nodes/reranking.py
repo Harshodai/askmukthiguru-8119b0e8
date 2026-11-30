@@ -103,8 +103,9 @@ async def rerank_documents(state: GraphState, config: Optional[RunnableConfig] =
     await emit_status(config, "Ranking the most relevant teachings...")
 
     # Separate web search docs from database docs
-    web_docs = [doc for doc in documents if doc.get("content_type") == "web_search"]
-    db_docs = [doc for doc in documents if doc.get("content_type") != "web_search"]
+    _WEB_CONTENT_TYPES = ("web_search", "live_logistics")
+    web_docs = [doc for doc in documents if doc.get("content_type") in _WEB_CONTENT_TYPES]
+    db_docs = [doc for doc in documents if doc.get("content_type") not in _WEB_CONTENT_TYPES]
 
     # Web docs must never receive an artificial fixed 0.70 score overriding database teachings
     web_docs = _sanitize_web_docs_rerank_scores(web_docs)
@@ -537,8 +538,16 @@ async def grade_documents(state: GraphState, config: Optional[RunnableConfig] = 
     combined_relevant = high_conf_docs + relevant_from_ambiguous
 
     # Separate web vs db docs for compression
-    web_docs = [doc for doc in combined_relevant if doc.get("content_type") == "web_search"]
-    db_docs = [doc for doc in combined_relevant if doc.get("content_type") != "web_search"]
+    web_docs = [
+        doc
+        for doc in combined_relevant
+        if doc.get("content_type") in ("web_search", "live_logistics")
+    ]
+    db_docs = [
+        doc
+        for doc in combined_relevant
+        if doc.get("content_type") not in ("web_search", "live_logistics")
+    ]
 
     # Compress only the relevant DB documents (do not compress temporal web search results)
     if db_docs and embedder is not None and hasattr(embedder, "_reranker"):
@@ -640,7 +649,7 @@ async def enrich_context(state: GraphState, config: Optional[RunnableConfig] = N
         for i, doc in enumerate(top_docs)
         if doc.get("source_url")
         and doc.get("chunk_index") is not None
-        and doc.get("content_type") != "web_search"
+        and doc.get("content_type") not in ("web_search", "live_logistics")
     ]
     if _eligible_idx:
         _fetched = await asyncio.gather(

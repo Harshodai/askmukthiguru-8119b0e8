@@ -66,6 +66,21 @@ class GuidancePlan:
     reflection_prompt: str | None = None
 
 
+_NON_GENERATED_ROUTES = frozenset(
+    {
+        "off_topic_domain_boundary",
+        "live_info_unavailable",
+        "crisis_redirect",
+        "guardrail",
+        "casual",
+        "first_person_bridge",
+        "first_person_abstain",
+        "off_topic",
+        "blocked",
+    }
+)
+
+
 @dataclass(frozen=True)
 class PipelineResult:
     """Result of a full pipeline execution.
@@ -173,6 +188,8 @@ class PipelineResult:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     cost_estimate: float | None = None
+    telemetry_model: str | None = None
+    telemetry_provider: str | None = None
 
     def __post_init__(self) -> None:
         """F-VERIFY-1 guard: hallucination_flag=True can never coexist with a
@@ -295,6 +312,8 @@ class PipelineResult:
             prompt_tokens=self.prompt_tokens,
             completion_tokens=self.completion_tokens,
             cost_estimate=self.cost_estimate,
+            telemetry_model=self.telemetry_model,
+            telemetry_provider=self.telemetry_provider,
         )
 
     def with_token_usage(
@@ -306,7 +325,14 @@ class PipelineResult:
         model_used: str | None = None,
         model_provider: str | None = None,
     ) -> PipelineResult:
-        """Return a new PipelineResult with attached token/cost telemetry."""
+        """Return a new PipelineResult with attached token/cost telemetry.
+
+        Static refusals and verbatim-clip routes intentionally leave public
+        ``model_used`` as ``None`` (no LLM authored the response); auxiliary
+        classifier/judge models still ride on internal ``telemetry_model`` for
+        cost/token attribution without claiming answer generation.
+        """
+        expose_model = self.route_decision not in _NON_GENERATED_ROUTES
         return PipelineResult(
             final_answer=self.final_answer,
             intent=self.intent,
@@ -314,8 +340,10 @@ class PipelineResult:
             citations=self.citations,
             trace_id=self.trace_id,
             latency_ms=self.latency_ms,
-            model_used=model_used or self.model_used,
-            model_provider=model_provider or self.model_provider,
+            model_used=(model_used or self.model_used) if expose_model else self.model_used,
+            model_provider=(
+                (model_provider or self.model_provider) if expose_model else self.model_provider
+            ),
             route_decision=self.route_decision,
             query_tier=self.query_tier,
             blocked=self.blocked,
@@ -352,6 +380,8 @@ class PipelineResult:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             cost_estimate=cost_estimate,
+            telemetry_model=model_used or self.model_used or self.telemetry_model,
+            telemetry_provider=model_provider or self.model_provider or self.telemetry_provider,
         )
 
     def to_chat_response(self) -> dict[str, Any]:

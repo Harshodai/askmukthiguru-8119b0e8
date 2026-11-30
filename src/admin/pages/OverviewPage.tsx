@@ -177,8 +177,16 @@ export default function OverviewPage() {
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate">{q.status ?? "unknown"}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {fmtDateTime(q.created_at)} · {(q.model ? q.model.split("/").pop() : "unknown") || "unknown"}
+                      <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-1.5">
+                        <span>{fmtDateTime(q.created_at)}</span>
+                        {q.route_decision && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono">{q.route_decision}</span>
+                          </>
+                        )}
+                        <span>·</span>
+                        <span>{(q.model ? q.model.split("/").pop() : "unknown") || "unknown"}</span>
                       </div>
                     </div>
                     <div className="text-xs tabular-nums text-muted-foreground">

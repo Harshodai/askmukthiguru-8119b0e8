@@ -1561,30 +1561,37 @@ async def get_admins() -> list[dict[str, Any]]:
     try:
         roles_response = (
             client.table("user_roles")
-            .select("user_id, role, created_at")
+            .select("id, user_id, role")
             .eq("role", "admin")
             .limit(200)
             .execute()
         )
         roles = [row for row in (roles_response.data or []) if isinstance(row, dict)]
         user_ids = {str(row["user_id"]) for row in roles if row.get("user_id")}
-        emails: dict[str, str] = {}
+        user_meta: dict[str, tuple[str, str]] = {}
         if user_ids:
             auth_users = await asyncio.to_thread(_list_auth_users_sync, client)
             for u in auth_users:
                 uid = str(u.get("id") if isinstance(u, dict) else getattr(u, "id", "") or "")
                 email = u.get("email") if isinstance(u, dict) else getattr(u, "email", None)
+                created = (
+                    u.get("created_at") if isinstance(u, dict) else getattr(u, "created_at", None)
+                )
                 if uid and uid in user_ids:
-                    emails[uid] = str(email or "Unknown")
+                    user_meta[uid] = (
+                        str(email or "Unknown"),
+                        str(created) if created else "2024-01-01T00:00:00Z",
+                    )
         result: list[dict[str, Any]] = []
         for row in roles:
-            user_id = row.get("user_id")
+            user_id = str(row.get("user_id") or "")
+            email, created_at = user_meta.get(user_id, ("Unknown", "2024-01-01T00:00:00Z"))
             result.append(
                 {
                     "id": user_id,
-                    "email": emails.get(str(user_id), "Unknown"),
+                    "email": email,
                     "role": row.get("role"),
-                    "created_at": row.get("created_at", "2024-01-01T00:00:00Z"),
+                    "created_at": created_at,
                 }
             )
         return result

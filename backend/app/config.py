@@ -1311,8 +1311,8 @@ class Settings(BaseSettings):
 
     # --- LLM Queue (Concurrency Gating) ---
     llm_queue_enabled: bool = True
-    llm_queue_max_concurrent: int = 5
-    llm_queue_maxsize: int = 50
+    llm_queue_max_concurrent: int = 24
+    llm_queue_maxsize: int = 150
 
     # --- Server ---
     host: str = "0.0.0.0"
@@ -2117,8 +2117,8 @@ class Settings(BaseSettings):
     # (review P2-1): config.py 12 and backend/docker-compose.yml:360
     # MAX_CONCURRENT_CHAT:-8 — the compose one is load-bearing for nightly-load
     # (QO-10 to rule; do not remove it here).
-    http_pool_max_connections: int = Field(default=55, gt=0)
-    http_pool_max_keepalive: int = Field(default=20, ge=0)
+    http_pool_max_connections: int = Field(default=80, gt=0)
+    http_pool_max_keepalive: int = Field(default=32, ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -2150,8 +2150,8 @@ class Settings(BaseSettings):
                 except (ValueError, TypeError, OverflowError):
                     return default
 
-            conn = _parse_int(data.get("http_pool_max_connections"), default=55, min_val=1)
-            keep = _parse_int(data.get("http_pool_max_keepalive"), default=20, min_val=0)
+            conn = _parse_int(data.get("http_pool_max_connections"), default=80, min_val=1)
+            keep = _parse_int(data.get("http_pool_max_keepalive"), default=32, min_val=0)
 
             if keep > conn:
                 keep = conn
@@ -2472,8 +2472,8 @@ class Settings(BaseSettings):
     # Provider clients. RP-A9: must cover (max_concurrent_chat (12) + queue_concurrency (5))
     # x LLM_CALLS_PER_REQUEST (3) = 51 (validate_http_pool_covers_fanout); 32 made default
     # Settings refuse to start. Queued jobs execute through the same provider pools.
-    http_max_connections: int = 55
-    http_max_keepalive_connections: int = 20  # Maximum number of keepalive connections
+    http_max_connections: int = 80
+    http_max_keepalive_connections: int = 32  # Maximum number of keepalive connections
     http_keepalive_expiry: float = 30.0  # Keepalive expiry time in seconds
 
     # --- Push Notifications (Task 7 — mobile app launch) ---

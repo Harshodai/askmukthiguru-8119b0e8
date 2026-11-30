@@ -1,9 +1,20 @@
 interface Props {
   label: string;
-  value: number; // 0..1
+  value?: number | null; // 0..1 or null/undefined when not evaluated
 }
 
 export function JudgeScoreBar({ label, value }: Props) {
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    return (
+      <div>
+        <div className="flex justify-between text-xs mb-1">
+          <span className="text-muted-foreground">{label}</span>
+          <span className="tabular-nums text-muted-foreground">N/A</span>
+        </div>
+        <div className="h-2 bg-muted rounded-full overflow-hidden" />
+      </div>
+    );
+  }
   const pct = Math.round(value * 100);
   const tone =
     pct >= 80

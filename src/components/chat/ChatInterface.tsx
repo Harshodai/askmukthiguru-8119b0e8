@@ -3171,15 +3171,6 @@ return (
                 retryAfterSeconds={quotaMeta.retryAfterSeconds}
               />
             )}
-            {!isTyping && !isStreaming && !showInstantPill && (
-              <HealingPathCard
-                lastUserText={[...messages].reverse().find((m) => m.role === 'user')?.content ?? ''}
-                recommendedCourse={recommendedCourse}
-                userTurnHistory={userTurnHistory}
-                onAskGuru={(prompt) => handleSubmit(undefined, prompt)}
-                onOpenSereneMind={() => openSereneMind('audio')}
-              />
-            )}
             <QueuedMessagesTray
               queue={queuedMessages}
               onSendNow={handleSendNowQueued}

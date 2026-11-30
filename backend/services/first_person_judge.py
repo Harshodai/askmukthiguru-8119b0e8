@@ -155,7 +155,12 @@ JUDGE_SPAN_RANGE_BLOCK = (
     "source-span range that contains the marked hit and is sufficient to answer "
     "the question. Return zero-based span_start and span_end for the selected "
     "clip only. These are indices into the supplied ordered list, not text "
-    "character offsets. Never invent, reorder, or skip a span."
+    "character offsets. Never invent, reorder, or skip a span. "
+    "IMPORTANT: Each [N] block in Clips is STILL ONE single clip (clip index i=N), "
+    "even when it contains multiple indented (s0), (s1), ... source spans. "
+    'Output EXACTLY ONE entry in "scores" per [N] clip index (never one entry per '
+    "(sK) sub-span); report the selected span bounds ONLY in top-level "
+    '"span_start" and "span_end".'
 )
 
 
@@ -167,6 +172,16 @@ def _span_range_schema() -> dict[str, Any]:
     root["properties"]["span_start"] = {"type": ["integer", "null"]}
     root["properties"]["span_end"] = {"type": ["integer", "null"]}
     schema["json_schema"]["name"] = "first_person_evidence_judge_span_range"
+    return schema
+
+
+def _span_range_schema_for(n_clips: int) -> dict[str, Any]:
+    """Constrain ``scores`` length to ``n_clips`` so models never score sub-spans separately."""
+    schema = json.loads(json.dumps(JUDGE_JSON_SCHEMA_SPAN_RANGE))
+    if n_clips >= 1:
+        scores_prop = schema["json_schema"]["schema"]["properties"]["scores"]
+        scores_prop["minItems"] = int(n_clips)
+        scores_prop["maxItems"] = int(n_clips)
     return schema
 
 
@@ -553,7 +568,7 @@ async def judge_select_async(
     system_prompt = judge_system_prompt(rubric)
     if span_aware:
         system_prompt = system_prompt + "\n\n" + JUDGE_SPAN_RANGE_BLOCK
-    response_schema = JUDGE_JSON_SCHEMA_SPAN_RANGE if span_aware else JUDGE_JSON_SCHEMA
+    response_schema = _span_range_schema_for(len(clips)) if span_aware else JUDGE_JSON_SCHEMA
 
     async def _call(refresh: bool = False) -> str:
         # Every OpenRouter call sends X-OpenRouter-Cache: true, and a retry is the SAME

@@ -112,6 +112,8 @@ class ChatResult:
         self.prompt_tokens: Optional[int] = None
         self.completion_tokens: Optional[int] = None
         self.cost_estimate: Optional[float] = None
+        self.telemetry_model: Optional[str] = None
+        self.telemetry_provider: Optional[str] = None
 
 
 class ChatChunk:
@@ -362,6 +364,7 @@ class ChatEngine:
         result.route_metadata = (
             getattr(pipeline_result, "route_metadata", None) if not settings.is_production else None
         )
+        from app.pipeline.result import _NON_GENERATED_ROUTES
         from services.cost_tracker import token_accumulator_var
 
         acc = token_accumulator_var.get()
@@ -369,6 +372,8 @@ class ChatEngine:
             result.prompt_tokens = pipeline_result.prompt_tokens
             result.completion_tokens = getattr(pipeline_result, "completion_tokens", None)
             result.cost_estimate = getattr(pipeline_result, "cost_estimate", None)
+            result.telemetry_model = getattr(pipeline_result, "telemetry_model", None)
+            result.telemetry_provider = getattr(pipeline_result, "telemetry_provider", None)
         elif acc is not None and (
             acc.tokens_in > 0
             or acc.tokens_out > 0
@@ -380,10 +385,13 @@ class ChatEngine:
             result.prompt_tokens = acc.tokens_in
             result.completion_tokens = acc.tokens_out
             result.cost_estimate = round(total_cost, 6) if total_cost > 0 else 0.0
-            if acc.model and not result.model_used:
-                result.model_used = acc.model
-            if acc.provider and not result.model_provider:
-                result.model_provider = acc.provider
+            result.telemetry_model = acc.model or None
+            result.telemetry_provider = acc.provider or None
+            if result.route_decision not in _NON_GENERATED_ROUTES:
+                if acc.model and not result.model_used:
+                    result.model_used = acc.model
+                if acc.provider and not result.model_provider:
+                    result.model_provider = acc.provider
 
         if not chat_request.incognito:
             # Content-bearing telemetry is disabled for ephemeral chats.
@@ -541,7 +549,9 @@ class ChatEngine:
                     session_id=session_id,
                     user_id=user_id,
                     query_text=user_msg,
-                    model=result.model_used or "unknown",
+                    model=result.model_used
+                    or getattr(result, "telemetry_model", None)
+                    or "unknown",
                     latency_ms=result.latency_ms,
                     prompt_tokens=result.prompt_tokens,
                     completion_tokens=result.completion_tokens,
@@ -555,6 +565,7 @@ class ChatEngine:
                     faithfulness=result.faithfulness_score,
                     citations_verified=result.citations_verified,
                     orphan_citations_stripped=result.orphan_citations_stripped,
+                    spans=result.spans,
                 )
             )
         except Exception as e:

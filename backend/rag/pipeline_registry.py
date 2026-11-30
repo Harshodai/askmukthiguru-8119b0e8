@@ -95,11 +95,20 @@ def _first_person_claims(state: GraphState) -> bool:
         return False
     if state.get("personalize_clip") or state.get("general_knowledge_mode"):
         return False
+    question = str(state.get("question") or "").strip()
+    if question:
+        try:
+            from app.config import settings
+            from rag.nodes.intent import _is_logistics_query
+
+            if getattr(settings, "live_logistics_enabled", False) and _is_logistics_query(question):
+                return False
+        except Exception:
+            pass
     if state.get("domain_route") == "teaching":
         # Explicit upstream teaching-lane decision (OffTopicStage): claim it so
         # the answer is a clip or the static abstain, never general prose.
         return True
-    question = str(state.get("question") or "").strip()
     if not question:
         # Preserve legacy direct graph invocations that do not seed a question.
         return True

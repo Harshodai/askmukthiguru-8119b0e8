@@ -450,6 +450,17 @@ class PipelineCoordinator:
         if result.release_manifest is None:
             result = dataclasses.replace(result, release_manifest=get_release_manifest().to_dict())
 
+        if not result.spans and getattr(ctx, "stage_telemetry", None):
+            result = dataclasses.replace(
+                result,
+                spans=self._build_spans(
+                    {},
+                    ctx.stage_telemetry,
+                    ctx.queue_timing,
+                    result.route_metadata,
+                ),
+            )
+
         # Cache-hit results are built with latency_ms=0; apply the real elapsed time.
         if result.cache_hit:
             latency_ms = int((time.time() - start_time) * 1000)
