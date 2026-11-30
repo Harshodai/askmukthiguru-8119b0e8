@@ -1394,9 +1394,7 @@ async def compile_okf_index(
     """Rebuild the OKF compiled index. Admin only."""
     from services.memory.compiler import compile_okf
 
-    eager = bool(getattr(settings, "celery_task_always_eager", False)) or bool(
-        getattr(celery_app.conf, "task_always_eager", False)
-    )
+    eager = bool(getattr(celery_app.conf, "task_always_eager", False))
     if not sync and not eager:
         try:
             from kombu.exceptions import KombuError
@@ -2157,9 +2155,7 @@ async def drain_okf_outbox_endpoint(
     user: dict = Depends(_require_admin),
 ) -> dict[str, Any]:
     """Drain OKF outbox deliveries via Celery or synchronous EvidenceGovernanceStore drain."""
-    eager = bool(getattr(settings, "celery_task_always_eager", False)) or bool(
-        getattr(celery_app.conf, "task_always_eager", False)
-    )
+    eager = bool(getattr(celery_app.conf, "task_always_eager", False))
     if not sync and not eager:
         try:
             from kombu.exceptions import KombuError
