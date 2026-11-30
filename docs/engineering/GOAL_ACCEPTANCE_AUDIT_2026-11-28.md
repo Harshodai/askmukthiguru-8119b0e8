@@ -19,6 +19,66 @@ The local matrix below applies to the pre-reconciliation worktree. The independe
 | Prepare approved Railway staging cutover and validate health, workers, grants, restore and rollback | 1–3 engineering days after merge candidate and isolated resources | Low. Requires authorization for changes to the existing pre-release target, durable media architecture, eligible sources and a rollback target. No production operation is part of this estimate. |
 | Complete approved-corpus evaluation and external gates | 2–6+ weeks after reviewers, approved data and devices are available | Low. No committed date. Engineering can prepare packets and fixture runs in parallel. |
 
+## December 1 pending checkpoint
+
+GitHub main and the successful Railway app and worker deployments were both verified at `834f7f97e` (PR #132). This proves deployment identity. The deployment result does not prove governed collection provisioning or end-to-end withdrawal. Draft PR #133 at `f303fb825` passed 23 focused local tests, including withdrawal during output screening. Exact-head CI, merge, deployment and real hosted withdrawal remain pending. See [PR #133](https://github.com/Harshodai/askmukthiguru-8119b0e8/pull/133).
+
+**Provisional §26 tally across 73 items** — 22 prior verified, 43 pending engineering (42 partial and one open), eight external acceptance rows. The existing matrix supplies the per-item evidence below. The prior verified rows still need exact-current evidence where implementation or configuration changed. The external rows include device and operational acceptance as well as human decisions. No old row was promoted based on a successful deployment or on a draft PR. Sections 25, 27 and 28 remain in scope in the section-level table below.
+
+| Original ID | Priority | Missing proof or fix |
+|---|---|---|
+| 26.1.2 | P1 | Lifecycle and audited serving carry source IDs and versions. Prove every legacy and new caller on the reconciled revision. [G][J] |
+| 26.1.3 | Human gate | Rights register and release gate exist. Release-manifest owner dispositions remain unsigned or incomplete. [G][H] |
+| 26.1.4 | Human gate | Span-level reviewed attribution is exercised with fixtures. Independently auditable production evidence is unsigned. [G][H] |
+| 26.1.5 | P1 | Canonical text, audio spans and captions matched synthetic artifact coordinates. Validate actual source material and speaker labels. [G][M] |
+| 26.1.7 | P1 | SQL revocation, Qdrant, Memgraph, OKF, chat cache/queue and media denials have fixture evidence. Prove any remaining serving paths and deployed rollout together. [G][J][M] |
+| 26.1.9 | P1 | Cross-store fixture projections are checked and governed retrieval detects Qdrant point drift. An approved-corpus reconciliation run across every projection remains open. [G][Q] |
+| 26.1.10 | P1 | Scoped fingerprints and source rollback drill exist. Run validated release and rollback for the approved governed corpus. [G][Q][R] |
+| 26.2.1 | P2 | Approved concept links passed locally. Confirm useful coverage of concept and topic relationships in representative approved teaching units. [G][A] |
+| 26.2.2 | P2 | Multilingual ontology alias consistency lacks a complete automated comparison and approved alias review evidence. [A] |
+| 26.2.3 | P2 | Governed fixture query paths enforce tenant, eligibility and bounded traversal. Cover every production discovery path on exact commit. [G][A] |
+| 26.2.4 | Human gate | The specification explicitly requires real approved data. Rights and speaker-certified cross-video and book-to-video cases are unavailable in current evidence. [G][H] |
+| 26.2.6 | P2 | Reviewed OKF projection, correction and withdrawal worked locally. Run scoped publishing lifecycle with approved content and deployment roles. [G][A] |
+| 26.2.7 | P2 | The one-query synthetic ablation passed in disposable PostgreSQL, Qdrant, Memgraph and Redis on the PR #133 checkout. Contribution on a held-out approved corpus remains unmeasured. [Q] |
+| 26.3.1 | P1 | Signed local chat and governed teaching retrieval pass. First-person and legacy paths still require parity checks against current main and deployed config. [J][A] |
+| 26.3.3 | P1 | Semantic planner and source/teacher filters are wired. Measure compound, multilingual and source-aware behavior on held-out cases. [A][Q] |
+| 26.3.5 | P1 | Exact quotes, attribution, citation freshness and stale rejection passed targeted suites. Semantic entailment and independent source support remain incomplete. [G][J][E] |
+| 26.3.6 | P1 | The shared epistemic types and editorial mapping exist. Verify support labels and disclosures across actual runtime and consumers. [A][E] |
+| 26.3.7 | P1 | Stale and missing-evidence fixtures abstain. Release-scale answerable versus unanswerable and multilingual calibration remain open. [J][Q][H] |
+| 26.3.8 | P1 | Lane error handling, bounded timeouts and limited degradation tests exist. Run cross-service failure scenarios on the reconciled candidate. [G][Q][R] |
+| 26.3.9 | P1 | Governed runtime observes traces, budgets and queue controls. Reproduce live end-to-end correlation and deterministic replay on the candidate. [A][R] |
+| 26.4.1 | P2 | Document and opted-in timed video/playlist use canonical lifecycle. Reconcile remaining sources, scheduler and CLI scopes. [G] |
+| 26.4.2 | P2 | Source retry and projection fencing passed in isolation. Prove durable checkpoints across the complete ingestion catalog. [G] |
+| 26.4.3 | P2 | Timed-cue alignment and media offsets passed fixture tests. Representative ASR, alignment and segmentation quality measurements remain open. [G][M][Q] |
+| 26.4.4 | P2 | Original/correction, stale-read denial and worker re-projection passed disposable tests. Cover all supported source adapters. [G] |
+| 26.4.5 | P2 | Malformed and missing tenant paths fail in timed intake and persist policy rejections. Demonstrate no partial-success reporting for all batch adapters. [G] |
+| 26.4.6 | P2 | Lease replay and rendering recovery passed. Repeat against actual ingestion workers and cross-store delivery at scale. [G][M] |
+| 26.4.7 | P2 | Test registry, outbox, citations and media manifest link synthetic originals to consumed records. Audit lineage for the release corpus. [G][J][M] |
+| 26.5.5 | P2 | Tenant, user and teacher-evidence boundaries exist. Verify the live Personal Wisdom graph and provenance against consented records. [J][A] |
+| 26.5.6 | P2 | Deletion, export, tenant isolation and browser stale-response isolation passed. Verify retention and downstream deletion of derived records end to end. [J] |
+| 26.6.3 | P2 | Opportunity scorer and demand controls exist. Prove meaningful actual demand plus corpus coverage and privacy at production granularity. [E][A] |
+| 26.6.7 | P2 | Durable project/publication records and media worker restarts were tested. Explicit application restart verification for project revision and publication is pending. [E][M] |
+| 26.6.8 | P2 | Secured MP4/VTT/SRT/JSON downloads work locally. Prove all requested editorial exports and authorized production handoff. [E][M] |
+| 26.7.1 | P2 | Clip discovery worked with approved synthetic evidence in the live Workbench. Validate against approved release corpus. [E][M] |
+| 26.7.2 | P2 | Ordered sequence, edit offsets and provenance are visible and tested. Validate learning objectives, pacing and evidence-based sequence explanation. [E][M] |
+| 26.7.5 | P2 | Signed chat route and browser source interactions have local evidence. The full deployed browser-to-real approved-corpus/provider journey remains unverified. [J] |
+| 26.7.6 | P2 | Personal data separation and graph UI components exist. Verify real consented relationships through the user-facing Personal Wisdom path. [J][A] |
+| 26.7.7 | P2 | Capability, permissions and interruption checks pass with emulated transports. Live microphone, native STT/TTS and hosted transport checks remain. [H][J] |
+| 26.7.8 | Human gate | Locale checks and emulation pass. Native-speaker review and language-specific approved acceptance artifacts remain external. [H] |
+| 26.7.9 | Human gate | Desktop and mobile emulation have detailed evidence. Physical iOS and Android hardware sign-offs remain pending. [H] |
+| 26.8.1 | Human gate | Review packets exist. An independent held-out gold set for critical scenarios remains unsigned. [Q][H] |
+| 26.8.2 | P1 | Fingerprint runner produced a disposable unsigned report with fixed vectors. Combined evaluator and real encoder hit memory limits, and approved answer-quality runs remain open. [Q] |
+| 26.8.3 | P1 | Local measures and targeted fixture assertions exist. No signed, release-wide citation and attribution measurement. [Q][H] |
+| 26.8.4 | Human gate | Safety review packets exist. Qualified clinical sign-off remains mandatory and open. [H] |
+| 26.8.7 | P1 | Quality workflows and refusal gates exist. Prove complete candidate CI and reviewer thresholds before promotion. [Q][T][H] |
+| 26.9.1 | P1 | Frontend, backend, migration and fixture workflows exist. Exact candidate CI did not run and the full backend was not completed. [T][R] |
+| 26.9.3 | P1 | Trace and metric code plus historical correlation evidence exist. Confirm candidate coverage for chat, worker, outbox and media jobs. [R] |
+| 26.9.4 | P1 | Per-tier SLOs and metrics exist. Candidate-load distributions and staged alert validation are pending. [S][R] |
+| 26.9.5 | P1 | Historical load results and nightly jobs exist. Run bounded and sustained workload against the candidate and retain measurements. [S][R] |
+| 26.9.6 | P1 | Projection crash retry and media worker recovery passed locally. Required service/provider outage matrix is incomplete. [G][M][R] |
+| 26.9.8 | P1 | Migration, Railway and rollback docs exist. Verify against reconciled topology, hosted credentials and a named rollback target. [R] |
+| 26.9.9 | Human gate | Operational, rights, attribution, clinical and device approvals for the candidate remain open. [H][R] |
+
 ## §26 acceptance matrix
 
 Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**, and **8 external approval or external acceptance**. A verified row requires a direct evidence path within its stated environment. Partial has meaningful implemented or verified evidence but an unmet criterion. Open engineering has no qualifying verification of the stated outcome. External rows have a named human, device, or release-data dependency.
@@ -48,7 +108,7 @@ Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**
 | 26.2.4 | Cross-video and book-to-video discovery works against real approved data. | External approval | The specification explicitly requires real approved data. Rights and speaker-certified cross-video and book-to-video cases are unavailable in current evidence. [G][H] |
 | 26.2.5 | Unverified graph relationships cannot appear as authoritative teaching evidence. | Verified | Governed graph returns identifiers. Canonical rules reject unverified or withdrawn records and downstream text cannot substitute for a quote. [G][E] |
 | 26.2.6 | OKF has a functional reviewed publishing lifecycle. | Partial | Reviewed OKF projection, correction and withdrawal worked locally. Run scoped publishing lifecycle with approved content and deployment roles. [G][A] |
-| 26.2.7 | Graph contribution is measured against vector-only retrieval. | Open engineering | Run a held-out graph-versus-vector-only ablation on the same approved corpus and report contribution. [Q] |
+| 26.2.7 | Graph contribution is measured against vector-only retrieval. | Partial | The one-query synthetic ablation passed in disposable PostgreSQL, Qdrant, Memgraph and Redis on the PR #133 checkout. Contribution on a held-out approved corpus remains unmeasured. [Q] |
 
 ### §26.3 Unified AI runtime and harness
 

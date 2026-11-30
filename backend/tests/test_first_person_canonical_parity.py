@@ -340,7 +340,8 @@ def test_first_person_route_strips_withdrawn_related_clips(monkeypatch):
         app.dependency_overrides.clear()
 
 
-def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypatch):
+@pytest.mark.parametrize("withdrawal_point", ["output_rail", "token_record"])
+def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypatch, withdrawal_point):
     monkeypatch.setattr(settings, "first_person_route_enabled", True)
     monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
     monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
@@ -352,8 +353,16 @@ def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypa
     )
 
     async def check_output(_text):
-        active.clear()
+        if withdrawal_point == "output_rail":
+            active.clear()
         return {"blocked": False}
+
+    def record(**_kwargs):
+        if withdrawal_point == "token_record":
+            active.clear()
+
+    tracker = SimpleNamespace(is_user_over_budget=lambda _user: False, record=MagicMock(side_effect=record))
+    monkeypatch.setattr("app.api.first_person.get_cost_tracker", lambda: tracker)
 
     container = SimpleNamespace(
         embedding=SimpleNamespace(
@@ -363,13 +372,19 @@ def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypa
     )
     monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: container)
     with patch("app.api.first_person._pipeline") as pipeline:
-        pipeline.return_value.execute.return_value = FirstPersonPipelineResult(
-            answer_text=quote,
-            citations=[clip],
-            status="success",
-            is_direct_answer=True,
-            latency_ms=12.0,
-        )
+        def execute(*_args, **_kwargs):
+            from services.cost_tracker import token_accumulator_var
+
+            token_accumulator_var.get().tokens_in = 1
+            return FirstPersonPipelineResult(
+                answer_text=quote,
+                citations=[clip],
+                status="success",
+                is_direct_answer=True,
+                latency_ms=12.0,
+            )
+
+        pipeline.return_value.execute = MagicMock(side_effect=execute)
         response = TestClient(app).post(
             "/api/first-person/query",
             json={"query": "What is awareness?"},
@@ -377,6 +392,7 @@ def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypa
         )
     assert response.status_code == 200
     assert not active
+    tracker.record.assert_called_once()
     assert response.json()["status"] == "abstained"
     assert response.json()["citations"] == []
     assert quote not in response.text
