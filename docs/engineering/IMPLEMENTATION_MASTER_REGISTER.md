@@ -41,6 +41,12 @@ Use the disposable Compose project above to verify migrations and worker behavio
 
 ## Next integration milestone
 
+### December 1 post-deployment continuation
+
+- Railway reported successful app and worker deployments on `834f7f97e` (PR #132). The existing repository was fast-forwarded to that same main revision. The four untracked analysis files were preserved.
+- The direct first-person endpoint now revalidates governed evidence after the output rail and usage recording. The incident rollout rule still permits existing shadow citations before canonical provisioning and enforces canonical currency for explicitly registered IDs. Route and parity suites passed 23 tests, including withdrawal while the output check was suspended.
+- This follow-up was verified locally. Hosted authenticated faculty journeys, provisioned governed evidence, full integration checks and the external release approvals remain open.
+
 ### November 29 independent PR #130 follow-up
 
 - GitHub confirmed `9d1051fbc` at 11 successful checks, with Supabase Preview skipped. The PR was already marked ready for review. Astra independently identified a first-person withdrawal window after output validation, unreviewed ontology aliases entering canonicalization, and incomplete editorial book coverage reporting.

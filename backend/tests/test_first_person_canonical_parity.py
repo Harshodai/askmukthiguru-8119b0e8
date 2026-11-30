@@ -340,6 +340,48 @@ def test_first_person_route_strips_withdrawn_related_clips(monkeypatch):
         app.dependency_overrides.clear()
 
 
+def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypatch):
+    monkeypatch.setattr(settings, "first_person_route_enabled", True)
+    monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    quote = "Witnessing awareness opens space between thoughts."
+    clip = _clip_payload("ev-rail", "vid-rail", quote)
+    active = {"ev-rail": _candidate("ev-rail", "vid-rail", quote)}
+    monkeypatch.setattr(
+        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_: active)
+    )
+
+    async def check_output(_text):
+        active.clear()
+        return {"blocked": False}
+
+    container = SimpleNamespace(
+        embedding=SimpleNamespace(
+            encode_single_full_async=AsyncMock(return_value={"dense": [0.1] * 1024, "sparse": {}})
+        ),
+        guardrails=SimpleNamespace(check_output=check_output),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: container)
+    with patch("app.api.first_person._pipeline") as pipeline:
+        pipeline.return_value.execute.return_value = FirstPersonPipelineResult(
+            answer_text=quote,
+            citations=[clip],
+            status="success",
+            is_direct_answer=True,
+            latency_ms=12.0,
+        )
+        response = TestClient(app).post(
+            "/api/first-person/query",
+            json={"query": "What is awareness?"},
+            headers={"X-Session-Id": "anon:parity-rail"},
+        )
+    assert response.status_code == 200
+    assert not active
+    assert response.json()["status"] == "abstained"
+    assert response.json()["citations"] == []
+    assert quote not in response.text
+
+
 @pytest.mark.asyncio
 async def test_bridge_blocks_post_output_validation_withdrawal_before_side_effects(monkeypatch):
     """A withdrawal occurring after output validation abstains before memory/seen side effects."""

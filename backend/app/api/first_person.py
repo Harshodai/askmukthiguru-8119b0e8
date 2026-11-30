@@ -465,17 +465,6 @@ async def query_first_person_teaching(
                     latency_ms=result.latency_ms,
                     cached=result.cached,
                 ).model_dump()
-        related_clips = payload.get("related_clips")
-        if related_clips:
-            with TenantContext.scope(fp_tenant_id):
-                if not await citations_current(related_clips, verbatim=True):
-                    payload["related_clips"] = None
-        _schedule_context_shadow(
-            dense_vec,
-            req.teacher_id,
-            status=str(payload.get("status") or ""),
-        )
-        return FirstPersonQueryResponse(**payload)
     finally:
         if fp_acc.tokens_in > 0 or fp_acc.tokens_out > 0:
             try:
@@ -495,6 +484,31 @@ async def query_first_person_teaching(
             except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
                 logger.warning("[FirstPersonRoute] Failed to record token usage: %s", e)
         token_accumulator_var.reset(fp_acc_token)
+
+    # The output rail and usage recording can yield after the first evidence read.
+    final_citations = payload.get("citations") or []
+    final_related = payload.get("related_clips") or []
+    with TenantContext.scope(fp_tenant_id):
+        current = await citations_current(final_citations + final_related, verbatim=True)
+        if not current and final_related:
+            payload["related_clips"] = None
+            payload["related_clips_heading"] = None
+            current = await citations_current(final_citations, verbatim=True)
+        if not current:
+            payload = FirstPersonQueryResponse(
+                answer_text=_UNVERIFIED_ABSTAIN_TEXT,
+                citations=[],
+                status="abstained",
+                is_direct_answer=False,
+                latency_ms=result.latency_ms,
+                cached=result.cached,
+            ).model_dump()
+    _schedule_context_shadow(
+        dense_vec,
+        req.teacher_id,
+        status=str(payload.get("status") or ""),
+    )
+    return FirstPersonQueryResponse(**payload)
 
 
 _UNVERIFIED_ABSTAIN_TEXT = "No verified first-person discourse found for this question."
