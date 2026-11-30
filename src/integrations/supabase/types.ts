@@ -417,6 +417,8 @@ export type Database = {
           original_text: string
           page_number: number | null
           provenance: Json
+          release_checksum: string | null
+          release_id: string | null
           rights_status: string
           segment_version: string
           source_id: string
@@ -426,6 +428,7 @@ export type Database = {
           speaker_verified: boolean
           start_time_ms: number | null
           teacher_id: string | null
+          tenant_id: string | null
           transcript_version: string
           transcription_confidence: number | null
           verification_status: string
@@ -444,6 +447,8 @@ export type Database = {
           original_text: string
           page_number?: number | null
           provenance?: Json
+          release_checksum?: string | null
+          release_id?: string | null
           rights_status?: string
           segment_version?: string
           source_id: string
@@ -453,6 +458,7 @@ export type Database = {
           speaker_verified?: boolean
           start_time_ms?: number | null
           teacher_id?: string | null
+          tenant_id?: string | null
           transcript_version?: string
           transcription_confidence?: number | null
           verification_status?: string
@@ -471,6 +477,8 @@ export type Database = {
           original_text?: string
           page_number?: number | null
           provenance?: Json
+          release_checksum?: string | null
+          release_id?: string | null
           rights_status?: string
           segment_version?: string
           source_id?: string
@@ -480,11 +488,20 @@ export type Database = {
           speaker_verified?: boolean
           start_time_ms?: number | null
           teacher_id?: string | null
+          tenant_id?: string | null
           transcript_version?: string
           transcription_confidence?: number | null
           verification_status?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "canonical_evidence_release_id_fkey"
+            columns: ["release_id"]
+            isOneToOne: false
+            referencedRelation: "source_releases"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       canonical_memories: {
         Row: {
@@ -894,6 +911,7 @@ export type Database = {
           preview: string | null
           retention_days: number
           summary: string | null
+          tenant_id: string | null
           title: string | null
           updated_at: string
           user_id: string
@@ -905,6 +923,7 @@ export type Database = {
           preview?: string | null
           retention_days?: number
           summary?: string | null
+          tenant_id?: string | null
           title?: string | null
           updated_at?: string
           user_id: string
@@ -916,6 +935,7 @@ export type Database = {
           preview?: string | null
           retention_days?: number
           summary?: string | null
+          tenant_id?: string | null
           title?: string | null
           updated_at?: string
           user_id?: string
@@ -1008,12 +1028,15 @@ export type Database = {
       corpus_sync_outbox: {
         Row: {
           created_at: string
+          delivery_token: string | null
           event_type: string
           evidence_id: string | null
           id: number
           last_error: string | null
+          lease_until: string | null
           payload: Json
           processed_at: string | null
+          release_id: string | null
           retry_count: number
           source_id: string
           status: string
@@ -1021,12 +1044,15 @@ export type Database = {
         }
         Insert: {
           created_at?: string
+          delivery_token?: string | null
           event_type: string
           evidence_id?: string | null
           id?: number
           last_error?: string | null
+          lease_until?: string | null
           payload?: Json
           processed_at?: string | null
+          release_id?: string | null
           retry_count?: number
           source_id: string
           status?: string
@@ -1034,18 +1060,29 @@ export type Database = {
         }
         Update: {
           created_at?: string
+          delivery_token?: string | null
           event_type?: string
           evidence_id?: string | null
           id?: number
           last_error?: string | null
+          lease_until?: string | null
           payload?: Json
           processed_at?: string | null
+          release_id?: string | null
           retry_count?: number
           source_id?: string
           status?: string
           target_store?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "corpus_sync_outbox_release_id_fkey"
+            columns: ["release_id"]
+            isOneToOne: false
+            referencedRelation: "source_releases"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       corpus_takedowns: {
         Row: {
@@ -1273,6 +1310,176 @@ export type Database = {
           },
         ]
       }
+      editorial_media_assets: {
+        Row: {
+          asset_sha256: string
+          byte_size: number
+          preview_grant_ref: string | null
+          release_id: string
+          render_grant_ref: string | null
+        }
+        Insert: {
+          asset_sha256: string
+          byte_size: number
+          preview_grant_ref?: string | null
+          release_id: string
+          render_grant_ref?: string | null
+        }
+        Update: {
+          asset_sha256?: string
+          byte_size?: number
+          preview_grant_ref?: string | null
+          release_id?: string
+          render_grant_ref?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "editorial_media_assets_release_id_fkey"
+            columns: ["release_id"]
+            isOneToOne: true
+            referencedRelation: "source_releases"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      editorial_media_job_segments: {
+        Row: {
+          asset_sha256: string
+          byte_size: number
+          end_time_ms: number
+          evidence_id: string
+          job_id: string
+          position: number
+          start_time_ms: number
+        }
+        Insert: {
+          asset_sha256: string
+          byte_size: number
+          end_time_ms: number
+          evidence_id: string
+          job_id: string
+          position: number
+          start_time_ms: number
+        }
+        Update: {
+          asset_sha256?: string
+          byte_size?: number
+          end_time_ms?: number
+          evidence_id?: string
+          job_id?: string
+          position?: number
+          start_time_ms?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "editorial_media_job_segments_evidence_id_fkey"
+            columns: ["evidence_id"]
+            isOneToOne: false
+            referencedRelation: "canonical_evidence"
+            referencedColumns: ["evidence_id"]
+          },
+          {
+            foreignKeyName: "editorial_media_job_segments_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "editorial_media_jobs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      editorial_media_jobs: {
+        Row: {
+          artifact_sha256: string | null
+          artifact_token: string | null
+          asset_sha256: string
+          attempts: number
+          caption_cue_count: number | null
+          caption_sha256: string | null
+          caption_status: string | null
+          corpus_id: string
+          created_at: string
+          delivery_token: string | null
+          evidence_id: string | null
+          failure_code: string | null
+          id: string
+          job_kind: string
+          lease_until: string | null
+          next_attempt_at: string
+          project_id: string
+          requested_by: string
+          script_id: string
+          segment_count: number
+          sequence_digest: string | null
+          state: string
+          tenant_id: string
+        }
+        Insert: {
+          artifact_sha256?: string | null
+          artifact_token?: string | null
+          asset_sha256: string
+          attempts?: number
+          caption_cue_count?: number | null
+          caption_sha256?: string | null
+          caption_status?: string | null
+          corpus_id: string
+          created_at?: string
+          delivery_token?: string | null
+          evidence_id?: string | null
+          failure_code?: string | null
+          id?: string
+          job_kind?: string
+          lease_until?: string | null
+          next_attempt_at?: string
+          project_id: string
+          requested_by: string
+          script_id: string
+          segment_count?: number
+          sequence_digest?: string | null
+          state?: string
+          tenant_id: string
+        }
+        Update: {
+          artifact_sha256?: string | null
+          artifact_token?: string | null
+          asset_sha256?: string
+          attempts?: number
+          caption_cue_count?: number | null
+          caption_sha256?: string | null
+          caption_status?: string | null
+          corpus_id?: string
+          created_at?: string
+          delivery_token?: string | null
+          evidence_id?: string | null
+          failure_code?: string | null
+          id?: string
+          job_kind?: string
+          lease_until?: string | null
+          next_attempt_at?: string
+          project_id?: string
+          requested_by?: string
+          script_id?: string
+          segment_count?: number
+          sequence_digest?: string | null
+          state?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "editorial_media_jobs_evidence_id_fkey"
+            columns: ["evidence_id"]
+            isOneToOne: false
+            referencedRelation: "canonical_evidence"
+            referencedColumns: ["evidence_id"]
+          },
+          {
+            foreignKeyName: "editorial_media_jobs_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "editorial_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       editorial_projects: {
         Row: {
           approved_at: string | null
@@ -1285,6 +1492,7 @@ export type Database = {
           snapshot: Json
           status: string
           target_format: string
+          tenant_id: string | null
           title: string
           topic: string
           updated_at: string
@@ -1300,6 +1508,7 @@ export type Database = {
           snapshot?: Json
           status?: string
           target_format?: string
+          tenant_id?: string | null
           title: string
           topic: string
           updated_at?: string
@@ -1315,6 +1524,7 @@ export type Database = {
           snapshot?: Json
           status?: string
           target_format?: string
+          tenant_id?: string | null
           title?: string
           topic?: string
           updated_at?: string
@@ -1481,6 +1691,165 @@ export type Database = {
             foreignKeyName: "evidence_corrections_evidence_id_fkey"
             columns: ["evidence_id"]
             isOneToOne: false
+            referencedRelation: "canonical_evidence"
+            referencedColumns: ["evidence_id"]
+          },
+        ]
+      }
+      evidence_graph_reviews: {
+        Row: {
+          concept_id: string
+          concept_name: string
+          evidence_id: string
+          review_ref: string
+          review_status: string
+          reviewed_at: string
+          reviewer_id: string
+          tenant_id: string
+        }
+        Insert: {
+          concept_id: string
+          concept_name: string
+          evidence_id: string
+          review_ref: string
+          review_status: string
+          reviewed_at?: string
+          reviewer_id: string
+          tenant_id: string
+        }
+        Update: {
+          concept_id?: string
+          concept_name?: string
+          evidence_id?: string
+          review_ref?: string
+          review_status?: string
+          reviewed_at?: string
+          reviewer_id?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "evidence_graph_reviews_evidence_id_fkey"
+            columns: ["evidence_id"]
+            isOneToOne: false
+            referencedRelation: "canonical_evidence"
+            referencedColumns: ["evidence_id"]
+          },
+        ]
+      }
+      evidence_okf_projection: {
+        Row: {
+          embedding: number[]
+          evidence_id: string
+          review_id: string
+          revision_id: string
+        }
+        Insert: {
+          embedding: number[]
+          evidence_id: string
+          review_id: string
+          revision_id: string
+        }
+        Update: {
+          embedding?: number[]
+          evidence_id?: string
+          review_id?: string
+          revision_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "evidence_okf_projection_evidence_id_fkey"
+            columns: ["evidence_id"]
+            isOneToOne: false
+            referencedRelation: "canonical_evidence"
+            referencedColumns: ["evidence_id"]
+          },
+          {
+            foreignKeyName: "evidence_okf_projection_review_id_fkey"
+            columns: ["review_id"]
+            isOneToOne: true
+            referencedRelation: "evidence_okf_reviews"
+            referencedColumns: ["review_id"]
+          },
+        ]
+      }
+      evidence_okf_reviews: {
+        Row: {
+          body: string
+          concepts: string[]
+          evidence_id: string
+          review_id: string
+          review_ref: string
+          review_status: string
+          reviewed_at: string
+          reviewer_id: string
+          revision_id: string
+          tenant_id: string
+          title: string
+        }
+        Insert: {
+          body: string
+          concepts?: string[]
+          evidence_id: string
+          review_id?: string
+          review_ref: string
+          review_status: string
+          reviewed_at?: string
+          reviewer_id: string
+          revision_id?: string
+          tenant_id: string
+          title: string
+        }
+        Update: {
+          body?: string
+          concepts?: string[]
+          evidence_id?: string
+          review_id?: string
+          review_ref?: string
+          review_status?: string
+          reviewed_at?: string
+          reviewer_id?: string
+          revision_id?: string
+          tenant_id?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "evidence_okf_reviews_evidence_id_fkey"
+            columns: ["evidence_id"]
+            isOneToOne: false
+            referencedRelation: "canonical_evidence"
+            referencedColumns: ["evidence_id"]
+          },
+        ]
+      }
+      evidence_speaker_reviews: {
+        Row: {
+          evidence_id: string
+          evidence_ref: string
+          reviewed_at: string
+          reviewer_id: string
+          teacher_id: string
+        }
+        Insert: {
+          evidence_id: string
+          evidence_ref: string
+          reviewed_at?: string
+          reviewer_id: string
+          teacher_id: string
+        }
+        Update: {
+          evidence_id?: string
+          evidence_ref?: string
+          reviewed_at?: string
+          reviewer_id?: string
+          teacher_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "evidence_speaker_reviews_evidence_id_fkey"
+            columns: ["evidence_id"]
+            isOneToOne: true
             referencedRelation: "canonical_evidence"
             referencedColumns: ["evidence_id"]
           },
@@ -2899,9 +3268,13 @@ export type Database = {
           id: string
           notes: string | null
           release_version: number
+          rights_basis_ref: string | null
+          rights_status: string
           source_identity: string
           source_url: string
           status: string
+          withdrawal_reason: string | null
+          withdrawn_at: string | null
         }
         Insert: {
           activated_at?: string | null
@@ -2913,9 +3286,13 @@ export type Database = {
           id?: string
           notes?: string | null
           release_version: number
+          rights_basis_ref?: string | null
+          rights_status?: string
           source_identity: string
           source_url: string
           status?: string
+          withdrawal_reason?: string | null
+          withdrawn_at?: string | null
         }
         Update: {
           activated_at?: string | null
@@ -2927,9 +3304,13 @@ export type Database = {
           id?: string
           notes?: string | null
           release_version?: number
+          rights_basis_ref?: string | null
+          rights_status?: string
           source_identity?: string
           source_url?: string
           status?: string
+          withdrawal_reason?: string | null
+          withdrawn_at?: string | null
         }
         Relationships: []
       }
@@ -3325,6 +3706,39 @@ export type Database = {
           version?: number
           wrap_mode?: string
           wrapped_dek?: string
+        }
+        Relationships: []
+      }
+      user_brain_keys_archive_20261119: {
+        Row: {
+          created_at: string | null
+          kdf: Json | null
+          rotated_at: string | null
+          updated_at: string | null
+          user_id: string | null
+          version: number | null
+          wrap_mode: string | null
+          wrapped_dek: string | null
+        }
+        Insert: {
+          created_at?: string | null
+          kdf?: Json | null
+          rotated_at?: string | null
+          updated_at?: string | null
+          user_id?: string | null
+          version?: number | null
+          wrap_mode?: string | null
+          wrapped_dek?: string | null
+        }
+        Update: {
+          created_at?: string | null
+          kdf?: Json | null
+          rotated_at?: string | null
+          updated_at?: string | null
+          user_id?: string | null
+          version?: number | null
+          wrap_mode?: string | null
+          wrapped_dek?: string | null
         }
         Relationships: []
       }
@@ -4004,9 +4418,13 @@ export type Database = {
           id: string
           notes: string | null
           release_version: number
+          rights_basis_ref: string | null
+          rights_status: string
           source_identity: string
           source_url: string
           status: string
+          withdrawal_reason: string | null
+          withdrawn_at: string | null
         }
         SetofOptions: {
           from: "*"
@@ -4040,9 +4458,13 @@ export type Database = {
           id: string
           notes: string | null
           release_version: number
+          rights_basis_ref: string | null
+          rights_status: string
           source_identity: string
           source_url: string
           status: string
+          withdrawal_reason: string | null
+          withdrawn_at: string | null
         }
         SetofOptions: {
           from: "*"
@@ -4052,6 +4474,65 @@ export type Database = {
         }
       }
       brain_touch: { Args: { p_id: string }; Returns: undefined }
+      claim_editorial_render: {
+        Args: never
+        Returns: {
+          artifact_sha256: string | null
+          artifact_token: string | null
+          asset_sha256: string
+          attempts: number
+          caption_cue_count: number | null
+          caption_sha256: string | null
+          caption_status: string | null
+          corpus_id: string
+          created_at: string
+          delivery_token: string | null
+          evidence_id: string | null
+          failure_code: string | null
+          id: string
+          job_kind: string
+          lease_until: string | null
+          next_attempt_at: string
+          project_id: string
+          requested_by: string
+          script_id: string
+          segment_count: number
+          sequence_digest: string | null
+          state: string
+          tenant_id: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "editorial_media_jobs"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      claim_evidence_delivery: {
+        Args: { p_lease_seconds?: number; p_store: string }
+        Returns: {
+          created_at: string
+          delivery_token: string | null
+          event_type: string
+          evidence_id: string | null
+          id: number
+          last_error: string | null
+          lease_until: string | null
+          payload: Json
+          processed_at: string | null
+          release_id: string | null
+          retry_count: number
+          source_id: string
+          status: string
+          target_store: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "corpus_sync_outbox"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
       claim_launch_confirmations: {
         Args: { p_email?: string; p_limit?: number }
         Returns: {
@@ -4111,16 +4592,106 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      commit_editorial_project: {
+        Args: {
+          p_corpus_id: string
+          p_entry: Json
+          p_expected_updated_at: string
+          p_snapshot: Json
+        }
+        Returns: undefined
+      }
+      complete_evidence_delivery: {
+        Args: { p_id: number; p_token: string }
+        Returns: boolean
+      }
+      conversation_request_tenant: { Args: never; Returns: string }
       create_compaction_snapshot: {
         Args: { p_memories_json: Json; p_tenant_id: string; p_user_id: string }
         Returns: undefined
       }
       demote_admin_by_id: { Args: { _user_id: string }; Returns: Json }
+      editorial_media_job_retention_state: {
+        Args: { p_job_ids: string[] }
+        Returns: Json
+      }
+      enqueue_editorial_render: {
+        Args: {
+          p_actor: string
+          p_corpus: string
+          p_evidence: string
+          p_project: string
+          p_script: string
+          p_tenant: string
+        }
+        Returns: {
+          artifact_sha256: string | null
+          artifact_token: string | null
+          asset_sha256: string
+          attempts: number
+          caption_cue_count: number | null
+          caption_sha256: string | null
+          caption_status: string | null
+          corpus_id: string
+          created_at: string
+          delivery_token: string | null
+          evidence_id: string | null
+          failure_code: string | null
+          id: string
+          job_kind: string
+          lease_until: string | null
+          next_attempt_at: string
+          project_id: string
+          requested_by: string
+          script_id: string
+          segment_count: number
+          sequence_digest: string | null
+          state: string
+          tenant_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "editorial_media_jobs"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      enqueue_editorial_render_sequence: {
+        Args: {
+          p_actor: string
+          p_corpus: string
+          p_project: string
+          p_script: string
+          p_segments: Json
+          p_tenant: string
+        }
+        Returns: Json
+      }
       ensure_profile_and_role: { Args: never; Returns: Json }
       erase_launch_subscription: { Args: { p_email: string }; Returns: string }
       erase_launch_subscription_with_token: {
         Args: { p_email: string; p_token: string }
         Returns: string
+      }
+      evidence_enqueue: {
+        Args: { p_event: string; p_evidence: string; p_release: string }
+        Returns: undefined
+      }
+      fail_evidence_delivery: {
+        Args: { p_error: string; p_id: number; p_token: string }
+        Returns: boolean
+      }
+      finish_editorial_render: {
+        Args: {
+          p_artifact_sha: string
+          p_caption_cue_count?: number
+          p_caption_sha?: string
+          p_caption_status?: string
+          p_failure: string
+          p_job: string
+          p_token: string
+        }
+        Returns: boolean
       }
       has_active_memory_consent: {
         Args: { p_tenant_id: string; p_user_id: string }
@@ -4177,6 +4748,18 @@ export type Database = {
         Args: { p_email: string }
         Returns: undefined
       }
+      read_evidence_graph_projection: {
+        Args: { p_id: number; p_token: string }
+        Returns: Json
+      }
+      read_evidence_okf_projection: {
+        Args: { p_id: number; p_token: string }
+        Returns: Json
+      }
+      read_evidence_qdrant_projection: {
+        Args: { p_id: number; p_token: string }
+        Returns: Json
+      }
       record_practice: {
         Args: { p_practice_date?: string; p_user_id: string }
         Returns: {
@@ -4216,6 +4799,51 @@ export type Database = {
         Args: { p_tenant_id: string; p_user_id: string }
         Returns: number
       }
+      register_evidence_document: {
+        Args: {
+          p_corpus_id: string
+          p_ranges: Json
+          p_source_id: string
+          p_source_identity: string
+          p_source_url: string
+          p_tags: string[]
+          p_tenant_id: string
+          p_text: string
+          p_title: string
+        }
+        Returns: string
+      }
+      register_evidence_source: {
+        Args: {
+          p_checksum: string
+          p_corpus_id: string
+          p_source_identity: string
+          p_source_url: string
+          p_spans: Json
+          p_tenant_id: string
+        }
+        Returns: string
+      }
+      register_evidence_spans: {
+        Args: {
+          p_checksum: string
+          p_release_id: string
+          p_spans: Json
+          p_tenant_id: string
+        }
+        Returns: undefined
+      }
+      register_evidence_timed_source: {
+        Args: {
+          p_checksum: string
+          p_corpus_id: string
+          p_source_identity: string
+          p_source_url: string
+          p_spans: Json
+          p_tenant_id: string
+        }
+        Returns: string
+      }
       register_source_release: {
         Args: {
           p_content_checksum: string
@@ -4234,9 +4862,13 @@ export type Database = {
           id: string
           notes: string | null
           release_version: number
+          rights_basis_ref: string | null
+          rights_status: string
           source_identity: string
           source_url: string
           status: string
+          withdrawal_reason: string | null
+          withdrawn_at: string | null
         }
         SetofOptions: {
           from: "*"
@@ -4257,9 +4889,13 @@ export type Database = {
           id: string
           notes: string | null
           release_version: number
+          rights_basis_ref: string | null
+          rights_status: string
           source_identity: string
           source_url: string
           status: string
+          withdrawal_reason: string | null
+          withdrawn_at: string | null
         }
         SetofOptions: {
           from: "*"
@@ -4267,6 +4903,53 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      requeue_evidence_delivery: { Args: { p_id: number }; Returns: boolean }
+      resolve_active_evidence: {
+        Args: { p_corpus_id: string; p_ids: string[]; p_tenant_id: string }
+        Returns: Json[]
+      }
+      resolve_editorial_caption_cues: {
+        Args: {
+          p_ev_end_ms: number
+          p_ev_start_ms: number
+          p_original_text: string
+          p_provenance: Json
+        }
+        Returns: Json
+      }
+      resolve_editorial_render_input: {
+        Args: {
+          p_corpus: string
+          p_evidence: string
+          p_project: string
+          p_script: string
+          p_tenant: string
+          p_use: string
+        }
+        Returns: Json
+      }
+      resolve_editorial_render_sequence: {
+        Args: {
+          p_corpus: string
+          p_project: string
+          p_script: string
+          p_segments: Json
+          p_tenant: string
+          p_use: string
+        }
+        Returns: Json
+      }
+      search_evidence_okf_projection: {
+        Args: {
+          p_corpus_id: string
+          p_floor: number
+          p_limit: number
+          p_teacher_id: string
+          p_tenant_id: string
+          p_vector: number[]
+        }
+        Returns: Json[]
       }
       seed_admin_demo: { Args: never; Returns: Json }
       stage_whatsapp_link: {
@@ -4307,6 +4990,14 @@ export type Database = {
         Returns: string
       }
       whoami_diagnostics: { Args: never; Returns: Json }
+      withdraw_evidence_release: {
+        Args: { p_reason: string; p_release_id: string }
+        Returns: undefined
+      }
+      write_evidence_okf_projection: {
+        Args: { p_id: number; p_notes: Json; p_token: string }
+        Returns: boolean
+      }
     }
     Enums: {
       app_role: "admin" | "user"
