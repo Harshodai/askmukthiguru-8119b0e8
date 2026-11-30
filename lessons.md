@@ -1,5 +1,18 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 1, 2026 — Chat UI, admin deep links, and official search hardening
+### L-CHAT-UI-MUST-NOT-REINTRODUCE-PROACTIVE-HEALING-CARD-1 (2026-12-01). Keep proactive healing recommendations out of the main chat render path when the product surface does not request them.
+- **What:** `ChatInterface` still collected streamed `recommendedCourse` data and rendered the `HealingPathCard` plumbing, exposing unwanted “Your healing path” content in normal conversations.
+- **Rule:** remove recommendation state, mapping, and stream assignments from the chat container; keep the reusable card component and its isolated tests available for an explicitly enabled surface.
+
+### L-ADMIN-TRACE-DEEPLINK-EFFECT-NEEDS-OPEN-ID-1 (2026-12-01). URL trace synchronization must include local selection state in its effect dependencies.
+- **What:** `QueriesPage` synchronized `?trace=` with its drawer selection but omitted `openId`, leaving a stale dependency warning and risking stale deep-link behavior.
+- **Rule:** include both `params` and `openId` when applying URL trace state; preserve backend-first trace retrieval and privacy-safe projections.
+
+### L-OFFICIAL-SITEMAP-XML-NEEDS-HARDENED-PARSER-1 (2026-12-01). Parse untrusted official sitemap XML with the locked defusedxml dependency.
+- **What:** the official-domain fallback used stdlib `ElementTree.fromstring` on remote sitemap content, which failed Bandit B314.
+- **Rule:** use `defusedxml.ElementTree`, retain approved-domain filtering, and keep fallback snippets generic rather than injecting teacher-name literals into source files.
+
 ## Dec 1, 2026 — PR #131 live incidents: span-range judge parse, refusal model leakage, queue convoy & scoped Qdrant flush
 ### L-JUDGE-SPAN-PROMPT-NEEDS-EXPLICIT-CLIP-COUNT-1 (2026-12-01). Multi-span prompts `(s0)..(sK)` inside `[0]` cause `scores` fan-out without `minItems`/`maxItems`.
 - **What:** On Railway, `anthropic/claude-haiku-5.5` scored each indented `(s0)..(s5)` source span as its own item `{"i": 0..5}` inside `"scores"` whenever a clip held multiple spans, causing `parse_judge_reply(..., n_clips=1)` to fail (`reason=parse`) 16-19x per battery and turn real domain questions into `system_unavailable` after wasted retries.

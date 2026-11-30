@@ -59,7 +59,7 @@ export default function QueriesPage() {
     if (urlTrace && urlTrace !== openId) {
       setOpenId(urlTrace);
     }
-  }, [params]);
+  }, [params, openId]);
 
   useEffect(() => {
     const next = new URLSearchParams();

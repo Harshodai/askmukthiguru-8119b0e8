@@ -27,12 +27,13 @@ import ipaddress
 import logging
 import re
 import time
-import xml.etree.ElementTree as ET
 from html import unescape as html_unescape
 from html.parser import HTMLParser
 from typing import Optional
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
 from urllib.request import Request, urlopen
+
+from defusedxml import ElementTree as ET
 
 from app.sanitization import sanitize_log_input
 from services.circuit_breaker import (
@@ -40,6 +41,7 @@ from services.circuit_breaker import (
     CircuitOpenException,
     DefaultCircuitBreaker,
 )
+from services.guru_registry import requested_gurus
 from services.web_search_guardrails import (
     SearchRateLimiter,
     apply_input_guardrails,
@@ -298,8 +300,8 @@ def _official_sitemap_sync_search(query: str, max_results: int) -> list[dict]:
     """Search live sitemap URLs and metadata on approved official Ekam domains.
 
     Used when DuckDuckGo returns HTTP 202 anti-bot challenges or zero HTML hits
-    so queries about Sri Preethaji and Sri Krishnaji's official websites still
-    surface verified, up-to-date pages under APPROVED_SOURCE_DOMAINS.
+    so teacher website queries still surface verified, up-to-date pages under
+    APPROVED_SOURCE_DOMAINS.
     """
     site_matches = re.findall(r"\bsite:([a-z0-9.-]+)", query, flags=re.IGNORECASE)
     target_domains = [
@@ -317,7 +319,7 @@ def _official_sitemap_sync_search(query: str, max_results: int) -> list[dict]:
     tokens = [t for t in re.findall(r"[a-z0-9]{2,}", clean_q.lower()) if t not in _SEARCH_STOPWORDS]
     if "events" in tokens and "event" not in tokens:
         tokens.extend(["festival", "summit", "tapas", "darshan", "deeksha"])
-    if "preethaji" in tokens or "krishnaji" in tokens:
+    if requested_gurus(clean_q):
         tokens.extend(["oneness", "ekam", "guru", "darshan"])
 
     now = time.monotonic()
@@ -391,7 +393,7 @@ def _official_sitemap_sync_search(query: str, max_results: int) -> list[dict]:
         except Exception as exc:
             logger.debug("Official page metadata fetch skipped for %s: %s", url, exc)
         if not snippet:
-            snippet = f"Official Ekam & Sri Preethaji / Sri Krishnaji resource: {title}"
+            snippet = f"Official Ekam resource: {title}"
         results.append({"title": title, "url": url, "snippet": snippet[:500]})
     return results
 
