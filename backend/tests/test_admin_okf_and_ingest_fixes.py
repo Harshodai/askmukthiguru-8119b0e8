@@ -440,6 +440,8 @@ def test_create_annotation_and_blank_id_upserts_and_settings(admin_user):
 
 
 def test_cost_breakdown_includes_tokens_and_openrouter_budget(admin_user):
+    from app.dependencies import get_container_async
+
     fake_report = SimpleNamespace(
         total_cost_usd=1.25,
         total_calls=12,
@@ -464,12 +466,18 @@ def test_cost_breakdown_includes_tokens_and_openrouter_budget(admin_user):
         openrouter_monthly_budget_usd=100.0,
     )
     with (
-        patch("services.cost_tracker.get_cost_tracker") as mock_tracker_fn,
         patch("app.api.admin.read_spend_ledger", return_value=fake_ledger),
         patch("app.api.admin.settings", budget_settings),
     ):
-        mock_tracker_fn.return_value.get_usage_report.return_value = fake_report
-        resp = client.get("/api/admin/cost-breakdown")
+        mock_tracker = MagicMock()
+        mock_tracker.get_usage_report.return_value = fake_report
+        app.dependency_overrides[get_container_async] = lambda: SimpleNamespace(
+            cost_tracker=mock_tracker
+        )
+        try:
+            resp = client.get("/api/admin/cost-breakdown")
+        finally:
+            app.dependency_overrides.pop(get_container_async, None)
 
     assert resp.status_code == 200
     data = resp.json()
