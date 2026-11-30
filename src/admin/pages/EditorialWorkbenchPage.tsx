@@ -520,12 +520,20 @@ export default function EditorialWorkbenchPage() {
         </div>
       )}
 
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
+      <Tabs
+        value={activeTab}
+        onValueChange={(nextTab) => {
+          setActiveTab(nextTab);
+          if (nextTab === "opportunities") {
+            void loadOpportunities();
+          }
+        }}
+      >
         <TabsList>
           <TabsTrigger value="research" className="gap-1.5">
             <FileSearch className="h-4 w-4" /> Research Dossier
           </TabsTrigger>
-          <TabsTrigger value="opportunities" className="gap-1.5" onClick={loadOpportunities}>
+          <TabsTrigger value="opportunities" className="gap-1.5">
             <Lightbulb className="h-4 w-4" /> Content Opportunities
           </TabsTrigger>
           <TabsTrigger value="script" className="gap-1.5">

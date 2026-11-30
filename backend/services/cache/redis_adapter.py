@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from app.metrics import (
     REDIS_CACHE_BUDGET_REJECTIONS,
@@ -98,6 +98,30 @@ class RedisCacheAdapter(ICacheRepository):
         except Exception as exc:
             logger.debug("Redis health check failed: %s", exc)
             return False
+
+    @property
+    def stats(self) -> dict[str, Any]:
+        """Return cache statistics including key count and hit/miss counters."""
+        total = self._hits + self._misses
+        hit_rate = round(self._hits / total, 4) if total > 0 else 0.0
+        size: int | None = None
+        if self._redis is not None:
+            try:
+                snapshot = self._refresh_namespace_telemetry()
+                size = int(snapshot.get("keys", 0))
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+                try:
+                    size = int(self._redis.dbsize())
+                except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+                    size = self._last_key_count
+        return {
+            "available": self.is_available,
+            "size": size,
+            "hits": self._hits,
+            "misses": self._misses,
+            "hit_rate": hit_rate,
+            "max_keys": self._max_keys,
+        }
 
     def _make_key(self, query: str, user_id: str | None = None) -> str:
         """Normalize query and generate cache key.

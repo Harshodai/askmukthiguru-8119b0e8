@@ -59,15 +59,31 @@ def _current(citation: dict, record: EvidenceCandidate, *, verbatim: bool) -> bo
     )
 
 
+def _canonical_evidence_enforced(items: list) -> bool:
+    """Return True when PostgreSQL canonical_evidence validation must govern delivery.
+
+    Enforced whenever a governed collection is configured, local canonical chat
+    is explicitly enabled, or any candidate/citation carries an ``evidence_id``.
+    When ``CANONICAL_EVIDENCE_COLLECTION`` is unprovisioned and the items are
+    legacy/shadow ``fp-context-v1`` spans without ``evidence_id``, serving
+    falls through to ``FPContextHarness`` and its integrity/speaker/rights gates
+    rather than rejecting 100% of production responses.
+    """
+    if (settings.canonical_evidence_collection or "").strip():
+        return True
+    if settings.canonical_chat_local_enabled:
+        return True
+    return any(
+        isinstance(item, dict) and bool(str(item.get("evidence_id") or "").strip())
+        for item in items
+    )
+
+
 async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
     """Check an entire set in one read. Partial validation cannot authorize an assembled answer."""
     if not citations:
         return True
-    # Non-production legacy corpora predate the registry. A governed row always
-    # undergoes verification, even in local review. Production has no legacy fallback.
-    if not (settings.is_production or settings.canonical_chat_local_enabled) and not any(
-        isinstance(c, dict) and c.get("evidence_id") for c in citations
-    ):
+    if not _canonical_evidence_enforced(citations):
         return all(isinstance(c, (dict, str)) for c in citations)
     if not all(isinstance(c, dict) for c in citations):
         return False
@@ -89,15 +105,14 @@ async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
 async def filter_current_verbatim_clips(clips: list[dict]) -> list[dict]:
     """Filter candidate verbatim clips against canonical active/licensed PostgreSQL records.
 
-    Non-production legacy corpora without any ``evidence_id`` pass through untouched
-    unless ``canonical_chat_local_enabled`` or ``is_production`` is set (matching
-    ``citations_current`` parity rules). Fails closed when governance lookup errors.
+    Pre-provisioned legacy/shadow corpora without ``evidence_id`` pass through
+    when ``CANONICAL_EVIDENCE_COLLECTION`` is unset and
+    ``canonical_chat_local_enabled`` is False (matching ``citations_current``).
+    Fails closed when governance lookup errors.
     """
     if not clips:
         return []
-    governed_required = bool(settings.is_production or settings.canonical_chat_local_enabled)
-    has_evidence_ids = any(isinstance(c, dict) and c.get("evidence_id") for c in clips)
-    if not governed_required and not has_evidence_ids:
+    if not _canonical_evidence_enforced(clips):
         return list(clips)
     ids: list[str] = []
     for clip in clips:
@@ -127,9 +142,7 @@ def filter_current_verbatim_clips_sync(clips: list[dict]) -> list[dict]:
     """Synchronous bridge to ``filter_current_verbatim_clips`` for sync worker-thread pipelines."""
     if not clips:
         return []
-    governed_required = bool(settings.is_production or settings.canonical_chat_local_enabled)
-    has_evidence_ids = any(isinstance(c, dict) and c.get("evidence_id") for c in clips)
-    if not governed_required and not has_evidence_ids:
+    if not _canonical_evidence_enforced(clips):
         return list(clips)
     try:
         asyncio.get_running_loop()

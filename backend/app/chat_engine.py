@@ -109,6 +109,9 @@ class ChatResult:
         self.answer_evidence: Optional[AnswerEvidence] = None
         self.guidance_plan: Optional[GuidancePlan] = None
         self.route_metadata: Optional[dict[str, Any]] = None
+        self.prompt_tokens: Optional[int] = None
+        self.completion_tokens: Optional[int] = None
+        self.cost_estimate: Optional[float] = None
 
 
 class ChatChunk:
@@ -359,6 +362,28 @@ class ChatEngine:
         result.route_metadata = (
             getattr(pipeline_result, "route_metadata", None) if not settings.is_production else None
         )
+        from services.cost_tracker import token_accumulator_var
+
+        acc = token_accumulator_var.get()
+        if getattr(pipeline_result, "prompt_tokens", None) is not None:
+            result.prompt_tokens = pipeline_result.prompt_tokens
+            result.completion_tokens = getattr(pipeline_result, "completion_tokens", None)
+            result.cost_estimate = getattr(pipeline_result, "cost_estimate", None)
+        elif acc is not None and (
+            acc.tokens_in > 0
+            or acc.tokens_out > 0
+            or acc.cost_usd > 0
+            or acc.estimated_cost_usd > 0
+            or acc.llm_calls
+        ):
+            total_cost = acc.cost_usd + acc.estimated_cost_usd
+            result.prompt_tokens = acc.tokens_in
+            result.completion_tokens = acc.tokens_out
+            result.cost_estimate = round(total_cost, 6) if total_cost > 0 else 0.0
+            if acc.model and not result.model_used:
+                result.model_used = acc.model
+            if acc.provider and not result.model_provider:
+                result.model_provider = acc.provider
 
         if not chat_request.incognito:
             # Content-bearing telemetry is disabled for ephemeral chats.
@@ -518,6 +543,9 @@ class ChatEngine:
                     query_text=user_msg,
                     model=result.model_used or "unknown",
                     latency_ms=result.latency_ms,
+                    prompt_tokens=result.prompt_tokens,
+                    completion_tokens=result.completion_tokens,
+                    cost_estimate=result.cost_estimate,
                     status="ok",
                     created_at=result.created_at
                     if hasattr(result, "created_at")

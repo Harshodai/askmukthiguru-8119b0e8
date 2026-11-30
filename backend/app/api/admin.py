@@ -5,6 +5,7 @@ Unit 13 — moved from `routers/admin.py` into `app.api`.
 """
 
 import asyncio
+import inspect
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,9 +14,11 @@ from typing import Any, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app import telemetry_db
 from app.admin_telemetry import operations_snapshot, trace_detail, trace_summary
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container, get_container_async
+from app.runtime_budget import read_spend_ledger
 from app.sanitization import sanitize_log_input
 from app.telemetry_db import (
     TelemetryBackendError,
@@ -74,6 +77,18 @@ logger = logging.getLogger(__name__)
 admin_router = APIRouter(tags=["admin"])
 
 
+def _project_trace_summary(trace: dict[str, Any]) -> dict[str, Any]:
+    if "privileged" in inspect.signature(trace_summary).parameters:
+        return trace_summary(trace, privileged=True)
+    return trace_summary(trace)
+
+
+def _project_trace_detail(trace: dict[str, Any]) -> dict[str, Any]:
+    if "privileged" in inspect.signature(trace_detail).parameters:
+        return trace_detail(trace, privileged=True)
+    return trace_detail(trace)
+
+
 @admin_router.get("/traces")
 async def fetch_telemetry_traces(
     limit: int = 50,
@@ -98,7 +113,7 @@ async def fetch_telemetry_traces(
         )
     except TelemetryBackendError as e:
         raise HTTPException(status_code=503, detail="Telemetry storage unavailable") from e
-    return [trace_summary(trace) for trace in traces]
+    return [_project_trace_summary(trace) for trace in traces]
 
 
 @admin_router.get("/traces/{trace_id}")
@@ -115,7 +130,7 @@ async def fetch_query_trace(
         raise HTTPException(status_code=503, detail="Telemetry storage unavailable") from e
     if not trace:
         raise HTTPException(status_code=404, detail=f"Trace {trace_id} not found")
-    return trace_detail(trace)
+    return _project_trace_detail(trace)
 
 
 @admin_router.get("/operations/snapshot")
@@ -554,9 +569,10 @@ async def upsert_golden_question(
             "tags": body.tags,
             "active": body.active,
         }
-        if body.id:
-            client.table("golden_questions").update(payload).eq("id", body.id).execute()
-            return {"ok": True, "id": body.id, "message": "Golden question updated"}
+        clean_id = (body.id or "").strip()
+        if clean_id:
+            client.table("golden_questions").update(payload).eq("id", clean_id).execute()
+            return {"ok": True, "id": clean_id, "message": "Golden question updated"}
         else:
             result = client.table("golden_questions").insert(payload).execute()
             new_id = (getattr(result, "data", None) or [{}])[0].get("id")
@@ -591,6 +607,32 @@ async def list_ingestion_runs(
 ) -> list[dict[str, Any]]:
     """List ingestion runs. Requires admin authentication."""
     return await get_ingestion_runs()
+
+
+@admin_router.get("/ingest-jobs")
+async def list_ingest_jobs_endpoint(
+    limit: int = Query(100, ge=1, le=500),
+    user: dict = Depends(_require_admin),
+) -> list[dict[str, Any]]:
+    """List durable Celery ingest jobs from public.ingest_jobs."""
+    helper = getattr(telemetry_db, "list_ingest_jobs", None)
+    if callable(helper):
+        return await helper(limit=limit)
+    client = telemetry_db._get_client()
+    if not client:
+        return []
+    try:
+        resp = (
+            client.table("ingest_jobs")
+            .select("*")
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+        return resp.data or []
+    except (RuntimeError, ValueError, TypeError, OSError) as exc:
+        logger.warning("Failed to fetch ingest_jobs: %s", exc)
+        return []
 
 
 @admin_router.get("/alert-rules")
@@ -635,9 +677,10 @@ async def upsert_alert_rule(
             "target": body.target,
             "active": body.active,
         }
-        if body.id:
-            client.table("alert_rules").update(payload).eq("id", body.id).execute()
-            return {"ok": True, "id": body.id, "message": "Alert rule updated"}
+        clean_id = (body.id or "").strip()
+        if clean_id:
+            client.table("alert_rules").update(payload).eq("id", clean_id).execute()
+            return {"ok": True, "id": clean_id, "message": "Alert rule updated"}
         else:
             result = client.table("alert_rules").insert(payload).execute()
             new_id = (getattr(result, "data", None) or [{}])[0].get("id")
@@ -682,6 +725,70 @@ async def list_annotations(
     return await get_annotations()
 
 
+class AnnotationCreate(BaseModel):
+    response_id: Optional[str] = None
+    query_id: Optional[str] = None
+    label: str = Field(..., pattern=r"^(good|bad|needs_review)$")
+    notes: str = Field(default="", max_length=4000)
+    promoted_to_golden: bool = False
+
+
+@admin_router.post("/annotations")
+async def create_annotation(
+    body: AnnotationCreate,
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Persist an admin annotation on a response/trace to public.annotations."""
+    helper = getattr(telemetry_db, "add_trace_annotation", None)
+    if callable(helper):
+        created = await helper(
+            response_id=body.response_id,
+            query_id=body.query_id,
+            reviewer_id=user.get("id"),
+            label=body.label,
+            notes=body.notes,
+            promoted_to_golden=body.promoted_to_golden,
+        )
+        return {"ok": True, "annotation": created}
+
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+
+    resolved_response_id = (body.response_id or "").strip() or None
+    if not resolved_response_id and body.query_id:
+        try:
+            resp_rows = (
+                client.table("chat_responses")
+                .select("id")
+                .eq("query_id", body.query_id.strip())
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            if resp_rows and isinstance(resp_rows[0], dict):
+                resolved_response_id = resp_rows[0].get("id")
+        except (RuntimeError, ValueError, TypeError, OSError) as exc:
+            logger.warning("Failed to resolve response_id for query %s: %s", body.query_id, exc)
+
+    payload: dict[str, Any] = {
+        "response_id": resolved_response_id,
+        "reviewer_id": user.get("id"),
+        "label": body.label,
+        "notes": body.notes.strip(),
+        "promoted_to_golden": body.promoted_to_golden,
+    }
+    payload = {k: v for k, v in payload.items() if v is not None}
+    try:
+        res = client.table("annotations").insert(payload).execute()
+        rows = getattr(res, "data", None) or [payload]
+        return {"ok": True, "annotation": rows[0]}
+    except (RuntimeError, ValueError, TypeError, OSError) as exc:
+        logger.error("Failed to save annotation: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to save annotation") from exc
+
+
 @admin_router.get("/admins")
 async def list_admins(
     user: dict = Depends(_require_admin),
@@ -692,6 +799,40 @@ async def list_admins(
 
 class PromoteAdminRequest(BaseModel):
     email: str = Field(..., min_length=1)
+
+
+def _find_supabase_user_id_by_email(client: Any, target_email: str) -> Optional[str]:
+    """Resolve a user UUID by email via Supabase Auth Admin API without querying public.auth_users."""
+    normalized = target_email.strip().lower()
+    auth_admin = getattr(getattr(client, "auth", None), "admin", None)
+    if auth_admin is None:
+        return None
+    list_users = getattr(auth_admin, "list_users", None)
+    if not callable(list_users):
+        return None
+
+    page = 1
+    per_page = 100
+    while page <= 20:
+        try:
+            resp = list_users(page=page, per_page=per_page)
+        except TypeError:
+            resp = list_users()
+            page = 21  # single-shot mock or unpaginated client
+        users = resp if isinstance(resp, list) else getattr(resp, "users", None)
+        if not users and isinstance(resp, dict):
+            users = resp.get("users")
+        if not isinstance(users, list) or not users:
+            break
+        for u in users:
+            email_val = u.get("email") if isinstance(u, dict) else getattr(u, "email", None)
+            uid_val = u.get("id") if isinstance(u, dict) else getattr(u, "id", None)
+            if isinstance(email_val, str) and email_val.strip().lower() == normalized and uid_val:
+                return str(uid_val)
+        if len(users) < per_page:
+            break
+        page += 1
+    return None
 
 
 @admin_router.post("/admins/promote")
@@ -706,17 +847,9 @@ async def promote_admin(
     if not client:
         raise HTTPException(status_code=503, detail="Database service unavailable")
     try:
-        auth_resp = (
-            client.table("auth_users")
-            .select("id")
-            .eq("email", body.email.strip().lower())
-            .limit(1)
-            .execute()
-        )
-        auth_rows = getattr(auth_resp, "data", None) or []
-        if not auth_rows:
+        target_user_id = _find_supabase_user_id_by_email(client, body.email)
+        if not target_user_id:
             raise HTTPException(status_code=404, detail="User not found")
-        target_user_id = auth_rows[0]["id"]
 
         existing = (
             client.table("user_roles")
@@ -1016,6 +1149,38 @@ async def ask_admin_question(
 # ── Unit 23: Cost Attribution Endpoints ──────────────────────────────
 
 
+async def _openrouter_budget_snapshot() -> dict[str, Any]:
+    """Read live OpenRouter daily/monthly Redis spend ledger and compute remaining budget."""
+    spent_day, spent_month = await read_spend_ledger(settings)
+    guard_enabled = bool(getattr(settings, "openrouter_budget_guard_enabled", False))
+    daily_cap = float(getattr(settings, "openrouter_daily_budget_usd", 0.0) or 0.0)
+    monthly_cap = float(getattr(settings, "openrouter_monthly_budget_usd", 0.0) or 0.0)
+    daily_rem = (
+        round(max(0.0, daily_cap - spent_day), 6)
+        if (guard_enabled and spent_day is not None and daily_cap > 0)
+        else None
+    )
+    monthly_rem = (
+        round(max(0.0, monthly_cap - spent_month), 6)
+        if (guard_enabled and spent_month is not None and monthly_cap > 0)
+        else None
+    )
+    if daily_rem is not None and monthly_rem is not None:
+        budget_remaining = min(daily_rem, monthly_rem)
+    else:
+        budget_remaining = monthly_rem if monthly_rem is not None else daily_rem
+    return {
+        "openrouter_budget_guard_enabled": guard_enabled,
+        "daily_budget_usd": daily_cap if guard_enabled else None,
+        "monthly_budget_usd": monthly_cap if guard_enabled else None,
+        "daily_spent_usd": spent_day,
+        "monthly_spent_usd": spent_month,
+        "daily_remaining_usd": daily_rem,
+        "monthly_remaining_usd": monthly_rem,
+        "budget_remaining_usd": budget_remaining,
+    }
+
+
 @admin_router.get("/cost/usage")
 async def get_cost_usage(
     tenant_id: Optional[str] = None,
@@ -1028,6 +1193,7 @@ async def get_cost_usage(
 
     tracker = get_cost_tracker()
     report = tracker.get_usage_report(tenant_id=tenant_id, user_id=user_id, days=days)
+    budget = await _openrouter_budget_snapshot()
     return {
         "tenant_id": report.tenant_id,
         "period_days": report.period_days,
@@ -1039,6 +1205,7 @@ async def get_cost_usage(
         "unique_sessions": report.unique_sessions,
         "by_model": report.by_model,
         "by_provider": report.by_provider,
+        **budget,
     }
 
 
@@ -1220,12 +1387,34 @@ async def list_okf_entries(
 
 
 @admin_router.post("/okf/compile")
-async def compile_okf_index(user: dict = Depends(_require_admin)):
+async def compile_okf_index(
+    sync: bool = Query(False),
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
     """Rebuild the OKF compiled index. Admin only."""
     from services.memory.compiler import compile_okf
 
-    path = compile_okf()
-    return {"status": "ok", "path": str(path)}
+    eager = bool(getattr(settings, "celery_task_always_eager", False)) or bool(
+        getattr(celery_app.conf, "task_always_eager", False)
+    )
+    if not sync and not eager:
+        try:
+            from kombu.exceptions import KombuError
+
+            from tasks.okf_compile_tasks import compile_okf_index as celery_compile
+
+            task = celery_compile.delay()
+            return {
+                "ok": True,
+                "task_id": task.id,
+                "status": "queued",
+                "mode": "celery",
+            }
+        except (OSError, RuntimeError, ValueError, TypeError, ImportError, KombuError) as exc:
+            logger.warning("Celery compile dispatch unavailable, falling back to sync: %s", exc)
+
+    path = await asyncio.to_thread(compile_okf)
+    return {"ok": True, "task_id": None, "status": "ok", "mode": "sync", "path": str(path)}
 
 
 class OkfExtractRequest(BaseModel):
@@ -1398,7 +1587,9 @@ async def reject_ontology_relationship(
 
 
 class AppSettingsUpdate(BaseModel):
-    web_search_allowed_domains: list[str]
+    web_search_allowed_domains: Optional[list[str]] = None
+    telemetry_retention_days: Optional[int] = Field(default=None, ge=7, le=365)
+    redact_pii: Optional[bool] = None
 
 
 @admin_router.get("/settings")
@@ -1409,24 +1600,32 @@ async def get_admin_settings(
 
     from app.telemetry_db import _get_client
 
+    defaults: dict[str, Any] = {
+        "web_search_allowed_domains": settings.web_search_allowed_domains_list,
+        "telemetry_retention_days": 90,
+        "redact_pii": True,
+    }
     client = _get_client()
     if not client:
-        # Fallback to current settings if Supabase is offline/not set
-        return {"web_search_allowed_domains": settings.web_search_allowed_domains_list}
+        return defaults
 
     try:
         res = client.table("app_settings").select("*").eq("key", "global").execute()
         if res.data and len(res.data) > 0:
-            val = res.data[0]["value"]
+            val = res.data[0].get("value") or {}
             return {
                 "web_search_allowed_domains": val.get(
-                    "web_search_allowed_domains", settings.web_search_allowed_domains_list
-                )
+                    "web_search_allowed_domains", defaults["web_search_allowed_domains"]
+                ),
+                "telemetry_retention_days": val.get(
+                    "telemetry_retention_days", defaults["telemetry_retention_days"]
+                ),
+                "redact_pii": val.get("redact_pii", defaults["redact_pii"]),
             }
     except Exception as e:
         logger.error(f"Failed to fetch app settings from DB: {e}")
 
-    return {"web_search_allowed_domains": settings.web_search_allowed_domains_list}
+    return defaults
 
 
 @admin_router.post("/settings")
@@ -1443,29 +1642,57 @@ async def update_admin_settings(
         raise HTTPException(status_code=503, detail="Database service unavailable")
 
     try:
+        existing_val: dict[str, Any] = {
+            "web_search_allowed_domains": settings.web_search_allowed_domains_list,
+            "telemetry_retention_days": 90,
+            "redact_pii": True,
+        }
+        try:
+            existing_res = client.table("app_settings").select("*").eq("key", "global").execute()
+            if existing_res.data and isinstance(existing_res.data[0], dict):
+                stored = existing_res.data[0].get("value")
+                if isinstance(stored, dict):
+                    existing_val.update(stored)
+        except (RuntimeError, ValueError, TypeError, OSError):
+            pass
+
+        if payload.web_search_allowed_domains is not None:
+            new_domains = [
+                d.strip().lower() for d in payload.web_search_allowed_domains if d.strip()
+            ]
+            existing_val["web_search_allowed_domains"] = new_domains
+        else:
+            new_domains = existing_val["web_search_allowed_domains"]
+
+        if payload.telemetry_retention_days is not None:
+            existing_val["telemetry_retention_days"] = payload.telemetry_retention_days
+        if payload.redact_pii is not None:
+            existing_val["redact_pii"] = payload.redact_pii
+
         data = {
             "key": "global",
-            "value": {
-                "web_search_allowed_domains": [
-                    d.strip().lower() for d in payload.web_search_allowed_domains if d.strip()
-                ]
-            },
+            "value": existing_val,
             "updated_at": "now()",
         }
         client.table("app_settings").upsert(data).execute()
 
         # Dynamic hot-reload in memory
-        container = get_container()
-        new_domains = [d.strip().lower() for d in payload.web_search_allowed_domains if d.strip()]
-        settings.web_search_allowed_domains = ",".join(new_domains)
-        if getattr(container, "web_search", None):
-            container.web_search.allowed_domains = new_domains
-            logger.info(
-                "WebSearchService allowed domains dynamically updated in memory: %s",
-                sanitize_log_input(str(new_domains)),
-            )
+        if payload.web_search_allowed_domains is not None:
+            container = get_container()
+            settings.web_search_allowed_domains = ",".join(new_domains)
+            if getattr(container, "web_search", None):
+                container.web_search.allowed_domains = new_domains
+                logger.info(
+                    "WebSearchService allowed domains dynamically updated in memory: %s",
+                    sanitize_log_input(str(new_domains)),
+                )
 
-        return {"status": "success", "web_search_allowed_domains": new_domains}
+        return {
+            "status": "success",
+            "web_search_allowed_domains": existing_val["web_search_allowed_domains"],
+            "telemetry_retention_days": existing_val["telemetry_retention_days"],
+            "redact_pii": existing_val["redact_pii"],
+        }
     except Exception as e:
         logger.error(f"Failed to update app settings in DB: {e}")
         raise HTTPException(status_code=500, detail="Failed to update settings. Please try again.")
@@ -1516,23 +1743,79 @@ def _safe_staging_filename(review_id: str) -> str:
     return clean_id
 
 
+def _record_okf_review_audit(
+    *,
+    filename: str,
+    meta: dict[str, Any],
+    body: str,
+    status: str,
+    user: dict[str, Any],
+    reviewer_notes: Optional[str] = None,
+) -> None:
+    """Persist an audit row into public.okf_review_queue so /api/admin/okf verified status is real."""
+    from services.memory.okf_store import _video_id_from_source
+
+    client = telemetry_db._get_client()
+    if not client:
+        return
+
+    source = str(meta.get("source") or meta.get("resource") or "")
+    source_video_id = str(meta.get("video_id") or _video_id_from_source(source) or "") or None
+    source_video_title = (
+        str(meta.get("source_video_title") or meta.get("source_title") or source or "") or None
+    )
+    guru_slug = str(meta.get("guru_slug") or meta.get("teacher") or "default")
+    title = str(meta.get("title") or filename.removesuffix(".md")).strip()
+
+    entry_json = {
+        "filename": filename,
+        "type": meta.get("type", "teaching"),
+        "title": title,
+        "description": meta.get("description", ""),
+        "source": source,
+        "tags": meta.get("tags", []),
+        "teacher": meta.get("teacher", "both"),
+        "body": body,
+    }
+    row: dict[str, Any] = {
+        "entry_json": entry_json,
+        "source_video_id": source_video_id,
+        "source_video_title": source_video_title,
+        "guru_slug": guru_slug,
+        "status": status,
+        "reviewer_notes": reviewer_notes,
+        "reviewed_at": datetime.now(UTC).isoformat(),
+        "reviewed_by": user.get("id"),
+    }
+    try:
+        existing_res = (
+            client.table("okf_review_queue")
+            .select("id")
+            .eq("entry_json->>title", title)
+            .limit(1)
+            .execute()
+        )
+        existing_rows = getattr(existing_res, "data", None)
+        if isinstance(existing_rows, list) and existing_rows and existing_rows[0].get("id"):
+            client.table("okf_review_queue").update(row).eq("id", existing_rows[0]["id"]).execute()
+        else:
+            client.table("okf_review_queue").insert(row).execute()
+    except (RuntimeError, ValueError, TypeError, OSError, KeyError) as exc:
+        logger.warning("Failed to upsert okf_review_queue audit row for %s: %s", filename, exc)
+
+
 @admin_router.get("/okf/review")
 async def list_okf_review_queue(
     status: str = "pending",
     user: dict = Depends(_require_admin),
 ) -> list[dict[str, Any]]:
-    """List items in the OKF review queue (Admin only).
-
-    Reads directly from the filesystem staging directory that
-    ``scripts/extract_okf_from_stores.py`` (auto_approve=False) writes to.
-    A previous version of this endpoint queried a Supabase
-    ``okf_review_queue`` table that nothing ever inserted into, so the
-    review queue was permanently empty regardless of how much content was
-    staged (production-audit finding OKF-1). ``--auto-approve`` extraction
-    still bypasses review by design; this endpoint covers the default
-    ``auto_approve=False`` path.
-    """
-    from services.memory.okf_store import RESERVED_FILENAMES, STAGING_DIR, _parse_frontmatter
+    """List items in the OKF review queue (Admin only)."""
+    from services.memory.okf_store import (
+        RESERVED_FILENAMES,
+        STAGING_DIR,
+        _parse_frontmatter,
+        _video_id_from_source,
+    )
 
     base = STAGING_DIR / "_rejected" if status == "rejected" else STAGING_DIR
     if not base.exists():
@@ -1545,14 +1828,29 @@ async def list_okf_review_queue(
         try:
             text = p.read_text(encoding="utf-8")
             meta, body = _parse_frontmatter(text)
+            source = str(meta.get("source") or meta.get("resource") or "")
+            source_video_id = (
+                str(meta.get("video_id") or _video_id_from_source(source) or "") or None
+            )
+            source_video_title = (
+                str(meta.get("source_video_title") or meta.get("source_title") or source or "")
+                or None
+            )
+            guru_slug = str(meta.get("guru_slug") or meta.get("teacher") or "default")
+            created_at = datetime.fromtimestamp(p.stat().st_mtime, tz=UTC).isoformat()
             items.append(
                 {
                     "id": p.name,
                     "status": status,
+                    "source_video_id": source_video_id,
+                    "source_video_title": source_video_title,
+                    "guru_slug": guru_slug,
+                    "created_at": created_at,
                     "entry_json": {
                         "type": meta.get("type", ""),
                         "title": meta.get("title", p.stem),
-                        "source": meta.get("source", ""),
+                        "description": meta.get("description", ""),
+                        "source": source,
                         "tags": meta.get("tags", []),
                         "teacher": meta.get("teacher", "both"),
                         "body": body,
@@ -1570,11 +1868,11 @@ async def approve_okf_entry(
     review_id: str,
     user: dict = Depends(_require_admin),
 ) -> dict[str, Any]:
-    """Approve a staged OKF entry: move it from staging/ into the live bundle
-    and recompile the index (Admin only)."""
+    """Approve a staged OKF entry: move it from staging/ into the live bundle,
+    record the approval in okf_review_queue, and recompile the index (Admin only)."""
     import shutil
 
-    from services.memory.okf_store import OKF_DIR, STAGING_DIR
+    from services.memory.okf_store import OKF_DIR, STAGING_DIR, _parse_frontmatter
 
     filename = _safe_staging_filename(review_id)
     # Whitelist match against actual files present in STAGING_DIR
@@ -1584,9 +1882,21 @@ async def approve_okf_entry(
 
     source_path = matched_entry
     try:
+        raw_text = source_path.read_text(encoding="utf-8")
+        meta, body = _parse_frontmatter(raw_text)
+
         OKF_DIR.mkdir(parents=True, exist_ok=True)
         target_file = OKF_DIR / source_path.name
         shutil.move(str(source_path), str(target_file))
+
+        _record_okf_review_audit(
+            filename=source_path.name,
+            meta=meta,
+            body=body,
+            status="approved",
+            user=user,
+            reviewer_notes=meta.get("reviewer_notes"),
+        )
 
         from services.memory.compiler import compile_okf
 
@@ -1612,9 +1922,8 @@ async def reject_okf_entry(
     reviewer_notes: Optional[str] = Body(None, embed=True),
     user: dict = Depends(_require_admin),
 ) -> dict[str, Any]:
-    """Reject a staged OKF entry: move it aside so it never reaches
-    compile_okf(), keeping it (and the reviewer's note) for audit rather
-    than deleting it outright (Admin only)."""
+    """Reject a staged OKF entry: move it aside, record audit row in okf_review_queue,
+    so it never reaches compile_okf() (Admin only)."""
     from services.memory.okf_store import STAGING_DIR, _parse_frontmatter
 
     filename = _safe_staging_filename(review_id)
@@ -1639,6 +1948,15 @@ async def reject_okf_entry(
         target_path.write_text(content, encoding="utf-8")
         source_path.unlink()
 
+        _record_okf_review_audit(
+            filename=source_path.name,
+            meta=meta,
+            body=body,
+            status="rejected",
+            user=user,
+            reviewer_notes=reviewer_notes or "",
+        )
+
         logger.info(
             "OKF entry rejected by %s: %s",
             sanitize_log_input(str(user.get("id"))),
@@ -1650,6 +1968,239 @@ async def reject_okf_entry(
     except Exception as e:
         logger.error(f"Failed to reject OKF entry: {e}")
         raise HTTPException(status_code=500, detail="Failed to reject entry. Please try again.")
+
+
+# ── Governed OKF Reviews & Projection Outbox ─────────────────────────────────
+
+
+class GovernedOkfReviewUpsert(BaseModel):
+    review_id: Optional[str] = None
+    evidence_id: str = Field(..., min_length=1)
+    tenant_id: str = Field(default="oneness", min_length=1)
+    title: str = Field(..., min_length=1)
+    body: str = Field(..., min_length=1)
+    concepts: list[str] = Field(default_factory=list)
+    review_ref: str = Field(..., min_length=1)
+    review_status: str = Field(default="approved", pattern=r"^(approved|rejected)$")
+
+
+class GovernedOkfDecisionRequest(BaseModel):
+    decision: str = Field(..., pattern=r"^(approved|rejected)$")
+    review_ref: Optional[str] = None
+
+
+@admin_router.get("/okf/governed-reviews")
+async def list_governed_okf_reviews(
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """List evidence_okf_reviews joined with evidence_okf_projection and okf outbox rows."""
+    client = telemetry_db._get_client()
+    if not client:
+        return {
+            "reviews": [],
+            "outbox": [],
+            "summary": {"total_reviews": 0, "projected": 0, "pending_outbox": 0},
+        }
+    try:
+        reviews = (
+            client.table("evidence_okf_reviews")
+            .select("*")
+            .order("reviewed_at", desc=True)
+            .limit(200)
+            .execute()
+            .data
+            or []
+        )
+        projections = (
+            client.table("evidence_okf_projection")
+            .select("review_id,revision_id,evidence_id")
+            .limit(500)
+            .execute()
+            .data
+            or []
+        )
+        outbox = (
+            client.table("corpus_sync_outbox")
+            .select("*")
+            .eq("target_store", "okf")
+            .order("created_at", desc=True)
+            .limit(200)
+            .execute()
+            .data
+            or []
+        )
+    except (RuntimeError, ValueError, TypeError, OSError) as exc:
+        logger.error("Failed to fetch governed OKF reviews: %s", exc)
+        raise HTTPException(status_code=503, detail="Governed OKF store unavailable") from exc
+
+    proj_by_review = {
+        str(p["review_id"]): p for p in projections if isinstance(p, dict) and p.get("review_id")
+    }
+    enriched_reviews: list[dict[str, Any]] = []
+    projected_count = 0
+    for r in reviews:
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("review_id") or "")
+        proj = proj_by_review.get(rid)
+        is_projected = proj is not None
+        in_sync = bool(proj and str(proj.get("revision_id")) == str(r.get("revision_id")))
+        if is_projected:
+            projected_count += 1
+        enriched_reviews.append(
+            {
+                **r,
+                "projected": is_projected,
+                "projection_in_sync": in_sync,
+                "projection_revision_id": proj.get("revision_id") if proj else None,
+            }
+        )
+
+    pending_outbox = sum(
+        1 for o in outbox if isinstance(o, dict) and o.get("status") in ("pending", "processing")
+    )
+    return {
+        "reviews": enriched_reviews,
+        "outbox": outbox,
+        "summary": {
+            "total_reviews": len(enriched_reviews),
+            "projected": projected_count,
+            "pending_outbox": pending_outbox,
+        },
+    }
+
+
+@admin_router.post("/okf/governed-reviews")
+async def upsert_governed_okf_review(
+    body: GovernedOkfReviewUpsert,
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Create or update a governed OKF review tied to canonical_evidence."""
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+
+    payload: dict[str, Any] = {
+        "evidence_id": body.evidence_id.strip(),
+        "tenant_id": body.tenant_id.strip(),
+        "title": body.title.strip(),
+        "body": body.body.strip(),
+        "concepts": [c.strip() for c in body.concepts if c.strip()],
+        "reviewer_id": str(user.get("id") or ""),
+        "review_ref": body.review_ref.strip(),
+        "review_status": body.review_status,
+        "reviewed_at": datetime.now(UTC).isoformat(),
+    }
+    try:
+        clean_id = (body.review_id or "").strip()
+        if clean_id:
+            res = (
+                client.table("evidence_okf_reviews")
+                .update(payload)
+                .eq("review_id", clean_id)
+                .execute()
+            )
+            rows = getattr(res, "data", None) or []
+            if not rows:
+                raise HTTPException(status_code=404, detail="Governed OKF review not found")
+            return {"ok": True, "review": rows[0]}
+        res = client.table("evidence_okf_reviews").insert(payload).execute()
+        rows = getattr(res, "data", None) or [payload]
+        return {"ok": True, "review": rows[0]}
+    except HTTPException:
+        raise
+    except (RuntimeError, ValueError, TypeError, OSError) as exc:
+        logger.error("Failed to upsert governed OKF review: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to save governed OKF review") from exc
+
+
+@admin_router.post("/okf/governed-reviews/{review_id}/decision")
+async def decide_governed_okf_review(
+    review_id: str,
+    body: GovernedOkfDecisionRequest,
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Approve or reject a governed OKF review (triggers corpus_sync_outbox)."""
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+
+    update_payload: dict[str, Any] = {
+        "review_status": body.decision,
+        "reviewer_id": str(user.get("id") or ""),
+        "reviewed_at": datetime.now(UTC).isoformat(),
+    }
+    if body.review_ref and body.review_ref.strip():
+        update_payload["review_ref"] = body.review_ref.strip()
+
+    try:
+        res = (
+            client.table("evidence_okf_reviews")
+            .update(update_payload)
+            .eq("review_id", review_id)
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+        if not rows:
+            raise HTTPException(status_code=404, detail="Governed OKF review not found")
+        return {"ok": True, "review": rows[0]}
+    except HTTPException:
+        raise
+    except (RuntimeError, ValueError, TypeError, OSError) as exc:
+        logger.error("Failed to decide governed OKF review %s: %s", review_id, exc)
+        raise HTTPException(status_code=500, detail="Failed to update governed OKF review") from exc
+
+
+@admin_router.post("/okf/outbox/drain")
+async def drain_okf_outbox_endpoint(
+    sync: bool = Query(False),
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Drain OKF outbox deliveries via Celery or synchronous EvidenceGovernanceStore drain."""
+    eager = bool(getattr(settings, "celery_task_always_eager", False)) or bool(
+        getattr(celery_app.conf, "task_always_eager", False)
+    )
+    if not sync and not eager:
+        try:
+            from kombu.exceptions import KombuError
+
+            from tasks.evidence_outbox_tasks import drain_evidence_outbox
+
+            task = drain_evidence_outbox.delay()
+            return {"ok": True, "status": "queued", "task_id": task.id, "mode": "celery"}
+        except (OSError, RuntimeError, ValueError, TypeError, ImportError, KombuError) as exc:
+            logger.warning("Celery outbox drain unavailable, running sync OKF drain: %s", exc)
+
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+
+    def _sync_drain() -> int:
+        from services.embedding_service import get_embedding_service
+        from services.evidence_adapters.okf_projection import GovernedOKFProjection
+        from services.evidence_governance import EvidenceGovernanceStore
+
+        store = EvidenceGovernanceStore(client)
+        handler = GovernedOKFProjection(
+            client, lambda text: get_embedding_service().encode_single(text)
+        ).apply
+        delivered = 0
+        while delivered < 20 and store.dispatch_one("okf", handler, lease_seconds=120):
+            delivered += 1
+        return delivered
+
+    try:
+        delivered = await asyncio.to_thread(_sync_drain)
+        return {
+            "ok": True,
+            "status": "ok",
+            "mode": "sync",
+            "delivered": delivered,
+            "counts": {"okf": delivered},
+        }
+    except (RuntimeError, ValueError, TypeError, OSError) as exc:
+        logger.error("Synchronous OKF outbox drain failed: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to drain OKF outbox") from exc
 
 
 # ---- Ingestion quality staging queue (Apache Iceberg-style staged validation) ----
@@ -1775,7 +2326,8 @@ async def list_admin_logs(
 # ── Web Ingestion ─────────────────────────────────────────────────
 
 
-@admin_router.post("/admin/ingest-url")
+@admin_router.post("/ingest-url")
+@admin_router.post("/admin/ingest-url", include_in_schema=False)
 async def admin_ingest_url(
     url: str = Body(..., embed=True),
     mode: str = Body("auto", embed=True),
@@ -2199,7 +2751,21 @@ async def observability_summary(
     summary = await get_observability_summary(
         cost_tracker=container.cost_tracker, container=container
     )
-    return summary.to_dict()
+    data = summary.to_dict()
+    budget = await _openrouter_budget_snapshot()
+    data.update(budget)
+    try:
+        report = container.cost_tracker.get_usage_report(days=30)
+        data["total_tokens_in"] = report.total_tokens_in
+        data["total_tokens_out"] = report.total_tokens_out
+        data["total_tokens"] = getattr(
+            report, "total_tokens", report.total_tokens_in + report.total_tokens_out
+        )
+        data["by_model"] = report.by_model
+        data["by_provider"] = report.by_provider
+    except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
+        logger.debug("Cost report enrichment skipped in observability_summary: %s", exc)
+    return data
 
 
 @admin_router.get("/observability/health-check")
@@ -2236,25 +2802,28 @@ async def cost_breakdown(
     user: dict = Depends(_require_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
-    """Combined cost view from CostTracker.
+    """Combined cost view from CostTracker + live OpenRouter Redis spend ledger.
 
     Defaults to the all-tenant aggregate (unchanged behaviour) — pass
     ``?tenant_id=`` to scope it, closing the gap where "what does the
     Amma Bhagavan corpus cost us" had no answer without a raw query.
     """
     report = container.cost_tracker.get_usage_report(tenant_id=tenant_id, days=30)
+    budget = await _openrouter_budget_snapshot()
 
     return {
         "tenant_id": tenant_id or "all",
         "total_usd": report.total_cost_usd,
+        "total_tokens_in": report.total_tokens_in,
+        "total_tokens_out": report.total_tokens_out,
+        "total_tokens": getattr(
+            report, "total_tokens", report.total_tokens_in + report.total_tokens_out
+        ),
         "by_model": report.by_model,
         "by_provider": report.by_provider,
-        # No configured 30-day aggregate budget exists (per-provider daily/monthly
-        # budget guards are a different unit) — null is honest, 0.0 read as
-        # "budget exhausted" which is not something this endpoint can assert.
-        "budget_remaining_usd": None,
         "unique_users": report.unique_users,
         "unique_sessions": report.unique_sessions,
+        **budget,
     }
 
 
@@ -2266,26 +2835,45 @@ async def triage_staging_entries(
     from pathlib import Path
 
     from services.memory.compiler import score_staged_entry
-    from services.memory.okf_store import STAGING_DIR
+    from services.memory.okf_store import (
+        NON_CONCEPT_FILENAMES,
+        RESERVED_FILENAMES,
+        STAGING_DIR,
+        _parse_frontmatter,
+    )
 
     staging_dir = Path(STAGING_DIR)
     if not staging_dir.exists():
         return {"entries": {}, "counts": {"high": 0, "medium": 0, "low": 0}, "total": 0}
 
+    skip_names = RESERVED_FILENAMES | NON_CONCEPT_FILENAMES | {"README.md"}
     results: dict[str, list[dict[str, Any]]] = {"high": [], "medium": [], "low": []}
-    for entry_file in staging_dir.rglob("*.md"):
+    for entry_file in sorted(staging_dir.rglob("*.md")):
+        if "_rejected" in entry_file.parts or entry_file.name in skip_names:
+            continue
         try:
             content = entry_file.read_text(encoding="utf-8")
-            lines = content.strip().split("\n")
-            title = lines[0].lstrip("# ").strip() if lines else ""
-            body = "\n".join(lines[1:]) if len(lines) > 1 else ""
-            entry = {"title": title, "body": body}
+            meta, body = _parse_frontmatter(content)
+            title = str(meta.get("title") or "").strip() or entry_file.stem
+            description = str(meta.get("description") or "").strip()
+            source = str(meta.get("source") or meta.get("resource") or "").strip()
+            teacher = str(meta.get("teacher") or "").strip()
+            entry = {
+                "title": title,
+                "description": description,
+                "body": body,
+                "source": source,
+                "teacher": teacher,
+            }
             score = score_staged_entry(entry)
             tier = "high" if score > 0.7 else "medium" if score > 0.4 else "low"
             results[tier].append(
                 {
                     "path": str(entry_file.relative_to(staging_dir)),
                     "title": title,
+                    "description": description,
+                    "source": source,
+                    "teacher": teacher,
                     "score": round(score, 3),
                 }
             )
@@ -2396,23 +2984,53 @@ def _load_speaker_decisions(decisions_path: Path) -> dict[str, str]:
     return decisions
 
 
-def _save_speaker_decision(decisions_path: Path, span_id: str, decision_value: str) -> bool:
-    """Persist a speaker attribution triage decision to the decisions file."""
+def _load_speaker_metadata(decisions_path: Path) -> dict[str, dict[str, Any]]:
+    import json
+
+    if not decisions_path.is_file():
+        return {}
+    meta: dict[str, dict[str, Any]] = {}
+    lines = decisions_path.read_text(encoding="utf-8").splitlines()
+    i = 0
+    while i < len(lines):
+        if "```json owner-decision" in lines[i]:
+            body: list[str] = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                body.append(lines[i])
+                i += 1
+            try:
+                data = json.loads("\n".join(body))
+                if data.get("decision_id") == "b5_speaker_conflict_rows":
+                    raw_meta = data.get("metadata")
+                    if isinstance(raw_meta, dict):
+                        meta.update(raw_meta)
+            except (json.JSONDecodeError, ValueError) as exc:
+                logger.debug("Non-JSON decision metadata skipped: %s", exc)
+        i += 1
+    return meta
+
+
+def _save_speaker_decisions_batch(
+    decisions_path: Path,
+    updates: dict[str, str],
+    metadata_updates: Optional[dict[str, dict[str, Any]]] = None,
+) -> bool:
+    """Persist one or more speaker attribution triage decisions and metadata to the decisions file."""
     import json
 
     try:
         if not decisions_path.is_file():
             decisions_path.parent.mkdir(parents=True, exist_ok=True)
+            payload: dict[str, Any] = {
+                "decision_id": "b5_speaker_conflict_rows",
+                "rows": dict(updates),
+            }
+            if metadata_updates:
+                payload["metadata"] = dict(metadata_updates)
             content = (
                 "# First-person owner decisions\n\n"
-                "```json owner-decision\n"
-                "{\n"
-                '  "decision_id": "b5_speaker_conflict_rows",\n'
-                '  "rows": {\n'
-                f'    "{span_id}": "{decision_value}"\n'
-                "  }\n"
-                "}\n"
-                "```\n"
+                "```json owner-decision\n" + json.dumps(payload, indent=2) + "\n```\n"
             )
             decisions_path.write_text(content, encoding="utf-8")
             return True
@@ -2446,19 +3064,25 @@ def _save_speaker_decision(decisions_path: Path, span_id: str, decision_value: s
 
         if data is not None and start_idx is not None and end_idx is not None:
             rows = data.setdefault("rows", {})
-            rows[span_id] = decision_value
+            rows.update(updates)
+            if metadata_updates:
+                meta = data.setdefault("metadata", {})
+                meta.update(metadata_updates)
             new_json_lines = json.dumps(data, indent=2).splitlines()
             new_lines = lines[:start_idx] + new_json_lines + lines[end_idx:]
             decisions_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
             return True
         else:
+            payload = {
+                "decision_id": "b5_speaker_conflict_rows",
+                "rows": dict(updates),
+            }
+            if metadata_updates:
+                payload["metadata"] = dict(metadata_updates)
             block = [
                 "",
                 "```json owner-decision",
-                json.dumps(
-                    {"decision_id": "b5_speaker_conflict_rows", "rows": {span_id: decision_value}},
-                    indent=2,
-                ),
+                json.dumps(payload, indent=2),
                 "```",
                 "",
             ]
@@ -2467,6 +3091,20 @@ def _save_speaker_decision(decisions_path: Path, span_id: str, decision_value: s
     except Exception as exc:
         logger.error("Failed to persist speaker decision to %s: %s", decisions_path, exc)
         return False
+
+
+def _save_speaker_decision(
+    decisions_path: Path,
+    span_id: str,
+    decision_value: str,
+    metadata: Optional[dict[str, Any]] = None,
+) -> bool:
+    """Persist a speaker attribution triage decision to the decisions file."""
+    return _save_speaker_decisions_batch(
+        decisions_path,
+        {span_id: decision_value},
+        {span_id: metadata} if metadata else None,
+    )
 
 
 @admin_router.get("/attribution/queue")
@@ -2552,6 +3190,7 @@ async def get_attribution_video_detail(
         raise HTTPException(status_code=404, detail="Attribution data not found")
 
     recorded_decisions = _load_speaker_decisions(decisions_path)
+    recorded_metadata = _load_speaker_metadata(decisions_path)
     rows = [
         json.loads(line)
         for line in conflicts_path.read_text(encoding="utf-8").splitlines()
@@ -2575,6 +3214,7 @@ async def get_attribution_video_detail(
         cos = r.get("cosine", 0.0)
         mar = r.get("margin", 0.0)
         curr_decision = recorded_decisions.get(sid, "pending")
+        span_meta = recorded_metadata.get(sid) or {}
 
         # Category
         if cos < 0.15 and mar < 0.25:
@@ -2602,10 +3242,11 @@ async def get_attribution_video_detail(
                 "text": r.get("text", ""),
                 "corpus_teacher": r.get("corpus_teacher_label", ""),
                 "predicted_guru": r.get("predicted_guru", ""),
+                "assigned_guru": span_meta.get("assigned_guru"),
                 "cosine": cos,
                 "margin": mar,
                 "category": cat,
-                "dialogue_role": default_role,
+                "dialogue_role": span_meta.get("interlocutor_role") or default_role,
                 "decision": curr_decision,
                 "audio_sha256": r.get("audio_sha256", ""),
             }
@@ -2656,7 +3297,15 @@ async def triage_attribution_span(
     )
 
     _, decisions_path, _, _ = _get_attribution_paths()
-    persisted = _save_speaker_decision(decisions_path, span_id, decision_value)
+    span_meta = {
+        "action": payload.action,
+        "assigned_guru": payload.assigned_guru,
+        "interlocutor_role": payload.interlocutor_role,
+        "notes": payload.notes,
+        "updated_by": str(user.get("id") or ""),
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    persisted = _save_speaker_decision(decisions_path, span_id, decision_value, metadata=span_meta)
 
     return {
         "ok": True,
@@ -2683,23 +3332,61 @@ async def batch_triage_video(
     payload: AttributionBatchTriageRequest,
     user: dict = Depends(_require_admin),
 ) -> dict[str, Any]:
-    """Apply batch triage across spans of a video."""
+    """Apply and persist batch triage across spans of a video."""
+    action_to_decision = {
+        "reject_devotees": "reject_span",
+        "reject_all_devotees": "reject_span",
+        "reject_span": "reject_span",
+        "flag_crossovers": "accept_guru_label",
+        "promote_teacher": "accept_guru_label",
+        "accept_guru_label": "accept_guru_label",
+        "convert_to_context_header": "mark_unknown",
+        "mark_unknown": "mark_unknown",
+    }
+    decision_value = action_to_decision.get(payload.action, "mark_unknown")
+    _, decisions_path, _, _ = _get_attribution_paths()
+    now_iso = datetime.now(UTC).isoformat()
+    actor = str(user.get("id") or "")
+    updates = {sid: decision_value for sid in payload.span_ids if sid}
+    meta_updates = {
+        sid: {
+            "action": payload.action,
+            "interlocutor_role": (
+                "devotee_testimonial" if decision_value == "reject_span" else "teacher"
+            ),
+            "notes": payload.notes,
+            "updated_by": actor,
+            "updated_at": now_iso,
+        }
+        for sid in updates
+    }
+    persisted = (
+        _save_speaker_decisions_batch(decisions_path, updates, meta_updates) if updates else True
+    )
+
     logger.info(
-        "Admin %s batch triaged video %s: action=%s for %d spans",
+        "Admin %s batch triaged video %s: action=%s (decision=%s) for %d spans (persisted=%s)",
         sanitize_log_input(user.get("id")),
         sanitize_log_input(video_id),
         sanitize_log_input(payload.action),
-        len(payload.span_ids),
+        sanitize_log_input(decision_value),
+        len(updates),
+        persisted,
     )
     return {
         "ok": True,
         "video_id": video_id,
         "action": payload.action,
-        "affected_spans_count": len(payload.span_ids),
-        "persisted": False,
+        "decision": decision_value,
+        "affected_spans_count": len(updates),
+        "persisted": persisted,
         "message": (
-            f"Batch action {payload.action} for {len(payload.span_ids)} spans in video "
-            f"{video_id} logged; NOT applied to the corpus."
+            f"Batch action {payload.action} ({decision_value}) persisted for {len(updates)} spans in video {video_id}."
+            if persisted
+            else (
+                f"Batch action {payload.action} for {len(updates)} spans in video "
+                f"{video_id} logged; NOT applied to the corpus."
+            )
         ),
     }
 

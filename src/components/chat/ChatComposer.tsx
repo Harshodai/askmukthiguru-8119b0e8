@@ -7,7 +7,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { useToast } from '@/hooks/use-toast';
 import {
-  Send, Square, Flame, Sprout, Plus, Mic, X, FileText, AudioLines, Headphones, Volume2, VolumeX,
+  Send, Square, Plus, Mic, X, FileText, AudioLines, Headphones, Volume2, VolumeX,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -45,6 +45,8 @@ interface ChatComposerProps {
   isAwaitingSereneMind: boolean;
   isQuotaExceeded?: boolean;
   isListening: boolean;
+  interimTranscript?: string;
+  voiceTransportMode?: 'streaming' | 'recording';
   isHandsFreeVoice: boolean;
   currentLanguage: string;
   voiceEnabled: boolean;
@@ -92,6 +94,8 @@ function ChatComposerInner({
   isAwaitingSereneMind,
   isQuotaExceeded,
   isListening,
+  interimTranscript = '',
+  voiceTransportMode,
   isHandsFreeVoice,
   currentLanguage,
   voiceEnabled,
@@ -148,7 +152,8 @@ function ChatComposerInner({
     video: actionCapabilities.videoAttachments ?? actionCapabilities.textAttachments,
   };
   const attachmentsAvailable = Object.values(attachmentCapabilities).some(Boolean);
-  const hasMoreActions = actionCapabilities.sereneMind || actionCapabilities.guidedMeditation || attachmentsAvailable || actionCapabilities.voiceInput;
+  const hasMoreActions = attachmentsAvailable || Boolean(onTtsToggle);
+  const hasDraftContent = Boolean(inputValue.trim()) || (attachedFiles?.length ?? 0) > 0;
   const attachmentAccept = [
     ...(attachmentCapabilities.text ? ['.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.log', '.xml', '.html', '.htm', '.yaml', '.yml'] : []),
     ...(attachmentCapabilities.documents ? ['.pdf', '.docx', '.pptx', '.xlsx'] : []),
@@ -318,6 +323,52 @@ function ChatComposerInner({
 
         </div>
 
+        {isListening && (
+          <div
+            data-testid="inline-dictation-bar"
+            role="status"
+            aria-live="polite"
+            className="mx-3 mb-1.5 flex items-center justify-between gap-2.5 rounded-xl border border-ojas/25 bg-ojas/[0.06] px-3 py-1.5 text-xs"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex items-center gap-0.5 h-4 shrink-0" aria-hidden="true">
+                {[0, 1, 2, 3, 4].map((barIdx) => (
+                  <motion.span
+                    key={barIdx}
+                    className="w-0.5 rounded-full bg-ojas"
+                    animate={{ height: ['5px', '14px', '6px'] }}
+                    transition={{
+                      duration: 0.7,
+                      repeat: Infinity,
+                      ease: 'easeInOut',
+                      delay: barIdx * 0.1,
+                    }}
+                  />
+                ))}
+              </div>
+              <span className="truncate font-medium text-foreground">
+                {interimTranscript.trim() || t('voice.statusListening', 'Listening...')}
+              </span>
+              {voiceTransportMode && (
+                <span className="hidden sm:inline shrink-0 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  {voiceTransportMode === 'recording'
+                    ? t('chat.voiceRecording', 'Voice recording')
+                    : t('chat.voiceStreaming', 'Voice streaming')}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onVoiceToggle}
+              aria-label={t('chat.stopSpeaking', 'Stop listening')}
+              className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-red-500/15 px-2 py-1 text-[11px] font-medium text-red-500 hover:bg-red-500/25 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ojas"
+            >
+              <Square className="w-2.5 h-2.5 fill-current" />
+              <span>{t('common.stop', 'Stop')}</span>
+            </button>
+          </div>
+        )}
+
         {isHandsFreeVoice && (
           <div className="mx-3 mb-1.5 flex items-center justify-between gap-3 rounded-xl border border-ojas/25 bg-ojas/5 px-3 py-2 text-xs">
             <div className="flex min-w-0 items-center gap-2 text-foreground">
@@ -356,12 +407,6 @@ function ChatComposerInner({
                       {isUploading ? t('chat.processingAttachment', 'Processing attachment…') : t('chat.attachMedia', 'Attach media or document')}
                     </DropdownMenuItem>
                   )}
-                  {actionCapabilities.voiceInput && (
-                    <DropdownMenuItem onClick={onHandsFreeVoiceToggle}>
-                      <Headphones className="w-4 h-4 mr-2 text-ojas" />
-                      {isHandsFreeVoice ? t('chat.turnOffVoiceConversation', 'Turn off voice conversation') : t('chat.voiceConversation', 'Voice conversation')}
-                    </DropdownMenuItem>
-                  )}
                   {onTtsToggle && (
                     <DropdownMenuItem onClick={onTtsToggle}>
                       {ttsEnabled ? (
@@ -375,12 +420,6 @@ function ChatComposerInner({
                           <span>{t('chat.enableVoiceOutput', 'Enable voice output')}</span>
                         </>
                       )}
-                    </DropdownMenuItem>
-                  )}
-                  {actionCapabilities.voiceInput && onOpenVoiceMode && (
-                    <DropdownMenuItem onClick={onOpenVoiceMode}>
-                      <AudioLines className="w-4 h-4 mr-2 text-ojas" />
-                      {t('chat.voiceMode', 'Voice Mode')}
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuContent>
@@ -406,7 +445,7 @@ function ChatComposerInner({
                   aria-label={isListening ? t('chat.stopRecording') : t('chat.startVoiceInput')}
                   aria-pressed={isListening}
                   title={isListening ? t('chat.stopRecording') : t('chat.startVoiceInput')}
-                  className={`min-h-[44px] min-w-[44px] sm:h-9 sm:w-9 rounded-xl transition-all flex items-center justify-center ${
+                  className={`min-h-[44px] min-w-[44px] sm:h-9 sm:w-9 rounded-full transition-all flex items-center justify-center ${
                     isListening
                       ? 'bg-red-500/15 text-red-500 hover:bg-red-500/25'
                       : 'text-muted-foreground hover:text-foreground'
@@ -452,6 +491,21 @@ function ChatComposerInner({
                   </PromptInputSubmit>
                 </motion.div>
               </div>
+            ) : (!hasDraftContent && actionCapabilities.voiceInput && onOpenVoiceMode) ? (
+              <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.94 }} className="inline-flex">
+                <Button
+                  data-testid="open-voice-mode-button"
+                  type="button"
+                  size="icon-sm"
+                  onClick={onOpenVoiceMode}
+                  disabled={isAwaitingSereneMind || isQuotaExceeded}
+                  aria-label={t('chat.voiceMode', 'Voice')}
+                  title={t('voice.title', 'Sacred Voice Conversation')}
+                  className="min-h-[44px] min-w-[44px] sm:h-9 sm:w-9 rounded-full bg-ojas text-primary-foreground hover:bg-ojas-dark disabled:opacity-40 disabled:cursor-not-allowed shadow-sm hover:shadow-md transition-all flex items-center justify-center"
+                >
+                  <AudioLines className="w-4 h-4" />
+                </Button>
+              </motion.div>
             ) : (
               <motion.div whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.94 }} className="inline-flex">
                 <PromptInputSubmit

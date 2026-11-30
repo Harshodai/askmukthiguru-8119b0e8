@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { StreamingAudioQueue } from '@/lib/audio/StreamingAudioQueue';
+import { StreamingAudioQueue, unlockAudioPlayback } from '@/lib/audio/StreamingAudioQueue';
 
 // Mock HTMLAudioElement
 class MockAudioElement {
@@ -171,5 +171,21 @@ describe('StreamingAudioQueue', () => {
 
     queue.resume();
     expect(queue.isPaused).toBe(false);
+  });
+
+  it('fires onPlaybackEnd when markStreamComplete is called on an empty queue that never started playing', () => {
+    const onEnd = vi.fn();
+    const queue = new StreamingAudioQueue({ onPlaybackEnd: onEnd });
+
+    queue.markStreamComplete();
+    expect(onEnd).toHaveBeenCalledTimes(1);
+
+    // Calling markStreamComplete again without enqueueing does not double-fire
+    queue.markStreamComplete();
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlockAudioPlayback runs safely when Audio is stubbed', () => {
+    expect(() => unlockAudioPlayback()).not.toThrow();
   });
 });

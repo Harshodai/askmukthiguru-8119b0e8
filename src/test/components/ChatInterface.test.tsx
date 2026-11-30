@@ -253,9 +253,10 @@ describe('ChatInterface (regression)', () => {
     await screen.findByRole('heading', { level: 2, name: /Test/i });
 
     const input = await screen.findByLabelText('Your message');
-    const sendButton = screen.getByLabelText('Send message');
+    expect(screen.getByTestId('open-voice-mode-button')).toBeInTheDocument();
 
     fireEvent.change(input, { target: { value: 'How do I find peace?' } });
+    const sendButton = screen.getByLabelText('Send message');
     fireEvent.click(sendButton);
 
     await waitFor(() => {
@@ -302,9 +303,8 @@ describe('ChatInterface (regression)', () => {
     await screen.findByRole('heading', { level: 2, name: /Test/i });
 
     const input = await screen.findByLabelText('Your message');
-    const sendButton = screen.getByLabelText('Send message');
-
     fireEvent.change(input, { target: { value: 'Tell me about awareness' } });
+    const sendButton = screen.getByLabelText('Send message');
     fireEvent.click(sendButton);
 
     await waitFor(() => {
@@ -353,9 +353,8 @@ describe('ChatInterface (regression)', () => {
     await screen.findByRole('heading', { level: 2, name: /Test/i });
 
     const input = await screen.findByLabelText('Your message');
-    const sendButton = screen.getByLabelText('Send message');
-
     fireEvent.change(input, { target: { value: 'What is stillness?' } });
+    const sendButton = screen.getByLabelText('Send message');
     fireEvent.click(sendButton);
 
     await waitFor(() => {
@@ -402,9 +401,8 @@ describe('ChatInterface (regression)', () => {
     await screen.findByRole('heading', { level: 2, name: /Test/i });
 
     const input = await screen.findByLabelText('Your message');
-    const sendButton = screen.getByLabelText('Send message');
-
     fireEvent.change(input, { target: { value: 'Trigger error' } });
+    const sendButton = screen.getByLabelText('Send message');
     fireEvent.click(sendButton);
 
     await waitFor(() => {

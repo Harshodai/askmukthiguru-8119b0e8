@@ -23,8 +23,9 @@ import { AlertCircle, RefreshCw } from "lucide-react";
 
 const TRIGGER_COLORS: Record<string, string> = {
   serene_mind: "hsl(var(--primary))",
+  DISTRESS: "hsl(var(--destructive))",
   fallback: "hsl(var(--muted-foreground))",
-  safety: "hsl(var(--destructive))",
+  safety: "#f97316",
   meditation: "hsl(var(--secondary))",
   youtube_link: "hsl(var(--accent))",
   guru_handoff: "hsl(var(--prana-blue))",
@@ -110,17 +111,29 @@ export default function TriggersPage() {
         </Card>
 
         <Card>
-          <CardHeader><CardTitle className="text-base">Serene Mind highlight</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base">Distress &amp; Serene Mind highlight</CardTitle></CardHeader>
           <CardContent className="space-y-3">
             <div className="flex items-center gap-3">
               <Badge className="text-lg px-3 py-1">
                 {triggersLoading
                   ? "…"
-                  : fmtInt((triggers ?? []).filter((t) => t?.trigger_name === "serene_mind").length)}
+                  : fmtInt(
+                      (triggers ?? []).filter(
+                        (t) => t?.trigger_name === "DISTRESS" || t?.trigger_name === "serene_mind",
+                      ).length,
+                    )}
               </Badge>
               <div className="text-sm text-muted-foreground flex-1">
-                Times the Serene Mind meditation was offered in the selected window.
+                Combined distress &amp; Serene Mind meditation triggers in the selected window.
               </div>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+              <Badge variant="destructive">
+                DISTRESS: {triggersLoading ? "…" : fmtInt((triggers ?? []).filter((t) => t?.trigger_name === "DISTRESS").length)}
+              </Badge>
+              <Badge variant="secondary">
+                serene_mind: {triggersLoading ? "…" : fmtInt((triggers ?? []).filter((t) => t?.trigger_name === "serene_mind").length)}
+              </Badge>
             </div>
             <Button asChild size="sm" variant="outline">
               <Link to="/admin/queries?search=anxious">View related queries →</Link>

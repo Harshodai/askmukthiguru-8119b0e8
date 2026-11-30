@@ -124,6 +124,21 @@ export function useIngestionRuns() {
   return useQuery({ queryKey: ["admin", "ingestion"], queryFn: api.listIngestionRuns });
 }
 
+export function useIngestJobs(limit = 100) {
+  return useQuery({
+    queryKey: ["admin", "ingest-jobs", limit],
+    queryFn: () => api.listIngestJobs(limit),
+  });
+}
+
+export function useCostBreakdown(tenantId?: string) {
+  return useQuery({
+    queryKey: ["admin", "cost-breakdown", tenantId ?? "all"],
+    queryFn: () => api.fetchCostBreakdown(tenantId),
+    refetchInterval: 60_000,
+  });
+}
+
 export function useAlertRules() {
   return useQuery({ queryKey: ["admin", "alert-rules"], queryFn: api.listAlertRules });
 }

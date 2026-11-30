@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { BACKEND_URL } from "@/lib/backendUrl";
+import { supabase } from "@/integrations/supabase/client";
 import rawPacketData from "../data/speakerValidationPacket.json";
 
 // --- Types ---
@@ -262,9 +263,14 @@ export default function HumanReviewGatesPage() {
 
     const startTime = performance.now();
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
       const response = await fetch(`${BACKEND_URL}/api/chat?wait=true`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ user_message: text }),
       });
 
@@ -275,12 +281,12 @@ export default function HumanReviewGatesPage() {
         query: text,
         latencyMs,
         status: data.status || (response.ok ? "ok" : `HTTP_${response.status}`),
-        grounding_state: data.grounding_state,
+        grounding_state: data.grounding_state || data.verification?.grounding_state,
         intent: data.intent,
         is_crisis: Boolean(data.crisis || data.status === "crisis_redirect"),
         helplines: data.helplines || (data.crisis ? [{ name: "Tele-MANAS", number: "14416", hours: "24/7" }] : []),
-        answer: data.answer || data.response || "(No text returned)",
-        sources: data.sources || [],
+        answer: data.response || data.answer || "(No text returned)",
+        sources: Array.isArray(data.citations) ? data.citations : (data.sources || []),
         matched_pattern: data.matched_pattern,
         raw: data,
       });

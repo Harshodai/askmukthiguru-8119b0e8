@@ -223,104 +223,145 @@ async def ingest_book(json_path: str, collection: str) -> dict[str, Any]:
 
     Returns a summary dict: {chunks_indexed, lightrag_chunks_ok, lightrag_chunks_failed}.
     """
+    import time as _time
+
+    from app.config import settings
     from app.dependencies import get_container
+    from app.telemetry_db import log_ingestion_run
     from services.embedding_service import get_embedding_service
     from services.qdrant_service import QdrantService
     from services.text_quality_filter import find_artifact, select_clean
 
-    path = Path(json_path)
-    with path.open(encoding="utf-8") as f:
-        data = json.load(f)
-    structure = data.get("structure", [])
-    if not structure:
-        raise ValueError(f"No 'structure' array in {json_path}")
-
-    chunks = flatten_book_structure(structure)
-    logger.info("book_ingest: flattened %d deduped chunks from %s", len(chunks), json_path)
-
-    qdrant = QdrantService(collection=collection)
-    qdrant.init_collection()
-    embeddings = get_embedding_service()
-
-    batch_size = 20
-    for i in range(0, len(chunks), batch_size):
-        batch = chunks[i : i + batch_size]
-        texts = [c["text"] for c in batch]
-        metadatas = [c["metadata"] for c in batch]
-        # Ingestion safety invariant (L-INGEST-1): quality-gate every chunk
-        # before embedding so artifacts never reach Qdrant. Parallel arrays
-        # stay aligned via keep-indices filtering.
-        _keep, _rejected = select_clean(texts)
-        if _rejected:
-            logger.warning(
-                "book_ingest: rejected %d/%d Qdrant chunks failing quality gate. First: %r",
-                len(_rejected),
-                len(texts),
-                _rejected[0][1],
-            )
-            texts = [texts[k] for k in _keep]
-            metadatas = [metadatas[k] for k in _keep]
-        if not texts:
-            continue
-        encoded = embeddings.encode_batch(texts)
-        qdrant.upsert_chunks(
-            texts=texts,
-            vectors=encoded["dense"],
-            metadatas=metadatas,
-            sparse_vectors=encoded["sparse"],
-        )
-    logger.info("book_ingest: %d chunks upserted to %s", len(chunks), collection)
-
-    container = get_container()
-    lightrag_ok, lightrag_failed = 0, 0
-    if container.lightrag:
-        try:
-            await container.lightrag.initialize()
-        except Exception as e:
-            logger.warning("book_ingest: LightRAG init degraded: %s", e)
-
-        full_text = _full_text(structure)
-        for i, piece in enumerate(_chunk_text(full_text)):
-            # Ingestion safety invariant (L-INGEST-1): gate every piece before
-            # graph ingestion; rejected pieces count as failed (absent from graph).
-            artifact = find_artifact(piece)
-            if artifact is not None:
-                lightrag_failed += 1
-                logger.warning(
-                    "book_ingest: rejecting LightRAG chunk %d failing quality gate: %r",
-                    i,
-                    artifact,
-                )
-                continue
-            try:
-                await container.lightrag.ainsert(
-                    f"[Source: {BOOK_SOURCE_NAME}]\n{piece}",
-                    file_paths=[BOOK_SOURCE_NAME],
-                    timeout=180.0,
-                )
-                lightrag_ok += 1
-            except Exception as e:
-                lightrag_failed += 1
-                logger.error("book_ingest: LightRAG chunk %d failed: %s", i, e)
-    else:
-        logger.info("book_ingest: LightRAG service inactive, skipping graph extraction")
-
-    okf_status = "skipped"
+    run_id = str(uuid.uuid4())
+    start_ts = _time.time()
     try:
-        from scripts.extract_okf_from_stores import extract_okf
+        path = Path(json_path)
+        with path.open(encoding="utf-8") as f:
+            data = json.load(f)
+        structure = data.get("structure", [])
+        if not structure:
+            raise ValueError(f"No 'structure' array in {json_path}")
 
-        await extract_okf(target_video_id=BOOK_SOURCE_NAME, auto_approve=False)
-        okf_status = "queued_for_review"
-    except Exception as e:
-        okf_status = "failed"
-        logger.warning("book_ingest: OKF extraction failed (non-fatal): %s", e)
+        chunks = flatten_book_structure(structure)
+        logger.info("book_ingest: flattened %d deduped chunks from %s", len(chunks), json_path)
 
-    return {
-        "chunks_indexed": len(chunks),
-        "lightrag_chunks_ok": lightrag_ok,
-        "lightrag_chunks_failed": lightrag_failed,
-        "okf_status": okf_status,
-    }
+        qdrant = QdrantService(collection=collection)
+        qdrant.init_collection()
+        embeddings = get_embedding_service()
+
+        batch_size = 20
+        for i in range(0, len(chunks), batch_size):
+            batch = chunks[i : i + batch_size]
+            texts = [c["text"] for c in batch]
+            metadatas = [c["metadata"] for c in batch]
+            # Ingestion safety invariant (L-INGEST-1): quality-gate every chunk
+            # before embedding so artifacts never reach Qdrant. Parallel arrays
+            # stay aligned via keep-indices filtering.
+            _keep, _rejected = select_clean(texts)
+            if _rejected:
+                logger.warning(
+                    "book_ingest: rejected %d/%d Qdrant chunks failing quality gate. First: %r",
+                    len(_rejected),
+                    len(texts),
+                    _rejected[0][1],
+                )
+                texts = [texts[k] for k in _keep]
+                metadatas = [metadatas[k] for k in _keep]
+            if not texts:
+                continue
+            encoded = embeddings.encode_batch(texts)
+            qdrant.upsert_chunks(
+                texts=texts,
+                vectors=encoded["dense"],
+                metadatas=metadatas,
+                sparse_vectors=encoded["sparse"],
+            )
+        logger.info("book_ingest: %d chunks upserted to %s", len(chunks), collection)
+
+        container = get_container()
+        lightrag_ok, lightrag_failed = 0, 0
+        if container.lightrag:
+            try:
+                await container.lightrag.initialize()
+            except Exception as e:
+                logger.warning("book_ingest: LightRAG init degraded: %s", e)
+
+            full_text = _full_text(structure)
+            for i, piece in enumerate(_chunk_text(full_text)):
+                # Ingestion safety invariant (L-INGEST-1): gate every piece before
+                # graph ingestion; rejected pieces count as failed (absent from graph).
+                artifact = find_artifact(piece)
+                if artifact is not None:
+                    lightrag_failed += 1
+                    logger.warning(
+                        "book_ingest: rejecting LightRAG chunk %d failing quality gate: %r",
+                        i,
+                        artifact,
+                    )
+                    continue
+                try:
+                    await container.lightrag.ainsert(
+                        f"[Source: {BOOK_SOURCE_NAME}]\n{piece}",
+                        file_paths=[BOOK_SOURCE_NAME],
+                        timeout=180.0,
+                    )
+                    lightrag_ok += 1
+                except Exception as e:
+                    lightrag_failed += 1
+                    logger.error("book_ingest: LightRAG chunk %d failed: %s", i, e)
+        else:
+            logger.info("book_ingest: LightRAG service inactive, skipping graph extraction")
+
+        okf_status = "skipped"
+        try:
+            from scripts.extract_okf_from_stores import extract_okf
+
+            await extract_okf(target_video_id=BOOK_SOURCE_NAME, auto_approve=False)
+            okf_status = "queued_for_review"
+        except Exception as e:
+            okf_status = "failed"
+            logger.warning("book_ingest: OKF extraction failed (non-fatal): %s", e)
+
+        norm_status = "partial" if lightrag_failed > 0 and len(chunks) > 0 else "ok"
+        try:
+            await log_ingestion_run(
+                {
+                    "id": run_id,
+                    "source": BOOK_SOURCE_NAME,
+                    "chunks_added": len(chunks),
+                    "embedding_model": getattr(settings, "embedding_model", None),
+                    "duration_ms": int((_time.time() - start_ts) * 1000),
+                    "status": norm_status,
+                    "error_log": (
+                        f"lightrag_chunks_failed={lightrag_failed}" if lightrag_failed > 0 else None
+                    ),
+                }
+            )
+        except (RuntimeError, OSError, ValueError, TypeError) as telemetry_err:
+            logger.debug("log_ingestion_run failed for book_ingest (non-fatal): %s", telemetry_err)
+
+        return {
+            "chunks_indexed": len(chunks),
+            "lightrag_chunks_ok": lightrag_ok,
+            "lightrag_chunks_failed": lightrag_failed,
+            "okf_status": okf_status,
+        }
+    except Exception as exc:
+        try:
+            await log_ingestion_run(
+                {
+                    "id": run_id,
+                    "source": BOOK_SOURCE_NAME,
+                    "chunks_added": 0,
+                    "embedding_model": getattr(settings, "embedding_model", None),
+                    "duration_ms": int((_time.time() - start_ts) * 1000),
+                    "status": "failed",
+                    "error_log": str(exc)[:500],
+                }
+            )
+        except (RuntimeError, OSError, ValueError, TypeError) as telemetry_err:
+            logger.debug("log_ingestion_run failed for book_ingest (non-fatal): %s", telemetry_err)
+        raise
 
 
 if __name__ == "__main__":

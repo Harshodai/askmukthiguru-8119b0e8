@@ -224,7 +224,7 @@ export default function StagingQueuePage() {
             </DialogTitle>
             <DialogDescription>
               {actionType === "approve"
-                ? "Approving will bypass the quality gate and force-ingest this source content into Qdrant, Neo4j, and LightRAG."
+                ? "Approving records your human review decision only. Re-running ingestion for this source remains a separate step."
                 : "Rejecting will permanently flag this content and ignore it."}
             </DialogDescription>
           </DialogHeader>

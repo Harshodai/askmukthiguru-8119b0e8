@@ -184,23 +184,20 @@ def test_promote_admin_requires_aal2(admin_user_aal1):
 def test_promote_admin_success(mock_get_client, admin_user):
     _set_user(admin_user)
     mock_client = MagicMock()
-    auth_table = MagicMock()
     roles_table = MagicMock()
-    mock_client.table.side_effect = lambda name: auth_table if name == "auth_users" else roles_table
+    mock_client.table.side_effect = lambda name: roles_table
     mock_get_client.return_value = mock_client
 
-    auth_resp = MagicMock()
-    auth_resp.data = [{"id": "target-user-id"}]
-    auth_table.select.return_value.eq.return_value.limit.return_value.execute.return_value = (
-        auth_resp
-    )
+    mock_client.auth.admin.list_users.return_value = [
+        {"id": "target-user-id", "email": "target@example.com"}
+    ]
 
     existing_resp = MagicMock()
     existing_resp.data = []
     roles_table.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = existing_resp
     roles_table.insert.return_value.execute.return_value.data = [{"id": "role-id"}]
 
-    res = client.post("/api/admin/admins/promote", json={"email": "target.com"})
+    res = client.post("/api/admin/admins/promote", json={"email": "target@example.com"})
     assert res.status_code == 200
     data = res.json()
     assert data["ok"] is True
@@ -212,10 +209,7 @@ def test_promote_admin_missing_user(mock_get_client, admin_user):
     _set_user(admin_user)
     mock_client = _mock_supabase_client()
     mock_get_client.return_value = mock_client
-
-    auth_resp = MagicMock()
-    auth_resp.data = []
-    mock_client.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = auth_resp
+    mock_client.auth.admin.list_users.return_value = []
 
     res = client.post("/api/admin/admins/promote", json={"email": "missing@example.com"})
     assert res.status_code == 404
@@ -226,10 +220,9 @@ def test_promote_admin_already_admin(mock_get_client, admin_user):
     _set_user(admin_user)
     mock_client = _mock_supabase_client()
     mock_get_client.return_value = mock_client
-
-    auth_resp = MagicMock()
-    auth_resp.data = [{"id": "target-user-id"}]
-    mock_client.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = auth_resp
+    mock_client.auth.admin.list_users.return_value = [
+        {"id": "target-user-id", "email": "target@example.com"}
+    ]
 
     existing_resp = MagicMock()
     existing_resp.data = [{"id": "existing-role"}]

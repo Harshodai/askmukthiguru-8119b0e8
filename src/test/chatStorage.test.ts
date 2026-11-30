@@ -323,4 +323,149 @@ describe('chatStorage', () => {
       expect(formatRelativeTime(yesterday)).toBe('Yesterday');
     });
   });
+
+  describe('Cloud sync for authenticated scopes', () => {
+    it('syncs from cloud even when localStorage has "[]", preserves cloud title/preview, deduplicates concurrent calls, and updates existing conversations when cloud updated_at is newer', async () => {
+      const chatHistoryScope = await import('@/lib/chatHistoryScope');
+      const { supabase } = await import('@/integrations/supabase/client');
+      const { syncConversationsFromCloud } = await import('@/lib/chatStorage');
+
+      const authScope = {
+        key: '["user-1","oneness"]',
+        userId: 'user-1',
+        tenantId: 'oneness',
+        token: 'jwt-token',
+        generation: 42,
+        signal: new AbortController().signal,
+      };
+
+      vi.spyOn(chatHistoryScope, 'captureChatHistoryScope').mockResolvedValue(authScope);
+      vi.spyOn(chatHistoryScope, 'isCurrentChatHistoryScope').mockImplementation(
+        (value) => value.generation === authScope.generation,
+      );
+
+      // Seed localStorage with "[]" for the authenticated scope
+      localStorage.setItem(scopedChatKey(authScope, 'askmukthiguru_conversations'), '[]');
+
+      const selectConvSpy = vi.fn(() => ({
+        eq: vi.fn(() => ({
+          order: vi.fn(() => ({
+            limit: vi.fn(() => ({
+              setHeader: vi.fn(async () => ({
+                data: [
+                  {
+                    id: '11111111-1111-4111-8111-111111111111',
+                    title: 'WhatsApp Thread',
+                    preview: 'WhatsApp greeting',
+                    summary: 'Cloud summary',
+                    created_at: '2026-11-29T10:00:00.000Z',
+                    updated_at: '2026-11-29T12:00:00.000Z',
+                  },
+                ],
+                error: null,
+              })),
+            })),
+          })),
+        })),
+      }));
+
+      const selectMsgSpy = vi.fn(() => ({
+        in: vi.fn(() => ({
+          order: vi.fn(() => ({
+            setHeader: vi.fn(async () => ({
+              data: [
+                {
+                  id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                  conversation_id: '11111111-1111-4111-8111-111111111111',
+                  role: 'user',
+                  content: 'Hello from WhatsApp',
+                  created_at: '2026-11-29T10:00:00.000Z',
+                },
+              ],
+              error: null,
+            })),
+          })),
+        })),
+      }));
+
+      vi.spyOn(supabase, 'from').mockImplementation(((table: string) => {
+        if (table === 'conversations') return { select: selectConvSpy };
+        if (table === 'chat_messages') return { select: selectMsgSpy };
+        throw new Error(`Unexpected table ${table}`);
+      }) as never);
+
+      try {
+        // Concurrent loadConversations calls should deduplicate into a single cloud query
+        const [first, second] = await Promise.all([
+          loadConversations(authScope),
+          loadConversations(authScope),
+        ]);
+
+        expect(selectConvSpy).toHaveBeenCalledWith('id, title, preview, summary, created_at, updated_at');
+        expect(selectConvSpy).toHaveBeenCalledTimes(1);
+        expect(first).toHaveLength(1);
+        expect(second).toHaveLength(1);
+        expect(first[0].preview).toBe('WhatsApp greeting');
+        expect(first[0].summary).toBe('Cloud summary');
+        expect(first[0].messages).toHaveLength(1);
+
+        // Now simulate cloud having a newer updated_at + new message on the existing ID
+        selectConvSpy.mockImplementationOnce(() => ({
+          eq: vi.fn(() => ({
+            order: vi.fn(() => ({
+              limit: vi.fn(() => ({
+                setHeader: vi.fn(async () => ({
+                  data: [
+                    {
+                      id: '11111111-1111-4111-8111-111111111111',
+                      title: 'Updated Cloud Title',
+                      preview: 'Updated WhatsApp preview',
+                      summary: 'Updated summary',
+                      created_at: '2026-11-29T10:00:00.000Z',
+                      updated_at: '2026-11-30T12:00:00.000Z',
+                    },
+                  ],
+                  error: null,
+                })),
+              })),
+            })),
+          })),
+        }));
+        selectMsgSpy.mockImplementationOnce(() => ({
+          in: vi.fn(() => ({
+            order: vi.fn(() => ({
+              setHeader: vi.fn(async () => ({
+                data: [
+                  {
+                    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                    conversation_id: '11111111-1111-4111-8111-111111111111',
+                    role: 'user',
+                    content: 'Hello from WhatsApp',
+                    created_at: '2026-11-29T10:00:00.000Z',
+                  },
+                  {
+                    id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                    conversation_id: '11111111-1111-4111-8111-111111111111',
+                    role: 'guru',
+                    content: 'Reply synced from cloud',
+                    created_at: '2026-11-30T12:00:00.000Z',
+                  },
+                ],
+                error: null,
+              })),
+            })),
+          })),
+        }));
+
+        const updated = await syncConversationsFromCloud(authScope);
+        expect(updated).toHaveLength(1);
+        expect(updated[0].preview).toBe('Updated WhatsApp preview');
+        expect(updated[0].messages).toHaveLength(2);
+        expect(updated[0].messages[1].content).toBe('Reply synced from cloud');
+      } finally {
+        vi.restoreAllMocks();
+        await clearLocalChatData({ includeLegacy: false });
+      }
+    });
+  });
 });

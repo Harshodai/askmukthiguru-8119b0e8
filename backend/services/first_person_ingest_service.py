@@ -381,6 +381,43 @@ def execute_first_person_video_ingestion(
         _update_stage(FPJobStage.SLICING_CLIPS, 80)
 
         # Run async pipeline inside thread pool if event loop already active
+        import time as _time
+        import uuid as _uuid
+
+        _run_id = str(_uuid.uuid4())
+        _start_ts = _time.time()
+
+        def _record_fp_ingestion_run(
+            norm_status: str, chunks_added: int = 0, error_log: str | None = None
+        ) -> None:
+            try:
+                from app.telemetry_db import log_ingestion_run
+
+                _coro = log_ingestion_run(
+                    {
+                        "id": _run_id,
+                        "source": video_url or f"video:{video_id}",
+                        "chunks_added": chunks_added,
+                        "embedding_model": getattr(settings, "embedding_model", None),
+                        "duration_ms": int((_time.time() - _start_ts) * 1000),
+                        "status": norm_status,
+                        "error_log": error_log,
+                    }
+                )
+                try:
+                    _cur_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    _cur_loop = None
+                if _cur_loop and _cur_loop.is_running():
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _p:
+                        _p.submit(asyncio.run, _coro).result(timeout=10)
+                else:
+                    asyncio.run(_coro)
+            except (RuntimeError, OSError, ValueError, TypeError) as _telemetry_err:
+                logger.debug(
+                    "log_ingestion_run failed for fp video (non-fatal): %s", _telemetry_err
+                )
+
         def _run_pipeline():
             return asyncio.run(
                 pipeline.ingest_video(
@@ -399,19 +436,29 @@ def execute_first_person_video_ingestion(
         except RuntimeError:
             loop = None
 
-        if loop and loop.is_running():
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                res = pool.submit(_run_pipeline).result()
-        else:
-            res = _run_pipeline()
+        try:
+            if loop and loop.is_running():
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    res = pool.submit(_run_pipeline).result()
+            else:
+                res = _run_pipeline()
+        except Exception as _pipe_exc:
+            _record_fp_ingestion_run("failed", chunks_added=0, error_log=str(_pipe_exc)[:500])
+            raise
 
         _update_stage(FPJobStage.INDEXING, 90, clips=res.chunks_ingested)
 
         if res.chunks_ingested == 0:
             err_msg = f"Ingestion rejected all chunks: status={res.status}"
             logger.warning(err_msg)
+            _record_fp_ingestion_run("failed", chunks_added=0, error_log=err_msg)
             _update_stage(FPJobStage.FAILED, 0, error=err_msg)
             raise RuntimeError(err_msg)
+
+        _record_fp_ingestion_run(
+            "ok" if res.status in ("ok", "success") else "partial",
+            chunks_added=res.chunks_ingested,
+        )
 
         _update_stage(FPJobStage.COMPLETED, 100, clips=res.chunks_ingested)
         logger.info(

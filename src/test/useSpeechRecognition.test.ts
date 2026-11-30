@@ -178,3 +178,166 @@ describe('LanguageSelector', () => {
     expect(languages[1].native).toBe('हिंदी');
   });
 });
+
+describe('useSpeechRecognition MediaRecorder fallback & anonymous STT', () => {
+  const originalMediaDevices = navigator.mediaDevices;
+  const originalMediaRecorder = (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
+
+  afterEach(() => {
+    delete (window as { SpeechRecognition?: unknown }).SpeechRecognition;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      writable: true,
+      value: originalMediaDevices,
+    });
+    Object.defineProperty(globalThis, 'MediaRecorder', {
+      configurable: true,
+      writable: true,
+      value: originalMediaRecorder,
+    });
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('calls onError when navigator.mediaDevices is unavailable', async () => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    const onError = vi.fn();
+    const { result } = renderHook(() => useSpeechRecognition({ useSarvam: true, onError }));
+
+    await act(async () => {
+      await result.current.startListening();
+    });
+
+    expect(onError).toHaveBeenCalledWith('Audio recording is not supported in this browser');
+  });
+
+  it('does not pass empty mimeType to MediaRecorder and skips sarvam-stt without a session', async () => {
+    const { supabase } = await import('@/integrations/supabase/client');
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({ data: { session: null }, error: null } as never);
+    const invokeSpy = vi.spyOn(supabase.functions, 'invoke');
+
+    const constructorCalls: Array<unknown[]> = [];
+
+    class NoTypeMediaRecorder {
+      static latest: NoTypeMediaRecorder | null = null;
+      state = 'inactive';
+      mimeType = '';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      constructor(...args: unknown[]) {
+        constructorCalls.push(args);
+        NoTypeMediaRecorder.latest = this;
+      }
+      static isTypeSupported() {
+        return false;
+      }
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob(['abc'], { type: 'audio/webm' }) });
+        void this.onstop?.();
+      }
+    }
+
+    Object.defineProperty(globalThis, 'MediaRecorder', {
+      configurable: true,
+      writable: true,
+      value: NoTypeMediaRecorder,
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      writable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }),
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ transcript: 'Namaste', language_code: 'en-IN' }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onTranscript = vi.fn();
+    const { result } = renderHook(() =>
+      useSpeechRecognition({ lang: 'en', useSarvam: true, onTranscript }),
+    );
+
+    await act(async () => {
+      await result.current.startListening();
+    });
+    expect(constructorCalls[0]).toHaveLength(1);
+
+    await act(async () => {
+      result.current.stopListening();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(NoTypeMediaRecorder.latest).not.toBeNull();
+    expect(NoTypeMediaRecorder.latest?.state).toBe('inactive');
+    expect(invokeSpy).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/speech/stt'),
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(onTranscript).toHaveBeenCalledWith('Namaste', true);
+  });
+
+  it('falls back to MediaRecorder for English when SpeechRecognition hits a network error', async () => {
+    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      writable: true,
+      value: { getUserMedia },
+    });
+    class FallbackRecorder {
+      state = 'inactive';
+      mimeType = 'audio/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      static isTypeSupported() {
+        return true;
+      }
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+      }
+    }
+    Object.defineProperty(globalThis, 'MediaRecorder', {
+      configurable: true,
+      writable: true,
+      value: FallbackRecorder,
+    });
+    Object.defineProperty(window, 'SpeechRecognition', {
+      writable: true,
+      configurable: true,
+      value: vi.fn(function StubSpeechRec() {
+        return mockRecognition;
+      }),
+    });
+
+    const { result } = renderHook(() => useSpeechRecognition({ lang: 'en', useSarvam: false }));
+    expect(result.current.transportMode).toBe('streaming');
+
+    await act(async () => {
+      await result.current.startListening();
+    });
+
+    await act(async () => {
+      mockRecognition.onerror?.({ error: 'network', message: 'network' });
+      await Promise.resolve();
+    });
+
+    expect(result.current.transportMode).toBe('recording');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(result.current.isListening).toBe(true);
+  });
+});

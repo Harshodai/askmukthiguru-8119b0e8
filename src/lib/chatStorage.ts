@@ -38,12 +38,20 @@ const LOCAL_CHAT_KEYS = [
   'askmukthiguru_retention_days',
 ] as const;
 
+const CLOUD_SYNC_TTL_MS = 3_000;
+const lastCloudSyncByScope = new Map<string, number>();
+const inFlightCloudSyncByScope = new Map<string, Promise<Conversation[]>>();
+
+const scopeSyncKey = (scope: ChatHistoryScope): string => `${scope.generation}:${scope.key}`;
+
 /**
  * Remove locally cached conversation and feedback content on identity changes.
  * This is intentionally storage-adapter based so native Preferences are purged
  * too; callers should await it before presenting the next signed-in session.
  */
 export const clearLocalChatData = async ({ includeLegacy = true } = {}): Promise<void> => {
+  lastCloudSyncByScope.clear();
+  inFlightCloudSyncByScope.clear();
   const nativeKeys = isNative ? (await Preferences.keys()).keys : [];
   const localKeys = Object.keys(localStorage).filter((key) => key.startsWith(CHAT_HISTORY_PREFIX));
   const sessionKeys = Object.keys(sessionStorage).filter((key) => key.startsWith(CHAT_HISTORY_PREFIX));
@@ -588,9 +596,8 @@ async function removeCurrentIdRaw(scope: ChatHistoryScope): Promise<void> {
 type StoredMessageRecord = Record<string, unknown> & { id?: string };
 type StoredConversationRecord = Record<string, unknown> & { id?: string; messages?: StoredMessageRecord[] };
 
-export const loadConversations = async (expectedScope?: ChatHistoryScope | null): Promise<Conversation[]> => {
-  const scope = await captureChatHistoryScope(expectedScope);
-  if (!scope || !isCurrentChatHistoryScope(scope)) return [];
+async function loadLocalConversations(scope: ChatHistoryScope): Promise<Conversation[]> {
+  if (!isCurrentChatHistoryScope(scope)) return [];
   let stored: string | null = null;
   let currentId: string | null = null;
 
@@ -602,119 +609,138 @@ export const loadConversations = async (expectedScope?: ChatHistoryScope | null)
     return [];
   }
 
-  if (!isCurrentChatHistoryScope(scope)) return [];
+  if (!isCurrentChatHistoryScope(scope) || !stored) return [];
 
-  if (stored) {
-    let parsed: StoredConversationRecord[];
-    try {
-      parsed = JSON.parse(stored);
-    } catch (parseError) {
-      console.error('Failed to parse conversations JSON — clearing corrupted data:', parseError);
-      await removeConversationsRaw(scope).catch(() => {});
-      return [];
+  let parsed: StoredConversationRecord[];
+  try {
+    parsed = JSON.parse(stored);
+  } catch (parseError) {
+    console.error('Failed to parse conversations JSON — clearing corrupted data:', parseError);
+    await removeConversationsRaw(scope).catch(() => {});
+    return [];
+  }
+
+  if (!Array.isArray(parsed)) {
+    console.error('Parsed conversations is not an array — clearing corrupted data');
+    await removeConversationsRaw(scope).catch(() => {});
+    return [];
+  }
+
+  // A temporary conversation should never remain in the browser's durable
+  // store, even if it was written by an older build before the immutable
+  // conversation marker existed. Hiding it from the sidebar alone would
+  // leave its title, preview, and messages recoverable from localStorage.
+  const temporaryIds = new Set(
+    parsed
+      .filter((conv) => conv.isTemporary === true && typeof conv.id === 'string')
+      .map((conv) => conv.id as string),
+  );
+  if (temporaryIds.size > 0) {
+    parsed = parsed.filter((conv) => conv.isTemporary !== true);
+    await writeConversationsRaw(scope, JSON.stringify(parsed));
+    if (currentId && temporaryIds.has(currentId)) {
+      await removeCurrentIdRaw(scope);
+      currentId = null;
     }
+  }
 
-    if (!Array.isArray(parsed)) {
-      console.error('Parsed conversations is not an array — clearing corrupted data');
-      await removeConversationsRaw(scope).catch(() => {});
-      return [];
-    }
+  let migrated = false;
+  let replacementCurrentId: string | null = null;
 
-    // A temporary conversation should never remain in the browser's durable
-    // store, even if it was written by an older build before the immutable
-    // conversation marker existed. Hiding it from the sidebar alone would
-    // leave its title, preview, and messages recoverable from localStorage.
-    const temporaryIds = new Set(
-      parsed
-        .filter((conv) => conv.isTemporary === true && typeof conv.id === 'string')
-        .map((conv) => conv.id as string),
-    );
-    if (temporaryIds.size > 0) {
-      parsed = parsed.filter((conv) => conv.isTemporary !== true);
-      await writeConversationsRaw(scope, JSON.stringify(parsed));
-      if (currentId && temporaryIds.has(currentId)) {
-        await removeCurrentIdRaw(scope);
-        currentId = null;
+  try {
+    parsed = parsed.map((conv: StoredConversationRecord) => {
+      let convChanged = false;
+      let newConvId = conv.id ?? '';
+
+      if (!isUuid(conv.id ?? '')) {
+        newConvId = generateId();
+        convChanged = true;
+        migrated = true;
       }
-    }
 
-    let migrated = false;
-    let replacementCurrentId: string | null = null;
+      if (currentId === (conv.id ?? '') && convChanged) {
+        replacementCurrentId = newConvId;
+      }
 
-    try {
-      parsed = parsed.map((conv: StoredConversationRecord) => {
-        let convChanged = false;
-        let newConvId = conv.id ?? '';
+      const messages = (Array.isArray(conv.messages) ? conv.messages : []).map((msg: StoredMessageRecord) => {
+        let msgChanged = false;
+        let newMsgId = msg.id ?? '';
 
-        if (!isUuid(conv.id ?? '')) {
-          newConvId = generateId();
-          convChanged = true;
+        if (!isUuid(msg.id ?? '')) {
+          newMsgId = generateId();
+          msgChanged = true;
           migrated = true;
         }
 
-        if (currentId === (conv.id ?? '') && convChanged) {
-          replacementCurrentId = newConvId;
-        }
-
-        const messages = (Array.isArray(conv.messages) ? conv.messages : []).map((msg: StoredMessageRecord) => {
-          let msgChanged = false;
-          let newMsgId = msg.id ?? '';
-
-          if (!isUuid(msg.id ?? '')) {
-            newMsgId = generateId();
-            msgChanged = true;
-            migrated = true;
-          }
-
-          if (msgChanged || convChanged) {
-            return {
-              ...msg,
-              id: newMsgId,
-            };
-          }
-          return msg;
-        });
-
-        if (convChanged) {
+        if (msgChanged || convChanged) {
           return {
-            ...conv,
-            id: newConvId,
-            messages,
-          };
-        } else if (migrated) {
-          return {
-            ...conv,
-            messages,
+            ...msg,
+            id: newMsgId,
           };
         }
-        return conv;
+        return msg;
       });
 
-      if (migrated) {
-        await writeConversationsRaw(scope, JSON.stringify(parsed));
+      if (convChanged) {
+        return {
+          ...conv,
+          id: newConvId,
+          messages,
+        };
+      } else if (migrated) {
+        return {
+          ...conv,
+          messages,
+        };
       }
+      return conv;
+    });
 
-      if (replacementCurrentId) {
-        await writeCurrentIdRaw(scope, replacementCurrentId);
-      }
-    } catch (migrationError) {
-      console.error('Migration error — preserving data and degrading gracefully:', migrationError);
-      return [];
+    if (migrated) {
+      await writeConversationsRaw(scope, JSON.stringify(parsed));
     }
 
-    const result = z.array(ConversationSchema).safeParse(parsed);
-    if (!result.success) {
-      console.error('Corrupted conversations — clearing:', result.error.message);
-      await removeConversationsRaw(scope).catch(() => {});
-      return [];
+    if (replacementCurrentId) {
+      await writeCurrentIdRaw(scope, replacementCurrentId);
     }
-    return isCurrentChatHistoryScope(scope)
-      ? (result.data as Conversation[]).filter((c) => !c.isTemporary)
-      : [];
+  } catch (migrationError) {
+    console.error('Migration error — preserving data and degrading gracefully:', migrationError);
+    return [];
   }
 
-  // Fallback for authenticated users on fresh devices / cleared local storage
-  return scope.userId ? syncConversationsFromCloud(scope) : [];
+  const result = z.array(ConversationSchema).safeParse(parsed);
+  if (!result.success) {
+    console.error('Corrupted conversations — clearing:', result.error.message);
+    await removeConversationsRaw(scope).catch(() => {});
+    return [];
+  }
+  return isCurrentChatHistoryScope(scope)
+    ? (result.data as Conversation[]).filter((c) => !c.isTemporary)
+    : [];
+}
+
+export const loadConversations = async (expectedScope?: ChatHistoryScope | null): Promise<Conversation[]> => {
+  const scope = await captureChatHistoryScope(expectedScope);
+  if (!scope || !isCurrentChatHistoryScope(scope)) return [];
+
+  const localConvs = await loadLocalConversations(scope);
+  if (!isCurrentChatHistoryScope(scope)) return [];
+
+  if (scope.userId && scope.token) {
+    const key = scopeSyncKey(scope);
+    const inFlight = inFlightCloudSyncByScope.get(key);
+    if (inFlight) {
+      return inFlight;
+    }
+    const lastSyncedAt = lastCloudSyncByScope.get(key) ?? 0;
+    const isFresh = lastSyncedAt > 0 && Date.now() - lastSyncedAt < CLOUD_SYNC_TTL_MS;
+    if (!isFresh) {
+      const synced = await syncConversationsFromCloud(scope);
+      return isCurrentChatHistoryScope(scope) ? synced : [];
+    }
+  }
+
+  return localConvs;
 };
 
 /**
@@ -725,83 +751,147 @@ export const loadConversations = async (expectedScope?: ChatHistoryScope | null)
 export async function syncConversationsFromCloud(expectedScope?: ChatHistoryScope | null): Promise<Conversation[]> {
   const scope = await captureChatHistoryScope(expectedScope);
   if (!scope?.userId || !scope.token || !isCurrentChatHistoryScope(scope)) return [];
-  const authorization = `Bearer ${scope.token}`;
-  try {
-    const { data: cloudConvs, error: convError } = await supabase
-      .from('conversations')
-      .select('id, title, created_at, updated_at')
-      .eq('user_id', scope.userId)
-      .order('updated_at', { ascending: false })
-      .limit(50)
-      .setHeader('Authorization', authorization);
 
-    if (convError || !cloudConvs || cloudConvs.length === 0 || !isCurrentChatHistoryScope(scope)) {
-      return [];
-    }
+  const userId = scope.userId;
+  const token = scope.token;
+  const key = scopeSyncKey(scope);
+  const existingInFlight = inFlightCloudSyncByScope.get(key);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
 
-    let local: Conversation[] = [];
-    const rawLocal = await readConversationsRaw(scope);
-    if (rawLocal) {
-      try {
-        const parsed = JSON.parse(rawLocal);
-        if (Array.isArray(parsed)) local = parsed.filter(c => !c.isTemporary);
-      } catch {
-        local = [];
-      }
-    }
+  const runSync = async (): Promise<Conversation[]> => {
+    const authorization = `Bearer ${token}`;
+    const local = await loadLocalConversations(scope);
+    if (!isCurrentChatHistoryScope(scope)) return [];
 
-    const localMap = new Map<string, Conversation>(local.filter(c => !c.isTemporary).map(c => [c.id, c]));
-    const missingIds = cloudConvs.filter(c => !localMap.has(c.id)).map(c => c.id);
-
-    if (missingIds.length > 0 && isCurrentChatHistoryScope(scope)) {
-      const { data: messages, error: msgError } = await supabase
-        .from('chat_messages')
-        .select('*')
-        .in('conversation_id', missingIds)
-        .order('created_at', { ascending: true })
+    try {
+      const { data: cloudConvs, error: convError } = await supabase
+        .from('conversations')
+        .select('id, title, preview, summary, created_at, updated_at')
+        .eq('user_id', userId)
+        .order('updated_at', { ascending: false })
+        .limit(50)
         .setHeader('Authorization', authorization);
 
-      if (!msgError && messages) {
-        const msgsByConv = new Map<string, Message[]>();
-        for (const m of messages) {
-          const cid = m.conversation_id;
-          if (!msgsByConv.has(cid)) msgsByConv.set(cid, []);
-          const role: 'user' | 'guru' = m.role === 'user' ? 'user' : 'guru';
-          msgsByConv.get(cid)!.push({
-            id: m.id,
-            role,
-            content: m.content,
-            timestamp: new Date(m.created_at || Date.now()),
-          });
-        }
+      if (convError || !cloudConvs || !isCurrentChatHistoryScope(scope)) {
+        return local;
+      }
 
-        for (const cc of cloudConvs) {
-          if (!localMap.has(cc.id)) {
-            const convMsgs = msgsByConv.get(cc.id) || [];
-            const preview = convMsgs[0]?.content?.slice(0, 100) || 'Conversation';
-            localMap.set(cc.id, {
-              id: cc.id,
-              startedAt: new Date(cc.created_at || Date.now()),
-              updatedAt: new Date(cc.updated_at || Date.now()),
-              preview,
-              messageCount: convMsgs.length,
-              messages: convMsgs,
-              summary: (cc as { title?: string }).title || undefined,
+      lastCloudSyncByScope.set(key, Date.now());
+      if (cloudConvs.length === 0) {
+        return local;
+      }
+
+      const localMap = new Map<string, Conversation>(local.filter(c => !c.isTemporary).map(c => [c.id, c]));
+      const idsToFetch = cloudConvs
+        .filter((cc) => {
+          const existing = localMap.get(cc.id);
+          if (!existing) return true;
+          const cloudUpdatedMs = cc.updated_at ? new Date(cc.updated_at).getTime() : 0;
+          const localUpdatedMs = new Date(existing.updatedAt).getTime();
+          return cloudUpdatedMs > localUpdatedMs;
+        })
+        .map((c) => c.id);
+
+      const msgsByConv = new Map<string, Message[]>();
+      let msgFetchOk = true;
+
+      if (idsToFetch.length > 0 && isCurrentChatHistoryScope(scope)) {
+        const { data: messages, error: msgError } = await supabase
+          .from('chat_messages')
+          .select('*')
+          .in('conversation_id', idsToFetch)
+          .order('created_at', { ascending: true })
+          .setHeader('Authorization', authorization);
+
+        if (msgError) {
+          msgFetchOk = false;
+        } else if (messages) {
+          for (const m of messages) {
+            const cid = m.conversation_id;
+            if (!msgsByConv.has(cid)) msgsByConv.set(cid, []);
+            const role: 'user' | 'guru' = m.role === 'user' ? 'user' : 'guru';
+            msgsByConv.get(cid)!.push({
+              id: m.id,
+              role,
+              content: m.content,
+              timestamp: new Date(m.created_at || Date.now()),
             });
           }
         }
       }
-    }
 
-    const merged = Array.from(localMap.values())
-      .filter((c) => !c.isTemporary)
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    await writeConversationsRaw(scope, JSON.stringify(merged));
-    return isCurrentChatHistoryScope(scope) ? merged : [];
-  } catch (err) {
-    console.warn('Cross-device conversation sync failed; preserving local cache:', err);
-    return [];
-  }
+      for (const cc of cloudConvs) {
+        const row = cc as {
+          id: string;
+          title?: string | null;
+          preview?: string | null;
+          summary?: string | null;
+          created_at?: string | null;
+          updated_at?: string | null;
+        };
+        const cloudPreview = row.preview?.trim() || row.title?.trim() || '';
+        const cloudSummary = row.summary ?? undefined;
+        const existing = localMap.get(row.id);
+
+        if (!existing) {
+          const convMsgs = msgsByConv.get(row.id) || [];
+          const preview = cloudPreview || convMsgs[0]?.content?.slice(0, 100) || 'Conversation';
+          localMap.set(row.id, {
+            id: row.id,
+            startedAt: new Date(row.created_at || Date.now()),
+            updatedAt: new Date(row.updated_at || Date.now()),
+            preview,
+            messageCount: convMsgs.length,
+            messages: convMsgs,
+            summary: cloudSummary || undefined,
+          });
+        } else {
+          const cloudUpdatedMs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
+          const localUpdatedMs = new Date(existing.updatedAt).getTime();
+          if (cloudUpdatedMs > localUpdatedMs) {
+            const cloudMsgs = msgsByConv.get(row.id);
+            const nextMsgs = msgFetchOk && cloudMsgs && cloudMsgs.length > 0 ? cloudMsgs : existing.messages;
+            localMap.set(row.id, {
+              ...existing,
+              updatedAt: new Date(row.updated_at || existing.updatedAt),
+              preview: cloudPreview || existing.preview,
+              summary: cloudSummary ?? existing.summary,
+              messages: nextMsgs,
+              messageCount: nextMsgs.length,
+            });
+          } else if (
+            cloudPreview &&
+            (!existing.preview || existing.preview === 'New conversation' || existing.preview === 'Conversation')
+          ) {
+            localMap.set(row.id, {
+              ...existing,
+              preview: cloudPreview,
+              summary: existing.summary ?? cloudSummary,
+            });
+          }
+        }
+      }
+
+      const merged = Array.from(localMap.values())
+        .filter((c) => !c.isTemporary)
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+      await writeConversationsRaw(scope, JSON.stringify(merged));
+      return isCurrentChatHistoryScope(scope) ? merged : [];
+    } catch (err) {
+      console.warn('Cross-device conversation sync failed; preserving local cache:', err);
+      return local;
+    }
+  };
+
+  const promise = runSync().finally(() => {
+    if (inFlightCloudSyncByScope.get(key) === promise) {
+      inFlightCloudSyncByScope.delete(key);
+    }
+  });
+  inFlightCloudSyncByScope.set(key, promise);
+  return promise;
 }
 
 export const loadConversation = async (id: string, scope?: ChatHistoryScope | null): Promise<Conversation | null> => {
@@ -823,7 +913,7 @@ export const saveConversation = async (
   const scope = await captureChatHistoryScope(expectedScope);
   if (!scope || !isCurrentChatHistoryScope(scope)) return;
   try {
-    const conversations = await loadConversations(scope);
+    const conversations = await loadLocalConversations(scope);
     if (!isCurrentChatHistoryScope(scope)) return;
     const existingIndex = conversations.findIndex(c => c.id === conversation.id);
 
@@ -851,7 +941,7 @@ export const deleteConversation = async (id: string, expectedScope?: ChatHistory
   const scope = await captureChatHistoryScope(expectedScope);
   if (!scope) return;
   try {
-    const conversations = await loadConversations(scope);
+    const conversations = await loadLocalConversations(scope);
     const filtered = conversations.filter(c => c.id !== id);
     await writeConversationsRaw(scope, JSON.stringify(filtered));
     try {
@@ -878,7 +968,7 @@ export const purgeConversationsByAge = async (days?: number, expectedScope?: Cha
   try {
     const currentId = await getCurrentConversationId(scope);
     const cutoff = Date.now() - (days ?? getRetentionDays()) * 24 * 60 * 60 * 1000;
-    const conversations = await loadConversations(scope);
+    const conversations = await loadLocalConversations(scope);
     const keep = conversations.filter(
       (c) => c.id === currentId || new Date(c.updatedAt).getTime() >= cutoff
     );
@@ -890,11 +980,11 @@ export const purgeConversationsByAge = async (days?: number, expectedScope?: Cha
   }
 };
 
-export const renameConversation = async (id: string, newTitle: string): Promise<void> => {
-  const scope = await captureChatHistoryScope();
+export const renameConversation = async (id: string, newTitle: string, expectedScope?: ChatHistoryScope | null): Promise<void> => {
+  const scope = await captureChatHistoryScope(expectedScope);
   if (!scope) return;
   try {
-    const conversations = await loadConversations(scope);
+    const conversations = await loadLocalConversations(scope);
     const index = conversations.findIndex(c => c.id === id);
     if (index >= 0) {
       conversations[index].preview = newTitle;

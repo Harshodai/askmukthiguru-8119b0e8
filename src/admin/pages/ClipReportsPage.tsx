@@ -131,7 +131,8 @@ export default function ClipReportsPage() {
                   </thead>
                   <tbody className="divide-y">
                     {rows.map((r, index) => {
-                      const videoId = (r as unknown as Record<string, unknown>)?.video_id as string || r?.served_point_id || "";
+                      const rawVideoId = typeof r?.video_id === "string" ? decodeEntities(r.video_id).trim() : "";
+                      const targetId = rawVideoId || r?.served_point_id || "";
                       return (
                         <tr
                           key={`${r?.served_point_id ?? "report"}-${r?.ts ?? index}`}
@@ -153,15 +154,24 @@ export default function ClipReportsPage() {
                           </td>
                           <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
                             {r?.served_point_id ? (
-                              <button
-                                type="button"
-                                onClick={() => setSelectedPointId(r.served_point_id)}
-                                className="inline-flex items-center gap-1 font-mono text-xs text-primary hover:underline hover:text-primary/80 transition-colors"
-                                title={`Inspect provenance for ${r.served_point_id}`}
-                              >
-                                <Cpu className="h-3 w-3 shrink-0" />
-                                <span className="truncate max-w-[140px]">{truncate(r.served_point_id, 18)}</span>
-                              </button>
+                              <div className="space-y-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedPointId(r.served_point_id)}
+                                  className="inline-flex items-center gap-1 font-mono text-xs text-primary hover:underline hover:text-primary/80 transition-colors"
+                                  title={`Inspect provenance for ${r.served_point_id}`}
+                                >
+                                  <Cpu className="h-3 w-3 shrink-0" />
+                                  <span className="truncate max-w-[140px]">{truncate(r.served_point_id, 18)}</span>
+                                </button>
+                                {rawVideoId && (
+                                  <div className="text-[10px] text-muted-foreground font-mono truncate max-w-[140px]">
+                                    video: {rawVideoId}
+                                  </div>
+                                )}
+                              </div>
+                            ) : rawVideoId ? (
+                              <span className="font-mono text-xs">{rawVideoId}</span>
                             ) : (
                               <span className="text-muted-foreground">—</span>
                             )}
@@ -176,22 +186,26 @@ export default function ClipReportsPage() {
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="flex items-center justify-end gap-1">
-                              <Button variant="ghost" size="sm" asChild className="h-7 text-xs px-2">
-                                <Link
-                                  to={`/admin/ingestion?tab=attribution&videoId=${encodeURIComponent(videoId)}`}
-                                  title="Inspect in Speaker Attribution"
-                                >
-                                  Attribution
-                                </Link>
-                              </Button>
-                              <Button variant="ghost" size="sm" asChild className="h-7 text-xs px-2">
-                                <Link
-                                  to={`/admin/ingestion?tab=video-approval&videoId=${encodeURIComponent(videoId)}`}
-                                  title="Inspect in Video Approval"
-                                >
-                                  Approval
-                                </Link>
-                              </Button>
+                              {targetId && (
+                                <>
+                                  <Button variant="ghost" size="sm" asChild className="h-7 text-xs px-2">
+                                    <Link
+                                      to={`/admin/ingestion?tab=attribution&videoId=${encodeURIComponent(targetId)}`}
+                                      title="Inspect in Speaker Attribution"
+                                    >
+                                      Attribution
+                                    </Link>
+                                  </Button>
+                                  <Button variant="ghost" size="sm" asChild className="h-7 text-xs px-2">
+                                    <Link
+                                      to={`/admin/ingestion?tab=video-approval&videoId=${encodeURIComponent(targetId)}`}
+                                      title="Inspect in Video Approval"
+                                    >
+                                      Approval
+                                    </Link>
+                                  </Button>
+                                </>
+                              )}
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
                                   <Button variant="ghost" size="icon" className="h-7 w-7">
@@ -200,16 +214,20 @@ export default function ClipReportsPage() {
                                   </Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end">
-                                  <DropdownMenuItem asChild>
-                                    <Link to={`/admin/ingestion?tab=attribution&videoId=${encodeURIComponent(videoId)}`}>
-                                      Inspect in Speaker Attribution
-                                    </Link>
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem asChild>
-                                    <Link to={`/admin/ingestion?tab=video-approval&videoId=${encodeURIComponent(videoId)}`}>
-                                      Inspect in Video Approval
-                                    </Link>
-                                  </DropdownMenuItem>
+                                  {targetId && (
+                                    <>
+                                      <DropdownMenuItem asChild>
+                                        <Link to={`/admin/ingestion?tab=attribution&videoId=${encodeURIComponent(targetId)}`}>
+                                          Inspect in Speaker Attribution
+                                        </Link>
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem asChild>
+                                        <Link to={`/admin/ingestion?tab=video-approval&videoId=${encodeURIComponent(targetId)}`}>
+                                          Inspect in Video Approval
+                                        </Link>
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
                                   {r?.served_point_id && (
                                     <DropdownMenuItem onClick={() => setSelectedPointId(r.served_point_id)}>
                                       Inspect Provenance

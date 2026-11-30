@@ -379,6 +379,20 @@ describe('useTextToSpeech', () => {
       result.current.finishStream();
     });
   });
+
+  it('falls back to native speechSynthesis when speakSentence fails and defaults speaker to priya', async () => {
+    vi.mocked(window.fetch).mockRejectedValueOnce(new Error('TTS 500'));
+    const { result } = renderHook(() => useTextToSpeech({ lang: 'en' }));
+
+    await act(async () => {
+      await result.current.speakSentence('Peace begins within.', true);
+    });
+
+    const [, fetchInit] = vi.mocked(window.fetch).mock.calls[0];
+    expect(JSON.parse(String(fetchInit?.body ?? '{}')).speaker).toBe('priya');
+    expect(mockSpeak).toHaveBeenCalled();
+    expect(result.current.isSpeaking).toBe(false);
+  });
 });
 
 describe('useTextToSpeech language mappings', () => {

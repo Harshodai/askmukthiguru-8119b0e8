@@ -15,7 +15,8 @@ export interface VoiceStreamHandlers {
 export interface UseVoiceConversationOptions {
   onSendMessage: (
     text: string,
-    streamHandlers?: VoiceStreamHandlers
+    streamHandlers?: VoiceStreamHandlers,
+    signal?: AbortSignal
   ) => Promise<string | void> | void;
   language?: string;
   speaker?: string;
@@ -46,8 +47,8 @@ export interface UseVoiceConversationReturn {
   finishStream: () => void;
 }
 
-// Low-latency silence detection: reduced from 2000ms to 400ms for ChatGPT-grade responsiveness
-const SILENCE_TIMEOUT_MS = 400;
+// Low-latency silence detection: 1200ms gives natural pause room before committing speech
+const SILENCE_TIMEOUT_MS = 1200;
 // Recorded-audio fallback (browsers without working Web Speech, e.g. Brave)
 const FALLBACK_VOICE_LEVEL = 0.06;
 const FALLBACK_SILENCE_MS = 450;
@@ -107,8 +108,17 @@ export function useVoiceConversation({
   const [interimTranscript, setInterimTranscript] = useState('');
   const [responseTranscript, setResponseTranscript] = useState('');
   const [isMuted, setIsMuted] = useState(false);
+  const isMutedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [audioLevel, setAudioLevel] = useState(0);
+
+  useEffect(() => {
+    setCurrentLanguage(initialLanguage);
+  }, [initialLanguage]);
+
+  useEffect(() => {
+    setCurrentSpeaker(initialSpeaker);
+  }, [initialSpeaker]);
 
   const updateState = useCallback((newState: VoiceConversationState) => {
     stateRef.current = newState;
@@ -295,13 +305,19 @@ export function useVoiceConversation({
         },
       };
 
-      const response = await onSendMessage(textToSend, streamHandlers);
+      const response = await onSendMessage(textToSend, streamHandlers, controller.signal);
+
+      if (controller.signal.aborted || !activeRef.current) {
+        return;
+      }
 
       if (!isStreamingHandled) {
         if (typeof response === 'string' && response.trim()) {
           speakTextRef.current(response);
+        } else if (activeRef.current && autoLoop && !isMutedRef.current) {
+          startListeningLoopRef.current();
         } else {
-          updateState('speaking');
+          updateState('idle');
         }
       }
     } catch (err) {
@@ -334,7 +350,7 @@ export function useVoiceConversation({
   const startRecordedListening = useCallback((stream: MediaStream) => {
     if (typeof MediaRecorder === 'undefined' || !analyserRef.current) {
       setError('Voice input is not supported in this browser. Please type your question.');
-      setState('idle');
+      updateState('idle');
       return;
     }
     stopFallbackRecorder(true);
@@ -357,7 +373,7 @@ export function useVoiceConversation({
         listenAgainRef.current();
         return;
       }
-      setState('thinking');
+      updateState('thinking');
       try {
         const token = await getAccessToken();
         const form = new FormData();
@@ -382,7 +398,7 @@ export function useVoiceConversation({
         submitSpeech(text);
       } catch (err) {
         setError((err instanceof Error && err.message) || 'Could not understand the recording.');
-        setState('idle');
+        updateState('idle');
       }
     };
 
@@ -402,10 +418,10 @@ export function useVoiceConversation({
         stopFallbackRecorder(false);
       }
     }, 100);
-  }, [currentLanguage, stopFallbackRecorder, submitSpeech]);
+  }, [currentLanguage, stopFallbackRecorder, submitSpeech, updateState]);
 
   const startListeningLoop = useCallback(async () => {
-    if (!activeRef.current || isMuted) return;
+    if (!activeRef.current || isMutedRef.current) return;
 
     stopSpeaking();
     setTranscript('');
@@ -415,8 +431,24 @@ export function useVoiceConversation({
 
     // Hardware acoustic echo cancellation & noise suppression
     if (!mediaStreamRef.current) {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setError('Voice input is not supported in this browser. Please type your question.');
+        updateState('idle');
+        return;
+      }
+      let permissionState: PermissionState | null = null;
+      if (navigator.permissions?.query) {
+        void navigator.permissions
+          .query({ name: 'microphone' as PermissionName })
+          .then((status) => {
+            permissionState = status.state;
+          })
+          .catch(() => {});
+      }
       const permissionHint = window.setTimeout(() => {
-        setError('Waiting for microphone permission. Click Allow in the address bar.');
+        if (permissionState === 'denied') {
+          setError('Microphone access denied. Please grant permission to continue.');
+        }
       }, MIC_PERMISSION_HINT_MS);
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -543,7 +575,7 @@ export function useVoiceConversation({
         };
 
         recognition.onend = () => {
-          if (activeRef.current && stateRef.current === 'listening' && !isMuted && !useRecordedFallbackRef.current) {
+          if (activeRef.current && stateRef.current === 'listening' && !isMutedRef.current && !useRecordedFallbackRef.current) {
             try {
               recognition.start();
             } catch (err) {
@@ -559,7 +591,7 @@ export function useVoiceConversation({
         if (mediaStreamRef.current) startRecordedListening(mediaStreamRef.current);
       }
     }
-  }, [currentLanguage, isMuted, stopSpeaking, startAudioMeter, submitSpeech, startRecordedListening, interruptSpeaking, updateState]);
+  }, [currentLanguage, stopSpeaking, startAudioMeter, submitSpeech, startRecordedListening, interruptSpeaking, updateState]);
 
   listenAgainRef.current = () => { void startListeningLoop(); };
   startListeningLoopRef.current = () => { void startListeningLoop(); };
@@ -601,12 +633,16 @@ export function useVoiceConversation({
 
   const startSession = useCallback(async () => {
     activeRef.current = true;
+    isMutedRef.current = false;
+    setIsMuted(false);
     setError(null);
     await startListeningLoop();
   }, [startListeningLoop]);
 
   const endSession = useCallback(() => {
     activeRef.current = false;
+    isMutedRef.current = false;
+    setIsMuted(false);
     useRecordedFallbackRef.current = false;
     if (currentTurnControllerRef.current) {
       currentTurnControllerRef.current.abort();
@@ -636,6 +672,7 @@ export function useVoiceConversation({
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => {
       const next = !prev;
+      isMutedRef.current = next;
       if (next) {
         stopFallbackRecorder(true);
         if (recognitionRef.current) {
@@ -647,7 +684,7 @@ export function useVoiceConversation({
         }
         updateState('idle');
       } else if (activeRef.current) {
-        startListeningLoop();
+        void startListeningLoop();
       }
       return next;
     });

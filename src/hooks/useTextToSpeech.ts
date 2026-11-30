@@ -3,7 +3,9 @@ import { LANGUAGES } from '@/components/chat/LanguageSelector';
 import { BACKEND_URL_OR_LOCAL } from '@/lib/backendUrl';
 import { getAccessToken } from '@/lib/chat/auth';
 import { normalizeForSpeech } from '@/lib/audio/spokenTextNormalizer';
-import { StreamingAudioQueue } from '@/lib/audio/StreamingAudioQueue';
+import { StreamingAudioQueue, unlockAudioPlayback } from '@/lib/audio/StreamingAudioQueue';
+
+export { unlockAudioPlayback };
 
 export interface UseTextToSpeechOptions {
   lang?: string;
@@ -118,9 +120,12 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
           setIsPaused(false);
         },
         onPlaybackEnd: () => {
-          setIsSpeaking(false);
-          setIsPaused(false);
-          setCurrentSentence(null);
+          const nativeActive = isSupported && (window.speechSynthesis.speaking || (window.speechSynthesis as { pending?: boolean }).pending);
+          if (!nativeActive) {
+            setIsSpeaking(false);
+            setIsPaused(false);
+            setCurrentSentence(null);
+          }
         },
         onSentenceChange: (sentence) => {
           setCurrentSentence(sentence);
@@ -294,8 +299,7 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
       setIsSpeaking(true);
 
       try {
-        const backendUrl = BACKEND_URL_OR_LOCAL;
-        if (!backendUrl) throw new Error('Backend URL not configured');
+        const backendUrl = BACKEND_URL_OR_LOCAL || '';
 
         const token = await getAccessToken();
         if (isSuperseded()) return;
@@ -310,7 +314,7 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
           body: JSON.stringify({
             text: clean,
             target_language_code: langOverride || lang,
-            speaker: speaker || 'shubh',
+            speaker: speaker || 'priya',
           }),
         });
 
@@ -331,13 +335,16 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
         pendingRequestsRef.current.delete(controller);
         if (isSuperseded()) return;
 
-        console.warn(`[useTextToSpeech] speakSentence (seq ${seq}) failed:`, err);
+        console.warn(`[useTextToSpeech] speakSentence (seq ${seq}) failed, falling back to native speechSynthesis:`, err);
         // Advance sequence so subsequent items don't stall waiting for this chunk
         enqueuedSeqRef.current = Math.max(enqueuedSeqRef.current, seq + 1);
+        if (isSupported) {
+          playNativeTTS(clean, langOverride);
+        }
         flushOrderedQueue();
       }
     },
-    [lang, speaker, flushOrderedQueue]
+    [lang, speaker, flushOrderedQueue, isSupported, playNativeTTS]
   );
 
   /**
@@ -383,10 +390,7 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
 
       try {
         setIsSpeaking(true);
-        const backendUrl = BACKEND_URL_OR_LOCAL;
-        if (!backendUrl) {
-          throw new Error('Backend URL not configured');
-        }
+        const backendUrl = BACKEND_URL_OR_LOCAL || '';
         const token = await getAccessToken();
         if (superseded()) return;
 
@@ -400,7 +404,7 @@ export const useTextToSpeech = (options: UseTextToSpeechOptions = {}): UseTextTo
           body: JSON.stringify({
             text: cleanText.slice(0, 5000),
             target_language_code: langOverride || lang,
-            speaker: speaker || 'shubh',
+            speaker: speaker || 'priya',
           }),
         });
 

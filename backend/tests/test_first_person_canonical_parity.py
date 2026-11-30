@@ -430,3 +430,38 @@ async def test_bridge_blocks_post_output_validation_withdrawal_before_side_effec
         AsyncMock(return_value={}),
     )
     assert await chat_evidence.pipeline_evidence_current(fp_res) is False
+
+
+@pytest.mark.asyncio
+async def test_citations_current_allows_pre_cutover_shadow_spans_until_governed_collection_set(
+    monkeypatch,
+):
+    """Production with no CANONICAL_EVIDENCE_COLLECTION allows un-ID'd shadow spans,
+    while any governed collection or explicit evidence_id still enforces DB lookup."""
+    monkeypatch.setattr(settings, "is_production", True)
+    monkeypatch.setattr(settings, "canonical_evidence_collection", "")
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", False)
+
+    shadow_clip = {
+        "point_id": "pt-shadow-1",
+        "video_id": "vid-shadow",
+        "speaker": "Sri Preethaji",
+        "verbatim_text": "Awareness dissolves the conflict.",
+    }
+    assert await chat_evidence.citations_current([shadow_clip], verbatim=True) is True
+    assert await chat_evidence.filter_current_verbatim_clips([shadow_clip]) == [shadow_clip]
+
+    # Once CANONICAL_EVIDENCE_COLLECTION is provisioned, un-ID'd clips fail closed.
+    monkeypatch.setattr(settings, "canonical_evidence_collection", "governed_evidence_v1")
+    assert await chat_evidence.citations_current([shadow_clip], verbatim=True) is False
+    assert await chat_evidence.filter_current_verbatim_clips([shadow_clip]) == []
+
+    # Even before provisioning, any citation carrying an evidence_id enforces DB lookup.
+    monkeypatch.setattr(settings, "canonical_evidence_collection", "")
+    monkeypatch.setattr(
+        chat_evidence,
+        "resolve_active_candidates",
+        AsyncMock(return_value={}),
+    )
+    governed_clip = {**shadow_clip, "evidence_id": "ev-123", "source_version": "1"}
+    assert await chat_evidence.citations_current([governed_clip], verbatim=True) is False

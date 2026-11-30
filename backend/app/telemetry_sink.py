@@ -16,6 +16,11 @@ from app.config import get_settings
 from app.dependencies import get_container
 from supabase import Client, create_client
 
+try:
+    from postgrest.exceptions import APIError as _PostgrestAPIError
+except ImportError:  # pragma: no cover
+    _PostgrestAPIError = RuntimeError
+
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
@@ -559,6 +564,109 @@ class SupabaseTelemetrySink:
                             self.client.table("safety_events").insert(fallback_payloads).execute()
                         except Exception as e2:
                             logger.warning(f"Safety events insert failed with fallback: {e2}")
+
+                # 7. Insert telemetry_events (non-blocking — powers TelemetryPage filters)
+                telemetry_event_payloads: list[dict[str, Any]] = []
+                last_msg_id = (
+                    response_payload["id"] if isinstance(response_payload, dict) else query_id
+                )
+                common_tags = {
+                    "model": model or "unknown",
+                    "provider": provider or "",
+                    "route_decision": route_decision or "",
+                }
+                if latency_ms is not None:
+                    telemetry_event_payloads.append(
+                        {
+                            "user_id": user_id,
+                            "session_id": session_id,
+                            "user_message_id": query_id,
+                            "last_message_id": last_msg_id,
+                            "metric_type": "ai_response_time",
+                            "metric_value": float(latency_ms),
+                            "tags": common_tags,
+                            "created_at": created_at,
+                        }
+                    )
+                total_tokens = (prompt_tokens or 0) + (completion_tokens or 0)
+                if total_tokens > 0:
+                    telemetry_event_payloads.append(
+                        {
+                            "user_id": user_id,
+                            "session_id": session_id,
+                            "user_message_id": query_id,
+                            "last_message_id": last_msg_id,
+                            "metric_type": "token_usage",
+                            "metric_value": float(total_tokens),
+                            "tags": {
+                                **common_tags,
+                                "prompt_tokens": int(prompt_tokens or 0),
+                                "completion_tokens": int(completion_tokens or 0),
+                                "cost_estimate": float(cost_estimate or 0.0),
+                            },
+                            "created_at": created_at,
+                        }
+                    )
+                _stage_map = {
+                    "embed": "embed_latency",
+                    "embedding": "embed_latency",
+                    "retrieve": "retrieval_latency",
+                    "retrieval": "retrieval_latency",
+                    "rerank": "rerank_latency",
+                    "reranking": "rerank_latency",
+                    "generate": "llm_latency",
+                    "llm": "llm_latency",
+                    "judge": "judge_latency",
+                    "evaluate": "judge_latency",
+                    "guardrail_in": "guardrails_in",
+                    "input_guardrail": "guardrails_in",
+                    "guardrail_out": "guardrails_out",
+                    "output_guardrail": "guardrails_out",
+                }
+                for sp in span_payloads:
+                    sp_name = str(sp.get("name") or "").lower()
+                    mapped_metric = _stage_map.get(sp_name)
+                    if mapped_metric and sp.get("duration_ms") is not None:
+                        telemetry_event_payloads.append(
+                            {
+                                "user_id": user_id,
+                                "session_id": session_id,
+                                "user_message_id": query_id,
+                                "last_message_id": last_msg_id,
+                                "metric_type": mapped_metric,
+                                "metric_value": float(sp["duration_ms"]),
+                                "tags": {**common_tags, "span": sp_name},
+                                "created_at": created_at,
+                            }
+                        )
+                if telemetry_event_payloads:
+                    try:
+                        self.client.table("telemetry_events").insert(
+                            telemetry_event_payloads
+                        ).execute()
+                    except (
+                        _PostgrestAPIError,
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                        TypeError,
+                    ) as te_err:
+                        if user_id is not None:
+                            try:
+                                anon_rows = [
+                                    {**row, "user_id": None} for row in telemetry_event_payloads
+                                ]
+                                self.client.table("telemetry_events").insert(anon_rows).execute()
+                            except (
+                                _PostgrestAPIError,
+                                OSError,
+                                RuntimeError,
+                                ValueError,
+                                TypeError,
+                            ) as te_retry_err:
+                                logger.debug(f"telemetry_events insert skipped: {te_retry_err}")
+                        else:
+                            logger.debug(f"telemetry_events insert skipped: {te_err}")
 
                 TELEMETRY_SINK_WRITES.labels(outcome="ok").inc()
                 self._consecutive_write_failures = 0

@@ -31,6 +31,7 @@ from guardrails.lightweight_handler import _HARMFUL_PATTERNS
 from rag.memory import normalize_session_id
 from services.anon_quota_port import QuotaResult
 from services.chat_evidence import pipeline_evidence_current
+from services.cost_tracker import TokenAccumulator, token_accumulator_var
 from services.tenant_context import TenantContext, get_tenant_id_from_user
 
 logger = logging.getLogger(__name__)
@@ -126,19 +127,29 @@ class ChatStreamRequestOrchestrator:
         stream_queue = asyncio.Queue()
         session_id = normalize_session_id(chat_body.session_id, user_id)
 
-        # Run execute as a background task
-        pipeline_task = asyncio.create_task(
-            self.coordinator.execute(
-                user_msg=user_msg,
-                preferred_lang=preferred_lang,
-                chat_body=chat_body,
-                meditation_step=chat_body.meditation_step,
-                session_id=chat_body.session_id,
-                user=user,
-                is_benchmark=is_benchmark,
-                stream_queue=stream_queue,
+        acc = token_accumulator_var.get()
+        _local_acc_token = None
+        if acc is None:
+            acc = TokenAccumulator()
+            _local_acc_token = token_accumulator_var.set(acc)
+
+        # Run execute as a background task (inherits token_accumulator_var snapshot)
+        try:
+            pipeline_task = asyncio.create_task(
+                self.coordinator.execute(
+                    user_msg=user_msg,
+                    preferred_lang=preferred_lang,
+                    chat_body=chat_body,
+                    meditation_step=chat_body.meditation_step,
+                    session_id=chat_body.session_id,
+                    user=user,
+                    is_benchmark=is_benchmark,
+                    stream_queue=stream_queue,
+                )
             )
-        )
+        finally:
+            if _local_acc_token is not None:
+                token_accumulator_var.reset(_local_acc_token)
 
         # RP-A1: release-once for the admission slot. The SSE generator's
         # finally is the normal release point, but a generator that is never
@@ -345,6 +356,21 @@ class ChatStreamRequestOrchestrator:
 
                 # Pipeline task completed
                 result = await pipeline_task
+                if acc is not None and (
+                    acc.tokens_in > 0
+                    or acc.tokens_out > 0
+                    or acc.cost_usd > 0
+                    or acc.estimated_cost_usd > 0
+                    or acc.llm_calls
+                ):
+                    total_cost = acc.cost_usd + acc.estimated_cost_usd
+                    result = result.with_token_usage(
+                        prompt_tokens=acc.tokens_in,
+                        completion_tokens=acc.tokens_out,
+                        cost_estimate=round(total_cost, 6) if total_cost > 0 else 0.0,
+                        model_used=acc.model or None,
+                        model_provider=acc.provider or None,
+                    )
                 if not result.blocked and not await evidence_current(result):
                     yield _sse_event("error", "Teaching response unavailable")
                     return
@@ -514,6 +540,9 @@ class ChatStreamRequestOrchestrator:
                     query_text=user_msg,
                     model=result.model_used or "unknown",
                     latency_ms=result.latency_ms,
+                    prompt_tokens=getattr(result, "prompt_tokens", None),
+                    completion_tokens=getattr(result, "completion_tokens", None),
+                    cost_estimate=getattr(result, "cost_estimate", None),
                     status="ok" if result.intent != "ERROR" else "error",
                     created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     response_text=result.final_answer,

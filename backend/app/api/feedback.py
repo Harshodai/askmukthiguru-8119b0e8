@@ -342,6 +342,10 @@ def _build_clip_record(body: ClipReportRequest, user_id: Optional[str]) -> dict[
     if body.reason_category:
         category = body.reason_category.strip().lower()
         record["reason_category"] = category if category in _VALID_REPORT_CATEGORIES else "other"
+    if body.video_id:
+        vid = body.video_id.strip()
+        if vid:
+            record["video_id"] = vid[:64]
     return record
 
 
@@ -468,11 +472,33 @@ class ClipReport(BaseModel):
 
     ts: str = ""
     served_point_id: str = ""
+    video_id: str = ""
     question: str = ""
     reason: str = ""
     reason_category: str = "other"
     reporter: str = ""
     reporter_user_id: str = ""
+
+
+_YOUTUBE_URL_VID_RE = re.compile(r"(?:youtu\.be/|v=|embed/)([A-Za-z0-9_-]{11})")
+
+
+def _derive_clip_video_id(record: dict) -> str:
+    """Extract video_id from record, provenance metadata, or YouTube URL if present."""
+    direct = str(record.get("video_id") or "").strip()
+    if direct:
+        return direct
+    prov = record.get("provenance")
+    if isinstance(prov, dict):
+        pvid = str(prov.get("video_id") or "").strip()
+        if pvid:
+            return pvid
+    for key in ("url", "source_url", "youtube_url"):
+        raw_url = str(record.get(key) or "")
+        m = _YOUTUBE_URL_VID_RE.search(raw_url)
+        if m:
+            return m.group(1)
+    return ""
 
 
 def _escape_clip_report(record: dict) -> dict:
@@ -486,6 +512,7 @@ def _escape_clip_report(record: dict) -> dict:
     if not isinstance(record, dict):
         return {}
     escaped = dict(record)
+    escaped["video_id"] = _derive_clip_video_id(escaped)
     for key in ("question", "reason", "reporter", "reason_category"):
         value = escaped.get(key)
         if isinstance(value, str):

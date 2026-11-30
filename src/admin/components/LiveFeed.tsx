@@ -34,7 +34,7 @@ export function LiveFeed() {
               <Badge variant="secondary" className="h-4 text-[10px]">ok</Badge>
             )}
             <span className="flex-1 truncate">{truncate(e.query_text, 50)}</span>
-            <span className="font-mono text-muted-foreground">{e.model.split("/").pop()}</span>
+            <span className="font-mono text-muted-foreground">{(e.model ? e.model.split("/").pop() : "unknown") || "unknown"}</span>
             <span className="tabular-nums text-muted-foreground">{fmtMs(e.latency_ms)}</span>
           </div>
         ))}

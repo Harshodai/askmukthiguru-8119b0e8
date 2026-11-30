@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import i18n from '@/i18n';
+import { BACKEND_URL } from '@/lib/backendUrl';
 
 const LANG_BCP47: Record<string, string> = {
   hi: 'hi-IN',
@@ -11,9 +12,6 @@ const LANG_BCP47: Record<string, string> = {
   bn: 'bn-IN',
   gu: 'gu-IN',
 };
-
-const API_BASE =
-  (import.meta as unknown as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL ?? '';
 
 export interface UseVoiceInputResult {
   isListening: boolean;
@@ -54,13 +52,13 @@ export const useVoiceInput = (): UseVoiceInputResult => {
   }, []);
 
   const stop = useCallback(() => {
-    generationRef.current += 1;
     const rec = recorderRef.current;
+    setIsListening(false);
     if (rec && rec.state !== 'inactive') {
       rec.stop();
+    } else {
+      cleanup();
     }
-    setIsListening(false);
-    cleanup();
   }, [cleanup]);
 
   const getExtensionFromMimeType = (mimeType: string): string => {
@@ -103,7 +101,7 @@ export const useVoiceInput = (): UseVoiceInputResult => {
         }
         const mimeType = recorder.mimeType || 'audio/webm';
         const extension = getExtensionFromMimeType(mimeType);
-        const blob = new Blob(chunksRef.current, { type: mimeType });
+        const blob = new Blob([...chunksRef.current], { type: mimeType });
         const preferredLanguage = i18n.language?.split('-')[0] || 'en';
         const langTag = LANG_BCP47[preferredLanguage] || 'en-IN';
         const form = new FormData();
@@ -112,7 +110,7 @@ export const useVoiceInput = (): UseVoiceInputResult => {
         form.append('language_code', langTag);
         form.append('language', langTag);
         try {
-          const endpointUrl = API_BASE ? `${API_BASE}/api/speech/stt` : '/api/speech/stt';
+          const endpointUrl = BACKEND_URL ? `${BACKEND_URL}/api/speech/stt` : '/api/speech/stt';
           const res = await fetch(endpointUrl, { method: 'POST', body: form });
           if (!res.ok) {
             setError('Transcription failed');
@@ -140,7 +138,10 @@ export const useVoiceInput = (): UseVoiceInputResult => {
     }
   }, [supported, cleanup]);
 
-  useEffect(() => () => cleanup(), [cleanup]);
+  useEffect(() => () => {
+    generationRef.current += 1;
+    cleanup();
+  }, [cleanup]);
 
   const reset = useCallback(() => {
     setTranscript('');

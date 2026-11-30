@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { useIngestionRuns, useIngestionHealth } from "@/admin/hooks/useAdminData";
+import { useIngestionRuns, useIngestionHealth, useIngestJobs } from "@/admin/hooks/useAdminData";
 import { triggerReingest, submitIngestion, getIngestionStatus, clearCache, uploadDocument, ingestBook } from "@/admin/lib/api";
 import { KpiCard } from "@/admin/components/KpiCard";
 import {
@@ -42,6 +42,11 @@ export default function IngestionPage() {
     isError: healthError,
     refetch: refetchHealth,
   } = useIngestionHealth();
+  const {
+    data: ingestJobs,
+    isLoading: ingestJobsLoading,
+    refetch: refetchIngestJobs,
+  } = useIngestJobs(100);
   const qc = useQueryClient();
   const navigate = useNavigate();
 
@@ -157,6 +162,14 @@ export default function IngestionPage() {
 
   const activeJobEntries = Object.entries(activeJobs ?? {});
   const runsList = runs ?? [];
+  const ingestJobsList = ingestJobs ?? [];
+
+  const statusBadgeVariant = (status?: string | null): "secondary" | "outline" | "destructive" => {
+    const s = (status || "").toLowerCase();
+    if (s === "ok" || s === "success" || s === "completed") return "secondary";
+    if (s === "partial" || s === "running" || s === "pending") return "outline";
+    return "destructive";
+  };
 
   return (
     <div className="space-y-4">
@@ -403,8 +416,11 @@ export default function IngestionPage() {
                       <TableCell className="text-right tabular-nums text-xs">{fmtMs(r?.duration_ms ?? 0)}</TableCell>
                       <TableCell>
                         <Badge
-                          variant={
-                            r?.status === "ok" ? "secondary" : r?.status === "partial" ? "outline" : "destructive"
+                          variant={statusBadgeVariant(r?.status)}
+                          className={
+                            r?.status === "ok" || r?.status === "success"
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : undefined
                           }
                         >
                           {r?.status ?? "unknown"}
@@ -441,6 +457,95 @@ export default function IngestionPage() {
                         >
                           <RefreshCw className="h-3 w-3" /> Re-ingest
                         </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Durable Celery Ingest Jobs (public.ingest_jobs) */}
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <div>
+            <CardTitle className="text-base">Durable Ingest Jobs ({ingestJobsList.length})</CardTitle>
+            <CardDescription>
+              Background Celery job tracker from <code>ingest_jobs</code> alongside <code>ingestion_runs</code> (including OKF &amp; book tasks).
+            </CardDescription>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate("/admin/ingestion?tab=staging-queue")}
+            >
+              Quality Staging Queue
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void refetchIngestJobs()}
+            >
+              <RefreshCw className="h-3 w-3 mr-1" /> Refresh
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="p-0">
+          {ingestJobsLoading ? (
+            <div className="py-8 flex items-center justify-center text-sm text-muted-foreground gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              Loading ingest jobs…
+            </div>
+          ) : ingestJobsList.length === 0 ? (
+            <div className="py-8 text-center text-sm text-muted-foreground">
+              No Celery ingest jobs recorded yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Created</TableHead>
+                    <TableHead>Source URL</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead className="text-right">Progress</TableHead>
+                    <TableHead className="text-right">Chunks</TableHead>
+                    <TableHead>Status</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {ingestJobsList.map((job) => (
+                    <TableRow key={job.id}>
+                      <TableCell className="text-xs">{fmtDateTime(job.created_at ?? "")}</TableCell>
+                      <TableCell className="text-xs font-mono max-w-[220px] truncate" title={job.source_url}>
+                        {job.source_url}
+                      </TableCell>
+                      <TableCell className="text-xs">{job.source_type ?? "video"}</TableCell>
+                      <TableCell className="text-right tabular-nums text-xs">
+                        {job.progress_pct ?? 0}%
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {fmtInt(job.chunks_indexed ?? 0)}
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant={statusBadgeVariant(job.status)}
+                          className={
+                            job.status === "completed" || job.status === "ok"
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : undefined
+                          }
+                        >
+                          {job.status}
+                        </Badge>
+                        {job.error_message && (
+                          <div className="text-xs text-destructive mt-1 max-w-[240px] truncate" title={job.error_message}>
+                            {job.error_message}
+                          </div>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}

@@ -209,6 +209,13 @@ export default function SpeakerAttributionPage() {
   const totalConflicts = queue.reduce((acc, q) => acc + q.total_conflicts, 0);
   const totalCrossovers = queue.reduce((acc, q) => acc + q.crossover_count, 0);
   const totalThirdParty = queue.reduce((acc, q) => acc + q.third_party_count, 0);
+  const totalDecided = queue.reduce((acc, q) => acc + (q.decided_count ?? 0), 0);
+  const pendingConflicts = Math.max(0, totalConflicts - totalDecided);
+  const untriagedDevotees = queue.reduce((acc, q) => {
+    const remaining = Math.max(0, q.total_conflicts - (q.decided_count ?? 0));
+    return acc + Math.min(q.third_party_count, remaining);
+  }, 0);
+  const allCleared = totalConflicts > 0 && pendingConflicts === 0;
 
   return (
     <div className="space-y-6">
@@ -275,12 +282,36 @@ export default function SpeakerAttributionPage() {
             <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
               Audit Safety Status
             </p>
-            <h3 className="text-base font-semibold mt-1 text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-              <ShieldCheck className="h-4 w-4" /> 100% Cleared
+            <h3
+              className={`text-base font-semibold mt-1 flex items-center gap-1.5 ${
+                allCleared
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-amber-600 dark:text-amber-400"
+              }`}
+            >
+              {allCleared ? (
+                <>
+                  <ShieldCheck className="h-4 w-4" /> All Triaged ({totalConflicts})
+                </>
+              ) : totalConflicts === 0 ? (
+                <>
+                  <HelpCircle className="h-4 w-4" /> {loading ? "Loading…" : "No Conflicts"}
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="h-4 w-4" /> {pendingConflicts} Pending ({untriagedDevotees} devotee)
+                </>
+              )}
             </h3>
           </div>
-          <div className="h-10 w-10 rounded-full bg-emerald-500/10 text-emerald-500 flex items-center justify-center">
-            <CheckCircle className="h-5 w-5" />
+          <div
+            className={`h-10 w-10 rounded-full flex items-center justify-center ${
+              allCleared
+                ? "bg-emerald-500/10 text-emerald-500"
+                : "bg-amber-500/10 text-amber-500"
+            }`}
+          >
+            {allCleared ? <CheckCircle className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
           </div>
         </Card>
       </div>
@@ -531,6 +562,11 @@ export default function SpeakerAttributionPage() {
                           >
                             {turn.decision}
                           </Badge>
+                          {turn.assigned_guru && (
+                            <Badge variant="outline" className="text-[10px] font-mono">
+                              guru: {turn.assigned_guru}
+                            </Badge>
+                          )}
                         </div>
                       </div>
 

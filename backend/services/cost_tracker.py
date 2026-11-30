@@ -297,13 +297,9 @@ class CostTracker:
                 try:
                     client.table("alert_events").insert(
                         {
+                            "rule_id": None,
+                            "rule_name": f"cost_budget_alert:{tenant_key}",
                             "value": float(projected_monthly),
-                            "message": (
-                                f"Cost budget alert: tenant={tenant_key} "
-                                f"today=${float(today_cost):.4f} "
-                                f"projected_monthly=${float(projected_monthly):.2f} "
-                                f"exceeds budget=${float(budget):.2f}"
-                            ),
                         }
                     ).execute()
                 except Exception as e:
@@ -517,6 +513,19 @@ def get_cost_tracker() -> CostTracker:
 # Token Accumulator & ContextVar for request-scoped token tracking
 
 
+_PRIMARY_GENERATION_OPERATIONS = frozenset(
+    {
+        "generate",
+        "generate_stream",
+        "raw_generation",
+        "rag_generate",
+        "chat_generate",
+        "synthesis",
+        "answer_synthesis",
+    }
+)
+
+
 @dataclass
 class TokenAccumulator:
     tokens_in: int = 0
@@ -528,6 +537,32 @@ class TokenAccumulator:
     cost_usd: float = 0.0
     estimated_cost_usd: float = 0.0
     llm_calls: list[dict[str, Any]] = field(default_factory=list)
+    by_model: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    @property
+    def calls(self) -> list[dict[str, Any]]:
+        """Alias for ``llm_calls`` for callers reading per-call attribution."""
+        return self.llm_calls
+
+    def primary_model(self) -> str:
+        """Return the primary generation model (or highest-token model) recorded so far."""
+        if not self.llm_calls:
+            return self.model
+        gen_totals: dict[str, int] = {}
+        all_totals: dict[str, int] = {}
+        for call in self.llm_calls:
+            m = str(call.get("model") or "")
+            if not m or m == "unknown":
+                continue
+            tok = int(call.get("tokens_in") or 0) + int(call.get("tokens_out") or 0)
+            all_totals[m] = all_totals.get(m, 0) + tok
+            pid = str(call.get("prompt_id") or "").lower()
+            if pid in _PRIMARY_GENERATION_OPERATIONS:
+                gen_totals[m] = gen_totals.get(m, 0) + tok
+        candidates = gen_totals or all_totals
+        if not candidates:
+            return self.model
+        return max(candidates.items(), key=lambda kv: kv[1])[0]
 
     def record_call(
         self,
@@ -547,12 +582,16 @@ class TokenAccumulator:
         The timing keys are added only when given, so callers that pass none keep the
         row exactly as before. ``status`` is ok|timeout|cancelled|refusal|error.
         """
+        tin = max(0, int(tokens_in or 0))
+        tout = max(0, int(tokens_out or 0))
+        cost = max(0.0, float(cost_usd or 0.0))
+        model_name = str(model or "unknown")
         row: dict[str, Any] = {
             "prompt_id": str(prompt_id or "unknown"),
-            "model": str(model or "unknown"),
-            "tokens_in": max(0, int(tokens_in or 0)),
-            "tokens_out": max(0, int(tokens_out or 0)),
-            "cost_usd": max(0.0, float(cost_usd or 0.0)),
+            "model": model_name,
+            "tokens_in": tin,
+            "tokens_out": tout,
+            "cost_usd": cost,
         }
         if duration_ms is not None:
             row["duration_ms"] = max(0.0, float(duration_ms))
@@ -563,6 +602,14 @@ class TokenAccumulator:
         if status is not None:
             row["status"] = str(status)[:16]
         self.llm_calls.append(row)
+        bucket = self.by_model.setdefault(
+            model_name,
+            {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "calls": 0},
+        )
+        bucket["tokens_in"] += tin
+        bucket["tokens_out"] += tout
+        bucket["cost_usd"] += cost
+        bucket["calls"] += 1
 
 
 token_accumulator_var: ContextVar[Optional[TokenAccumulator]] = ContextVar(

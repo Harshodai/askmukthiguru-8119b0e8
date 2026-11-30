@@ -43,6 +43,13 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
       className={`relative flex items-center justify-center cursor-pointer select-none touch-manipulation ${className}`}
       style={{ width: size * 1.5, height: size * 1.5 }}
       onClick={onClick}
+      onKeyDown={(e) => {
+        if (!onClick) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick();
+        }
+      }}
       role="button"
       tabIndex={0}
       aria-label={`Voice mode orb: ${state}`}

@@ -54,4 +54,31 @@ describe('useDialogFocus', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(opener);
   });
+
+  it('does not hijack Escape or Tab from portaled Radix dropdown menus', async () => {
+    const onEscape = vi.fn();
+    render(
+      <>
+        <Harness onEscape={onEscape} />
+        <div data-radix-popper-content-wrapper="">
+          <div role="menu">
+            <button role="menuitem">English</button>
+          </div>
+        </div>
+      </>,
+    );
+
+    fireEvent.click(screen.getByText('opener'));
+    await flushFrame();
+
+    const menuItem = screen.getByRole('menuitem', { name: 'English' });
+    menuItem.focus();
+
+    fireEvent.keyDown(menuItem, { key: 'Escape' });
+    expect(onEscape).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.keyDown(menuItem, { key: 'Tab' });
+    expect(document.activeElement).toBe(menuItem);
+  });
 });

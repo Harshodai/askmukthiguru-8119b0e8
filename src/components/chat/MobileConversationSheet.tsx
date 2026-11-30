@@ -1,37 +1,84 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
-import { X, Plus, Flame, MessageCircle, Trash2, EyeOff, BookOpen, Compass, HardDrive, MessageSquare, LayoutGrid, Search } from 'lucide-react';
+import { X, Plus, Flame, MessageCircle, Trash2, EyeOff, BookOpen, Compass, HardDrive, MessageSquare, LayoutGrid, Search, Brain } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { buildChatOwnedPath } from '@/lib/workspaceNavigation';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import gurusPhoto from '@/assets/gurus-photo.jpg';
 import { MeditationStats } from './MeditationStats';
+import { UserMenu } from '@/components/common/UserMenu';
+import { memoryApi } from '@/lib/memoryApi';
 import { Conversation, loadConversations, deleteConversation, formatRelativeTime } from '@/lib/chatStorage';
+import type { ChatHistoryScope } from '@/lib/chatHistoryScope';
 
-interface MobileConversationSheetProps { isOpen: boolean; onClose: () => void; onNewConversation: () => void; onNewIncognitoConversation?: () => void; onOpenSereneMind: () => void; onSelectConversation?: (conversation: Conversation) => void; currentConversationId?: string; }
+interface MobileConversationSheetProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onNewConversation: () => void;
+  onNewIncognitoConversation?: () => void;
+  onOpenSereneMind: () => void;
+  onSelectConversation?: (conversation: Conversation) => void;
+  onDeleteConversation?: (id: string) => void | Promise<void>;
+  currentConversationId?: string;
+  historyScope?: ChatHistoryScope | null;
+}
 
-export const MobileConversationSheet = ({ isOpen, onClose, onNewConversation, onNewIncognitoConversation, onOpenSereneMind, onSelectConversation, currentConversationId }: MobileConversationSheetProps) => {
+export const MobileConversationSheet = ({
+  isOpen,
+  onClose,
+  onNewConversation,
+  onNewIncognitoConversation,
+  onOpenSereneMind,
+  onSelectConversation,
+  onDeleteConversation,
+  currentConversationId,
+  historyScope,
+}: MobileConversationSheetProps) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const closeRef = useRef<HTMLButtonElement>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeTab, setActiveTab] = useState<'chat' | 'explore'>('chat');
   const [query, setQuery] = useState('');
+  const [memoryCount, setMemoryCount] = useState<number>(0);
+
+  const reloadConversations = useCallback(async () => {
+    setConversations(await loadConversations(historyScope));
+  }, [historyScope]);
 
   useEffect(() => {
     if (!isOpen) return;
-    loadConversations().then(setConversations);
+    void reloadConversations();
     setActiveTab('chat');
     setQuery('');
-  }, [isOpen]);
+    let disposed = false;
+    memoryApi?.list?.(1, 1)?.then((res) => {
+      if (!disposed && res && typeof res.total === 'number') setMemoryCount(res.total);
+    })?.catch(() => {});
+
+    const onUpdate = () => {
+      void reloadConversations();
+    };
+    window.addEventListener('conversation:updated', onUpdate);
+    window.addEventListener('storage', onUpdate);
+    return () => {
+      disposed = true;
+      window.removeEventListener('conversation:updated', onUpdate);
+      window.removeEventListener('storage', onUpdate);
+    };
+  }, [isOpen, reloadConversations]);
 
   const sheetRef = useDialogFocus<HTMLElement>(isOpen, { initialFocus: closeRef, onEscape: onClose });
 
   const handleDeleteConversation = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    await deleteConversation(id);
-    setConversations(await loadConversations());
+    if (onDeleteConversation) {
+      await onDeleteConversation(id);
+    } else {
+      await deleteConversation(id, historyScope);
+    }
+    await reloadConversations();
   };
 
   const handleSelectConversation = (conv: Conversation) => { onSelectConversation?.(conv); onClose(); };
@@ -135,6 +182,25 @@ export const MobileConversationSheet = ({ isOpen, onClose, onNewConversation, on
                   </motion.div>
                 )}
               </AnimatePresence>
+            </div>
+
+            <div className="border-t border-border/60 px-3 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] flex items-center justify-between gap-2 bg-card/90">
+              <div data-tour="profile">
+                <UserMenu />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  navigate(buildChatOwnedPath('/profile', { tab: 'memory', conversationId: currentConversationId }));
+                  onClose();
+                }}
+                aria-label={t('desktopSidebar.openMemories', 'Open memories')}
+                title={t('desktopSidebar.openMemories', 'Open memories')}
+                className="flex items-center gap-1.5 min-h-[44px] px-3 py-1.5 rounded-xl hover:bg-muted/60 text-muted-foreground hover:text-foreground transition-colors text-xs font-medium"
+              >
+                <Brain className="w-4 h-4 text-ojas shrink-0" />
+                <span>{t('desktopSidebar.memories', { count: memoryCount })}</span>
+              </button>
             </div>
           </motion.aside>
         </>

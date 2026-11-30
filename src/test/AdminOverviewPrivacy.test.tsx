@@ -9,6 +9,7 @@ vi.mock('@/admin/hooks/useAdminData', () => ({
   useRetrievalHealth: () => ({ data: { sources: [] } }),
   useTopFailures: () => ({ data: [{ query_id: 'trace-1', faithfulness: 0.5, query_text: 'private failure question', reason: 'private review note', created_at: '2026-08-13T00:00:00Z' }] }),
   useOperationsSnapshot: () => ({ data: { sample_size: 1, failure_count: 0, failure_rate: 0, average_latency_ms: 100, cost_estimate_usd: 0.01, model_policy_id: 'gemini-flash-budget-v1', budget_guard_enabled: false } }),
+  useCostBreakdown: () => ({ data: undefined }),
 }));
 vi.mock('@/admin/components/AskDataPanel', () => ({ AskDataPanel: () => <div /> }));
 vi.mock('@/admin/components/LiveFeed', () => ({ LiveFeed: () => <div /> }));

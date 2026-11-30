@@ -72,6 +72,7 @@ interface UseSpeechRecognitionReturn {
   transcript: string;
   interimTranscript: string;
   isListening: boolean;
+  isTranscribing: boolean;
   isSupported: boolean;
   transportMode: 'streaming' | 'recording';
   error: string | null;
@@ -80,6 +81,8 @@ interface UseSpeechRecognitionReturn {
   resetTranscript: () => void;
   clearError: () => void;
 }
+
+const FALLBACK_TO_RECORDING_ERRORS = new Set(['network', 'service-not-allowed', 'audio-capture']);
 
 export const useSpeechRecognition = (
   options: UseSpeechRecognitionOptions = {}
@@ -96,6 +99,7 @@ export const useSpeechRecognition = (
   const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSupported, setIsSupported] = useState(false);
   const [transportMode, setTransportMode] = useState<'streaming' | 'recording'>(useSarvam ? 'recording' : 'streaming');
@@ -122,11 +126,126 @@ export const useSpeechRecognition = (
   useEffect(() => { onLanguageDetectedRef.current = onLanguageDetected; }, [onLanguageDetected]);
   useEffect(() => { useSarvamRef.current = useSarvam; }, [useSarvam]);
 
+  const startMediaRecorderRecording = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !window.MediaRecorder) {
+      const msg = 'Audio recording is not supported in this browser';
+      setError(msg);
+      onErrorRef.current?.(msg);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+
+      const supportedMimeType = ['audio/webm', 'audio/mp4', 'audio/ogg'].find((type) =>
+        typeof MediaRecorder.isTypeSupported === 'function' ? MediaRecorder.isTypeSupported(type) : false
+      );
+      const mediaRecorder = supportedMimeType
+        ? new MediaRecorder(stream, { mimeType: supportedMimeType })
+        : new MediaRecorder(stream);
+      mediaRecorderRef.current = mediaRecorder;
+
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          chunksRef.current.push(e.data);
+        }
+      };
+
+      mediaRecorder.onstop = async () => {
+        const mimeType = mediaRecorder.mimeType || 'audio/webm';
+        const recordedChunks = [...chunksRef.current];
+        chunksRef.current = [];
+        setIsListening(false);
+        setIsTranscribing(true);
+
+        const audioBlob = new Blob(recordedChunks, { type: mimeType });
+
+        try {
+          const formData = new FormData();
+          formData.append('file', audioBlob, `audio.${mimeType.split('/')[1] || 'webm'}`);
+
+          const targetLang = languageCodeMap[langRef.current] || 'en-IN';
+          formData.append('language_code', targetLang);
+
+          const { data: sessionData } = await supabase.auth.getSession();
+          const token = sessionData?.session?.access_token;
+
+          let text = '';
+          let detectedLang = targetLang;
+          let edgeSucceeded = false;
+
+          if (token) {
+            try {
+              const { data, error: fnError } = await supabase.functions.invoke('sarvam-stt', {
+                body: formData,
+              });
+              if (fnError) throw fnError;
+              text = data?.transcript || '';
+              detectedLang = data?.language_code || targetLang;
+              edgeSucceeded = true;
+            } catch (edgeErr) {
+              console.warn('[STT] Edge function failed, trying backend STT endpoint fallback:', edgeErr);
+            }
+          }
+
+          if (!edgeSucceeded) {
+            const backendUrl = BACKEND_URL || '';
+            const resp = await fetch(`${backendUrl}/api/speech/stt`, {
+              method: 'POST',
+              headers: token ? { Authorization: `Bearer ${token}` } : {},
+              body: formData,
+            });
+            if (!resp.ok) {
+              throw new Error(`STT service unavailable (HTTP ${resp.status})`);
+            }
+            const result = await resp.json();
+            text = result?.transcript || '';
+            detectedLang = result?.language_code || targetLang;
+          }
+
+          if (!text) {
+            throw new Error('No speech detected. Please try again.');
+          }
+
+          setTranscript(text);
+          onTranscriptRef.current?.(text, true);
+
+          if (onLanguageDetectedRef.current && detectedLang) {
+            onLanguageDetectedRef.current(detectedLang);
+          }
+        } catch (err) {
+          const msg = (err as Error).message || 'Failed to process speech input';
+          console.error('[STT] Error during processing:', msg);
+          setError(msg);
+          onErrorRef.current?.(msg);
+        } finally {
+          if (streamRef.current) {
+            streamRef.current.getTracks().forEach((track) => track.stop());
+            streamRef.current = null;
+          }
+          setIsListening(false);
+          setIsTranscribing(false);
+        }
+      };
+
+      mediaRecorder.start();
+      setIsListening(true);
+    } catch {
+      const msg = 'Microphone permission denied or microphone not found.';
+      setError(msg);
+      onErrorRef.current?.(msg);
+      setIsListening(false);
+      setIsTranscribing(false);
+    }
+  }, []);
+
   // Handle support check and native SpeechRecognition creation
   useEffect(() => {
     if (useSarvam) {
       setTransportMode('recording');
-      const supported = !!(navigator.mediaDevices && window.MediaRecorder);
+      const supported = !!(typeof navigator !== 'undefined' && navigator.mediaDevices && window.MediaRecorder);
       setIsSupported(supported);
       setError(supported ? null : 'Audio recording is not supported in this browser');
       return;
@@ -136,7 +255,7 @@ export const useSpeechRecognition = (
       window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognitionAPI) {
-      const mediaSupported = !!(navigator.mediaDevices && window.MediaRecorder);
+      const mediaSupported = !!(typeof navigator !== 'undefined' && navigator.mediaDevices && window.MediaRecorder);
       if (mediaSupported) {
         useSarvamRef.current = true;
         setTransportMode('recording');
@@ -188,6 +307,30 @@ export const useSpeechRecognition = (
     };
 
     recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
+      if (
+        FALLBACK_TO_RECORDING_ERRORS.has(event.error) &&
+        typeof navigator !== 'undefined' &&
+        navigator.mediaDevices &&
+        window.MediaRecorder
+      ) {
+        isListeningRef.current = false;
+        recognition.onend = null;
+        recognition.onerror = null;
+        recognition.onresult = null;
+        recognition.onstart = null;
+        try {
+          recognition.abort();
+        } catch {
+          // ignore abort failures
+        }
+        recognitionRef.current = null;
+        useSarvamRef.current = true;
+        setTransportMode('recording');
+        setError(null);
+        void startMediaRecorderRecording();
+        return;
+      }
+
       const errorMessages: Record<string, string> = {
         'not-allowed': 'Microphone access denied. Please enable microphone permissions.',
         'no-speech': 'No speech detected. Please try again.',
@@ -225,7 +368,7 @@ export const useSpeechRecognition = (
       recognitionRef.current?.abort();
       recognitionRef.current = null;
     };
-  }, [useSarvam, continuous]);
+  }, [useSarvam, continuous, startMediaRecorderRecording]);
 
   const startListening = useCallback(async () => {
     setError(null);
@@ -233,116 +376,13 @@ export const useSpeechRecognition = (
     setInterimTranscript('');
 
     if (useSarvamRef.current) {
-      if (!navigator.mediaDevices || !window.MediaRecorder) {
-        setError('Audio recording is not supported in this browser');
-        return;
-      }
-
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        streamRef.current = stream;
-        chunksRef.current = [];
-
-        // Check browser-supported mime types
-        const options = { mimeType: 'audio/webm' };
-        if (!MediaRecorder.isTypeSupported(options.mimeType)) {
-          options.mimeType = 'audio/mp4';
-          if (!MediaRecorder.isTypeSupported(options.mimeType)) {
-            options.mimeType = 'audio/ogg';
-            if (!MediaRecorder.isTypeSupported(options.mimeType)) {
-              options.mimeType = ''; // Let browser decide
-            }
-          }
-        }
-
-        const mediaRecorder = new MediaRecorder(stream, options);
-        mediaRecorderRef.current = mediaRecorder;
-
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) {
-            chunksRef.current.push(e.data);
-          }
-        };
-
-        mediaRecorder.onstop = async () => {
-          const mimeType = mediaRecorder.mimeType || 'audio/webm';
-          const audioBlob = new Blob(chunksRef.current, { type: mimeType });
-          chunksRef.current = [];
-
-          // Upload audio blob to Sarvam STT edge function
-          try {
-            const formData = new FormData();
-            formData.append('file', audioBlob, `audio.${mimeType.split('/')[1] || 'webm'}`);
-
-            // Map our selected lang code to standard language code map
-            const targetLang = languageCodeMap[langRef.current] || 'en-IN';
-            formData.append('language_code', targetLang);
-
-            let text = '';
-            let detectedLang = targetLang;
-
-            try {
-              const { data, error: fnError } = await supabase.functions.invoke('sarvam-stt', {
-                body: formData,
-              });
-              if (fnError) throw fnError;
-              text = data?.transcript || '';
-              detectedLang = data?.language_code || targetLang;
-            } catch (edgeErr) {
-              console.warn('[STT] Edge function failed, trying backend STT endpoint fallback:', edgeErr);
-              const { data: sessionData } = await supabase.auth.getSession();
-              const token = sessionData?.session?.access_token;
-              const backendUrl = BACKEND_URL || '';
-              const resp = await fetch(`${backendUrl}/api/speech/stt`, {
-                method: 'POST',
-                headers: token ? { Authorization: `Bearer ${token}` } : {},
-                body: formData,
-              });
-              if (!resp.ok) {
-                throw new Error(`STT service unavailable (HTTP ${resp.status})`);
-              }
-              const result = await resp.json();
-              text = result?.transcript || '';
-              detectedLang = result?.language_code || targetLang;
-            }
-
-            if (!text) {
-              throw new Error('No speech detected. Please try again.');
-            }
-
-            setTranscript(text);
-            onTranscriptRef.current?.(text, true);
-
-            if (onLanguageDetectedRef.current && detectedLang) {
-              onLanguageDetectedRef.current(detectedLang);
-            }
-          } catch (err) {
-            const msg = (err as Error).message || 'Failed to process speech input';
-            console.error('[STT] Error during processing:', msg);
-            setError(msg);
-            onErrorRef.current?.(msg);
-          } finally {
-            // Clean up stream tracks
-            if (streamRef.current) {
-              streamRef.current.getTracks().forEach((track) => track.stop());
-              streamRef.current = null;
-            }
-            setIsListening(false);
-          }
-        };
-
-        mediaRecorder.start();
-        setIsListening(true);
-      } catch (err) {
-        const msg = 'Microphone permission denied or microphone not found.';
-        setError(msg);
-        onErrorRef.current?.(msg);
-        setIsListening(false);
-      }
+      await startMediaRecorderRecording();
     } else {
       // Native SpeechRecognition flow
       if (!recognitionRef.current || !isSupported) {
-        setError('Speech recognition is not supported');
+        const msg = 'Speech recognition is not supported';
+        setError(msg);
+        onErrorRef.current?.(msg);
         return;
       }
 
@@ -356,13 +396,20 @@ export const useSpeechRecognition = (
           setTimeout(() => {
             recognitionRef.current?.start();
           }, 100);
+        } else if (typeof navigator !== 'undefined' && navigator.mediaDevices && window.MediaRecorder) {
+          isListeningRef.current = false;
+          useSarvamRef.current = true;
+          setTransportMode('recording');
+          await startMediaRecorderRecording();
         } else {
-          setError('Failed to start speech recognition');
+          const msg = 'Failed to start speech recognition';
+          setError(msg);
+          onErrorRef.current?.(msg);
           isListeningRef.current = false;
         }
       }
     }
-  }, [isSupported]);
+  }, [isSupported, startMediaRecorderRecording]);
 
   const stopListening = useCallback(() => {
     if (useSarvamRef.current) {
@@ -401,6 +448,7 @@ export const useSpeechRecognition = (
     transcript,
     interimTranscript,
     isListening,
+    isTranscribing,
     isSupported,
     transportMode,
     error,

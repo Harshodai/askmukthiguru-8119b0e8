@@ -23,6 +23,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Metrics"])
 
 
+def _read_cache_stats(cache_obj: object) -> dict:
+    """Read stats safely whether ``stats`` is a property dict or callable."""
+    raw = getattr(cache_obj, "stats", None)
+    if raw is None:
+        return {"available": True}
+    val = raw() if callable(raw) else raw
+    return dict(val) if isinstance(val, dict) else {"available": True}
+
+
 @router.get("/metrics/cache")
 async def cache_metrics(
     user: dict = Depends(require_aal2),
@@ -34,15 +43,18 @@ async def cache_metrics(
 
         raise HTTPException(status_code=403, detail="Admin access required")
     # --- Hot cache (in-memory, <1ms) ---
-    hot_stats = hot_cache.stats()
+    hot_stats = _read_cache_stats(hot_cache)
 
     # --- Exact cache (Redis, ~1-5ms) ---
     exact_stats = {"available": False, "size": None}
     try:
         if container.exact_cache:
-            # Support get_stats() or fallback to basic info
             if hasattr(container.exact_cache, "stats"):
-                exact_stats = container.exact_cache.stats()
+                exact_stats = _read_cache_stats(container.exact_cache)
+                exact_stats.setdefault(
+                    "available",
+                    bool(getattr(container.exact_cache, "is_available", True)),
+                )
             elif hasattr(container.exact_cache, "keys"):
                 exact_stats = {
                     "available": True,
@@ -52,7 +64,7 @@ async def cache_metrics(
                 }
             else:
                 exact_stats = {"available": True}
-    except Exception:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
         exact_stats = {"available": False, "error": "unavailable"}
 
     # --- Semantic cache (Qdrant, ~20-50ms) ---
@@ -60,10 +72,11 @@ async def cache_metrics(
     try:
         if container.semantic_cache and container.semantic_cache.is_available:
             if hasattr(container.semantic_cache, "stats"):
-                semantic_stats = container.semantic_cache.stats()
+                semantic_stats = _read_cache_stats(container.semantic_cache)
+                semantic_stats.setdefault("available", True)
             else:
                 semantic_stats = {"available": True}
-    except Exception:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
         semantic_stats = {"available": False, "error": "unavailable"}
 
     return JSONResponse(

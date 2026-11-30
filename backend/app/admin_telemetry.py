@@ -35,6 +35,14 @@ _SPAN_FIELDS = ("id", "name", "span_name", "start_ms", "duration_ms", "created_a
 _TRIGGER_FIELDS = ("id", "trigger_name", "trigger_type", "created_at")
 _SAFETY_FIELDS = ("id", "type", "severity", "rule", "action", "created_at")
 _RETRIEVAL_FIELDS = ("id", "top_k", "retrieval_hit")
+_PRIVILEGED_QUERY_FIELDS = (*_QUERY_FIELDS, "query_text", "session_id", "user_id")
+_PRIVILEGED_RESPONSE_FIELDS = (
+    *_RESPONSE_FIELDS,
+    "response_text",
+    "citations",
+    "judge_reasoning",
+)
+_PRIVILEGED_RETRIEVAL_FIELDS = (*_RETRIEVAL_FIELDS, "source_docs", "scores", "chunk_ids")
 
 
 def _allow(row: dict[str, Any] | None, fields: tuple[str, ...]) -> dict[str, Any]:
@@ -53,18 +61,29 @@ def _safe_spans(spans: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return result
 
 
-def trace_summary(row: dict[str, Any]) -> dict[str, Any]:
-    """Project one flat trace row into the public-to-admin operational contract."""
-    summary = _allow(row, _QUERY_FIELDS + _RESPONSE_FIELDS)
+def trace_summary(row: dict[str, Any], *, privileged: bool = False) -> dict[str, Any]:
+    """Project one flat trace row into the public-to-admin or privileged admin contract."""
+    fields = (
+        _PRIVILEGED_QUERY_FIELDS + _PRIVILEGED_RESPONSE_FIELDS
+        if privileged
+        else _QUERY_FIELDS + _RESPONSE_FIELDS
+    )
+    summary = _allow(row, fields)
     summary["spans"] = _safe_spans(row.get("spans"))
     return summary
 
 
-def trace_detail(trace: dict[str, Any]) -> dict[str, Any]:
-    """Return a trace detail without prompt, completion, source, or identity data."""
-    query = _allow(trace.get("query"), _QUERY_FIELDS)
-    response = _allow(trace.get("response"), _RESPONSE_FIELDS)
-    retrieval = _allow(trace.get("retrieval"), _RETRIEVAL_FIELDS)
+def trace_detail(trace: dict[str, Any], *, privileged: bool = False) -> dict[str, Any]:
+    """Return a trace detail, redacted by default unless ``privileged=True`` for admin callers."""
+    query = _allow(trace.get("query"), _PRIVILEGED_QUERY_FIELDS if privileged else _QUERY_FIELDS)
+    response = _allow(
+        trace.get("response"),
+        _PRIVILEGED_RESPONSE_FIELDS if privileged else _RESPONSE_FIELDS,
+    )
+    retrieval = _allow(
+        trace.get("retrieval"),
+        _PRIVILEGED_RETRIEVAL_FIELDS if privileged else _RETRIEVAL_FIELDS,
+    )
     triggers = [_allow(item, _TRIGGER_FIELDS) for item in trace.get("triggers", [])]
     safety = [_allow(item, _SAFETY_FIELDS) for item in trace.get("safety", [])]
     return {
@@ -91,7 +110,14 @@ def operations_snapshot(
         float(item["latency_ms"]) for item in safe_traces if item.get("latency_ms") is not None
     ]
     failures = sum(1 for item in safe_traces if item.get("status") not in {None, "ok", "success"})
-    total_cost = sum(float(item.get("cost_estimate") or 0.0) for item in safe_traces)
+    total_cost = sum(
+        float(
+            (trace.get("cost_estimate") if isinstance(trace, dict) else None)
+            or (trace.get("cost_usd") if isinstance(trace, dict) else None)
+            or 0.0
+        )
+        for trace in traces
+    )
     readiness = release_readiness if isinstance(release_readiness, dict) else {}
     release_snapshot = {
         "enabled": bool(readiness.get("enabled", False)),

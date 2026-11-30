@@ -35,6 +35,7 @@ export function GoldenQuestionDialog({ open, onClose, initial }: Props) {
   const [q, setQ] = useState<GoldenQuestion>(initial ?? empty);
   const [tagsStr, setTagsStr] = useState((initial?.tags ?? []).join(", "));
   const [sourcesStr, setSourcesStr] = useState((initial?.expected_sources ?? []).join(", "));
+  const [saving, setSaving] = useState(false);
   const qc = useQueryClient();
 
   useEffect(() => {
@@ -78,23 +79,35 @@ export function GoldenQuestionDialog({ open, onClose, initial }: Props) {
           </div>
         </div>
         <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
           <Button
+            disabled={saving}
             onClick={async () => {
               if (!q.question.trim()) { toast.error("Question is required"); return; }
-              const finalQ: GoldenQuestion = {
-                ...q,
-                id: q.id || `gq_${Date.now()}`,
-                tags: tagsStr.split(",").map((t) => t.trim()).filter(Boolean),
-                expected_sources: sourcesStr.split(",").map((s) => s.trim()).filter(Boolean),
-              };
-              await upsertGoldenQuestion(finalQ);
-              qc.invalidateQueries({ queryKey: ["admin", "golden"] });
-              toast.success("Saved");
-              onClose();
+              setSaving(true);
+              try {
+                const tags = tagsStr.split(",").map((t) => t.trim()).filter(Boolean);
+                const expected_sources = sourcesStr.split(",").map((s) => s.trim()).filter(Boolean);
+                const payload: Partial<GoldenQuestion> & { id?: string } = {
+                  question: q.question.trim(),
+                  expected_answer: q.expected_answer,
+                  tags,
+                  expected_sources,
+                  active: q.active,
+                  ...(q.id ? { id: q.id } : {}),
+                };
+                await upsertGoldenQuestion(payload);
+                qc.invalidateQueries({ queryKey: ["admin", "golden"] });
+                toast.success("Saved");
+                onClose();
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Failed to save golden question");
+              } finally {
+                setSaving(false);
+              }
             }}
           >
-            Save
+            {saving ? "Saving…" : "Save"}
           </Button>
         </DialogFooter>
       </DialogContent>

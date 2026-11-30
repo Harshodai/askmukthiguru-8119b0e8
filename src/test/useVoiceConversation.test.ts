@@ -171,4 +171,112 @@ describe('useVoiceConversation', () => {
     expect(mockStop).toHaveBeenCalled();
     expect(result.current.state).toBe('idle');
   });
+
+  it('resets isMuted in startSession and endSession, passes AbortSignal, and returns to listening on empty response', async () => {
+    const origMediaDevices = navigator.mediaDevices;
+    const origSpeechRec = (window as { SpeechRecognition?: unknown }).SpeechRecognition;
+    const stubRec = {
+      continuous: false,
+      interimResults: false,
+      lang: 'en-IN',
+      onresult: null as ((ev: unknown) => void) | null,
+      onerror: null as ((ev: unknown) => void) | null,
+      onend: null as (() => void) | null,
+      onstart: null as (() => void) | null,
+      start: vi.fn(),
+      stop: vi.fn(),
+    };
+    Object.defineProperty(window, 'SpeechRecognition', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(function StubSpeechRecognition() {
+        return stubRec;
+      }),
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      writable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }),
+      },
+    });
+    const onSendMessage = vi.fn().mockResolvedValue('');
+    try {
+      const { result } = renderHook(() =>
+        useVoiceConversation({ onSendMessage, language: 'en', speaker: 'priya' }),
+      );
+
+      act(() => {
+        result.current.toggleMute();
+      });
+      expect(result.current.isMuted).toBe(true);
+
+      await act(async () => {
+        await result.current.startSession();
+      });
+      expect(result.current.isMuted).toBe(false);
+      expect(result.current.state).toBe('listening');
+
+      // Simulate final transcript and manual submit
+      act(() => {
+        stubRec.onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal: true, 0: { transcript: 'Hello Guru' } }],
+        });
+      });
+      await act(async () => {
+        result.current.submitCurrentSpeech();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(onSendMessage).toHaveBeenCalledWith(
+        'Hello Guru',
+        expect.any(Object),
+        expect.any(AbortSignal),
+      );
+      expect(result.current.state).toBe('listening');
+
+      act(() => {
+        result.current.toggleMute();
+      });
+      expect(result.current.isMuted).toBe(true);
+
+      act(() => {
+        result.current.endSession();
+      });
+      expect(result.current.isMuted).toBe(false);
+      expect(result.current.state).toBe('idle');
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        writable: true,
+        value: origMediaDevices,
+      });
+      if (origSpeechRec === undefined) {
+        delete (window as { SpeechRecognition?: unknown }).SpeechRecognition;
+      } else {
+        Object.defineProperty(window, 'SpeechRecognition', {
+          configurable: true,
+          writable: true,
+          value: origSpeechRec,
+        });
+      }
+    }
+  });
+
+  it('syncs updated language and speaker props after async hydration', () => {
+    const { result, rerender } = renderHook(
+      ({ language, speaker }: { language: string; speaker: string }) =>
+        useVoiceConversation({ onSendMessage: vi.fn(), language, speaker }),
+      { initialProps: { language: 'en', speaker: 'priya' } },
+    );
+
+    expect(result.current.currentLanguage).toBe('en');
+    expect(result.current.currentSpeaker).toBe('priya');
+
+    rerender({ language: 'te', speaker: 'ishita' });
+    expect(result.current.currentLanguage).toBe('te');
+    expect(result.current.currentSpeaker).toBe('ishita');
+  });
 });

@@ -1353,18 +1353,55 @@ async def chat_stream_endpoint(
                 stream_202["quota"] = stream_quota
             return JSONResponse(status_code=202, content=stream_202, headers=quota_headers(quota))
 
+        from fastapi.responses import StreamingResponse
+
         from app.stream_orchestrator import ChatStreamRequestOrchestrator
 
         orchestrator = ChatStreamRequestOrchestrator(container)
-        response = await orchestrator.orchestrate_stream(
-            request,
-            chat_body,
-            background_tasks,
-            user,
-            anon_quota=quota,
-            admission_slot=slot,
-        )
+        acc = TokenAccumulator()
+        acc_token = token_accumulator_var.set(acc)
+        tenant_id = TenantContext.get()
+        stream_user_id = user.get("id", "anonymous") if isinstance(user, dict) else "anonymous"
+        stream_session_id = getattr(chat_body, "session_id", None) or ""
+        try:
+            response = await orchestrator.orchestrate_stream(
+                request,
+                chat_body,
+                background_tasks,
+                user,
+                anon_quota=quota,
+                admission_slot=slot,
+            )
+        finally:
+            token_accumulator_var.reset(acc_token)
         slot_transferred = True
+        if isinstance(response, StreamingResponse) and hasattr(response, "body_iterator"):
+            orig_iterator = response.body_iterator
+
+            async def _tracked_body_iterator():
+                try:
+                    async for chunk in orig_iterator:
+                        yield chunk
+                finally:
+                    if acc.tokens_in > 0 or acc.tokens_out > 0:
+                        try:
+                            tracked_cost = acc.cost_usd + acc.estimated_cost_usd
+                            await asyncio.to_thread(
+                                get_cost_tracker().record,
+                                tenant_id=tenant_id,
+                                user_id=stream_user_id,
+                                session_id=stream_session_id,
+                                model=acc.model,
+                                provider=acc.provider,
+                                tokens_in=acc.tokens_in,
+                                tokens_out=acc.tokens_out,
+                                endpoint="/api/chat/stream",
+                                cost_override=tracked_cost if tracked_cost > 0 else None,
+                            )
+                        except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
+                            logger.warning(f"Failed to record inline stream token usage: {e}")
+
+            response.body_iterator = _tracked_body_iterator()
         return response
     finally:
         if slot is not None and not slot_transferred:
