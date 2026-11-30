@@ -135,6 +135,52 @@ export function splitIntoSpeakableSentences(text: string): string[] {
   return result.filter((s) => s.length > 0);
 }
 
+/** Sarvam Bulbul v3 accepts at most 500 characters per input. */
+export const SARVAM_TTS_MAX_CHARS = 500;
+
+/**
+ * Split speakable text into provider-safe requests, preserving every spoken word.
+ * Prefer sentence and whitespace boundaries; break a long unspaced word only
+ * when necessary. UTF-16 length is a conservative bound for Unicode code points.
+ */
+export function splitForSarvamTTS(text: string, maxChars = SARVAM_TTS_MAX_CHARS): string[] {
+  if (!Number.isInteger(maxChars) || maxChars < 2) {
+    throw new RangeError('maxChars must be an integer of at least 2');
+  }
+  let remaining = normalizeForSpeech(text);
+  if (!remaining) return [];
+
+  const chunks: string[] = [];
+  while (remaining.length > maxChars) {
+    const window = remaining.slice(0, maxChars);
+    const minBoundary = Math.max(1, Math.floor(maxChars * 0.45));
+    let sentenceBoundary = -1;
+    let wordBoundary = -1;
+    for (let i = window.length - 1; i >= minBoundary; i--) {
+      if (!/\s/.test(window[i])) continue;
+      if (wordBoundary < 0) wordBoundary = i;
+      if (/[.!?;:]/.test(window[i - 1] || '')) {
+        sentenceBoundary = i;
+        break;
+      }
+    }
+    let end = sentenceBoundary > 0 ? sentenceBoundary : wordBoundary > 0 ? wordBoundary : maxChars;
+    // Never split between the UTF-16 halves of a supplementary character.
+    if (
+      end === maxChars &&
+      /[\uD800-\uDBFF]/.test(remaining.charAt(end - 1)) &&
+      /[\uDC00-\uDFFF]/.test(remaining.charAt(end))
+    ) {
+      end -= 1;
+    }
+    const chunk = remaining.slice(0, end).trim();
+    if (chunk) chunks.push(chunk);
+    remaining = remaining.slice(end).trimStart();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
 /**
  * SentenceAccumulator: Incremental token-to-sentence pipeline.
  *
