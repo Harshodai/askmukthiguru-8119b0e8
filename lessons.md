@@ -1,5 +1,9 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+### L-TEST-FIXTURE-MUST-CLOSE-OWNED-EVENT-LOOPS-1 (2026-12-01). Pytest fixtures that replace the current asyncio loop must close the loop they created before replacing it.
+- **What:** The autouse loop fixture installed a fresh selector loop before and after every test without closing prior fixture-created loops. The resulting descriptor leak eventually caused `Too many open files` and an error cascade.
+- **Rule:** Track fixture-owned loops, close only those loops during replacement, and recreate one after `asyncio.run()` leaves no current loop; never raise the process descriptor limit to mask the leak.
+
 ## Dec 1, 2026 — Chat UI, admin deep links, and official search hardening
 ### L-CHAT-UI-MUST-NOT-REINTRODUCE-PROACTIVE-HEALING-CARD-1 (2026-12-01). Keep proactive healing recommendations out of the main chat render path when the product surface does not request them.
 - **What:** `ChatInterface` still collected streamed `recommendedCourse` data and rendered the `HealingPathCard` plumbing, exposing unwanted “Your healing path” content in normal conversations.

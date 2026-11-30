@@ -1568,7 +1568,7 @@ async def get_admins() -> list[dict[str, Any]]:
         )
         roles = [row for row in (roles_response.data or []) if isinstance(row, dict)]
         user_ids = {str(row["user_id"]) for row in roles if row.get("user_id")}
-        user_meta: dict[str, tuple[str, str]] = {}
+        user_meta: dict[str, tuple[str, str | None]] = {}
         if user_ids:
             auth_users = await asyncio.to_thread(_list_auth_users_sync, client)
             for u in auth_users:
@@ -1578,14 +1578,13 @@ async def get_admins() -> list[dict[str, Any]]:
                     u.get("created_at") if isinstance(u, dict) else getattr(u, "created_at", None)
                 )
                 if uid and uid in user_ids:
-                    user_meta[uid] = (
-                        str(email or "Unknown"),
-                        str(created) if created else "2024-01-01T00:00:00Z",
-                    )
+                    user_meta[uid] = (str(email or "Unknown"), str(created) if created else None)
         result: list[dict[str, Any]] = []
         for row in roles:
             user_id = str(row.get("user_id") or "")
-            email, created_at = user_meta.get(user_id, ("Unknown", "2024-01-01T00:00:00Z"))
+            email, created_at = user_meta.get(user_id, ("Unknown", None))
+            if created_at is None:
+                created_at = row.get("created_at")
             result.append(
                 {
                     "id": user_id,
