@@ -55,7 +55,7 @@ The following is intended behavior, not delivery evidence. Offer human help only
 ### Proposed human handoff (not live-verified)
 - When a user texts `HUMAN`, `SUPPORT`, `AGENT`, or clicks the native **Human Help** button:
   1. AskMukthiGuru immediately pauses automated AI responses for **60 minutes** via Redis key `wa:pause:{phone_hash}`.
-  2. The seeker receives: *"🤝 Connecting you to a Guide / Team Member. Automated AI responses are paused for the next 60 minutes..."*
+  2. A confirmed pause reports 60 minutes and explicitly says a human reply is not guaranteed. A failed Redis pause must not claim success.
   3. The owner can reply directly from their WhatsApp Business mobile app without AI bot interruption.
   4. The seeker can text `RESUME` at any time to resume AI guidance immediately.
 
@@ -63,7 +63,14 @@ The following is intended behavior, not delivery evidence. Offer human help only
 - Upon connecting or texting `MENU`, AskMukthiGuru serves interactive quick-reply buttons:
   - **Ask a Question**: Prompts user for spiritual inquiries.
   - **Today's Practice**: Delivers the authentic 3-minute Soul Sync meditation practice.
-  - **Human Help**: Activates the 60-minute human coexistence handoff.
+  - **Pause Replies**: Requests the 60-minute automation pause, without promising a staffed handoff.
+
+### Linked-account confirmation
+- Send `LINK` in the original WhatsApp conversation, open the private 15-minute link, and sign in on the website.
+- Website approval only stages the request. Return to WhatsApp, send `START`, and tap **Confirm Account** only if you personally requested that website connection.
+- The final signed WhatsApp reply redeems the challenge transactionally. An expired/replayed challenge or another account's number is refused. History and memory remain off; enable them separately in Profile.
+- Receiver and worker code must be deployed together with these database functions. No live number registration or deployment was performed here.
+- Durable cross-worker inbound idempotency and persisted outbound delivery callbacks remain incomplete; provider acceptance is not delivery. Do not activate publicly before those checks and real account readback pass.
 
 ---
 
@@ -81,7 +88,7 @@ The following is intended behavior, not delivery evidence. Offer human help only
    - **Callback URL**:  
      `https://askmukthiguru-8119b0e8-production.up.railway.app/api/whatsapp/webhook`
    - **Verify Token**:  
-     A secure random string (must match `WHATSAPP_VERIFY_TOKEN` in Railway, e.g. generate via `openssl rand -hex 24`).
+     A secure random string (must match `META_VERIFY_TOKEN` in the receiver's secure runtime settings).
 3. Click **Verify and Save**. Meta will issue a GET request with `hub.mode=subscribe` and `hub.verify_token`.
 4. Subscribe to the WhatsApp `messages` webhook field. Inbound messages and `sent`, `delivered`, `read`, `failed` callbacks arrive under that field; do not copy Messenger's separate delivery/read field names. Confirm coexistence-specific subscriptions with the eligible provider. Historical sync is not enabled by default.
 
@@ -91,12 +98,12 @@ The following is intended behavior, not delivery evidence. Offer human help only
 3. Exchange the returned authorization code server-side and complete the asset/subscription steps in Meta's current onboarding documentation.
 4. Confirm the number still sends and receives through the phone app and approved receiver. Never delete/disconnect the phone account or choose API-only migration as a workaround.
 
-### Step 4: System User & Permanent Token Generation
+### Step 4: Least-privilege system-user credentials
 1. In [Meta Business Suite](https://business.facebook.com/) $\rightarrow$ **Business Settings** $\rightarrow$ **Users** $\rightarrow$ **System Users**.
 2. Create an Admin System User named `askmukthiguru-cloud-worker`.
 3. Under **Assigned Assets**, assign the WhatsApp Account with Full Control.
 4. Click **Generate New Token**:
-   - Select expiration: **Never** (Permanent token).
+   - Choose the supported token lifetime and document rotation/revocation; never treat a token as permanently safe.
    - Select permissions:
      - `whatsapp_business_messaging`
      - `whatsapp_business_management`
@@ -106,14 +113,14 @@ The following is intended behavior, not delivery evidence. Offer human help only
 
 ## 4. Railway Production Environment Variables Checklist
 
-Set the following variables in the Railway production environment (`e0e120ff-3eca-4a3c-8c4d-7a6b71df7feb`):
+Set these variables only in the approved receiver and worker hosting environment. Confirm the current service rather than relying on a historical environment ID:
 
 | Variable Name | Description | Example / Source |
 | :--- | :--- | :--- |
-| `META_ACCESS_TOKEN` | Permanent System User token | `EAA...` (From Meta Business Manager) |
+| `META_ACCESS_TOKEN` | Least-privilege system-user credential; rotate securely | Secure host settings only |
 | `META_PHONE_NUMBER_ID` | Numeric phone number ID assigned by Meta | `109283746501928` (From WhatsApp API Setup tab) |
 | `META_APP_SECRET` | App Secret for incoming HMAC-SHA256 signature verification | Found in **App Settings** $\rightarrow$ **Basic** in Meta Developers |
-| `WHATSAPP_VERIFY_TOKEN` | Random string for webhook GET challenge | Shared secret entered in Step 2 |
+| `META_VERIFY_TOKEN` | Random string for webhook GET challenge | Shared secret entered in Step 2 |
 | `WHATSAPP_LINK_BASE_URL` | Base URL for account linking page | `https://askmukthiguru.com` (or `https://askmukthiguru.lovable.app`) |
 
 ---

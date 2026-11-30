@@ -1,5 +1,10 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## November 29, 2026 — WhatsApp confirmation and Brevo IP refusal
+
+- Website possession of a forwarded link is not final phone ownership proof. Stage website approval, then redeem only after a signed reply from the originating WhatsApp conversation; keep optional storage off and recheck channel consent during delayed processing.
+- Brevo HTTP 401 can mean an unauthorized sending IP, not an invalid credential. Verify the exact provider-reported address, retain the failed job, and never disable IP protection or guess an allowed range. Public signup acceptance confirms list storage, not inbox delivery.
+
 ## Nov 29, 2026 — PR #130 takeover, recovery fixture tenant parity & CI pin discipline
 
 ### L-CHECK-LIVE-PR-HEAD-FIRST-1 (2026-11-29). Query live PR metadata before taking over a branch.

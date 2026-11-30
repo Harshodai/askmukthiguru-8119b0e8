@@ -10,6 +10,9 @@
 - [ ] Add a branded launch funnel with primary guide CTA and existing consent-first signup; verify guide → signup → confirmation → unsubscribe.
 - [ ] Research and update guide/Chat search titles, descriptions and keyword targeting without unsupported health, teacher-voice or availability claims.
 - [ ] Run focused security/journey tests and phone/tablet/desktop checks; report live-service blockers separately from mocked checks.
+- Verified partial progress: Final nine focused frontend suites passed (58 tests), including staged linking. Seven isolated Python callable security checks passed. Full backend regression collection fails on missing `slowapi`; Docker freshness check is unavailable in this sandbox. No dependency installs or live WhatsApp activation.
+- Funnel → spiritual guide → visible signup checked at 390/880/1280px, no overflow/page errors; consent unchecked. Both requested email signups stored, sending blocked by Brevo IP authorization; confirmation/unsubscribe email round trip remains open.
+- WhatsApp two-channel stage/confirm, service-only ownership, valid STOP state, linked pipeline execution and delayed channel-consent checks implemented. Remaining: durable inbound replay handling, outbound message-ID/callback persistence, live Meta credentials/coexistence/use-case approval, authorized deploy and real signed-in readback. Phone app untouched.
 - Planning uses Ponytail and Token Optimization: reuse existing signup, linking, teaching and metadata paths; no parallel bot or whole-app migration.
 
 ## Current request — 2026-11-22: public WhatsApp companion with familiar menu experience

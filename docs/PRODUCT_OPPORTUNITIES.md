@@ -92,6 +92,8 @@ Model-route column: which tier to hand the fix to — `haiku` mechanical, `sonne
 # Roadmap — Execution Strategy
 
 ## WhatsApp connection privacy — approved November 2026 follow-up
+- November 29: website approval now stages a 15-minute challenge; final confirmation comes from the original signed WhatsApp conversation. Account mutations are service-only; STOP removes both optional storage permissions. Worker uses the linked identity and shared memory consent path, with channel consent rechecked by delayed outbox processing. Seven isolated callable security checks pass; dependency-complete backend tests are blocked locally by missing `slowapi`. Durable receive/delivery and real Meta readback remain open, not production-ready.
+- Launch funnel and guide navigation checked at 390/880/1280px: no horizontal overflow or page errors, consent unchecked. Both requested test email signups saved; Brevo refused sending because gateway IP `2a07:8241:fca:1001:0:87:0:d` is not authorized. No inbox-delivery claim.
 - Reused linking/Profile screens with shared account-scoped connection handling: optional consent off, expiring opaque challenge, clean auth-return URLs, safe specific-number return, confirmed consent/unlink changes, timeout/retry and stale-account response denial. Focused frontend regressions: 23 passed.
 - Public phone/desktop linking navigation checked; authenticated production readback and real WhatsApp delivery remain unverified. Meta Developer app, eligible coexistence, India use-case classification and runtime credentials still required. Do not treat bank-style menus or a new number as policy exemptions.
 
