@@ -11,7 +11,7 @@ import requests
 BASE_URL = (
     sys.argv[1].rstrip("/")
     if len(sys.argv) > 1
-    else "https://api.askmukthiguru.com"
+    else "https://askmukthiguru-8119b0e8-production.up.railway.app"
 )
 ATTEMPTS = int(sys.argv[2]) if len(sys.argv) > 2 else 8
 DELAY_SECONDS = float(sys.argv[3]) if len(sys.argv) > 3 else 20
