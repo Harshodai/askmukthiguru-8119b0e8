@@ -398,6 +398,71 @@ def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypa
     assert quote not in response.text
 
 
+@pytest.mark.parametrize("withdrawn_id", ["ev-primary", "ev-related"])
+def test_first_person_route_rechecks_primary_and_related_after_output_rail(monkeypatch, withdrawn_id):
+    monkeypatch.setattr(settings, "first_person_route_enabled", True)
+    monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    quote = "Witnessing awareness opens space between thoughts."
+    related_text = "Notice a second moment of stillness."
+    primary = _clip_payload("ev-primary", "vid-primary", quote)
+    related = _clip_payload("ev-related", "vid-related", related_text)
+    active = {
+        "ev-primary": _candidate("ev-primary", "vid-primary", quote),
+        "ev-related": _candidate("ev-related", "vid-related", related_text),
+    }
+    monkeypatch.setattr(
+        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_: active)
+    )
+
+    async def check_output(_text):
+        active.pop(withdrawn_id)
+        return {"blocked": False}
+
+    container = SimpleNamespace(
+        embedding=SimpleNamespace(
+            encode_single_full_async=AsyncMock(return_value={"dense": [0.1] * 1024, "sparse": {}})
+        ),
+        guardrails=SimpleNamespace(check_output=check_output),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: container)
+    with patch("app.api.first_person._pipeline") as pipeline:
+        pipeline.return_value.execute.return_value = FirstPersonPipelineResult(
+            answer_text=quote,
+            citations=[primary],
+            related_clips=[related],
+            related_clips_heading="Related teaching",
+            audio_playback_clip=primary,
+            audio_playback_clips=[primary],
+            practice_recommendation={"title": "Practice"},
+            status="success",
+            is_direct_answer=True,
+            latency_ms=12.0,
+        )
+        response = TestClient(app).post(
+            "/api/first-person/query",
+            json={"query": "What is awareness?"},
+            headers={"X-Session-Id": f"anon:parity-{withdrawn_id}"},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body.get("related_clips") in (None, [])
+    assert body["related_clips_heading"] is None
+    assert related_text not in response.text
+    if withdrawn_id == "ev-related":
+        assert body["status"] == "success"
+        assert body["answer_text"] == quote
+        assert body["citations"][0]["evidence_id"] == "ev-primary"
+    else:
+        assert body["status"] == "abstained"
+        assert body["citations"] == []
+        assert body["audio_playback_clip"] is None
+        assert body["audio_playback_clips"] == []
+        assert body["practice_recommendation"] is None
+        assert body["editorial_set"] is None
+        assert quote not in response.text
+
+
 @pytest.mark.asyncio
 async def test_bridge_blocks_post_output_validation_withdrawal_before_side_effects(monkeypatch):
     """A withdrawal occurring after output validation abstains before memory/seen side effects."""
