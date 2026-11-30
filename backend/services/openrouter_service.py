@@ -634,7 +634,6 @@ class OpenRouterService:
                         )
                 else:
                     acc.cost_usd += max(0.0, cost_usd)
-                acc.model = model
                 acc.provider = "openrouter"
                 acc.record_call(
                     prompt_id=operation,
@@ -647,6 +646,7 @@ class OpenRouterService:
                     limiter_wait_ms=limiter_wait_ms,
                     status="ok" if duration_ms is not None else None,
                 )
+                acc.model = acc.primary_model() or model
             from app.runtime_metrics import (
                 observe_openrouter_accounting,
                 observe_provider_actual_cost,

@@ -27,7 +27,7 @@ from services.auth_service import (
     require_admin,
     resolve_anon_identity,
 )
-from services.cost_tracker import get_cost_tracker
+from services.cost_tracker import TokenAccumulator, get_cost_tracker, token_accumulator_var
 from services.crisis_helplines import format_helplines_block
 from services.first_person_pipeline import (
     FirstPersonPipeline,
@@ -351,119 +351,150 @@ async def query_first_person_teaching(
     # to a question a newer safety pattern would now redirect (2026-10-05).
     req_lang = (req.language or "en").strip().lower().split("-")[0]
 
-    retrieval_query = await _english_query(req.query, container)
-
-    # Before embedding/retrieval: a crisis must not wait on, or 503 with, them.
-    crisis_level = await _crisis_redirect_level(req.query, retrieval_query, container)
-    if crisis_level:
-        log_crisis_referral_shown(trace_id="", level=crisis_level, region=None)
-        return FirstPersonQueryResponse(
-            answer_text=format_helplines_block(verified_only=True),
-            citations=[],
-            status="crisis_redirect",
-            is_direct_answer=False,
-            latency_ms=0.0,
-        )
-
-    # Resolved AFTER the crisis check: a misconfigured provider (first_person_llm_provider)
-    # must never turn a crisis message into a 5xx instead of the helplines above.
-    from services.first_person_llm_provider import (
-        FirstPersonLLMProviderUnavailable,
-        resolve_first_person_llm,
-    )
-
-    try:
-        llm_service = resolve_first_person_llm(container)
-    except FirstPersonLLMProviderUnavailable as e:
-        logger.error("[FirstPersonRoute] %s", e)
-        raise HTTPException(status_code=503, detail="First-person retrieval unavailable") from None
-    pipeline = _pipeline(
-        settings.first_person_collection,
-        getattr(container, "serene_mind", None),
-        container.embedding if settings.first_person_rerank_enabled else None,
-        llm_service,
-    )
-
-    try:
-        encoded = await container.embedding.encode_single_full_async(retrieval_query)
-    except Exception as e:
-        logger.error("[FirstPersonRoute] Failed to embed query (%s)", type(e).__name__)
-        raise HTTPException(status_code=503, detail="Embedding service unavailable") from None
-
-    dense_vec = encoded["dense"]
-    raw_sparse = encoded.get("sparse") or {}
-    sparse_vec = (
-        {
-            "indices": [int(k) for k in raw_sparse.keys()],
-            "values": [float(v) for v in raw_sparse.values()],
-        }
-        if raw_sparse
-        else None
-    )
-
     from services.chat_evidence import (
         citations_current,
         serve_first_person_with_current_evidence,
     )
     from services.tenant_context import TenantContext, get_tenant_id_from_user
 
+    fp_acc = TokenAccumulator()
+    fp_acc_token = token_accumulator_var.set(fp_acc)
+    fp_tenant_id = get_tenant_id_from_user(user)
     try:
-        with TenantContext.scope(get_tenant_id_from_user(user)):
-            result = await serve_first_person_with_current_evidence(
-                serve_first_person,
-                pipeline,
-                query=req.query,
-                query_dense_vector=dense_vec,
-                query_sparse_vector=sparse_vec,
-                teacher_id=req.teacher_id,
-                max_clips=req.max_clips,
-                retrieval_query=retrieval_query,
-                language=req_lang,
-                cache_bypass=req.cache_bypass,
-            )
-    except Exception as e:
-        # Anything that escapes the pipeline's own try/except (e.g. a
-        # missing/unbuilt Qdrant collection) never leaks exception text.
-        logger.error("[FirstPersonRoute] Pipeline execution failed (%s)", type(e).__name__)
-        raise HTTPException(status_code=503, detail="First-person retrieval unavailable") from None
+        retrieval_query = await _english_query(req.query, container)
 
-    if result.status == "error":
-        # The pipeline already logged the real cause (e.g. Qdrant collection
-        # not found) internally; the client only sees an honest 503.
-        raise HTTPException(status_code=503, detail="First-person retrieval unavailable")
-
-    payload = result.to_dict()
-    if payload.get("editorial_set") is not None:
-        payload["editorial_set"] = public_editorial_set_metadata(payload["editorial_set"])
-
-    citations = payload.get("citations")
-    if citations:
-        reconstructible = answer_matches_verbatim_citations(payload.get("answer_text"), citations)
-        if not reconstructible:
-            logger.error("[FirstPersonRoute] Refusing non-reconstructible first-person answer body")
-        with TenantContext.scope(get_tenant_id_from_user(user)):
-            current = reconstructible and await citations_current(citations, verbatim=True)
-        # The rail still fails closed for a current and reconstructible clip.
-        if not current or not await _output_rail_passes(container, result.answer_text):
-            payload = FirstPersonQueryResponse(
-                answer_text=_UNVERIFIED_ABSTAIN_TEXT,
+        # Before embedding/retrieval: a crisis must not wait on, or 503 with, them.
+        crisis_level = await _crisis_redirect_level(req.query, retrieval_query, container)
+        if crisis_level:
+            log_crisis_referral_shown(trace_id="", level=crisis_level, region=None)
+            return FirstPersonQueryResponse(
+                answer_text=format_helplines_block(verified_only=True),
                 citations=[],
-                status="abstained",
+                status="crisis_redirect",
                 is_direct_answer=False,
-                latency_ms=result.latency_ms,
-                cached=result.cached,
-            ).model_dump()
-    related_clips = payload.get("related_clips")
-    if related_clips:
-        with TenantContext.scope(get_tenant_id_from_user(user)):
-            if not await citations_current(related_clips, verbatim=True):
-                payload["related_clips"] = None
-    _schedule_context_shadow(
-        dense_vec,
-        req.teacher_id,
-        status=str(payload.get("status") or ""),
-    )
-    return FirstPersonQueryResponse(**payload)
+                latency_ms=0.0,
+            )
+
+        # Resolved AFTER the crisis check: a misconfigured provider (first_person_llm_provider)
+        # must never turn a crisis message into a 5xx instead of the helplines above.
+        from services.first_person_llm_provider import (
+            FirstPersonLLMProviderUnavailable,
+            resolve_first_person_llm,
+        )
+
+        try:
+            llm_service = resolve_first_person_llm(container)
+        except FirstPersonLLMProviderUnavailable as e:
+            logger.error("[FirstPersonRoute] %s", e)
+            raise HTTPException(
+                status_code=503, detail="First-person retrieval unavailable"
+            ) from None
+        pipeline = _pipeline(
+            settings.first_person_collection,
+            getattr(container, "serene_mind", None),
+            container.embedding if settings.first_person_rerank_enabled else None,
+            llm_service,
+        )
+
+        try:
+            encoded = await container.embedding.encode_single_full_async(retrieval_query)
+        except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
+            logger.error("[FirstPersonRoute] Failed to embed query (%s)", type(e).__name__)
+            raise HTTPException(status_code=503, detail="Embedding service unavailable") from None
+
+        dense_vec = encoded["dense"]
+        raw_sparse = encoded.get("sparse") or {}
+        sparse_vec = (
+            {
+                "indices": [int(k) for k in raw_sparse.keys()],
+                "values": [float(v) for v in raw_sparse.values()],
+            }
+            if raw_sparse
+            else None
+        )
+
+        try:
+            with TenantContext.scope(fp_tenant_id):
+                result = await serve_first_person_with_current_evidence(
+                    serve_first_person,
+                    pipeline,
+                    query=req.query,
+                    query_dense_vector=dense_vec,
+                    query_sparse_vector=sparse_vec,
+                    teacher_id=req.teacher_id,
+                    max_clips=req.max_clips,
+                    retrieval_query=retrieval_query,
+                    language=req_lang,
+                    cache_bypass=req.cache_bypass,
+                )
+        except Exception as e:
+            # Anything that escapes the pipeline's own try/except (e.g. a
+            # missing/unbuilt Qdrant collection) never leaks exception text.
+            logger.error("[FirstPersonRoute] Pipeline execution failed (%s)", type(e).__name__)
+            raise HTTPException(
+                status_code=503, detail="First-person retrieval unavailable"
+            ) from None
+
+        if result.status == "error":
+            # The pipeline already logged the real cause (e.g. Qdrant collection
+            # not found) internally; the client only sees an honest 503.
+            raise HTTPException(status_code=503, detail="First-person retrieval unavailable")
+
+        payload = result.to_dict()
+        if payload.get("editorial_set") is not None:
+            payload["editorial_set"] = public_editorial_set_metadata(payload["editorial_set"])
+
+        citations = payload.get("citations")
+        if citations:
+            reconstructible = answer_matches_verbatim_citations(
+                payload.get("answer_text"), citations
+            )
+            if not reconstructible:
+                logger.error(
+                    "[FirstPersonRoute] Refusing non-reconstructible first-person answer body"
+                )
+            with TenantContext.scope(fp_tenant_id):
+                current = reconstructible and await citations_current(citations, verbatim=True)
+            # The rail still fails closed for a current and reconstructible clip.
+            if not current or not await _output_rail_passes(container, result.answer_text):
+                payload = FirstPersonQueryResponse(
+                    answer_text=_UNVERIFIED_ABSTAIN_TEXT,
+                    citations=[],
+                    status="abstained",
+                    is_direct_answer=False,
+                    latency_ms=result.latency_ms,
+                    cached=result.cached,
+                ).model_dump()
+        related_clips = payload.get("related_clips")
+        if related_clips:
+            with TenantContext.scope(fp_tenant_id):
+                if not await citations_current(related_clips, verbatim=True):
+                    payload["related_clips"] = None
+        _schedule_context_shadow(
+            dense_vec,
+            req.teacher_id,
+            status=str(payload.get("status") or ""),
+        )
+        return FirstPersonQueryResponse(**payload)
+    finally:
+        if fp_acc.tokens_in > 0 or fp_acc.tokens_out > 0:
+            try:
+                tracked_cost = fp_acc.cost_usd + fp_acc.estimated_cost_usd
+                await asyncio.to_thread(
+                    get_cost_tracker().record,
+                    tenant_id=fp_tenant_id,
+                    user_id=str(check_user_id),
+                    session_id="",
+                    model=fp_acc.model,
+                    provider=fp_acc.provider,
+                    tokens_in=fp_acc.tokens_in,
+                    tokens_out=fp_acc.tokens_out,
+                    endpoint="/api/first-person/query",
+                    cost_override=tracked_cost if tracked_cost > 0 else None,
+                )
+            except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
+                logger.warning("[FirstPersonRoute] Failed to record token usage: %s", e)
+        token_accumulator_var.reset(fp_acc_token)
 
 
 _UNVERIFIED_ABSTAIN_TEXT = "No verified first-person discourse found for this question."

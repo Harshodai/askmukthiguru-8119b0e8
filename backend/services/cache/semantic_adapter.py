@@ -410,10 +410,12 @@ class SemanticCacheAdapter(ICacheRepository):
     @property
     def stats(self) -> dict:
         total = self._hits + self._misses
+        hit_rate = round(self._hits / total, 4) if total > 0 else 0.0
         return {
             "hits": self._hits,
             "misses": self._misses,
-            "hit_rate": f"{self._hits / total:.1%}" if total > 0 else "N/A",
+            "hit_rate": hit_rate,
+            "hit_rate_display": f"{self._hits / total:.1%}" if total > 0 else "N/A",
             "threshold": self._threshold,
-            "available": True,
+            "available": bool(self._available),
         }

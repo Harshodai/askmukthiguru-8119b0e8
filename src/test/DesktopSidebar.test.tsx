@@ -67,28 +67,74 @@ describe('DesktopSidebar', () => {
     await waitFor(() => expect(screen.queryByText('AskMukthiGuru')).not.toBeInTheDocument());
   });
 
-  it('does not render a second collapse control inside the sidebar', async () => {
-    render(<DesktopSidebar {...defaultProps} />, { wrapper });
+  it('renders the collapse toggle inside DesktopSidebar in both expanded and collapsed states', async () => {
+    const onToggleCollapse = vi.fn();
+    const { rerender } = render(
+      <DesktopSidebar {...defaultProps} isCollapsed={false} onToggleCollapse={onToggleCollapse} />,
+      { wrapper },
+    );
     await waitFor(() => expect(screen.getByText('AskMukthiGuru')).toBeInTheDocument());
-    expect(screen.queryByTestId('sidebar-toggle')).not.toBeInTheDocument();
-    expect(defaultProps.onToggleCollapse).not.toHaveBeenCalled();
+    const collapseBtn = screen.getByTestId('sidebar-toggle');
+    expect(collapseBtn).toHaveAttribute('aria-controls', 'sidebar-panel');
+    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(collapseBtn);
+    expect(onToggleCollapse).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <DesktopSidebar {...defaultProps} isCollapsed={true} onToggleCollapse={onToggleCollapse} />,
+    );
+    const expandBtn = screen.getByTestId('sidebar-toggle');
+    expect(expandBtn).toHaveAttribute('aria-controls', 'sidebar-panel');
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('collapsed-recent-chats')).toBeInTheDocument();
+    expect(screen.getByTestId('user-menu')).toBeInTheDocument();
+    expect(screen.getByLabelText('Open memories')).toBeInTheDocument();
+    fireEvent.click(expandBtn);
+    expect(onToggleCollapse).toHaveBeenCalledTimes(2);
   });
 
-  it('uses the chat header as the single desktop sidebar toggle', () => {
-    const onToggleSidebar = vi.fn();
+  it('keeps ChatHeader free of a desktop sidebar toggle and keeps header UserMenu mobile-only', () => {
     render(
       <ChatHeader
         onClearChat={vi.fn()}
-        sidebarCollapsed={false}
-        onToggleSidebar={onToggleSidebar}
+        onOpenMobileMenu={vi.fn()}
+        sidebarCollapsed={true}
+        onToggleSidebar={vi.fn()}
       />,
       { wrapper },
     );
 
     const toggles = document.querySelectorAll('button[aria-controls="sidebar-panel"]');
-    expect(toggles).toHaveLength(1);
-    fireEvent.click(toggles[0]);
-    expect(onToggleSidebar).toHaveBeenCalledTimes(1);
+    expect(toggles).toHaveLength(0);
+    const mobileMenuBtn = screen.getByLabelText('Open conversations');
+    expect(mobileMenuBtn.className).toContain('sm:hidden');
+    const userMenu = screen.getByTestId('user-menu');
+    expect(userMenu.parentElement?.className).toContain('sm:hidden');
+  });
+
+  it('passes historyScope into loadConversations and deleteConversation', async () => {
+    const { loadConversations, deleteConversation } = await import('@/lib/chatStorage');
+    const scope = {
+      key: 'user-1',
+      userId: 'user-1',
+      tenantId: 'oneness',
+      token: 'tok-1',
+      generation: 1,
+      signal: new AbortController().signal,
+    };
+    render(
+      <DesktopSidebar
+        {...defaultProps}
+        onDeleteConversation={undefined}
+        historyScope={scope}
+      />,
+      { wrapper },
+    );
+    await waitFor(() => expect(loadConversations).toHaveBeenCalledWith(scope));
+    const deleteBtn = await waitFor(() => screen.getByLabelText('Delete conversation'));
+    fireEvent.click(deleteBtn);
+    fireEvent.click(screen.getByTestId('delete-confirm'));
+    await waitFor(() => expect(deleteConversation).toHaveBeenCalledWith('conv-1', scope));
   });
 
   it('renders WhatsApp action button with expected wa.me link', () => {

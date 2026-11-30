@@ -86,7 +86,7 @@ import { QueuedMessagesTray, type QueuedMessage } from './QueuedMessagesTray';
 import { decideSubmit, isDuplicateSubmit, resolveTurnFiles } from '@/lib/chat/submitGuard';
 import { useThinkingStatus } from '@/hooks/useThinkingStatus';
 import { useSpeechRecognition } from '@/hooks/useSpeechRecognition';
-import { useTextToSpeech } from '@/hooks/useTextToSpeech';
+import { useTextToSpeech, unlockAudioPlayback } from '@/hooks/useTextToSpeech';
 import { useProfile } from '@/hooks/useProfile';
 import { useChatShortcuts } from '@/hooks/useChatShortcuts';
 import { useChatCapabilities } from '@/hooks/useChatCapabilities';
@@ -633,7 +633,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
   const { speak, stop: stopSpeaking, isSpeaking, isSupported: ttsSupported } = useTextToSpeech({
     lang: currentLanguage,
     rate: profile.ttsRate,
-    speaker: profile.preferredVoice,
+    speaker: profile.speaker || profile.preferredVoice || 'priya',
     onError: (err) => {
       toast({
         title: t('chat.voiceOutputNotice', 'Voice Output Notice'),
@@ -816,6 +816,10 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       const resolver = voiceResponseResolverRef.current;
       voiceResponseResolverRef.current = null;
       resolver(t('voice.errorMessage', 'Unable to receive teaching right now. Please try again.'));
+    } else if (voiceResponseResolverRef.current && !isStreaming && lastMessage?.role === 'guru' && !speakable) {
+      const resolver = voiceResponseResolverRef.current;
+      voiceResponseResolverRef.current = null;
+      resolver('');
     }
   }, [messages, ttsEnabled, speak, isStreaming, profile.voiceAutoplay, stripPlainText, t]);
 
@@ -829,6 +833,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     transcript,
     interimTranscript,
     isListening,
+    isTranscribing = false,
     isSupported: voiceSupported,
     transportMode: voiceTransportMode,
     error: voiceError,
@@ -887,6 +892,10 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     },
   });
 
+  useEffect(() => {
+    setVoiceEnabled(isListening || Boolean(isTranscribing));
+  }, [isListening, isTranscribing]);
+
   // Handle dictation microphone toggle.
   const handleVoiceToggle = useCallback(() => {
     if (!voiceSupported) {
@@ -908,14 +917,15 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       return;
     }
 
-    if (voiceEnabled) {
+    if (isListening || isTranscribing || voiceEnabled) {
       stopListening();
       setVoiceEnabled(false);
     } else {
+      unlockAudioPlayback();
       startListening();
       setVoiceEnabled(true);
     }
-  }, [voiceEnabled, voiceSupported, isHandsFreeVoice, startListening, stopListening, stopSpeaking, toast]);
+  }, [voiceEnabled, isListening, isTranscribing, voiceSupported, isHandsFreeVoice, startListening, stopListening, stopSpeaking, toast]);
 
   const handleHandsFreeVoiceToggle = useCallback(() => {
     if (!voiceSupported || !ttsSupported) {
@@ -937,6 +947,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       return;
     }
 
+    unlockAudioPlayback();
     handsFreeVoiceRef.current = true;
     setIsHandsFreeVoice(true);
     setTtsEnabled(true);
@@ -984,6 +995,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
         duration: 2000,
       });
     } else {
+      unlockAudioPlayback();
       setTtsEnabled(true);
       toast({
         title: `🔊 ${t('chat.voiceOutputEnabled')}`,
@@ -1104,10 +1116,22 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     overrideText?: string,
     options: SubmitOptions = {},
   ) => {
+    const resolveVoiceTurn = (text = '') => {
+      if (voiceResponseResolverRef.current) {
+        const resolver = voiceResponseResolverRef.current;
+        voiceResponseResolverRef.current = null;
+        resolver(text);
+      }
+      voiceStreamHandlersRef.current = null;
+    };
+
     if (e && 'preventDefault' in e) {
       e.preventDefault();
     }
-    if (!historyScope || !isCurrentChatHistoryScope(historyScope)) return;
+    if (!historyScope || !isCurrentChatHistoryScope(historyScope)) {
+      resolveVoiceTurn('');
+      return;
+    }
     const textToSend = (overrideText !== undefined && overrideText !== '') ? overrideText : inputValue;
     const turnLanguage = options.languageOverride ?? currentLanguage;
     const decision = decideSubmit({
@@ -1118,6 +1142,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       quotaExceeded,
     });
     if (decision === 'empty') {
+      resolveVoiceTurn('');
       return;
     }
 
@@ -1127,6 +1152,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     // A context-exhausted conversation is intentionally read-only until the seeker continues in a new chat.
     if (decision === 'blocked_context') {
       toast({ title: t('chat.contextFull', 'Conversation context is full'), description: t('chat.contextFullHint', 'Start a new conversation to continue.') });
+      resolveVoiceTurn('');
       return;
     }
 
@@ -1134,6 +1160,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     // sending (avoids wasting quota retries and gives a stable UI state).
     if (decision === 'blocked_quota') {
       toast({ title: t('chat.messageLimitReached', 'Message limit reached'), description: t('chat.messageLimitHint', 'Your free messages are used up for now. Please try again later.') });
+      resolveVoiceTurn('');
       return;
     }
 
@@ -1151,10 +1178,12 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       setInputValue('');
       setAttachedFiles([]);
       hapticAudio.playTapTick();
+      resolveVoiceTurn('');
       return;
     }
 
     if (isSubmittingRef.current && !options.forceImmediate) {
+      resolveVoiceTurn('');
       return;
     }
 
@@ -1162,6 +1191,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     // before React re-renders the cleared composer; drop the identical repeat.
     if (overrideText === undefined) {
       if (isDuplicateSubmit(lastSubmitRef.current, textToSend, Date.now())) {
+        resolveVoiceTurn('');
         return;
       }
       lastSubmitRef.current = { text: textToSend, at: Date.now() };
@@ -1254,7 +1284,10 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       }
     }
 
-    if (!isCurrentChatHistoryScope(historyScope)) return;
+    if (!isCurrentChatHistoryScope(historyScope)) {
+      resolveVoiceTurn('');
+      return;
+    }
 
     // Keep uploaded material separate from the user question. The backend treats
     // it as bounded, untrusted evidence instead of mixing it into personal memory.
@@ -1327,6 +1360,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
         citations: cached.citations,
         teachingPreview: teachingPreviewsFromCitations(cached.citations),
       };
+      lastGuruMessageRef.current = guruMessage.id;
       setMessages((prev) => {
         const next = [...prev, guruMessage];
         messagesRef.current = next;
@@ -1335,6 +1369,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       setIsTyping(false);
       setShowInstantPill(false);
       isSubmittingRef.current = false;
+      resolveVoiceTurn(stripPlainText(speakableMessageText(guruMessage)));
       // Cached completions are real completions too: continue draining the
       // queue so a cached first queued turn cannot strand the remaining turns.
       drainNextQueuedMessage();
@@ -1858,6 +1893,7 @@ openSereneMind('audio', true);
 
         if (wasAborted) {
           streamAbortedByUser = true;
+          resolveVoiceTurn('');
           // User clicked Stop — keep whatever streamed, append a clear marker.
           const stopped = (fullContent || '').trimEnd() + t('chat.stoppedMarker', '\n\n_Stopped by you._');
           setMessages((prev) => {
@@ -1938,12 +1974,19 @@ openSereneMind('audio', true);
       }
     }
 
-    if (!historyScope || !isCurrentChatHistoryScope(historyScope)) return;
+    if (!historyScope || !isCurrentChatHistoryScope(historyScope)) {
+      resolveVoiceTurn('');
+      return;
+    }
 
     if (streamingWorked) {
       if (contextExhaustedThisTurn) {
+        resolveVoiceTurn('');
         isSubmittingRef.current = false;
         return;
+      }
+      if (!fullContent.trim()) {
+        resolveVoiceTurn('');
       }
 
       // Only a genuinely completed, non-blocked response may propose memories.
@@ -1993,13 +2036,17 @@ openSereneMind('audio', true);
         historyScope,
       );
 
-      if (!isCurrentChatHistoryScope(historyScope)) return;
+      if (!isCurrentChatHistoryScope(historyScope)) {
+      resolveVoiceTurn('');
+      return;
+    }
       setIsTyping(false);
 
       if (isAwaitingSereneMind) {
         // If we are awaiting Serene Mind, we only allow MEDITATION/MEDITATION_CONTINUE intent
         if (response.intent === 'MEDITATION' || response.intent === 'MEDITATION_CONTINUE') {
           openSereneMind('audio', true);
+          resolveVoiceTurn('');
         } else {
           const blockedMsg: Message = {
             id: generateId(),
@@ -2206,10 +2253,30 @@ voiceSubmitRef.current = (text) => {
 const [isVoiceModeOpen, setIsVoiceModeOpen] = useState(false);
 
 const handleVoiceSendMessage = useCallback(
-  async (text: string, streamHandlers?: VoiceStreamHandlers): Promise<string> => {
+  async (text: string, streamHandlers?: VoiceStreamHandlers, signal?: AbortSignal): Promise<string> => {
     voiceStreamHandlersRef.current = streamHandlers ?? null;
     return new Promise((resolve) => {
-      voiceResponseResolverRef.current = resolve;
+      let settled = false;
+      const finish = (value: string) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve(value);
+      };
+      const onAbort = () => {
+        streamControllerRef.current?.abort();
+        if (voiceResponseResolverRef.current === finish) {
+          voiceResponseResolverRef.current = null;
+        }
+        voiceStreamHandlersRef.current = null;
+        finish('');
+      };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      voiceResponseResolverRef.current = finish;
       const fakeEvent = { preventDefault: () => {} } as React.FormEvent;
       handleSubmit(fakeEvent, text, { forceImmediate: true, bypassCache: false });
     });
@@ -2220,11 +2287,12 @@ const handleVoiceSendMessage = useCallback(
 const voiceConversation = useVoiceConversation({
   onSendMessage: handleVoiceSendMessage,
   language: currentLanguage,
-  speaker: profile.speaker || 'priya',
+  speaker: profile.speaker || profile.preferredVoice || 'priya',
   autoLoop: true,
 });
 
 const handleOpenVoiceMode = useCallback(() => {
+  unlockAudioPlayback();
   isVoiceModeOpenRef.current = true;
   setIsVoiceModeOpen(true);
   hasUserInteractedRef.current = true;
@@ -2744,6 +2812,7 @@ return (
       onSelectConversation={handleSelectConversation}
       onDeleteConversation={handleDeleteConversation}
       currentConversationId={isIncognito || currentConversation?.isTemporary ? undefined : currentConversation?.id}
+      historyScope={historyScope}
     />
 
     {/* Main Chat Area */}
@@ -2754,8 +2823,6 @@ return (
       <ChatHeader
         onClearChat={handleNewConversation}
         onOpenMobileMenu={() => setShowMobileSheet(true)}
-        sidebarCollapsed={sidebarCollapsed}
-        onToggleSidebar={toggleSidebar}
         onExport={isIncognito || currentConversation?.isTemporary ? undefined : handleExportConversation}
         onOpenSources={() => setSourcesPanelOpen(true)}
         sourcesCount={uniqueSourcesCount}
@@ -2822,7 +2889,7 @@ return (
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto momentum-scroll scroll-stable anchor-stable tap-clean px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-32 scrollbar-spiritual safe-x"
+        className="min-h-0 flex-1 overflow-y-auto momentum-scroll scroll-stable anchor-stable tap-clean px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-40 scrollbar-spiritual safe-x"
       >
         <div ref={innerContentRef} className="max-w-3xl mx-auto min-h-full">
           <AnimatePresence mode="wait">
@@ -2923,6 +2990,8 @@ return (
                     isAwaitingSereneMind={isAwaitingSereneMind}
                     isQuotaExceeded={quotaExceeded}
                     isListening={isListening}
+                    interimTranscript={interimTranscript}
+                    voiceTransportMode={voiceTransportMode}
                     isHandsFreeVoice={isHandsFreeVoice}
                     currentLanguage={currentLanguage}
                     voiceEnabled={voiceEnabled}
@@ -3083,7 +3152,7 @@ return (
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.25, ease: 'easeOut' }}
-          className="absolute inset-x-0 bottom-0 z-30 shrink-0 w-full px-3 sm:px-6 lg:px-8 pt-3 pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--cookie-banner-h,0px))] bg-gradient-to-t from-background via-background/95 to-transparent flex flex-col max-h-[calc(100dvh-8rem)] pointer-events-auto"
+          className="absolute inset-x-0 bottom-0 z-30 shrink-0 w-full px-3 sm:px-6 lg:px-8 pt-3 pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--cookie-banner-h,0px))] bg-background/95 backdrop-blur-md border-t border-border/30 flex flex-col max-h-[calc(100dvh-8rem)] pointer-events-auto"
         >
           {/* Flex column with a viewport-derived cap: this column is
               overflow-hidden, so an uncapped healing card / quota prompt / queue
@@ -3137,6 +3206,8 @@ return (
             isAwaitingSereneMind={isAwaitingSereneMind}
             isQuotaExceeded={quotaExceeded}
             isListening={isListening}
+            interimTranscript={interimTranscript}
+            voiceTransportMode={voiceTransportMode}
             isHandsFreeVoice={isHandsFreeVoice}
             currentLanguage={currentLanguage}
             voiceEnabled={voiceEnabled}
@@ -3240,7 +3311,9 @@ return (
       onNewIncognitoConversation={handleNewIncognitoConversation}
       onOpenSereneMind={() => openSereneMind()}
       onSelectConversation={handleSelectConversation}
+      onDeleteConversation={handleDeleteConversation}
       currentConversationId={isIncognito || currentConversation?.isTemporary ? undefined : currentConversation?.id}
+      historyScope={historyScope}
     />
 
     {/* Starter prompt mobile preview bottom-sheet */}
@@ -3300,7 +3373,7 @@ return (
       }}
       onSpeakerChange={(speaker) => {
         voiceConversation.setSpeaker(speaker);
-        updateProfile({ speaker });
+        updateProfile({ speaker, preferredVoice: speaker });
       }}
       onRetry={handleOpenVoiceMode}
     />

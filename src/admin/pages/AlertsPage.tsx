@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { InlineSpinner } from "@/components/common/BrandedSpinner";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useAlertEvents, useAlertRules } from "@/admin/hooks/useAdminData";
 import {
   Table,
@@ -12,16 +14,29 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { fmtDateTime } from "@/admin/lib/formatters";
-import { upsertAlertRule } from "@/admin/lib/api";
+import { deleteAlertRule, upsertAlertRule } from "@/admin/lib/api";
+import type { AlertRule } from "@/admin/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertRuleBuilder } from "@/admin/components/AlertRuleBuilder";
 import { EmptyState } from "@/admin/components/EmptyState";
+import { Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 export default function AlertsPage() {
   const { data: rules, isLoading: rulesLoading, isError: rulesIsError, error: rulesError } = useAlertRules();
   const { data: events, isLoading: eventsLoading, isError: eventsIsError, error: eventsError } = useAlertEvents();
   const qc = useQueryClient();
+  const [editingRule, setEditingRule] = useState<AlertRule | null>(null);
+
+  const handleDeleteRule = async (rule: AlertRule) => {
+    try {
+      await deleteAlertRule(rule.id);
+      qc.invalidateQueries({ queryKey: ["admin", "alert-rules"] });
+      toast.success(`Deleted "${rule.name || "alert rule"}"`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete alert rule");
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -70,11 +85,36 @@ export default function AlertsPage() {
                     }
                   }}
                 />
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Edit alert rule"
+                  onClick={() => setEditingRule(r)}
+                >
+                  <Pencil className="h-4 w-4" />
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Delete alert rule"
+                  onClick={() => void handleDeleteRule(r)}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
               </div>
             ))
           )}
         </CardContent>
       </Card>
+
+      <AlertRuleBuilder
+        initial={editingRule}
+        open={editingRule !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingRule(null);
+        }}
+        hideTrigger
+      />
 
       <Card>
         <CardHeader><CardTitle className="text-base">Recently fired</CardTitle></CardHeader>

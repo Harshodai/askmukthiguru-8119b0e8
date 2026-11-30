@@ -169,6 +169,10 @@ class PipelineResult:
     provenance_context: dict | None = None
     # Internal-only route facts. Deliberately omitted from to_chat_response().
     route_metadata: dict = field(default_factory=dict)
+    # Internal-only accumulated token/cost telemetry for trace attribution.
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    cost_estimate: float | None = None
 
     def __post_init__(self) -> None:
         """F-VERIFY-1 guard: hallucination_flag=True can never coexist with a
@@ -288,6 +292,66 @@ class PipelineResult:
             release_manifest=self.release_manifest,
             provenance_context=self.provenance_context,
             route_metadata=self.route_metadata,
+            prompt_tokens=self.prompt_tokens,
+            completion_tokens=self.completion_tokens,
+            cost_estimate=self.cost_estimate,
+        )
+
+    def with_token_usage(
+        self,
+        *,
+        prompt_tokens: int | None,
+        completion_tokens: int | None,
+        cost_estimate: float | None,
+        model_used: str | None = None,
+        model_provider: str | None = None,
+    ) -> PipelineResult:
+        """Return a new PipelineResult with attached token/cost telemetry."""
+        return PipelineResult(
+            final_answer=self.final_answer,
+            intent=self.intent,
+            meditation_step=self.meditation_step,
+            citations=self.citations,
+            trace_id=self.trace_id,
+            latency_ms=self.latency_ms,
+            model_used=model_used or self.model_used,
+            model_provider=model_provider or self.model_provider,
+            route_decision=self.route_decision,
+            query_tier=self.query_tier,
+            blocked=self.blocked,
+            block_reason=self.block_reason,
+            cache_hit=self.cache_hit,
+            proactive_serene_mind=self.proactive_serene_mind,
+            faithfulness_score=self.faithfulness_score,
+            hallucination_flag=self.hallucination_flag,
+            answer_relevancy=self.answer_relevancy,
+            context_precision=self.context_precision,
+            context_recall=self.context_recall,
+            confidence_score=self.confidence_score,
+            judge_reasoning=self.judge_reasoning,
+            citations_verified=self.citations_verified,
+            orphan_citations_stripped=self.orphan_citations_stripped,
+            evaluation_trace=self.evaluation_trace,
+            retrieval_metadata=self.retrieval_metadata,
+            trigger_events=self.trigger_events,
+            safety_events=self.safety_events,
+            spans=self.spans,
+            node_timings=self.node_timings,
+            follow_up_suggestions=self.follow_up_suggestions,
+            audio_url=self.audio_url,
+            kg_concept_nodes=self.kg_concept_nodes,
+            daily_practice_card=self.daily_practice_card,
+            live_logistics_events=self.live_logistics_events,
+            answer_evidence=self.answer_evidence,
+            personalization_provenance=self.personalization_provenance,
+            guidance_plan=self.guidance_plan,
+            verification=self.verification,
+            release_manifest=self.release_manifest,
+            provenance_context=self.provenance_context,
+            route_metadata=self.route_metadata,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cost_estimate=cost_estimate,
         )
 
     def to_chat_response(self) -> dict[str, Any]:

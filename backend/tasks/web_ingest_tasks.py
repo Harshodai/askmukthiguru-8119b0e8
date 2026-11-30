@@ -19,6 +19,35 @@ def _sanitize_url(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
 
 
+def _record_web_ingestion_run(
+    *,
+    run_id: str,
+    source: str,
+    chunks_added: int,
+    duration_ms: int,
+    status: str,
+    error_log: str | None = None,
+) -> None:
+    try:
+        from app.telemetry_db import log_ingestion_run
+
+        run_in_worker_loop(
+            log_ingestion_run(
+                {
+                    "id": run_id,
+                    "source": source,
+                    "chunks_added": chunks_added,
+                    "embedding_model": getattr(settings, "embedding_model", None),
+                    "duration_ms": duration_ms,
+                    "status": status,
+                    "error_log": error_log,
+                }
+            )
+        )
+    except (RuntimeError, OSError, ValueError, TypeError) as telemetry_err:
+        logger.debug("log_ingestion_run failed (non-fatal): %s", telemetry_err)
+
+
 @shared_task(
     bind=True,
     max_retries=getattr(settings, "ingest_url_max_retries", 2),
@@ -28,10 +57,14 @@ def _sanitize_url(url: str) -> str:
 )
 def ingest_url_task(self, url: str, mode: str = "auto") -> dict:
     """Fetch a URL, extract clean text, chunk it, index into doctrine, return chunk metadata."""
+    import time as _time
+    import uuid as _uuid
 
     from ingestion.web_ingest_pipeline import ingest_url
 
     safe_url = _sanitize_url(url)
+    run_id = str(_uuid.uuid4())
+    start_ts = _time.time()
     try:
         chunks = run_in_worker_loop(ingest_url(url, mode=mode))
         logger.info("ingest_url_task: %s → %d chunks", safe_url, len(chunks))
@@ -40,9 +73,25 @@ def ingest_url_task(self, url: str, mode: str = "auto") -> dict:
             logger.info(
                 "ingest_url_task: %d chunks indexed into doctrine for %s", len(chunks), safe_url
             )
+        _record_web_ingestion_run(
+            run_id=run_id,
+            source=safe_url,
+            chunks_added=len(chunks),
+            duration_ms=int((_time.time() - start_ts) * 1000),
+            status="ok" if chunks else "partial",
+            error_log=None if chunks else "No chunks extracted from URL",
+        )
         return {"url": url, "chunks": len(chunks), "status": "ok"}
     except Exception as exc:
         logger.warning("ingest_url_task failed for %s: %s", safe_url, type(exc).__name__)
+        _record_web_ingestion_run(
+            run_id=run_id,
+            source=safe_url,
+            chunks_added=0,
+            duration_ms=int((_time.time() - start_ts) * 1000),
+            status="failed",
+            error_log=str(exc)[:500],
+        )
         raise self.retry(exc=exc)
 
 

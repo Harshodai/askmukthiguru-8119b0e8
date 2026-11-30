@@ -42,6 +42,8 @@ class ObservabilitySummary:
     total_cost_usd: float = 0.0
     cost_last_hour_usd: float = 0.0
     budget_remaining_usd: float = 0.0
+    openrouter_spent_today_usd: float = 0.0
+    openrouter_spent_month_usd: float = 0.0
 
     # Cache metrics
     cache_hit_rate: float = 0.0
@@ -86,27 +88,87 @@ async def get_observability_summary(
     )
 
     # KPIs from Supabase telemetry
+    kpi_cost_usd = 0.0
     try:
-        from app.telemetry_db import get_kpis
+        from app.telemetry_db import get_kpis, get_recent_hour_stats
 
         kpis = await get_kpis()
         if kpis:
-            summary.total_queries = kpis.get("total_queries", 0)
-            summary.p50_latency_ms = kpis.get("p50_latency_ms", 0)
-            summary.p95_latency_ms = kpis.get("p95_latency_ms", 0)
-            summary.error_rate_pct = kpis.get("error_rate", 0)
-            summary.avg_faithfulness = kpis.get("faithfulness_p50", 0)
-            summary.hallucination_rate_pct = kpis.get("hallucination_rate", 0) * 100
-    except Exception:
+            summary.total_queries = int(kpis.get("total_queries", 0) or 0)
+            summary.p50_latency_ms = float(kpis.get("p50_latency_ms", 0) or 0.0)
+            summary.p95_latency_ms = float(kpis.get("p95_latency_ms", 0) or 0.0)
+            summary.p99_latency_ms = float(kpis.get("p99_latency_ms", 0) or 0.0)
+            summary.error_rate_pct = round(float(kpis.get("error_rate", 0) or 0.0) * 100.0, 2)
+            summary.avg_faithfulness = float(kpis.get("faithfulness_p50", 0) or 0.0)
+            summary.hallucination_rate_pct = float(kpis.get("hallucination_rate", 0) or 0.0) * 100.0
+            kpi_cost_usd = float(kpis.get("estimated_cost_usd", 0) or 0.0)
+        recent = await get_recent_hour_stats()
+        if recent:
+            summary.queries_last_hour = int(recent.get("queries_last_hour", 0) or 0)
+            summary.cost_last_hour_usd = round(float(recent.get("cost_last_hour_usd", 0) or 0.0), 6)
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         logger.debug("Telemetry KPIs unavailable", exc_info=True)
 
     # Cost from CostTracker
     if cost_tracker is not None:
         try:
             report = cost_tracker.get_usage_report(days=30)
-            summary.total_cost_usd = report.total_cost_usd
-        except Exception:
+            summary.total_cost_usd = float(getattr(report, "total_cost_usd", 0.0) or 0.0)
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
             logger.debug("Cost tracker unavailable", exc_info=True)
+    if summary.total_cost_usd <= 0.0 and kpi_cost_usd > 0.0:
+        summary.total_cost_usd = kpi_cost_usd
+
+    # Runtime OpenRouter budget & spend ledger
+    try:
+        from app.config import get_settings
+        from app.runtime_budget import read_spend_ledger
+
+        cfg = get_settings()
+        daily_spent, monthly_spent = read_spend_ledger(cfg)
+        spent_today = float(daily_spent or 0.0)
+        spent_month = float(monthly_spent or 0.0)
+        summary.openrouter_spent_today_usd = round(spent_today, 6)
+        summary.openrouter_spent_month_usd = round(spent_month, 6)
+
+        daily_cap = float(getattr(cfg, "openrouter_daily_budget_usd", 0.0) or 0.0)
+        monthly_cap = float(getattr(cfg, "openrouter_monthly_budget_usd", 0.0) or 0.0)
+        remaining_candidates: list[float] = []
+        if daily_cap > 0.0:
+            remaining_candidates.append(max(0.0, daily_cap - spent_today))
+        if monthly_cap > 0.0:
+            remaining_candidates.append(max(0.0, monthly_cap - spent_month))
+        if remaining_candidates:
+            summary.budget_remaining_usd = round(min(remaining_candidates), 6)
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        logger.debug("Runtime budget ledger unavailable", exc_info=True)
+
+    # Cache tier stats (fail-open; hit_rate is normalized 0.0..1.0)
+    try:
+        from services.hot_cache import hot_cache
+
+        tiers: list[Any] = [hot_cache]
+        if container is not None:
+            for attr in ("exact_cache", "semantic_cache"):
+                tier = getattr(container, attr, None)
+                if tier is not None:
+                    tiers.append(tier)
+        total_hits = 0
+        total_misses = 0
+        total_entries = 0
+        for tier in tiers:
+            raw_stats = getattr(tier, "stats", None)
+            stats_dict = raw_stats() if callable(raw_stats) else raw_stats
+            if isinstance(stats_dict, dict):
+                total_hits += int(stats_dict.get("hits") or 0)
+                total_misses += int(stats_dict.get("misses") or 0)
+                if stats_dict.get("size") is not None:
+                    total_entries += int(stats_dict.get("size") or 0)
+        total_lookups = total_hits + total_misses
+        summary.cache_hit_rate = round(total_hits / total_lookups, 4) if total_lookups > 0 else 0.0
+        summary.cache_entries = total_entries
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        logger.debug("Cache telemetry unavailable", exc_info=True)
 
     # Circuit breaker state
     try:
@@ -124,18 +186,27 @@ async def get_observability_summary(
                 if _severity.get(state_val, 0) > _worst:
                     _worst = _severity[state_val]
                     summary.circuit_breaker_state = state_val
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
         logger.debug("Circuit breaker registry unavailable", exc_info=True)
 
-    # Dependency health (quick checks)
+    # Queue depth + Dependency health (quick checks)
     if container is not None:
+        jq = getattr(container, "job_queue", None)
+        if jq is not None:
+            try:
+                if hasattr(jq, "queue_depth") and callable(jq.queue_depth):
+                    summary.queue_depth = int(await jq.queue_depth() or 0)
+                elif getattr(jq, "_queue", None) is not None:
+                    summary.queue_depth = int(jq._queue.qsize())
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError, TimeoutError):
+                logger.debug("Queue depth check failed", exc_info=True)
         try:
             summary.qdrant_healthy = await _check_qdrant(container)
             summary.redis_healthy = await _check_redis(container)
             graph_ok = await _check_memgraph(container)
             summary.memgraph_healthy = graph_ok
             summary.neo4j_healthy = graph_ok
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, TimeoutError):
             logger.debug("Dependency health checks failed", exc_info=True)
 
     return summary

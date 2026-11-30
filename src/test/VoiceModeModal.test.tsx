@@ -103,4 +103,52 @@ describe('VoiceModeModal', () => {
     expect(highlighted).toBeDefined();
     expect(highlighted.className).toContain('bg-amber-400/20');
   });
+
+  it('wires VoiceOrb click to interrupt while speaking, toggle mute while listening, and retry on error without duplicate error text', () => {
+    const onInterrupt = vi.fn();
+    const onToggleMute = vi.fn();
+    const onRetry = vi.fn();
+
+    const { rerender } = render(
+      <VoiceModeModal
+        {...defaultProps}
+        state="speaking"
+        isSpeaking={true}
+        onInterrupt={onInterrupt}
+        onToggleMute={onToggleMute}
+        onRetry={onRetry}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('voice-orb-container'));
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <VoiceModeModal
+        {...defaultProps}
+        state="listening"
+        isSpeaking={false}
+        onInterrupt={onInterrupt}
+        onToggleMute={onToggleMute}
+        onRetry={onRetry}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('voice-orb-container'));
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <VoiceModeModal
+        {...defaultProps}
+        state="idle"
+        isSpeaking={false}
+        error="Microphone access denied."
+        onInterrupt={onInterrupt}
+        onToggleMute={onToggleMute}
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.getAllByText('Microphone access denied.')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('voice-orb-container'));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
 });

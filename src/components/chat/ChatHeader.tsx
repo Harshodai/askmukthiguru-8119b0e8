@@ -3,7 +3,7 @@ import '@/styles/mobile-chat-ux.css';
 import '@/styles/product-ux.css';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { PanelLeft, PanelLeftClose, Home, Download, Library, EyeOff, Brain, AudioLines } from 'lucide-react';
+import { PanelLeft, Home, Download, Library, EyeOff, Brain, AudioLines } from 'lucide-react';
 import { UserMenu } from '@/components/common/UserMenu';
 import { ResponsePreferencesMenu } from './ResponsePreferencesMenu';
 import type { ResponsePreferences } from '@/lib/chat/types';
@@ -74,7 +74,6 @@ export const ChatHeader = ({
     <div className="flex items-center justify-between px-2.5 sm:px-5 h-full">
       <div className="flex items-center gap-1 sm:gap-2 min-w-0">
         {onOpenMobileMenu && <Button size="icon" variant="ghost" onClick={onOpenMobileMenu} data-tour="mobile-menu" className="sm:hidden min-h-[44px] min-w-[44px] h-10 w-10 rounded-xl" aria-label={t('chat.openConversations')}><PanelLeft className="w-4 h-4" /></Button>}
-        {onToggleSidebar && <Button size="icon" variant="ghost" onClick={onToggleSidebar} className="hidden sm:flex min-h-[44px] min-w-[44px] sm:h-8 sm:w-8" aria-label={sidebarCollapsed ? t('chat.openSidebar') : t('chat.closeSidebar')} aria-expanded={!sidebarCollapsed} aria-controls="sidebar-panel" title={sidebarCollapsed ? t('chat.openSidebar') : t('chat.closeSidebar')}>{sidebarCollapsed ? <PanelLeft className="w-4 h-4 text-muted-foreground" /> : <PanelLeftClose className="w-4 h-4 text-muted-foreground" />}</Button>}
         <Link to="/" className="hidden sm:flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg hover:bg-muted transition-colors" title={t('nav.home')} aria-label={t('chat.homeAria')}><Home className="w-4 h-4 text-muted-foreground" /></Link>
         {isIncognito ? (
           <div className="flex items-center gap-2 ml-1 min-w-0">
@@ -180,7 +179,7 @@ export const ChatHeader = ({
         >
           <WhatsAppIcon className="w-5 h-5 fill-current" />
         </a>
-        <div className={cn('flex items-center flex-shrink-0', sidebarCollapsed ? '' : 'sm:hidden')}>
+        <div className="flex items-center flex-shrink-0 sm:hidden">
           <UserMenu />
         </div>
       </div>

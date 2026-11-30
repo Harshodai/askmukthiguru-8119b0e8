@@ -271,6 +271,33 @@ def ingest_document_task(
         if job_id:
             update_job_progress(job_id, "running", progress_pct=int(10 + pct * 80))
 
+    import time as _time
+    import uuid as _uuid
+
+    from app.telemetry_db import log_ingestion_run
+
+    run_id = str(_uuid.uuid4())
+    start_ts = _time.time()
+
+    def _record_run(norm_status: str, chunks_added: int = 0, error_log: str | None = None) -> None:
+        duration_ms = int((_time.time() - start_ts) * 1000)
+        try:
+            self.run_async(
+                log_ingestion_run(
+                    {
+                        "id": run_id,
+                        "source": source_url,
+                        "chunks_added": chunks_added,
+                        "embedding_model": getattr(settings, "embedding_model", None),
+                        "duration_ms": duration_ms,
+                        "status": norm_status,
+                        "error_log": error_log,
+                    }
+                )
+            )
+        except (RuntimeError, OSError, ValueError, TypeError) as telemetry_err:
+            logger.debug("log_ingestion_run failed (non-fatal): %s", telemetry_err)
+
     try:
         from app.dependencies import get_container
 
@@ -296,6 +323,20 @@ def ingest_document_task(
             raise RuntimeError(result.get("message", "Ingestion failed"))
 
         chunks_indexed = result.get("chunks_indexed", 0) if isinstance(result, dict) else 0
+        raw_status = result.get("status", "ok") if isinstance(result, dict) else "ok"
+        if raw_status in ("ok", "success"):
+            norm_status = "ok"
+        elif raw_status == "partial":
+            norm_status = "partial"
+        else:
+            norm_status = "failed"
+        _record_run(
+            norm_status,
+            chunks_added=chunks_indexed,
+            error_log=(
+                result.get("message") if norm_status != "ok" and isinstance(result, dict) else None
+            ),
+        )
 
         if job_id:
             update_job_progress(
@@ -321,6 +362,7 @@ def ingest_document_task(
         }
     except Exception as exc:
         logger.error(f"Document ingestion failed for {source_url}: {exc}")
+        _record_run("failed", chunks_added=0, error_log=str(exc)[:500])
         if job_id:
             update_job_progress(job_id, "failed", error_message=str(exc))
         raise

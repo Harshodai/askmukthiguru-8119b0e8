@@ -19,6 +19,49 @@ export interface StreamingAudioQueueOptions {
   onError?: (error: Error) => void;
 }
 
+export function unlockAudioPlayback(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(0);
+      window.setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 250);
+    }
+  } catch {
+    // AudioContext priming is best-effort
+  }
+  try {
+    if (typeof Audio !== 'undefined') {
+      const silent = new Audio(
+        'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA',
+      );
+      silent.volume = 0;
+      const playPromise = silent.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            silent.pause();
+          })
+          .catch(() => {});
+      }
+    }
+  } catch {
+    // HTMLAudioElement priming is best-effort
+  }
+}
+
 export class StreamingAudioQueue {
   private queue: AudioQueueItem[] = [];
   private currentAudio: HTMLAudioElement | null = null;
@@ -26,6 +69,7 @@ export class StreamingAudioQueue {
   private nextAudio: HTMLAudioElement | null = null;
   private nextAudioItem: AudioQueueItem | null = null;
   private isStreamFinished = false;
+  private hasEnded = false;
   private _isPlaying = false;
   private _isPaused = false;
   private _currentSentence: string | null = null;
@@ -57,6 +101,8 @@ export class StreamingAudioQueue {
    * Begins playback immediately if idle or if current playback was starved.
    */
   public enqueue(audioUrl: string, sentenceText: string): void {
+    this.hasEnded = false;
+    this.isStreamFinished = false;
     const id = `chunk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const item: AudioQueueItem = { id, audioUrl, sentenceText };
     this.queue.push(item);
@@ -77,7 +123,7 @@ export class StreamingAudioQueue {
   public markStreamComplete(): void {
     this.isStreamFinished = true;
     if (!this.currentAudio && this.queue.length === 0) {
-      this.handlePlaybackComplete();
+      this.handlePlaybackComplete(true);
     }
   }
 
@@ -177,8 +223,9 @@ export class StreamingAudioQueue {
     }
   }
 
-  private handlePlaybackComplete(): void {
-    if (this._isPlaying) {
+  private handlePlaybackComplete(force = false): void {
+    if (this._isPlaying || (force && !this.hasEnded)) {
+      this.hasEnded = true;
       this._isPlaying = false;
       this._isPaused = false;
       this._currentSentence = null;
@@ -216,6 +263,7 @@ export class StreamingAudioQueue {
     this.generation += 1;
     this.queue = [];
     this.isStreamFinished = false;
+    this.hasEnded = false;
 
     if (this.currentAudio) {
       try {

@@ -10,7 +10,9 @@ import {
   useRetrievalHealth,
   useTopFailures,
   useOperationsSnapshot,
+  useCostBreakdown,
 } from "@/admin/hooks/useAdminData";
+import { CostBudgetCard } from "@/admin/components/CostBudgetCard";
 import {
   fmtInt,
   fmtMs,
@@ -37,6 +39,7 @@ export default function OverviewPage() {
   const { data: retr } = useRetrievalHealth();
   const { data: failures } = useTopFailures(6);
   const { data: operations } = useOperationsSnapshot();
+  const { data: costBreakdown } = useCostBreakdown();
 
 
   return (
@@ -107,9 +110,14 @@ export default function OverviewPage() {
           tooltip="Positive feedback (thumbs up) as a fraction of rated responses."
         />
         <KpiCard
-          label="Estimated cost"
-          value={isLoading ? "…" : fmtInr(kpis?.estimated_cost_inr ?? kpis?.estimated_cost_usd ?? 0)}
-          tooltip="Approximate total inference cost for processed queries."
+          label="Actual USD cost (30d)"
+          value={costBreakdown ? fmtUsd(costBreakdown.total_usd ?? 0) : (isLoading ? "…" : fmtInr(kpis?.estimated_cost_inr ?? kpis?.estimated_cost_usd ?? 0))}
+          tooltip="Actual tracked USD spend across providers (30-day window)."
+        />
+        <KpiCard
+          label="Tokens burned (30d)"
+          value={costBreakdown ? fmtInt(costBreakdown.total_tokens ?? 0) : "—"}
+          tooltip="Actual input + output tokens recorded across models."
         />
         <KpiCard
           label="Error rate"
@@ -118,6 +126,8 @@ export default function OverviewPage() {
           tooltip="Percentage of requests that failed (circuit breaker, timeout, or exception)."
         />
       </div>
+
+      <CostBudgetCard cost={costBreakdown} />
 
       <div className="grid md:grid-cols-2 gap-4">
         <Card>

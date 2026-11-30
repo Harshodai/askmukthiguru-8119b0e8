@@ -46,7 +46,29 @@ export function useDialogFocus<T extends HTMLElement>(
       (initialFocus?.current ?? focusables()[0] ?? containerRef.current)?.focus();
     });
 
+    const isInPortaledOverlay = (node: EventTarget | Element | null): boolean => {
+      if (!(node instanceof Element) || !containerRef.current) return false;
+      if (containerRef.current.contains(node)) return false;
+      return Boolean(
+        node.closest('[data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="dialog"]'),
+      );
+    };
+
+    const hasOpenRadixPopper = (): boolean =>
+      Boolean(
+        document.querySelector(
+          '[data-radix-popper-content-wrapper] [role="menu"], [data-radix-popper-content-wrapper] [role="listbox"]',
+        ),
+      );
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        isInPortaledOverlay(e.target) ||
+        isInPortaledOverlay(document.activeElement) ||
+        (e.key === 'Escape' && hasOpenRadixPopper())
+      ) {
+        return;
+      }
       if (e.key === 'Escape' && onEscapeRef.current) {
         e.stopPropagation();
         onEscapeRef.current();

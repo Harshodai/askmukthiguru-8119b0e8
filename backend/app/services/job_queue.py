@@ -568,6 +568,16 @@ class JobQueueService:
         )
         return job_id, queue_position
 
+    async def queue_depth(self) -> int:
+        """Return the current number of pending jobs in the queue."""
+        try:
+            r = await self._get_redis()
+            if r is not None:
+                return int(await r.llen("job_queue:pending") or 0)
+        except (OSError, RuntimeError, ValueError, TypeError, TimeoutError):
+            pass
+        return int(self._queue.qsize()) if self._queue is not None else 0
+
     @staticmethod
     def _admitted_tenant(meta: dict) -> str | None:
         from services.tenant_context import get_tenant_id_from_user
@@ -780,7 +790,11 @@ class JobQueueService:
             get_cost_tracker().record(
                 tenant_id=get_tenant_id_from_user(user),
                 user_id=str(user.get("id") or request_data.get("user_id") or "anonymous"),
-                session_id=str(request_data.get("session_id") or ""),
+                session_id=str(
+                    request_data.get("session_id")
+                    or (request_data.get("chat_body") or {}).get("session_id")
+                    or ""
+                ),
                 model=accumulator.model,
                 provider=accumulator.provider,
                 tokens_in=accumulator.tokens_in,

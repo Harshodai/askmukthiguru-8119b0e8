@@ -90,7 +90,7 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
     if (error) {
       return {
         label: t('voice.statusError', 'Attention Needed'),
-        subline: error,
+        subline: '',
         color: 'border-red-500/40 bg-red-500/10 text-red-400',
         dotColor: 'bg-red-500',
       };
@@ -141,6 +141,18 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
   const statusInfo = getStatusInfo();
   const currentLangObj = LANGUAGES.find((l) => l.code === currentLanguage) || LANGUAGES[0];
   const currentVoiceObj = SARVAM_VOICES.find((v) => v.id === currentSpeaker) || SARVAM_VOICES[0];
+
+  const handleOrbClick = () => {
+    if (error && onRetry) {
+      onRetry();
+      return;
+    }
+    if (isSpeaking || state === 'speaking') {
+      onInterrupt();
+      return;
+    }
+    onToggleMute();
+  };
 
   return (
     <AnimatePresence>
@@ -217,19 +229,21 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
               <div className="my-auto flex flex-col items-center justify-center w-full max-w-xl text-center">
                 {/* Celestial Voice Orb */}
                 <div className="relative mb-6 sm:mb-8">
-                  <VoiceOrb state={state} audioLevel={audioLevel} size={220} />
+                  <VoiceOrb state={state} audioLevel={audioLevel} size={220} onClick={handleOrbClick} />
                 </div>
 
                 {/* Status Subline */}
-                <motion.p
-                  key={statusInfo.subline}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.3 }}
-                  className="text-xs sm:text-sm font-medium text-muted-foreground mb-6 max-w-md px-4 leading-relaxed"
-                >
-                  {statusInfo.subline}
-                </motion.p>
+                {statusInfo.subline && (
+                  <motion.p
+                    key={statusInfo.subline}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.3 }}
+                    className="text-xs sm:text-sm font-medium text-muted-foreground mb-6 max-w-md px-4 leading-relaxed"
+                  >
+                    {statusInfo.subline}
+                  </motion.p>
+                )}
 
                 {/* Live Seeker Transcript Bubble: Double-Bezel Card */}
                 {currentSeekerText && (

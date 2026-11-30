@@ -22,6 +22,11 @@ from app.sanitization import sanitize_log_input
 from app.security_utils import validate_iso_date, validate_session_id, validate_user_id
 from supabase import Client, create_client
 
+try:
+    from postgrest.exceptions import APIError as _PostgrestAPIError
+except ImportError:  # pragma: no cover
+    _PostgrestAPIError = RuntimeError
+
 logger = logging.getLogger(__name__)
 
 settings = get_settings()
@@ -519,11 +524,15 @@ async def get_kpis(
             "total_seekers": 0,
             "p50_latency_ms": 0,
             "p95_latency_ms": 0,
+            "p99_latency_ms": 0,
             "hallucination_rate": 0,
             "serene_mind_trigger_rate": 0,
             "thumbs_up_rate": 0,
-            "estimated_cost_usd": 0,
-            "estimated_cost_inr": 0,
+            "total_tokens_in": 0,
+            "total_tokens_out": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "estimated_cost_inr": 0.0,
             "error_rate": 0,
             **_quality_snapshot([], []),
         }
@@ -552,11 +561,15 @@ async def get_kpis(
         unique_seekers.discard(None)
         total_seekers = len(unique_seekers)
 
-        # 3. Latency and Errors
+        # 3. Latency, Errors, and fallback token/cost totals
         # We fetch last 1000 to compute percentiles locally (Supabase free tier lacks complex agg)
-        metric_query = client.table("chat_queries").select("latency_ms, status")
+        metric_query = client.table("chat_queries").select(
+            "latency_ms, status, prompt_tokens, completion_tokens, cost_estimate"
+        )
         if safe_from:
             metric_query = metric_query.gte("created_at", safe_from)
+        if safe_to:
+            metric_query = metric_query.lte("created_at", safe_to)
         metric_query = metric_query.order("created_at", desc=True).limit(1000)
         metrics = metric_query.execute().data or []
 
@@ -565,11 +578,17 @@ async def get_kpis(
 
         import statistics
 
+        sorted_latencies = sorted(latencies)
         p50 = statistics.median(latencies) if latencies else 0
         p95 = (
             statistics.quantiles(latencies, n=20)[18]
             if len(latencies) >= 20
             else (max(latencies) if latencies else 0)
+        )
+        p99 = (
+            sorted_latencies[min(len(sorted_latencies) - 1, int(len(sorted_latencies) * 0.99))]
+            if sorted_latencies
+            else 0
         )
         error_rate = len(errors) / len(metrics) if metrics else 0
 
@@ -594,9 +613,42 @@ async def get_kpis(
         total_triggers = trigger_query.execute().count or 0
         trigger_rate = total_triggers / total_queries if total_queries > 0 else 0
 
-        # Sarvam-30B public pricing: ₹2.5 input + ₹10 output per 1M tokens.
-        # Until token telemetry is populated, use a conservative 800 input / 350 output token estimate.
-        estimated_cost_inr = total_queries * (((800 / 1_000_000) * 2.5) + ((350 / 1_000_000) * 10))
+        # 5b. Real token and USD cost aggregation from public.token_usage (with chat_queries fallback)
+        total_tokens_in = 0
+        total_tokens_out = 0
+        estimated_cost_usd = 0.0
+        token_usage_rows: list[dict[str, Any]] = []
+        try:
+            tu_query = client.table("token_usage").select(
+                "tokens_in, tokens_out, cost_usd, created_at"
+            )
+            if safe_from:
+                tu_query = tu_query.gte("created_at", safe_from)
+            if safe_to:
+                tu_query = tu_query.lte("created_at", safe_to)
+            token_usage_rows = tu_query.execute().data or []
+        except (
+            _PostgrestAPIError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as e:
+            logger.debug(f"token_usage query unavailable in get_kpis (using chat_queries): {e}")
+
+        if token_usage_rows:
+            total_tokens_in = sum(int(r.get("tokens_in") or 0) for r in token_usage_rows)
+            total_tokens_out = sum(int(r.get("tokens_out") or 0) for r in token_usage_rows)
+            estimated_cost_usd = sum(float(r.get("cost_usd") or 0.0) for r in token_usage_rows)
+        else:
+            total_tokens_in = sum(int(m.get("prompt_tokens") or 0) for m in metrics)
+            total_tokens_out = sum(int(m.get("completion_tokens") or 0) for m in metrics)
+            estimated_cost_usd = sum(float(m.get("cost_estimate") or 0.0) for m in metrics)
+
+        total_tokens = total_tokens_in + total_tokens_out
+        estimated_cost_usd = round(float(estimated_cost_usd), 6)
+        estimated_cost_inr = round(estimated_cost_usd * 84.0, 4)
 
         # 6. Feedback and structured quality signals from feedback_events.
         feedback_rows: list[dict[str, Any]] = []
@@ -626,10 +678,14 @@ async def get_kpis(
             "total_seekers": total_seekers,
             "p50_latency_ms": int(p50),
             "p95_latency_ms": int(p95),
+            "p99_latency_ms": int(p99),
             "hallucination_rate": hallucination_rate,
             "serene_mind_trigger_rate": trigger_rate,
             "thumbs_up_rate": round(thumbs_up_rate, 2),
-            "estimated_cost_usd": 0,
+            "total_tokens_in": total_tokens_in,
+            "total_tokens_out": total_tokens_out,
+            "total_tokens": total_tokens,
+            "estimated_cost_usd": estimated_cost_usd,
             "estimated_cost_inr": estimated_cost_inr,
             "error_rate": error_rate,
             **_quality_snapshot(resps, feedback_rows),
@@ -641,11 +697,15 @@ async def get_kpis(
             "total_seekers": 0,
             "p50_latency_ms": 0,
             "p95_latency_ms": 0,
+            "p99_latency_ms": 0,
             "hallucination_rate": 0,
             "serene_mind_trigger_rate": 0,
             "thumbs_up_rate": 0,
-            "estimated_cost_usd": 0,
-            "estimated_cost_inr": 0,
+            "total_tokens_in": 0,
+            "total_tokens_out": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "estimated_cost_inr": 0.0,
             "error_rate": 0,
             **_quality_snapshot([], []),
         }
@@ -658,13 +718,19 @@ async def log_ingestion_run(run_data: dict) -> None:
         return
 
     try:
+        raw_status = str(run_data.get("status") or "ok").strip().lower()
+        normalized_status = (
+            "ok"
+            if raw_status in ("ok", "success", "completed", "succeeded")
+            else ("failed" if raw_status in ("failed", "error") else raw_status)
+        )
         payload = {
             "id": run_data.get("id"),
             "source": run_data.get("source"),
-            "chunks_added": run_data.get("chunks_added", 0),
+            "chunks_added": int(run_data.get("chunks_added") or 0),
             "embedding_model": run_data.get("embedding_model"),
-            "duration_ms": run_data.get("duration_ms", 0),
-            "status": run_data.get("status", "ok"),
+            "duration_ms": int(run_data.get("duration_ms") or 0),
+            "status": normalized_status,
             "error_log": run_data.get("error_log"),
             "created_at": run_data.get("created_at"),
         }
@@ -720,32 +786,58 @@ async def get_timeseries_data(
         safe_to = validate_iso_date(to_date) or datetime.now(UTC).isoformat()
 
         # Build query based on metric type
-        if metric == "queries":
-            query = client.table("chat_queries").select("created_at")
-        elif metric == "p50_latency_ms" or metric == "p95_latency_ms":
-            query = client.table("chat_queries").select("latency_ms, created_at").eq("status", "ok")
-        elif metric == "hallucination_rate":
-            query = client.table("chat_responses").select("hallucination_flag, created_at")
-        elif metric == "cost_usd":
-            query = client.table("chat_queries").select("cost_estimate, created_at")
-        elif metric == "thumbs_up_rate":
-            query = client.table("feedback_events").select("rating, created_at, metadata_json")
-        elif metric == "retrieval_hit_rate":
-            # Would need to check if citations exist
-            query = client.table("chat_responses").select("citations, created_at")
+        data: list[dict[str, Any]] = []
+        if metric == "cost_usd":
+            try:
+                tu_q = client.table("token_usage").select("cost_usd, created_at")
+                if safe_from:
+                    tu_q = tu_q.gte("created_at", safe_from)
+                if safe_to:
+                    tu_q = tu_q.lte("created_at", safe_to)
+                data = tu_q.order("created_at", desc=True).execute().data or []
+            except (
+                _PostgrestAPIError,
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                AttributeError,
+            ):
+                data = []
+            if not data:
+                cq_q = client.table("chat_queries").select("cost_estimate, created_at")
+                if safe_from:
+                    cq_q = cq_q.gte("created_at", safe_from)
+                if safe_to:
+                    cq_q = cq_q.lte("created_at", safe_to)
+                data = cq_q.order("created_at", desc=True).execute().data or []
         else:
-            # Default fallback
-            query = client.table("chat_queries").select("created_at")
+            if metric == "queries":
+                query = client.table("chat_queries").select("created_at")
+            elif metric == "p50_latency_ms" or metric == "p95_latency_ms":
+                query = (
+                    client.table("chat_queries").select("latency_ms, created_at").eq("status", "ok")
+                )
+            elif metric == "hallucination_rate":
+                query = client.table("chat_responses").select("hallucination_flag, created_at")
+            elif metric == "thumbs_up_rate":
+                query = client.table("feedback_events").select("rating, created_at, metadata_json")
+            elif metric == "retrieval_hit_rate":
+                # Would need to check if citations exist
+                query = client.table("chat_responses").select("citations, created_at")
+            else:
+                # Default fallback
+                query = client.table("chat_queries").select("created_at")
 
-        # Apply date filters
-        if safe_from:
-            query = query.gte("created_at", safe_from)
-        if safe_to:
-            query = query.lte("created_at", safe_to)
+            # Apply date filters
+            if safe_from:
+                query = query.gte("created_at", safe_from)
+            if safe_to:
+                query = query.lte("created_at", safe_to)
 
-        # Execute query
-        response = query.order("created_at", desc=True).execute()
-        data = response.data or []
+            # Execute query
+            response = query.order("created_at", desc=True).execute()
+            data = response.data or []
 
         # Ensure valid timestamps for window
         parsed_from = datetime.fromisoformat(safe_from.replace("Z", "+00:00"))
@@ -789,7 +881,12 @@ async def get_timeseries_data(
                     buckets_data[bucket_index]["value"] += 1 if hallucination else 0
                     buckets_data[bucket_index]["count"] += 1
                 elif metric == "cost_usd":
-                    cost = item.get("cost_estimate", 0)
+                    raw_cost = (
+                        item.get("cost_usd")
+                        if item.get("cost_usd") is not None
+                        else item.get("cost_estimate")
+                    )
+                    cost = float(raw_cost or 0.0)
                     buckets_data[bucket_index]["value"] += cost
                     buckets_data[bucket_index]["count"] += 1
                 elif metric == "thumbs_up_rate":
@@ -1035,60 +1132,139 @@ async def get_retrieval_health(
         response = query.execute()
         retrievals = response.data or []
 
-        if not retrievals:
-            return {
-                "total_retrievals": 0,
-                "hit_rate": 0,
-                "empty_retrievals": 0,
-                "avg_top_score": 0,
-                "avg_precision": 0,
-                "avg_recall": 0,
-                "miss_rate": 0,
-                "avg_chunks_per_query": 0,
-                "top_missing_topics": [],
-                "sources": [],
-            }
+        # Note: even when `retrievals` is empty, chat_responses fallback computes citation hits/sources.
 
         # Calculate metrics
-        total_retrievals = len(retrievals)
-        hit_count = sum(1 for r in retrievals if r.get("retrieval_hit"))
-        hit_rate = hit_count / total_retrievals if total_retrievals > 0 else 0
+        responses_rows: list[dict[str, Any]] = []
+        try:
+            resp_q = client.table("chat_responses").select(
+                "query_id, citations, faithfulness, created_at"
+            )
+            if from_date:
+                resp_q = resp_q.gte("created_at", safe_from)
+            if to_date:
+                resp_q = resp_q.lte("created_at", safe_to)
+            responses_rows = resp_q.order("created_at", desc=True).limit(1000).execute().data or []
+        except (_PostgrestAPIError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+            responses_rows = []
 
-        # Calculate average scores (simplified)
-        scores = [r.get("scores", []) for r in retrievals if r.get("scores")]
-        avg_top_score = 0.0
-        if scores:
-            # Flatten and get top scores
-            all_scores = [
-                score for sublist in scores for score in sublist if isinstance(score, int | float)
+        faith_by_query: dict[str, float] = {}
+        for r in responses_rows:
+            qid = r.get("query_id")
+            fval = r.get("faithfulness")
+            if qid and isinstance(fval, int | float):
+                faith_by_query[str(qid)] = float(fval)
+
+        sources_agg: dict[str, dict[str, Any]] = {}
+        if retrievals:
+            total_retrievals = len(retrievals)
+            hit_count = sum(1 for r in retrievals if r.get("retrieval_hit"))
+            hit_rate = hit_count / total_retrievals if total_retrievals > 0 else 0.0
+
+            scores = [r.get("scores", []) for r in retrievals if r.get("scores")]
+            avg_top_score = 0.0
+            top_scores = []
+            for sublist in scores:
+                numeric = [float(s) for s in sublist if isinstance(s, int | float)]
+                if numeric:
+                    top_scores.append(max(numeric))
+            if top_scores:
+                avg_top_score = sum(top_scores) / len(top_scores)
+
+            chunk_counts = [len(r.get("chunk_ids", [])) for r in retrievals if r.get("chunk_ids")]
+            avg_chunks_per_query = sum(chunk_counts) / len(chunk_counts) if chunk_counts else 0.0
+
+            for row in retrievals:
+                docs = row.get("source_docs") or []
+                row_scores = row.get("scores") or []
+                qid = str(row.get("query_id") or "")
+                faith = faith_by_query.get(qid)
+                if not isinstance(docs, list):
+                    continue
+                for idx, doc in enumerate(docs):
+                    if not doc:
+                        continue
+                    key = str(doc)
+                    entry = sources_agg.setdefault(
+                        key, {"count": 0, "scores": [], "faithfulness": []}
+                    )
+                    entry["count"] += 1
+                    if idx < len(row_scores) and isinstance(row_scores[idx], int | float):
+                        entry["scores"].append(float(row_scores[idx]))
+                    if faith is not None:
+                        entry["faithfulness"].append(faith)
+            empty_retrievals = total_retrievals - hit_count
+        else:
+            # Fallback to chat_responses.citations if retrieval_events table is sparse
+            total_retrievals = len(responses_rows)
+            hit_count = sum(
+                1
+                for r in responses_rows
+                if isinstance(r.get("citations"), list) and len(r["citations"]) > 0
+            )
+            hit_rate = hit_count / total_retrievals if total_retrievals > 0 else 0.0
+            avg_top_score = 0.0
+            empty_retrievals = total_retrievals - hit_count
+            cit_counts = [
+                len(r.get("citations") or [])
+                for r in responses_rows
+                if isinstance(r.get("citations"), list) and r.get("citations")
             ]
-            if all_scores:
-                avg_top_score = sum(all_scores) / len(all_scores)
+            avg_chunks_per_query = sum(cit_counts) / len(cit_counts) if cit_counts else 0.0
 
-        # Placeholder for precision/recall (would need more complex calculation)
+        # Enrich/fallback sources from chat_responses.citations when retrieval_events had no source_docs
+        if not sources_agg and responses_rows:
+            for r in responses_rows:
+                cits = r.get("citations") or []
+                faith = r.get("faithfulness")
+                if not isinstance(cits, list):
+                    continue
+                for c in cits:
+                    if isinstance(c, dict):
+                        src = str(c.get("title") or c.get("url") or c.get("video_id") or "").strip()
+                    else:
+                        src = str(c or "").strip()
+                    if not src:
+                        continue
+                    entry = sources_agg.setdefault(
+                        src, {"count": 0, "scores": [], "faithfulness": []}
+                    )
+                    entry["count"] += 1
+                    if isinstance(faith, int | float):
+                        entry["faithfulness"].append(float(faith))
+
+        sources = [
+            {
+                "source": src,
+                "count": info["count"],
+                "avg_score": (
+                    round(sum(info["scores"]) / len(info["scores"]), 4) if info["scores"] else None
+                ),
+                "avg_faithfulness": (
+                    round(sum(info["faithfulness"]) / len(info["faithfulness"]), 4)
+                    if info["faithfulness"]
+                    else None
+                ),
+            }
+            for src, info in sorted(
+                sources_agg.items(), key=lambda kv: kv[1]["count"], reverse=True
+            )[:25]
+        ]
+
         avg_precision = 0.0
         avg_recall = 0.0
-        miss_rate = 1.0 - hit_rate
-
-        # Calculate average chunks per query
-        chunk_counts = [len(r.get("chunk_ids", [])) for r in retrievals if r.get("chunk_ids")]
-        avg_chunks_per_query = sum(chunk_counts) / len(chunk_counts) if chunk_counts else 0
-
-        # Get top missing topics (placeholder)
-        top_missing_topics = []
-
-        # Get sources with average faithfulness (simplified)
-        sources = []
+        miss_rate = 1.0 - hit_rate if total_retrievals > 0 else 0.0
+        top_missing_topics: list[Any] = []
 
         return {
             "total_retrievals": total_retrievals,
-            "hit_rate": hit_rate,
-            "empty_retrievals": total_retrievals - hit_count,
-            "avg_top_score": avg_top_score,
+            "hit_rate": round(hit_rate, 4),
+            "empty_retrievals": empty_retrievals,
+            "avg_top_score": round(avg_top_score, 4),
             "avg_precision": avg_precision,
             "avg_recall": avg_recall,
-            "miss_rate": miss_rate,
-            "avg_chunks_per_query": avg_chunks_per_query,
+            "miss_rate": round(miss_rate, 4),
+            "avg_chunks_per_query": round(avg_chunks_per_query, 2),
             "top_missing_topics": top_missing_topics,
             "sources": sources,
         }
@@ -1168,17 +1344,10 @@ async def get_quality_data(
         )
         avg_relevancy = sum(relevancy_scores) / len(relevancy_scores) if relevancy_scores else 0.0
 
-        # Safety score placeholder (would come from guardrails)
-        safety_score = 0.99
-
-        # Manual review score placeholder
-        manual_review_score = 0.85
-
-        # Discoveries and low confidence (placeholders)
-        disagreements = []
-        low_confidence = []
-
-        # Aggregate abstentions taxonomy
+        # Parse evaluation_trace JSON for verdicts, safety, low confidence, and abstentions
+        disagreements: list[dict[str, Any]] = []
+        low_confidence: list[dict[str, Any]] = []
+        safety_verdicts: list[bool] = []
         abstentions = {
             "crisis_redirect": 0,
             "serving_contract_violation": 0,
@@ -1187,9 +1356,50 @@ async def get_quality_data(
             "total": 0,
         }
         for r in responses:
-            reason = str(r.get("abstain_reason") or "")
-            if not reason and isinstance(r.get("metadata_json"), dict):
-                reason = str(r.get("metadata_json", {}).get("abstain_reason") or "")
+            raw_eval = r.get("evaluation_trace")
+            eval_trace: dict[str, Any] = {}
+            if isinstance(raw_eval, dict):
+                eval_trace = raw_eval
+            elif isinstance(raw_eval, str) and raw_eval.strip():
+                try:
+                    parsed = json.loads(raw_eval)
+                    if isinstance(parsed, dict):
+                        eval_trace = parsed
+                except ValueError:
+                    eval_trace = {}
+
+            if "safety_passed" in eval_trace:
+                safety_verdicts.append(bool(eval_trace["safety_passed"]))
+            elif "blocked" in eval_trace:
+                safety_verdicts.append(not bool(eval_trace["blocked"]))
+            elif isinstance(eval_trace.get("verdict"), str):
+                v = eval_trace["verdict"].lower()
+                if v in ("safe", "ok", "pass", "passed"):
+                    safety_verdicts.append(True)
+                elif v in ("blocked", "unsafe", "fail", "failed"):
+                    safety_verdicts.append(False)
+
+            conf_val = r.get("confidence")
+            faith_val = r.get("faithfulness")
+            if (isinstance(conf_val, int | float) and float(conf_val) < 0.6) or (
+                isinstance(faith_val, int | float) and float(faith_val) < 0.6
+            ):
+                if len(low_confidence) < 20:
+                    low_confidence.append(
+                        {
+                            "query_id": r.get("query_id"),
+                            "confidence": conf_val,
+                            "faithfulness": faith_val,
+                            "created_at": r.get("created_at"),
+                        }
+                    )
+
+            reason = str(
+                eval_trace.get("abstain_reason")
+                or eval_trace.get("block_reason")
+                or eval_trace.get("reason")
+                or ""
+            ).lower()
             if reason:
                 abstentions["total"] += 1
                 if any(k in reason for k in ("crisis", "distress", "self_harm", "safety")):
@@ -1200,6 +1410,13 @@ async def get_quality_data(
                     abstentions["unverified_speaker"] += 1
                 elif any(k in reason for k in ("empty", "relevance", "withheld")):
                     abstentions["empty_retrieval"] += 1
+
+        safety_score = (
+            round(sum(1 for ok_flag in safety_verdicts if ok_flag) / len(safety_verdicts), 4)
+            if safety_verdicts
+            else 0.99
+        )
+        manual_review_score = round(avg_faithfulness, 4) if faithfulness_scores else 0.0
 
         return {
             "faithfulness": avg_faithfulness,
@@ -1308,13 +1525,36 @@ async def get_annotations() -> list[dict[str, Any]]:
         return []
 
 
-async def get_admins() -> list[dict[str, Any]]:
-    """Get admin users without relying on a PostgREST foreign-key relationship.
+def _list_auth_users_sync(client: Client) -> list[Any]:
+    """List auth users via Supabase Auth Admin API across paginated responses."""
+    auth_admin = getattr(getattr(client, "auth", None), "admin", None)
+    list_fn = getattr(auth_admin, "list_users", None)
+    if not callable(list_fn):
+        return []
+    users: list[Any] = []
+    page = 1
+    while page <= 20:
+        try:
+            batch = list_fn(page=page, per_page=200)
+        except TypeError:
+            batch = list_fn()
+            if isinstance(batch, list):
+                users.extend(batch)
+            elif hasattr(batch, "users"):
+                users.extend(batch.users or [])
+            break
+        items = batch if isinstance(batch, list) else (getattr(batch, "users", None) or [])
+        if not items:
+            break
+        users.extend(items)
+        if len(items) < 200:
+            break
+        page += 1
+    return users
 
-    Production schema caches may not expose ``user_roles.user_id`` as a
-    relationship to ``auth_users`` even though both tables are readable. Keep
-    the two reads explicit and join only the bounded admin role rows locally.
-    """
+
+async def get_admins() -> list[dict[str, Any]]:
+    """Get admin users via user_roles joined with Supabase Auth Admin API (no auth_users table)."""
     client = _get_client()
     if not client:
         raise RuntimeError("Telemetry DB client is not configured; cannot list admins")
@@ -1327,21 +1567,15 @@ async def get_admins() -> list[dict[str, Any]]:
             .execute()
         )
         roles = [row for row in (roles_response.data or []) if isinstance(row, dict)]
-        user_ids = [str(row["user_id"]) for row in roles if row.get("user_id")]
+        user_ids = {str(row["user_id"]) for row in roles if row.get("user_id")}
         emails: dict[str, str] = {}
         if user_ids:
-            users_response = (
-                client.table("auth_users")
-                .select("id, email")
-                .in_("id", user_ids)
-                .limit(200)
-                .execute()
-            )
-            emails = {
-                str(row["id"]): str(row.get("email") or "Unknown")
-                for row in (users_response.data or [])
-                if isinstance(row, dict) and row.get("id")
-            }
+            auth_users = await asyncio.to_thread(_list_auth_users_sync, client)
+            for u in auth_users:
+                uid = str(u.get("id") if isinstance(u, dict) else getattr(u, "id", "") or "")
+                email = u.get("email") if isinstance(u, dict) else getattr(u, "email", None)
+                if uid and uid in user_ids:
+                    emails[uid] = str(email or "Unknown")
         result: list[dict[str, Any]] = []
         for row in roles:
             user_id = row.get("user_id")
@@ -1594,31 +1828,104 @@ async def get_similarity_trend(
 async def get_dead_docs(
     from_date: Optional[str] = None, to_date: Optional[str] = None
 ) -> list[dict[str, Any]]:
-    """Get dead documents."""
+    """Get active registered/canonical sources never surfaced in retrieval_events."""
     client = _get_client()
     if not client:
         return []
 
+    candidate_docs: list[dict[str, str]] = []
+    seen_keys: set[str] = set()
     try:
-        docs = client.table("document_registry").select("source").execute().data or []
-    except Exception:
-        # No document registry exists in the current schema, so this metric cannot
-        # be computed truthfully. Return an empty list instead of fabricated rows.
+        sr_rows = (
+            client.table("source_releases")
+            .select("source_identity, source_url, status")
+            .limit(500)
+            .execute()
+            .data
+            or []
+        )
+        for row in sr_rows:
+            if not isinstance(row, dict):
+                continue
+            src = str(row.get("source_identity") or row.get("source_url") or "").strip()
+            if src and src not in seen_keys:
+                seen_keys.add(src)
+                candidate_docs.append(
+                    {
+                        "source": src,
+                        "source_url": str(row.get("source_url") or ""),
+                        "status": str(row.get("status") or ""),
+                    }
+                )
+    except (_PostgrestAPIError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        pass
+
+    try:
+        ce_rows = (
+            client.table("canonical_evidence")
+            .select("evidence_id, source_id, source_title, canonical_uri")
+            .limit(500)
+            .execute()
+            .data
+            or []
+        )
+        for row in ce_rows:
+            if not isinstance(row, dict):
+                continue
+            src = str(
+                row.get("canonical_uri")
+                or row.get("source_title")
+                or row.get("source_id")
+                or row.get("evidence_id")
+                or ""
+            ).strip()
+            if src and src not in seen_keys:
+                seen_keys.add(src)
+                candidate_docs.append(
+                    {
+                        "source": src,
+                        "source_title": str(row.get("source_title") or ""),
+                        "canonical_uri": str(row.get("canonical_uri") or ""),
+                    }
+                )
+    except (_PostgrestAPIError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        pass
+
+    if not candidate_docs:
         return []
 
     try:
-        query = client.table("retrieval_events").select("source_docs")
-        if from_date:
-            query = query.gte("created_at", validate_iso_date(from_date))
-        if to_date:
-            query = query.lte("created_at", validate_iso_date(to_date))
-        rows = query.execute().data or []
-        retrieved = {src for row in rows for src in (row.get("source_docs") or [])}
-        return [
-            {"source": row.get("source")}
-            for row in docs
-            if row.get("source") and row.get("source") not in retrieved
-        ]
+        if from_date or to_date:
+            query = client.table("retrieval_events").select(
+                "source_docs, chat_queries!inner(created_at)"
+            )
+            if from_date:
+                safe_from = validate_iso_date(from_date)
+                if safe_from:
+                    query = query.gte("chat_queries.created_at", safe_from)
+            if to_date:
+                safe_to = validate_iso_date(to_date)
+                if safe_to:
+                    query = query.lte("chat_queries.created_at", safe_to)
+        else:
+            query = client.table("retrieval_events").select("source_docs")
+        rows = query.limit(1000).execute().data or []
+        retrieved = {str(src) for row in rows for src in (row.get("source_docs") or []) if src}
+        dead: list[dict[str, Any]] = []
+        for doc in candidate_docs:
+            identifiers = {
+                v
+                for v in (
+                    doc.get("source"),
+                    doc.get("source_url"),
+                    doc.get("source_title"),
+                    doc.get("canonical_uri"),
+                )
+                if v
+            }
+            if identifiers and not (identifiers & retrieved):
+                dead.append(doc)
+        return dead
     except Exception as e:
         logger.error(f"Failed to get dead docs: {e}")
         return []
@@ -1627,45 +1934,79 @@ async def get_dead_docs(
 async def get_empty_retrievals(
     from_date: Optional[str] = None, to_date: Optional[str] = None, limit: int = 20
 ) -> list[dict[str, Any]]:
-    """Get empty retrievals."""
+    """Get queries where retrieval missed or returned zero citations, with top retrieval score."""
     client = _get_client()
     if not client:
         return []
 
     try:
-        # Build query for responses with no citations
+        # Build query for responses
         query = client.table("chat_responses").select("*, chat_queries!inner(*)")
 
         if from_date:
             safe_from = validate_iso_date(from_date)
-            query = query.gte("chat_queries.created_at", safe_from)
+            if safe_from:
+                query = query.gte("chat_queries.created_at", safe_from)
         if to_date:
             safe_to = validate_iso_date(to_date)
-            query = query.lte("chat_queries.created_at", safe_to)
+            if safe_to:
+                query = query.lte("chat_queries.created_at", safe_to)
 
-        response = query.execute()
+        response = query.order("created_at", desc=True).limit(max(limit * 5, 100)).execute()
         responses = response.data or []
 
-        # Filter for empty citations
-        empty_responses = [
-            r
-            for r in responses
-            if not r.get("citations")
-            or (isinstance(r.get("citations"), list) and len(r.get("citations")) == 0)
-        ]
+        retrieval_by_query: dict[str, dict[str, Any]] = {}
+        query_ids = [str(r["query_id"]) for r in responses if r.get("query_id")]
+        if query_ids:
+            try:
+                re_rows = (
+                    client.table("retrieval_events")
+                    .select("query_id, scores, retrieval_hit")
+                    .in_("query_id", query_ids[:200])
+                    .execute()
+                    .data
+                    or []
+                )
+                for row in re_rows:
+                    if isinstance(row, dict) and row.get("query_id"):
+                        retrieval_by_query[str(row["query_id"])] = row
+            except (
+                _PostgrestAPIError,
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                AttributeError,
+            ):
+                retrieval_by_query = {}
 
-        # Take top limit
+        # Filter for empty citations OR retrieval_hit == False
+        empty_responses = []
+        for r in responses:
+            cits = r.get("citations")
+            has_no_citations = not cits or (isinstance(cits, list) and len(cits) == 0)
+            re_row = retrieval_by_query.get(str(r.get("query_id") or ""))
+            retrieval_missed = re_row is not None and re_row.get("retrieval_hit") is False
+            if has_no_citations or retrieval_missed:
+                empty_responses.append(r)
+
         top_empty = empty_responses[:limit]
 
-        # Format for frontend
         result = []
         for empty in top_empty:
-            query_data = empty.get("chat_queries", {})
+            query_data = empty.get("chat_queries") or {}
+            qid = str(empty.get("query_id") or "")
+            re_row = retrieval_by_query.get(qid) or {}
+            raw_scores = re_row.get("scores") or []
+            numeric_scores = [float(s) for s in raw_scores if isinstance(s, int | float)]
+            top_score = round(max(numeric_scores), 4) if numeric_scores else None
             result.append(
                 {
                     "query_id": empty.get("query_id"),
                     "query_text": query_data.get("query_text", "Unknown query"),
                     "created_at": empty.get("created_at"),
+                    "top_score": top_score,
+                    "retrieval_hit": re_row.get("retrieval_hit"),
                 }
             )
 
@@ -1711,13 +2052,13 @@ async def get_ingestion_health() -> dict[str, Any]:
 
             total_chunks += chunks
 
-            if status == "ok":
+            if status in ("ok", "success", "completed", "succeeded"):
                 ok += 1
                 indexed_docs += chunks
             elif status == "partial":
                 partial += 1
                 indexed_docs += chunks
-            elif status == "failed":
+            elif status in ("failed", "error"):
                 failed += 1
                 failed_docs += chunks
 
@@ -2262,3 +2603,279 @@ async def get_routing_confidence_heatmap(hours: int = 24) -> list[dict]:
     except Exception as e:
         logger.warning("get_routing_confidence_heatmap failed: %s", e)
         return {"heatmap": [], "alert": None, "total_decisions": 0}
+
+
+async def get_recent_hour_stats() -> dict[str, Any]:
+    """Return query count and USD spend for the trailing 60 minutes (fail-open)."""
+    client = _get_client()
+    if not client:
+        return {"queries_last_hour": 0, "cost_last_hour_usd": 0.0}
+    cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    queries_last_hour = 0
+    cost_last_hour = 0.0
+    query_rows: list[dict[str, Any]] = []
+    try:
+        q_resp = (
+            client.table("chat_queries")
+            .select("cost_estimate", count="exact")
+            .gte("created_at", cutoff)
+            .limit(1000)
+            .execute()
+        )
+        query_rows = q_resp.data or []
+        queries_last_hour = int(q_resp.count or len(query_rows) or 0)
+    except (_PostgrestAPIError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        query_rows = []
+
+    try:
+        tu_rows = (
+            client.table("token_usage")
+            .select("cost_usd")
+            .gte("created_at", cutoff)
+            .limit(1000)
+            .execute()
+            .data
+            or []
+        )
+    except (_PostgrestAPIError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        tu_rows = []
+
+    if tu_rows:
+        cost_last_hour = sum(float(r.get("cost_usd") or 0.0) for r in tu_rows)
+    elif query_rows:
+        cost_last_hour = sum(float(r.get("cost_estimate") or 0.0) for r in query_rows)
+
+    return {
+        "queries_last_hour": queries_last_hour,
+        "cost_last_hour_usd": round(float(cost_last_hour), 6),
+    }
+
+
+async def get_cost_summary(
+    days: int = 30,
+    tenant_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Aggregate token and USD cost totals (with model & endpoint breakdowns) for admin API."""
+    client = _get_client()
+    window_days = max(1, min(int(days), 365))
+    empty = {
+        "days": window_days,
+        "tenant_id": tenant_id,
+        "total_tokens_in": 0,
+        "total_tokens_out": 0,
+        "total_tokens": 0,
+        "total_cost_usd": 0.0,
+        "total_cost_inr": 0.0,
+        "by_model": [],
+        "by_endpoint": [],
+    }
+    if not client:
+        return empty
+
+    cutoff = (datetime.now(UTC) - timedelta(days=window_days)).isoformat()
+    rows: list[dict[str, Any]] = []
+    try:
+        q = (
+            client.table("token_usage")
+            .select("tenant_id, model, tokens_in, tokens_out, cost_usd, endpoint, created_at")
+            .gte("created_at", cutoff)
+        )
+        if tenant_id:
+            q = q.eq("tenant_id", tenant_id)
+        rows = q.order("created_at", desc=True).limit(5000).execute().data or []
+    except (_PostgrestAPIError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        rows = []
+
+    if not rows:
+        try:
+            cq = (
+                client.table("chat_queries")
+                .select("model, prompt_tokens, completion_tokens, cost_estimate, created_at")
+                .gte("created_at", cutoff)
+                .order("created_at", desc=True)
+                .limit(5000)
+                .execute()
+                .data
+                or []
+            )
+            rows = [
+                {
+                    "model": r.get("model") or "unknown",
+                    "tokens_in": r.get("prompt_tokens") or 0,
+                    "tokens_out": r.get("completion_tokens") or 0,
+                    "cost_usd": r.get("cost_estimate") or 0.0,
+                    "endpoint": "/api/chat",
+                }
+                for r in cq
+            ]
+        except (_PostgrestAPIError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+            return empty
+
+    total_in = 0
+    total_out = 0
+    total_cost = 0.0
+    model_agg: dict[str, dict[str, Any]] = {}
+    ep_agg: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        tin = int(row.get("tokens_in") or 0)
+        tout = int(row.get("tokens_out") or 0)
+        cost = float(row.get("cost_usd") or 0.0)
+        m_name = str(row.get("model") or "unknown")
+        ep_name = str(row.get("endpoint") or "/api/chat")
+        total_in += tin
+        total_out += tout
+        total_cost += cost
+        mb = model_agg.setdefault(
+            m_name, {"model": m_name, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "calls": 0}
+        )
+        mb["tokens_in"] += tin
+        mb["tokens_out"] += tout
+        mb["cost_usd"] += cost
+        mb["calls"] += 1
+        eb = ep_agg.setdefault(
+            ep_name,
+            {"endpoint": ep_name, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "calls": 0},
+        )
+        eb["tokens_in"] += tin
+        eb["tokens_out"] += tout
+        eb["cost_usd"] += cost
+        eb["calls"] += 1
+
+    total_cost_rounded = round(total_cost, 6)
+    by_model = sorted(
+        ({**v, "cost_usd": round(v["cost_usd"], 6)} for v in model_agg.values()),
+        key=lambda x: x["cost_usd"],
+        reverse=True,
+    )
+    by_endpoint = sorted(
+        ({**v, "cost_usd": round(v["cost_usd"], 6)} for v in ep_agg.values()),
+        key=lambda x: x["cost_usd"],
+        reverse=True,
+    )
+    return {
+        "days": window_days,
+        "tenant_id": tenant_id,
+        "total_tokens_in": total_in,
+        "total_tokens_out": total_out,
+        "total_tokens": total_in + total_out,
+        "total_cost_usd": total_cost_rounded,
+        "total_cost_inr": round(total_cost_rounded * 84.0, 4),
+        "by_model": by_model,
+        "by_endpoint": by_endpoint,
+    }
+
+
+async def promote_admin(email: str) -> dict[str, Any]:
+    """Promote an existing Supabase Auth user to admin by email via auth.admin.list_users()."""
+    client = _get_client()
+    if not client:
+        raise TelemetryBackendError("Telemetry DB client is not configured")
+    clean_email = (email or "").strip().lower()
+    if not clean_email:
+        raise ValueError("Email is required")
+
+    auth_users = await asyncio.to_thread(_list_auth_users_sync, client)
+    target_user_id: Optional[str] = None
+    for u in auth_users:
+        u_email = (u.get("email") if isinstance(u, dict) else getattr(u, "email", None)) or ""
+        if str(u_email).strip().lower() == clean_email:
+            uid = u.get("id") if isinstance(u, dict) else getattr(u, "id", None)
+            if uid:
+                target_user_id = str(uid)
+                break
+
+    if not target_user_id:
+        raise LookupError(f"User not found: {clean_email}")
+
+    existing = (
+        client.table("user_roles")
+        .select("id")
+        .eq("user_id", target_user_id)
+        .eq("role", "admin")
+        .limit(1)
+        .execute()
+    )
+    if getattr(existing, "data", None):
+        return {
+            "ok": True,
+            "message": "User is already an admin",
+            "user_id": target_user_id,
+            "email": clean_email,
+            "already_admin": True,
+        }
+
+    client.table("user_roles").insert({"user_id": target_user_id, "role": "admin"}).execute()
+    return {
+        "ok": True,
+        "message": "User promoted to admin",
+        "user_id": target_user_id,
+        "email": clean_email,
+        "already_admin": False,
+    }
+
+
+async def add_trace_annotation(
+    response_id: Optional[str] = None,
+    reviewer_id: Optional[str] = None,
+    label: str = "",
+    notes: str = "",
+    promoted_to_golden: bool = False,
+    *,
+    query_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Persist a trace quality annotation to public.annotations."""
+    client = _get_client()
+    if not client:
+        raise TelemetryBackendError("Telemetry DB client is not configured")
+
+    clean_label = (label or "").strip()
+    if not clean_label:
+        raise ValueError("Annotation label is required")
+
+    resolved_response_id = (response_id or "").strip() or None
+    if not resolved_response_id and query_id:
+        rows = (
+            client.table("chat_responses")
+            .select("id")
+            .eq("query_id", str(query_id).strip())
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if rows and isinstance(rows[0], dict) and rows[0].get("id"):
+            resolved_response_id = str(rows[0]["id"])
+
+    if not resolved_response_id:
+        raise ValueError("response_id (or resolvable query_id) is required")
+
+    payload: dict[str, Any] = {
+        "response_id": resolved_response_id,
+        "reviewer_id": (str(reviewer_id).strip() or None) if reviewer_id else None,
+        "label": clean_label,
+        "notes": (notes or "").strip(),
+        "promoted_to_golden": bool(promoted_to_golden),
+    }
+    resp = client.table("annotations").insert(payload).execute()
+    rows = resp.data or []
+    return rows[0] if rows and isinstance(rows[0], dict) else payload
+
+
+async def list_ingest_jobs(limit: int = 50) -> list[dict[str, Any]]:
+    """List durable ingest jobs from public.ingest_jobs newest-first."""
+    client = _get_client()
+    if not client:
+        return []
+    bounded = max(1, min(int(limit), 500))
+    try:
+        resp = (
+            client.table("ingest_jobs")
+            .select("*")
+            .order("created_at", desc=True)
+            .limit(bounded)
+            .execute()
+        )
+        return list(resp.data or [])
+    except (_PostgrestAPIError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        logger.warning("Failed to list ingest_jobs: %s", e)
+        return []

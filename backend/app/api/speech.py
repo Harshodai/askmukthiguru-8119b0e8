@@ -29,9 +29,37 @@ from app.security_utils import RedisBackedRateLimiter, is_benchmark_request
 from services.auth_service import get_optional_user
 from services.sarvam_service import SarvamCloudService
 from services.watermarking_service import WatermarkingService
-from services.whisper_local_service import transcribe_with_whisper
+from services.whisper_local_service import is_mlx_whisper_available, transcribe_with_whisper
 
 logger = logging.getLogger(__name__)
+
+_AUDIO_CONTENT_TYPE_SUFFIX: dict[str, str] = {
+    "audio/webm": ".webm",
+    "audio/mp4": ".mp4",
+    "audio/m4a": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/flac": ".flac",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/aac": ".aac",
+}
+_ALLOWED_AUDIO_EXTENSIONS = {".webm", ".mp4", ".m4a", ".ogg", ".wav", ".flac", ".mp3", ".aac"}
+
+
+def _infer_audio_suffix(base_type: str, filename: str | None) -> str:
+    """Infer a safe temp-file audio suffix from MIME type or filename."""
+    suffix = _AUDIO_CONTENT_TYPE_SUFFIX.get((base_type or "").lower())
+    if suffix:
+        return suffix
+    if filename:
+        ext = os.path.splitext(filename)[1].lower()
+        if ext in _ALLOWED_AUDIO_EXTENSIONS:
+            return ext
+    return ".webm"
+
 
 router = APIRouter(tags=["Speech"])
 
@@ -110,7 +138,10 @@ async def speech_to_text_endpoint(
         "audio/mp3",
         "audio/mpeg",
         "audio/ogg",
+        "audio/aac",
+        "audio/flac",
         "audio/x-m4a",
+        "audio/m4a",
         "audio/mp4",
     }
 
@@ -126,7 +157,7 @@ async def speech_to_text_endpoint(
     # exists to prevent.
     if upload_file.size and upload_file.size > MAX_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Audio file too large. Maximum size is 25MB.")
-    base_type = (upload_file.content_type or "").split(";")[0].strip()
+    base_type = (upload_file.content_type or "").split(";")[0].strip().lower()
     if not base_type or base_type not in ALLOWED_AUDIO_TYPES:
         raise HTTPException(
             status_code=415,
@@ -181,7 +212,8 @@ async def speech_to_text_endpoint(
     # Fallback to local Whisper
     try:
         logger.info("Falling back to local Whisper STT...")
-        with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as tmp_file:
+        suffix = _infer_audio_suffix(base_type, upload_file.filename)
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp_file:
             tmp_file.write(content)
             tmp_path = tmp_file.name
 
@@ -207,12 +239,18 @@ async def speech_to_text_endpoint(
                     "text": transcript,
                     "language_code": detected_lang,
                 }
-            else:
-                raise Exception("Whisper returned empty transcript")
+            if not is_mlx_whisper_available():
+                raise HTTPException(
+                    status_code=503,
+                    detail="Speech transcription service unavailable (configure SARVAM_API_KEY)",
+                )
+            raise RuntimeError("Whisper returned empty transcript")
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
-    except Exception as e:
+    except HTTPException:
+        raise
+    except (OSError, RuntimeError, ValueError, TypeError, ImportError) as e:
         logger.error(f"Local Whisper fallback failed: {e}", exc_info=True)
         raise HTTPException(
             status_code=500, detail="Speech transcription failed. Please try again."
@@ -232,9 +270,7 @@ async def text_to_speech_endpoint(
     _check_speech_rate_limit(request, _TTS_RATE_LIMITER, "tts", user)
     api_key = settings.sarvam_api_key
     if not api_key or api_key.startswith("sk_dummy") or len(api_key) <= 10:
-        raise HTTPException(
-            status_code=500, detail="Speech synthesis is not available at this time."
-        )
+        raise HTTPException(status_code=503, detail="tts_provider_unconfigured")
 
     lang = req.target_language_code
     if "-" not in lang:

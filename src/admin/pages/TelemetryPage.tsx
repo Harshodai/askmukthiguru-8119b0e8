@@ -1,6 +1,9 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { InlineSpinner } from "@/components/common/BrandedSpinner";
 import { csvEscape } from "@/admin/lib/csv";
+import { fetchCostBreakdown } from "@/admin/lib/api";
+import type { CostBreakdown } from "@/admin/types";
+import { CostBudgetCard } from "@/admin/components/CostBudgetCard";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   Table,
@@ -53,6 +56,21 @@ export default function TelemetryPage() {
   const [sessionId, setSessionId] = useState("");
   const [metricType, setMetricType] = useState<string | undefined>();
   const [page, setPage] = useState(0);
+  const [costBreakdown, setCostBreakdown] = useState<CostBreakdown | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchCostBreakdown()
+      .then((res) => {
+        if (active && res) setCostBreakdown(res);
+      })
+      .catch(() => {
+        // Fail open when cost breakdown endpoint is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const {
     data: recentQueries = [],
     isLoading: recentQueriesLoading,
@@ -126,6 +144,8 @@ export default function TelemetryPage() {
           </Button>
         )}
       </div>
+
+      <CostBudgetCard cost={costBreakdown} />
 
       <Card>
         <CardContent className="p-4 space-y-3">

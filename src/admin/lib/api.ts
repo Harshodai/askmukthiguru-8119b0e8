@@ -36,6 +36,10 @@ import type {
   CorpusProvenance,
   QdrantIndexHealth,
   QdrantOptimizeResult,
+  CostBreakdown,
+  IngestJobRow,
+  GovernedOkfReview,
+  CorpusSyncOutboxRow,
 } from '@/admin/types';
 import * as db from './mockData';
 
@@ -245,6 +249,7 @@ export async function listFeedback(limit = 100): Promise<AdminFeedbackEntry[]> {
 export interface ClipReport {
   ts: string;
   served_point_id: string;
+  video_id?: string;
   question: string;
   reason: string;
   reporter: string;
@@ -422,12 +427,20 @@ export async function listGoldenQuestions() {
   );
 }
 
-// ── Ingestion Runs ──────────────────────────────────────────────────────────
+// ── Ingestion Runs & Jobs ───────────────────────────────────────────────────
 export async function listIngestionRuns() {
   return withDevFallback(
     'listIngestionRuns',
     () => fetchWithAuth('/api/admin/ingestion-runs'),
     () => db.listIngestionRuns(),
+  );
+}
+
+export async function listIngestJobs(limit = 100): Promise<IngestJobRow[]> {
+  return withDevFallback(
+    'listIngestJobs',
+    () => fetchWithAuth(`/api/admin/ingest-jobs?limit=${limit}`),
+    () => Promise.resolve([]),
   );
 }
 
@@ -455,6 +468,19 @@ export async function listAnnotations() {
     () => fetchWithAuth('/api/admin/annotations'),
     () => db.listAnnotations(),
   );
+}
+
+export async function createAnnotation(payload: {
+  response_id?: string;
+  query_id?: string;
+  label: 'good' | 'bad' | 'needs_review';
+  notes: string;
+  promoted_to_golden?: boolean;
+}): Promise<{ ok: boolean; annotation: import('@/admin/types').Annotation }> {
+  return fetchWithAuth('/api/admin/annotations', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 // ── Admins ────────────────────────────────────────────────────────────────────
@@ -846,8 +872,97 @@ export async function listOkfEntries(typeFilter?: string): Promise<{ entries: Ok
   return fetchWithAuth(`/api/admin/okf${q}`);
 }
 
-export async function compileOkfIndex(): Promise<{ status: string; path: string }> {
-  return fetchWithAuth('/api/admin/okf/compile', { method: 'POST' });
+export async function compileOkfIndex(
+  sync = false,
+): Promise<{ ok?: boolean; status: string; path?: string; task_id?: string | null; mode?: string }> {
+  const qs = sync ? '?sync=true' : '';
+  return fetchWithAuth(`/api/admin/okf/compile${qs}`, { method: 'POST' });
+}
+
+export async function extractOkfEntries(payload: {
+  topic?: string;
+  video_id?: string;
+  limit?: number;
+  mode?: 'direct' | 'celery';
+} = {}): Promise<{ status: string; task_id?: string; entries_written?: number; paths?: string[]; mode: string }> {
+  return fetchWithAuth('/api/admin/okf/extract', {
+    method: 'POST',
+    body: JSON.stringify({ limit: 20, mode: 'direct', ...payload }),
+  });
+}
+
+export interface OkfTriageItem {
+  path: string;
+  title: string;
+  description?: string;
+  source?: string;
+  teacher?: string;
+  score: number;
+}
+
+export interface OkfTriageResult {
+  entries: {
+    high?: OkfTriageItem[];
+    medium?: OkfTriageItem[];
+    low?: OkfTriageItem[];
+  };
+  counts: { high: number; medium: number; low: number };
+  total: number;
+}
+
+export async function triageOkfStaging(): Promise<OkfTriageResult> {
+  return fetchWithAuth('/api/admin/okf/triage-staging', { method: 'POST' });
+}
+
+/* ── Governed OKF Reviews & Outbox ────────────────────────────────────────── */
+export interface GovernedOkfReviewsResponse {
+  reviews: GovernedOkfReview[];
+  outbox: CorpusSyncOutboxRow[];
+  summary: { total_reviews: number; projected: number; pending_outbox: number };
+}
+
+export async function listGovernedOkfReviews(): Promise<GovernedOkfReviewsResponse> {
+  return fetchWithAuth('/api/admin/okf/governed-reviews');
+}
+
+export async function upsertGovernedOkfReview(payload: {
+  review_id?: string;
+  evidence_id: string;
+  tenant_id?: string;
+  title: string;
+  body: string;
+  concepts?: string[];
+  review_ref: string;
+  review_status?: 'approved' | 'rejected';
+}): Promise<{ ok: boolean; review: GovernedOkfReview }> {
+  return fetchWithAuth('/api/admin/okf/governed-reviews', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function decideGovernedOkfReview(
+  reviewId: string,
+  decision: 'approved' | 'rejected',
+  reviewRef?: string,
+): Promise<{ ok: boolean; review: GovernedOkfReview }> {
+  return fetchWithAuth(`/api/admin/okf/governed-reviews/${encodeURIComponent(reviewId)}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ decision, ...(reviewRef ? { review_ref: reviewRef } : {}) }),
+  });
+}
+
+export async function drainOkfOutbox(sync = true): Promise<{
+  ok: boolean;
+  status: string;
+  mode?: string;
+  delivered?: number;
+  task_id?: string;
+  counts?: Record<string, number>;
+}> {
+  return fetchWithAuth(`/api/admin/okf/outbox/drain?sync=${sync ? 'true' : 'false'}`, {
+    method: 'POST',
+  });
 }
 
 /* ── OKF Review Queue ──────────────────────────────────────────────────────── */
@@ -881,13 +996,20 @@ export async function rejectOkfReview(reviewId: string, notes?: string): Promise
 /* ── Global Settings management ─────────────────────────────────────────────── */
 export interface GlobalSettings {
   web_search_allowed_domains: string[];
+  telemetry_retention_days?: number;
+  redact_pii?: boolean;
 }
 
 export async function getGlobalSettings(): Promise<GlobalSettings> {
   return fetchWithAuth('/api/admin/settings');
 }
 
-export async function updateGlobalSettings(settings: GlobalSettings): Promise<{ status: string; web_search_allowed_domains: string[] }> {
+export async function updateGlobalSettings(settings: Partial<GlobalSettings>): Promise<{
+  status: string;
+  web_search_allowed_domains: string[];
+  telemetry_retention_days?: number;
+  redact_pii?: boolean;
+}> {
   return fetchWithAuth('/api/admin/settings', {
     method: 'POST',
     headers: {
@@ -927,8 +1049,13 @@ export async function fetchObservabilitySummary() {
   return fetchWithAuth('/api/admin/observability/summary');
 }
 
-export async function fetchCostBreakdown() {
-  return fetchWithAuth('/api/admin/cost-breakdown');
+export async function fetchCostBreakdown(tenantId?: string): Promise<CostBreakdown> {
+  const qs = tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : '';
+  return fetchWithAuth(`/api/admin/cost-breakdown${qs}`);
+}
+
+export async function fetchCostUsage(days = 30) {
+  return fetchWithAuth(`/api/admin/cost/usage?days=${days}`);
 }
 
 // ── Routing Dashboard ───────────────────────────────────────────────────────

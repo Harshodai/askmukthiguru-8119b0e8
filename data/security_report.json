@@ -1,33 +1,33 @@
 {
-  "generated_at": "2026-10-03T23:43:51.203454",
+  "generated_at": "2026-11-30T12:19:08.165113",
   "findings": [
     {
       "category": "Legal",
       "check": "Privacy policy file exists",
       "status": "PASS",
-      "detail": "/Users/harshodaikolluru/Public/askmukthiguru-8119b0e8/.claude/worktrees/agent-afea5420cb07165a5/src/test/AdminOverviewPrivacy.test.tsx",
+      "detail": "/private/tmp/amg-pr130-fix/src/test/AdminOverviewPrivacy.test.tsx",
       "fix": ""
     },
     {
       "category": "Legal",
       "check": "Terms of service file exists",
       "status": "PASS",
-      "detail": "/Users/harshodaikolluru/Public/askmukthiguru-8119b0e8/.claude/worktrees/agent-afea5420cb07165a5/src/pages/TermsPage.tsx",
+      "detail": "/private/tmp/amg-pr130-fix/src/pages/TermsPage.tsx",
       "fix": ""
     },
     {
       "category": "Legal",
       "check": "User data deletion capability",
       "status": "PASS",
-      "detail": "Found in 24 location(s)",
+      "detail": "Found in 27 location(s)",
       "fix": ""
     },
     {
       "category": "Legal",
       "check": "PII not logged",
       "status": "WARN",
-      "detail": "Possible PII in log statements: ['backend/app/pipeline/stages/doctrine_cache_stage.py', 'backend/app/api/chat.py']",
-      "fix": "Scrub email/token values from log messages"
+      "detail": "Possible PII in log statements across 18 location(s)",
+      "fix": "Scrub sensitive fields from log messages"
     },
     {
       "category": "Legal",
@@ -53,15 +53,15 @@
     {
       "category": "Security",
       "check": "No dangerouslySetInnerHTML",
-      "status": "PASS",
-      "detail": "No unsafe HTML injection",
-      "fix": ""
+      "status": "WARN",
+      "detail": "Found in: ['src/components/chat/ChatMessage.tsx']",
+      "fix": "Review each usage \u2014 ensure content is sanitized with DOMPurify before rendering"
     },
     {
       "category": "Security",
       "check": "Auth dependency on API routes",
       "status": "PASS",
-      "detail": "Found in 20 route(s)",
+      "detail": "Found in 22 route(s)",
       "fix": ""
     },
     {
@@ -117,14 +117,14 @@
       "category": "Secrets",
       "check": "Password not in API responses",
       "status": "WARN",
-      "detail": "'password' field in responses: ['backend/evaluation/bench.py', 'scripts/build_exact_ml.py']",
+      "detail": "11 response schema check finding(s)",
       "fix": "Exclude password/hash fields from all Pydantic response models"
     },
     {
       "category": "Abuse",
       "check": "Rate limiting on API endpoints",
       "status": "PASS",
-      "detail": "Found in 37 location(s)",
+      "detail": "Found in 45 location(s)",
       "fix": ""
     },
     {
@@ -208,14 +208,14 @@
       "category": "Headers",
       "check": "Nginx config exists",
       "status": "PASS",
-      "detail": "Found: /Users/harshodaikolluru/Public/askmukthiguru-8119b0e8/nginx.conf",
+      "detail": "Found: /private/tmp/amg-pr130-fix/nginx.conf",
       "fix": ""
     }
   ],
   "summary": {
     "total": 30,
-    "pass": 28,
-    "warn": 2,
+    "pass": 27,
+    "warn": 3,
     "fail": 0
   }
 }

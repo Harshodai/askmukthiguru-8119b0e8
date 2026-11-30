@@ -70,9 +70,10 @@ def test_triage_attribution_span(monkeypatch, tmp_path):
     )
 
     payload = {
-        "action": "convert_to_context_header",
-        "interlocutor_role": "guest_leader",
-        "notes": "Tagging as context header",
+        "action": "promote_teacher",
+        "assigned_guru": "preethaji",
+        "interlocutor_role": "teacher",
+        "notes": "Tagging as teacher",
     }
     span_id = "13c161b02e65e7382642b26a5e145e21d77dc47bdfdaff630c74cda39972a507"
     res = client.post(
@@ -84,24 +85,42 @@ def test_triage_attribution_span(monkeypatch, tmp_path):
     assert data["ok"] is True
     assert data["persisted"] is True
     assert "persisted" in data["message"].lower()
-    assert data["decision"] == "mark_unknown"
+    assert data["decision"] == "accept_guru_label"
+    assert data["assigned_guru"] == "preethaji"
+    assert data["interlocutor_role"] == "teacher"
 
-    # Verify decision was persisted to file and is readable by _load_speaker_decisions
+    # Verify decision and metadata were persisted to file
     recorded = admin._load_speaker_decisions(temp_decisions)
-    assert recorded.get(span_id) == "mark_unknown"
+    assert recorded.get(span_id) == "accept_guru_label"
+    recorded_meta = admin._load_speaker_metadata(temp_decisions)
+    assert recorded_meta.get(span_id, {}).get("assigned_guru") == "preethaji"
+    assert recorded_meta.get(span_id, {}).get("interlocutor_role") == "teacher"
 
 
-def test_batch_triage_video():
+def test_batch_triage_video(monkeypatch, tmp_path):
+    from app.api import admin
+
+    orig_conflicts, orig_decisions, orig_transcripts, orig_cert = admin._get_attribution_paths()
+    temp_decisions = tmp_path / "decisions.md"
+    temp_decisions.write_text(orig_decisions.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(
+        admin,
+        "_get_attribution_paths",
+        lambda: (orig_conflicts, temp_decisions, orig_transcripts, orig_cert),
+    )
+
+    span_id = "13c161b02e65e7382642b26a5e145e21d77dc47bdfdaff630c74cda39972a507"
     payload = {
         "video_id": "MmiI3xo5Ju4",
         "action": "reject_all_devotees",
-        "span_ids": ["13c161b02e65e7382642b26a5e145e21d77dc47bdfdaff630c74cda39972a507"],
+        "span_ids": [span_id],
         "notes": "Batch test",
     }
     res = client.post("/api/admin/attribution/video/MmiI3xo5Ju4/batch-triage", json=payload)
     assert res.status_code == 200
     data = res.json()
     assert data["ok"] is True
-    assert data["persisted"] is False  # logged only, never claimed as applied
-    assert "NOT applied" in data["message"]
+    assert data["persisted"] is True
+    assert data["decision"] == "reject_span"
     assert data["affected_spans_count"] == 1
+    assert admin._load_speaker_decisions(temp_decisions).get(span_id) == "reject_span"

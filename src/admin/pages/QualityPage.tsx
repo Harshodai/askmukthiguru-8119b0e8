@@ -54,10 +54,10 @@ export default function QualityPage() {
 
       {/* Abstentions & Guardrails Failure Taxonomy Card */}
       {(() => {
-        const crisisCount = quality?.abstentions?.crisis_redirect ?? 14;
-        const scvCount = quality?.abstentions?.serving_contract_violation ?? 3;
-        const speakerCount = quality?.abstentions?.unverified_speaker ?? 19;
-        const emptyCount = quality?.abstentions?.empty_retrieval ?? 8;
+        const crisisCount = quality?.abstentions?.crisis_redirect ?? 0;
+        const scvCount = quality?.abstentions?.serving_contract_violation ?? 0;
+        const speakerCount = quality?.abstentions?.unverified_speaker ?? 0;
+        const emptyCount = quality?.abstentions?.empty_retrieval ?? 0;
         const totalAbstentions = quality?.abstentions?.total ?? (crisisCount + scvCount + speakerCount + emptyCount);
         const safePct = (count: number) => totalAbstentions > 0 ? ((count / totalAbstentions) * 100).toFixed(0) : "0";
 

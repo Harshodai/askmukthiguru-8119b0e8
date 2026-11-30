@@ -10,6 +10,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,7 +28,7 @@ import {
 import { ChevronDown, Copy, Download, ThumbsUp, ThumbsDown, Info, Cpu } from "lucide-react";
 import { toast } from "sonner";
 import { useQueryTrace } from "@/admin/hooks/useAdminData";
-import { upsertGoldenQuestion } from "@/admin/lib/api";
+import { createAnnotation, upsertGoldenQuestion } from "@/admin/lib/api";
 import { CorpusProvenanceModal } from "./CorpusProvenanceModal";
 import { SpanWaterfall } from "./SpanWaterfall";
 import { JudgeScoreBar } from "./JudgeScoreBar";
@@ -42,6 +51,10 @@ export function TraceDrawer({ queryId, onClose }: Props) {
   const { data: trace, isLoading, error, refetch } = useQueryTrace(queryId);
   const [provenancePointId, setProvenancePointId] = useState<string | null>(null);
   const [promoting, setPromoting] = useState(false);
+  const [showAnnotationForm, setShowAnnotationForm] = useState(false);
+  const [annotationLabel, setAnnotationLabel] = useState<"good" | "bad" | "needs_review">("good");
+  const [annotationNotes, setAnnotationNotes] = useState("");
+  const [savingAnnotation, setSavingAnnotation] = useState(false);
 
   const handlePromoteToGolden = async () => {
     if (!trace?.query?.query_text) {
@@ -63,6 +76,31 @@ export function TraceDrawer({ queryId, onClose }: Props) {
       toast.error(`Failed to promote: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setPromoting(false);
+    }
+  };
+
+  const handleSaveAnnotation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trace?.query?.id && !trace?.response?.id) {
+      toast.error("No trace or response ID available");
+      return;
+    }
+    setSavingAnnotation(true);
+    try {
+      await createAnnotation({
+        response_id: trace?.response?.id,
+        query_id: trace?.query?.id,
+        label: annotationLabel,
+        notes: annotationNotes.trim(),
+        promoted_to_golden: false,
+      });
+      toast.success("Annotation saved");
+      setAnnotationNotes("");
+      setShowAnnotationForm(false);
+    } catch (err) {
+      toast.error(`Failed to save annotation: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSavingAnnotation(false);
     }
   };
 
@@ -344,11 +382,56 @@ export function TraceDrawer({ queryId, onClose }: Props) {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => toast.info("UI preview — annotation API not wired yet")}
+                onClick={() => setShowAnnotationForm((v) => !v)}
               >
-                Add annotation
+                {showAnnotationForm ? "Close annotation" : "Add annotation"}
               </Button>
             </div>
+
+            {showAnnotationForm && (
+              <form onSubmit={handleSaveAnnotation} className="border rounded-md p-3 space-y-3 bg-muted/20">
+                <div className="space-y-1">
+                  <Label className="text-xs">Quality label</Label>
+                  <Select
+                    value={annotationLabel}
+                    onValueChange={(v) => setAnnotationLabel(v as "good" | "bad" | "needs_review")}
+                  >
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="good">good</SelectItem>
+                      <SelectItem value="bad">bad</SelectItem>
+                      <SelectItem value="needs_review">needs_review</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Reviewer notes</Label>
+                  <Textarea
+                    rows={3}
+                    value={annotationNotes}
+                    onChange={(e) => setAnnotationNotes(e.target.value)}
+                    placeholder="Add review notes for this response..."
+                    className="text-xs"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setShowAnnotationForm(false)}
+                    disabled={savingAnnotation}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" disabled={savingAnnotation}>
+                    {savingAnnotation ? "Saving…" : "Save annotation"}
+                  </Button>
+                </div>
+              </form>
+            )}
           </div>
         )}
       </SheetContent>

@@ -905,11 +905,15 @@ class IngestionPipeline:
                 assistant_slug=assistant_slug,
                 **({"tenant_id": tenant_id} if tenant_id else {}),
             )
-            status = result.get("status", "unknown") if isinstance(result, dict) else "unknown"
+            raw_status = result.get("status", "unknown") if isinstance(result, dict) else "unknown"
+            if raw_status in ("ok", "success"):
+                status = "ok"
+            elif raw_status == "partial":
+                status = "partial"
+            else:
+                status = "failed"
             error_log = (
-                result.get("message")
-                if status not in ("success",) and isinstance(result, dict)
-                else None
+                result.get("message") if status != "ok" and isinstance(result, dict) else None
             )
             chunks_added = result.get("chunks_indexed", 0) if isinstance(result, dict) else 0
         except Exception:
@@ -921,7 +925,7 @@ class IngestionPipeline:
                         "source": url,
                         "chunks_added": 0,
                         "duration_ms": duration_ms,
-                        "status": "error",
+                        "status": "failed",
                         "error_log": "Uncaught exception during ingestion (see application logs)",
                     }
                 )

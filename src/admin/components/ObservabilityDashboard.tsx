@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Activity, Cpu, HardDrive, Zap, DollarSign, ShieldCheck, RefreshCw } from 'lucide-react';
-import { fetchObservabilitySummary } from '@/admin/lib/api';
+import { fetchObservabilitySummary, fetchCostBreakdown } from '@/admin/lib/api';
+import { CostBudgetCard } from '@/admin/components/CostBudgetCard';
+import type { CostBreakdown } from '@/admin/types';
 import { Button } from '@/components/ui/button';
 
 interface ObservabilitySummary {
@@ -15,7 +17,7 @@ interface ObservabilitySummary {
   p95_latency_ms: number;
   error_rate_pct: number;
   total_cost_usd: number;
-  budget_remaining_usd: number;
+  budget_remaining_usd: number | null;
   cache_hit_rate: number;
   circuit_breaker_state: string;
   avg_faithfulness: number;
@@ -75,14 +77,19 @@ function MetricItem({ label, value, icon: Icon }: { label: string; value: string
 
 export function ObservabilityDashboard() {
   const [summary, setSummary] = useState<ObservabilitySummary | null>(null);
+  const [costBreakdown, setCostBreakdown] = useState<CostBreakdown | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const fetchData = async () => {
     try {
       setError(null);
-      const data = await fetchObservabilitySummary();
+      const [data, cost] = await Promise.all([
+        fetchObservabilitySummary(),
+        fetchCostBreakdown().catch(() => null),
+      ]);
       setSummary(data);
+      if (cost) setCostBreakdown(cost);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load');
     } finally {
@@ -217,12 +224,18 @@ export function ObservabilityDashboard() {
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-2 md:grid-cols-3 gap-6">
-            <MetricItem label="Total Spent" value={`$${summary.total_cost_usd.toFixed(2)}`} icon={DollarSign} />
-            <MetricItem label="Budget Remaining" value={`$${summary.budget_remaining_usd.toFixed(2)}`} icon={DollarSign} />
+            <MetricItem label="Total Spent" value={`$${(summary.total_cost_usd ?? 0).toFixed(4)}`} icon={DollarSign} />
+            <MetricItem
+              label="Budget Remaining"
+              value={summary.budget_remaining_usd != null ? `$${summary.budget_remaining_usd.toFixed(2)}` : 'Unavailable'}
+              icon={DollarSign}
+            />
             <MetricItem label="Queries Served" value={summary.total_queries.toLocaleString()} icon={Activity} />
           </div>
         </CardContent>
       </Card>
+
+      <CostBudgetCard cost={costBreakdown} />
     </div>
   );
 }

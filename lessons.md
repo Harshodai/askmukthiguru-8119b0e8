@@ -1,5 +1,11 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Nov 30, 2026 — Pre-cutover `canonical_evidence` gate, English voice fallback & dock backdrop
+### L-CANONICAL-EVIDENCE-GATE-NEEDS-PROVISIONED-COLLECTION-1 (2026-11-30). Never enforce `canonical_evidence` DB lookup in production before `CANONICAL_EVIDENCE_COLLECTION` or `evidence_id` exists.
+- **What:** PR #130 (`55d1352d5`) made `citations_current` (`chat_evidence.py`) enforce `public.canonical_evidence` whenever `IS_PRODUCTION=true`, even though Railway had `CANONICAL_EVIDENCE_COLLECTION` unset, `canonical_evidence`/`source_releases` = 0 rows, and `first_person_v13_shadow` active in Qdrant — causing 100% of `FPContextHarness` `SERVE` results to abstain (`gates=canonical_evidence:1`). Separately, English `useSpeechRecognition` (`useSarvam: false`) errored on `'network'` without `MediaRecorder` fallback, and `chat-composer-dock`'s `to-transparent` top fade let scrolled cards bleed behind `QuotaCounter`.
+- **Rule:** Gate `canonical_evidence` lookup on `CANONICAL_EVIDENCE_COLLECTION`, `canonical_chat_local_enabled`, or explicit `evidence_id`; auto-fallback `SpeechRecognition` `'network'`/`'service-not-allowed'` to `MediaRecorder` + `/api/speech/stt`; keep `chat-composer-dock` opaque (`bg-background/95`).
+- **Pin:** `backend/services/chat_evidence.py`, `backend/tests/test_first_person_canonical_parity.py`, `src/hooks/useSpeechRecognition.ts`, `src/test/useSpeechRecognition.test.ts`, `src/components/chat/ChatInterface.tsx`.
+
 ## November 29, 2026 — WhatsApp confirmation and Brevo IP refusal
 
 - Website possession of a forwarded link is not final phone ownership proof. Stage website approval, then redeem only after a signed reply from the originating WhatsApp conversation; keep optional storage off and recheck channel consent during delayed processing.

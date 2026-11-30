@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatComposer } from './ChatComposer';
@@ -243,5 +243,125 @@ describe('ChatComposer keyboard behavior', () => {
 
     expect(onSubmit).toHaveBeenCalledTimes(2);
     expect(onSubmit).toHaveBeenLastCalledWith(expect.anything(), 'Question 2');
+  });
+
+  it('shows Voice Mode button when input & attachments are empty and switches to Send when draft exists', () => {
+    const onOpenVoiceMode = vi.fn();
+    const { rerender } = render(
+      <ChatComposer
+        inputValue=""
+        inputRef={{ current: null }}
+        attachedFiles={[]}
+        onAddFile={vi.fn()}
+        onRemoveFile={vi.fn()}
+        onInputChange={vi.fn()}
+        onKeyDown={vi.fn()}
+        onSubmit={vi.fn()}
+        onStop={vi.fn()}
+        isTyping={false}
+        isStreaming={false}
+        isAwaitingSereneMind={false}
+        isQuotaExceeded={false}
+        isListening={false}
+        isHandsFreeVoice={false}
+        currentLanguage="en"
+        voiceEnabled={false}
+        ttsEnabled={false}
+        isSpeaking={false}
+        inputFocused={false}
+        isLandingMode={false}
+        onVoiceToggle={vi.fn()}
+        onHandsFreeVoiceToggle={vi.fn()}
+        onOpenVoiceMode={onOpenVoiceMode}
+        onTtsToggle={vi.fn()}
+        onLanguageChange={vi.fn()}
+        capabilities={{
+          sereneMind: true,
+          guidedMeditation: true,
+          textAttachments: true,
+          voiceInput: true,
+        }}
+        onSereneMind={vi.fn()}
+        onGuidedMeditation={vi.fn()}
+        onFocus={vi.fn()}
+        onBlur={vi.fn()}
+        onSlashCommand={vi.fn()}
+      />,
+    );
+
+    const voiceModeBtn = screen.getByTestId('open-voice-mode-button');
+    expect(voiceModeBtn).toBeInTheDocument();
+    expect(screen.getByTestId('start-voice-input-button')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /send message/i })).toBeNull();
+    fireEvent.click(voiceModeBtn);
+    expect(onOpenVoiceMode).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ChatComposer
+        inputValue="Namaste"
+        inputRef={{ current: null }}
+        attachedFiles={[]}
+        onAddFile={vi.fn()}
+        onRemoveFile={vi.fn()}
+        onInputChange={vi.fn()}
+        onKeyDown={vi.fn()}
+        onSubmit={vi.fn()}
+        onStop={vi.fn()}
+        isTyping={false}
+        isStreaming={false}
+        isAwaitingSereneMind={false}
+        isQuotaExceeded={false}
+        isListening={false}
+        isHandsFreeVoice={false}
+        currentLanguage="en"
+        voiceEnabled={false}
+        ttsEnabled={false}
+        isSpeaking={false}
+        inputFocused={false}
+        isLandingMode={false}
+        onVoiceToggle={vi.fn()}
+        onHandsFreeVoiceToggle={vi.fn()}
+        onOpenVoiceMode={onOpenVoiceMode}
+        onTtsToggle={vi.fn()}
+        onLanguageChange={vi.fn()}
+        capabilities={{
+          sereneMind: true,
+          guidedMeditation: true,
+          textAttachments: true,
+          voiceInput: true,
+        }}
+        onSereneMind={vi.fn()}
+        onGuidedMeditation={vi.fn()}
+        onFocus={vi.fn()}
+        onBlur={vi.fn()}
+        onSlashCommand={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('open-voice-mode-button')).toBeNull();
+    expect(screen.getByRole('button', { name: /send message/i })).toBeInTheDocument();
+  });
+
+  it('renders inline dictation bar with interim transcript and Stop control when listening', () => {
+    const onVoiceToggle = vi.fn();
+    renderComposer({
+      inputValue: '',
+      isListening: true,
+      interimTranscript: 'How to cultivate stillness',
+      voiceTransportMode: 'streaming',
+      onVoiceToggle,
+      capabilities: {
+        sereneMind: false,
+        guidedMeditation: false,
+        textAttachments: false,
+        voiceInput: true,
+      },
+    });
+
+    const bar = screen.getByTestId('inline-dictation-bar');
+    expect(bar).toBeInTheDocument();
+    expect(bar).toHaveTextContent('How to cultivate stillness');
+    fireEvent.click(within(bar).getByRole('button', { name: /stop/i }));
+    expect(onVoiceToggle).toHaveBeenCalledTimes(1);
   });
 });

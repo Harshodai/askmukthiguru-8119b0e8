@@ -29,6 +29,7 @@ vi.mock('@/admin/hooks/useAdminData', () => ({
   useRetrievalHealth: () => mockUseRetrievalHealth(),
   useTopFailures: () => mockUseTopFailures(),
   useOperationsSnapshot: () => mockUseOperationsSnapshot(),
+  useCostBreakdown: () => ({ data: undefined }),
   usePromptVersions: () => mockUsePromptVersions(),
   useModels: () => mockUseModels(),
   useQuality: () => mockUseQuality(),

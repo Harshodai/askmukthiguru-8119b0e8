@@ -1,7 +1,7 @@
 # Meta WhatsApp Business Coexistence Onboarding & Production Setup Guide
 
-**Author:** AskMukthiGuru Engineering  
-**Date:** 2026-11-21  
+**Author:** AskMukthiGuru Engineering
+**Date:** 2026-11-21
 **Scope:** Running AskMukthiGuru Direct Companion alongside the existing physical WhatsApp Business mobile app on the owner's phone without number migration, deletion, or downtime.
 
 ---
@@ -85,9 +85,9 @@ The following is intended behavior, not delivery evidence. Offer human help only
 ### Step 2: Webhook Registration
 1. In the left navigation, navigate to **WhatsApp** $\rightarrow$ **Configuration**.
 2. Under **Webhook**, click **Edit**:
-   - **Callback URL**:  
+   - **Callback URL**:
      `https://askmukthiguru-8119b0e8-production.up.railway.app/api/whatsapp/webhook`
-   - **Verify Token**:  
+   - **Verify Token**:
      A secure random string (must match `META_VERIFY_TOKEN` in the receiver's secure runtime settings).
 3. Click **Verify and Save**. Meta will issue a GET request with `hub.mode=subscribe` and `hub.verify_token`.
 4. Subscribe to the WhatsApp `messages` webhook field. Inbound messages and `sent`, `delivered`, `read`, `failed` callbacks arrive under that field; do not copy Messenger's separate delivery/read field names. Confirm coexistence-specific subscriptions with the eligible provider. Historical sync is not enabled by default.

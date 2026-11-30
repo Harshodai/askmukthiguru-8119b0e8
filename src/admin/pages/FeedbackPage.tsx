@@ -40,12 +40,17 @@ const FeedbackPage = () => {
   const entries = useMemo<FeedbackEntry[]>(() => {
     if (!Array.isArray(feedbackRows)) return [];
     return feedbackRows.map((row) => {
-      const qId = (row.metadata_json?.query_id || row.metadata_json?.trace_id || row.metadata_json?.id || row.id) as string;
+      const meta = row.metadata_json ?? {};
+      const qId = String(meta.query_id || meta.trace_id || meta.id || row.id || "");
+      const rawTags = meta.feedback_tags;
+      const tags = Array.isArray(rawTags)
+        ? rawTags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : [];
       return {
         messageId: row.id,
         queryId: qId,
         vote: row.rating > 0 ? 'up' : 'down',
-        tags: [],
+        tags,
         comment: row.feedback_text || row.comment || undefined,
         timestamp: row.created_at ? new Date(row.created_at) : new Date(0),
       };

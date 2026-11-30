@@ -17,66 +17,10 @@ import {
   useQueries,
   useEvalRuns,
   useAlertRules,
+  useModelPricing,
 } from "@/admin/hooks/useAdminData";
-import { Download, Info } from "lucide-react";
+import { Download } from "lucide-react";
 import { toast } from "sonner";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-
-const SARVAM_PRICING = [
-  {
-    model: "sarvam-30b",
-    input: "₹2.5",
-    cachedInput: "₹1.5",
-    output: "₹10",
-    unit: "per 1M tokens",
-    tooltip: "Chat completion pricing from Sarvam API docs: input, cached input, and output are billed separately.",
-  },
-  {
-    model: "sarvam-105b",
-    input: "₹4",
-    cachedInput: "₹2.5",
-    output: "₹16",
-    unit: "per 1M tokens",
-    tooltip: "Higher-capability chat model. Use for complex reasoning and agentic workloads.",
-  },
-  {
-    model: "mayura:v1",
-    input: "₹20",
-    cachedInput: "—",
-    output: "—",
-    unit: "per 10K characters",
-    tooltip: "Translation is billed per character and rounded to the nearest character per request.",
-  },
-  {
-    model: "saaras:v3",
-    input: "₹30",
-    cachedInput: "—",
-    output: "—",
-    unit: "per audio hour",
-    tooltip: "Speech-to-text is billed per second of audio, shown here as the hourly equivalent.",
-  },
-  {
-    model: "bulbul:v3",
-    input: "₹30",
-    cachedInput: "—",
-    output: "—",
-    unit: "per 10K characters",
-    tooltip: "Text-to-speech beta pricing. Billed per character and rounded per request.",
-  },
-  {
-    model: "document-digitization",
-    input: "₹0.5",
-    cachedInput: "—",
-    output: "—",
-    unit: "per page",
-    tooltip: "Document digitization API price from Sarvam docs. Maximum page limits can apply by endpoint.",
-  },
-];
 
 function downloadCsv(filename: string, rowsIn: Array<Record<string, unknown>> | unknown[]) {
   const rows = Array.isArray(rowsIn) ? (rowsIn as Array<Record<string, unknown>>) : [];
@@ -107,11 +51,12 @@ export default function SettingsPage() {
   const [retention, setRetention] = useState([90]);
   const [redactPii, setRedactPii] = useState(true);
   const [allowedDomains, setAllowedDomains] = useState<string>("");
-  const [isSaving, setIsSaving] = useState(false);
+  const [isSavingDomains, setIsSavingDomains] = useState(false);
+  const [isSavingPrivacy, setIsSavingPrivacy] = useState(false);
   const { data: queries } = useQueries({ limit: 1000 });
   const { data: runs } = useEvalRuns();
   const { data: rules } = useAlertRules();
-  const pricingRows = SARVAM_PRICING;
+  const { data: pricingRows = [], isLoading: pricingLoading } = useModelPricing();
 
   useEffect(() => {
     getGlobalSettings()
@@ -119,24 +64,49 @@ export default function SettingsPage() {
         if (data && Array.isArray(data.web_search_allowed_domains)) {
           setAllowedDomains(data.web_search_allowed_domains.join(", "));
         }
+        if (typeof data?.telemetry_retention_days === "number") {
+          setRetention([data.telemetry_retention_days]);
+        }
+        if (typeof data?.redact_pii === "boolean") {
+          setRedactPii(data.redact_pii);
+        }
       })
       .catch((err) => {
         console.error("Failed to load settings:", err);
       });
   }, []);
 
+  const handleSavePrivacy = async () => {
+    setIsSavingPrivacy(true);
+    try {
+      const res = await updateGlobalSettings({
+        telemetry_retention_days: retention[0] ?? 90,
+        redact_pii: redactPii,
+      });
+      if (res && res.status === "success") {
+        toast.success("Retention & privacy settings saved");
+      } else {
+        toast.error("Failed to save retention & privacy settings");
+      }
+    } catch (err) {
+      toast.error("Failed to save settings: " + (err as Error).message);
+    } finally {
+      setIsSavingPrivacy(false);
+    }
+  };
+
   const handleSaveDomains = async () => {
-    setIsSaving(true);
+    setIsSavingDomains(true);
     try {
       const domainsArray = (allowedDomains || "")
         .split(",")
         .map((d) => d.trim().toLowerCase())
         .filter((d) => d.length > 0);
-      
+
       const res = await updateGlobalSettings({
-        web_search_allowed_domains: domainsArray
+        web_search_allowed_domains: domainsArray,
       });
-      
+
       if (res && res.status === "success") {
         if (Array.isArray(res.web_search_allowed_domains)) {
           setAllowedDomains(res.web_search_allowed_domains.join(", "));
@@ -149,7 +119,7 @@ export default function SettingsPage() {
       console.error("Failed to save domains:", err);
       toast.error("Failed to save settings: " + (err as Error).message);
     } finally {
-      setIsSaving(false);
+      setIsSavingDomains(false);
     }
   };
 
@@ -163,7 +133,7 @@ export default function SettingsPage() {
       </div>
 
       <Card>
-        <CardHeader><CardTitle className="text-base">Retention & privacy</CardTitle></CardHeader>
+        <CardHeader><CardTitle className="text-base">Retention &amp; privacy</CardTitle></CardHeader>
         <CardContent className="space-y-4 text-sm">
           <div>
             <div className="flex justify-between mb-2">
@@ -175,6 +145,11 @@ export default function SettingsPage() {
           <div className="flex items-center justify-between">
             <span>PII redaction before persistence</span>
             <Switch checked={redactPii} onCheckedChange={setRedactPii} />
+          </div>
+          <div className="flex justify-end">
+            <Button size="sm" onClick={handleSavePrivacy} disabled={isSavingPrivacy}>
+              {isSavingPrivacy ? "Saving..." : "Save privacy settings"}
+            </Button>
           </div>
         </CardContent>
       </Card>
@@ -193,8 +168,8 @@ export default function SettingsPage() {
               onChange={(e) => setAllowedDomains(e.target.value)}
             />
             <div className="flex justify-end">
-              <Button size="sm" onClick={handleSaveDomains} disabled={isSaving}>
-                {isSaving ? "Saving..." : "Save domains"}
+              <Button size="sm" onClick={handleSaveDomains} disabled={isSavingDomains}>
+                {isSavingDomains ? "Saving..." : "Save domains"}
               </Button>
             </div>
           </div>
@@ -257,50 +232,43 @@ export default function SettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Sarvam pricing (INR)</CardTitle>
+          <CardTitle className="text-base">Model pricing (per 1K tokens)</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <TooltipProvider>
+          {pricingLoading ? (
+            <div className="p-6 text-sm text-muted-foreground">Loading model pricing…</div>
+          ) : !(pricingRows ?? []).length ? (
+            <div className="p-6 text-sm text-muted-foreground">
+              No model pricing rows configured in <code>model_pricing</code>.
+            </div>
+          ) : (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Service</TableHead>
-                  <TableHead className="text-right">Input</TableHead>
-                  <TableHead className="text-right">Cached input</TableHead>
-                  <TableHead className="text-right">Output</TableHead>
-                  <TableHead>Unit</TableHead>
-                  <TableHead className="w-10"></TableHead>
+                  <TableHead>Model</TableHead>
+                  <TableHead className="text-right">Input / 1K</TableHead>
+                  <TableHead className="text-right">Output / 1K</TableHead>
+                  <TableHead>Currency</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {(pricingRows ?? []).map((p) => (
                   <TableRow key={p.model}>
                     <TableCell className="font-mono text-xs">{p.model}</TableCell>
-                    <TableCell className="text-right tabular-nums">{p.input}</TableCell>
-                    <TableCell className="text-right tabular-nums">{p.cachedInput}</TableCell>
-                    <TableCell className="text-right tabular-nums">{p.output}</TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{p.unit}</TableCell>
-                    <TableCell className="text-right">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label="Information"
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            <Info className="h-4 w-4" />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent className="max-w-72">
-                          {p.tooltip}
-                        </TooltipContent>
-                      </Tooltip>
+                    <TableCell className="text-right tabular-nums">
+                      ${Number(p.input_per_1k ?? 0).toFixed(6)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      ${Number(p.output_per_1k ?? 0).toFixed(6)}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {p.currency || "USD"}
                     </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
-          </TooltipProvider>
+          )}
         </CardContent>
       </Card>
     </div>

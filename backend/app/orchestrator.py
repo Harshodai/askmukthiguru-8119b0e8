@@ -31,6 +31,7 @@ from app.security_utils import is_benchmark_request
 from app.telemetry_sink import QueryTrace
 from rag.memory import normalize_session_id
 from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
+from services.cost_tracker import token_accumulator_var
 from services.seeker.consent import requires_current_learning_state
 from services.tenant_context import TenantContext, get_tenant_id_from_user
 
@@ -120,6 +121,23 @@ class ChatRequestOrchestrator:
             raise HTTPException(
                 status_code=504,
                 detail="The Guru took too long to respond. Please try again.",
+            )
+
+        acc = token_accumulator_var.get()
+        if acc is not None and (
+            acc.tokens_in > 0
+            or acc.tokens_out > 0
+            or acc.cost_usd > 0
+            or acc.estimated_cost_usd > 0
+            or acc.llm_calls
+        ):
+            total_cost = acc.cost_usd + acc.estimated_cost_usd
+            result = result.with_token_usage(
+                prompt_tokens=acc.tokens_in,
+                completion_tokens=acc.tokens_out,
+                cost_estimate=round(total_cost, 6) if total_cost > 0 else 0.0,
+                model_used=acc.model or None,
+                model_provider=acc.provider or None,
             )
 
         if not chat_body.incognito:
@@ -227,6 +245,9 @@ class ChatRequestOrchestrator:
                     query_text=user_msg,
                     model=result.model_used or "unknown",
                     latency_ms=result.latency_ms,
+                    prompt_tokens=getattr(result, "prompt_tokens", None),
+                    completion_tokens=getattr(result, "completion_tokens", None),
+                    cost_estimate=getattr(result, "cost_estimate", None),
                     status="ok" if result.intent != "ERROR" else "error",
                     created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     response_text=result.final_answer,

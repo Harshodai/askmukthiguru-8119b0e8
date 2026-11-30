@@ -124,17 +124,12 @@ async def test_get_admins_does_not_require_postgrest_relationship(mock_get_clien
         {"user_id": "user-1", "role": "admin", "created_at": "2026-11-28T00:00:00Z"},
         {"user_id": "user-missing", "role": "admin", "created_at": None},
     ]
-    users_query = MagicMock()
-    users_query.in_.return_value.limit.return_value.execute.return_value.data = [
-        {"id": "user-1", "email": "faculty@example.com"}
-    ]
+    supabase.auth.admin.list_users.return_value = [{"id": "user-1", "email": "faculty@example.com"}]
 
     def table(name):
         query = MagicMock()
         if name == "user_roles":
             query.select.return_value = roles_query
-        elif name == "auth_users":
-            query.select.return_value = users_query
         else:  # pragma: no cover - protects this test from silently querying another table
             raise AssertionError(f"unexpected table: {name}")
         return query

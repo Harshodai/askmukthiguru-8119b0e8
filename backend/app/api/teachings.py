@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container_async
 from app.sanitization import sanitize_log_input
-from services.auth_service import get_current_user_from_supabase
+from services.auth_service import require_aal2
 from services.okf_quality_filter import _LEAKAGE_RE
 
 logger = logging.getLogger(__name__)
@@ -379,7 +379,7 @@ async def get_wisdom_tips(container: ServiceContainer = Depends(get_container_as
 
 @router.get("/admin/teachings/curated")
 async def get_curated_teachings(
-    user: dict = Depends(get_current_user_from_supabase),
+    user: dict = Depends(require_aal2),
 ) -> list[dict]:
     """Admin: view all curated guru teachings in the library."""
     if not user.get("is_superuser", False):
@@ -390,7 +390,7 @@ async def get_curated_teachings(
 @router.post("/admin/teachings/curated")
 async def add_curated_teaching(
     item: dict,
-    user: dict = Depends(get_current_user_from_supabase),
+    user: dict = Depends(require_aal2),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Admin: add an authentic guru teaching to the curated library."""
@@ -402,10 +402,16 @@ async def add_curated_teaching(
     source = (item.get("source") or "Master Discourse").strip()
     category = (item.get("category") or "Wisdom").strip()
     locator = {k: item[k] for k in ("span_id", "point_id", "video_id", "start_ms") if k in item}
+    if "start_ms" in locator and isinstance(locator["start_ms"], str):
+        raw_ms = locator["start_ms"].strip()
+        if raw_ms.isdigit():
+            locator["start_ms"] = int(raw_ms)
     if not _has_locator(locator):
         locator = {}
     # GURU-012: an admin tip credits a teacher only with a locator.
-    teacher = (item.get("teacher") or DEFAULT_TEACHER).strip() if locator else ""
+    raw_teacher = item.get("teacher")
+    teacher_str = raw_teacher.strip() if isinstance(raw_teacher, str) else ""
+    teacher = (teacher_str or DEFAULT_TEACHER) if locator else ""
 
     library = _get_curated_library()
     new_entry = {
@@ -424,7 +430,7 @@ async def add_curated_teaching(
     if redis_client is not None:
         try:
             redis_client.delete(TIPS_CACHE_KEY)
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
             logger.warning("Tips cache delete failed: %s", exc)
 
     await _generate_tips(container)
@@ -434,7 +440,7 @@ async def add_curated_teaching(
 @router.delete("/admin/teachings/curated/{item_id}")
 async def delete_curated_teaching(
     item_id: str,
-    user: dict = Depends(get_current_user_from_supabase),
+    user: dict = Depends(require_aal2),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Admin: delete a teaching from the curated library."""
@@ -451,7 +457,7 @@ async def delete_curated_teaching(
     if redis_client is not None:
         try:
             redis_client.delete(TIPS_CACHE_KEY)
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
             logger.warning("Tips cache delete failed: %s", exc)
 
     await _generate_tips(container)
@@ -460,7 +466,7 @@ async def delete_curated_teaching(
 
 @router.post("/admin/teachings/regenerate")
 async def regenerate_wisdom_tips(
-    user: dict = Depends(get_current_user_from_supabase),
+    user: dict = Depends(require_aal2),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict:
     """Admin: drop the cached tips and rebuild them immediately."""

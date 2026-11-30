@@ -60,6 +60,7 @@ vi.mock('@/admin/hooks/useAdminData', () => ({
   useEvalRuns: vi.fn(() => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() })),
   useGoldenQuestions: vi.fn(() => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() })),
   useIngestionRuns: vi.fn(() => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() })),
+  useIngestJobs: vi.fn(() => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() })),
   useIngestionHealth: vi.fn(() => ({ data: { total_runs: 0, ok: 0, partial: 0, failed: 0, total_chunks: 0 }, isLoading: false, isError: false, refetch: vi.fn() })),
 }));
 
@@ -112,7 +113,7 @@ describe('Admin 10 Pages Resiliency Test Suite', () => {
   it('renders TriggersPage without throwing on empty/null data', async () => {
     renderWithProviders(<TriggersPage />);
     expect(screen.getByText('Triggers')).toBeDefined();
-    expect(screen.getByText('Serene Mind highlight')).toBeDefined();
+    expect(screen.getByText('Distress & Serene Mind highlight')).toBeDefined();
   });
 
   it('renders TopicsPage without throwing on empty/null data', async () => {

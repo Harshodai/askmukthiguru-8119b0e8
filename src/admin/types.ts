@@ -95,6 +95,7 @@ export interface TriggerEvent {
   query_id: string;
   trigger_name:
     | "serene_mind"
+    | "DISTRESS"
     | "fallback"
     | "safety"
     | "meditation"
@@ -482,6 +483,7 @@ export interface AttributionTurn {
   text: string;
   corpus_teacher: string;
   predicted_guru: string;
+  assigned_guru?: string | null;
   cosine: number;
   margin: number;
   category: "crossover" | "third_party" | "ambient";
@@ -633,4 +635,78 @@ export interface QdrantOptimizeResult {
   actions: string[];
   before: QdrantIndexHealth;
   after: QdrantIndexHealth;
+}
+
+export interface ModelCostBreakdown {
+  tokens_in?: number;
+  tokens_out?: number;
+  total_tokens?: number;
+  cost_usd?: number;
+  calls?: number;
+  requests?: number;
+  count?: number;
+}
+
+export interface CostBreakdown {
+  tenant_id: string;
+  total_usd: number;
+  total_tokens_in: number;
+  total_tokens_out: number;
+  total_tokens: number;
+  by_model: Record<string, ModelCostBreakdown>;
+  by_provider: Record<string, ModelCostBreakdown>;
+  unique_users: number;
+  unique_sessions: number;
+  openrouter_budget_guard_enabled?: boolean;
+  daily_budget_usd?: number | null;
+  monthly_budget_usd?: number | null;
+  daily_spent_usd?: number | null;
+  monthly_spent_usd?: number | null;
+  daily_remaining_usd?: number | null;
+  monthly_remaining_usd?: number | null;
+  budget_remaining_usd?: number | null;
+}
+
+export interface IngestJobRow {
+  id: string;
+  source_url: string;
+  source_type?: string | null;
+  status: "pending" | "running" | "completed" | "failed" | string;
+  progress_pct?: number;
+  chunks_indexed?: number;
+  error_message?: string | null;
+  worker_id?: string | null;
+  created_at?: ISODate | null;
+  started_at?: ISODate | null;
+  completed_at?: ISODate | null;
+}
+
+export interface GovernedOkfReview {
+  review_id: string;
+  revision_id: string;
+  evidence_id: string;
+  tenant_id: string;
+  title: string;
+  body: string;
+  concepts: string[];
+  reviewer_id: string;
+  review_ref: string;
+  review_status: "approved" | "rejected";
+  reviewed_at: ISODate;
+  projected?: boolean;
+  projection_in_sync?: boolean;
+  projection_revision_id?: string | null;
+}
+
+export interface CorpusSyncOutboxRow {
+  id: number;
+  event_type: string;
+  source_id: string;
+  evidence_id?: string | null;
+  target_store: string;
+  status: string;
+  retry_count: number;
+  last_error?: string | null;
+  created_at?: ISODate;
+  processed_at?: ISODate | null;
 }

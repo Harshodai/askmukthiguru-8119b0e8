@@ -12,6 +12,7 @@ Usage:
   text = transcribe_with_whisper(video_id, audio)
 """
 
+import importlib.util
 import logging
 import os
 import subprocess
@@ -33,6 +34,11 @@ logger = logging.getLogger(__name__)
 _WHISPERX_TTL_SECONDS = 3600.0  # 1 hour
 _whisperx_results: dict[str, tuple[dict, float]] = {}
 _whisperx_lock = threading.Lock()
+
+
+def is_mlx_whisper_available() -> bool:
+    """Return True if the mlx_whisper package can be imported in this environment."""
+    return importlib.util.find_spec("mlx_whisper") is not None
 
 
 def _evict_stale_whisperx_locked(now: float) -> None:
