@@ -147,11 +147,12 @@ def test_okf_review_includes_metadata_and_approve_reject_write_audit(
 
     list_resp = client.get("/api/admin/okf/review")
     assert list_resp.status_code == 200
-    items = {item["filename"]: item for item in list_resp.json()["entries"]}
+    items = {item["id"]: item for item in list_resp.json()}
     assert items["entry_approve.md"]["source_video_title"] == "Morning Satsang"
     assert items["entry_approve.md"]["guru_slug"] == "sri-bhagavan"
 
-    audit_table = _chainable_table(single_data=[{"id": "audit-1"}])
+    audit_table = _chainable_table(single_data=[])
+    audit_table.execute.side_effect = lambda: SimpleNamespace(data=[])
     mock_client = MagicMock()
     mock_client.table.return_value = audit_table
 
@@ -170,18 +171,17 @@ def test_okf_review_includes_metadata_and_approve_reject_write_audit(
     assert reject_resp.status_code == 200
     assert (staging / "_rejected" / "entry_reject.md").exists()
 
-    upsert_calls = [call.args[0] for call in audit_table.upsert.call_args_list]
-    assert len(upsert_calls) == 2
-    assert upsert_calls[0]["status"] == "approved"
-    assert upsert_calls[0]["source_video_title"] == "Morning Satsang"
-    assert upsert_calls[0]["guru_slug"] == "sri-bhagavan"
-    assert upsert_calls[1]["status"] == "rejected"
-    assert upsert_calls[1]["reviewer_notes"] == "Needs fuller context"
-    assert upsert_calls[1]["guru_slug"] == "sri-amma"
+    insert_calls = [call.args[0] for call in audit_table.insert.call_args_list]
+    assert len(insert_calls) == 2
+    assert insert_calls[0]["status"] == "approved"
+    assert insert_calls[0]["source_video_title"] == "Morning Satsang"
+    assert insert_calls[0]["guru_slug"] == "sri-bhagavan"
+    assert insert_calls[1]["status"] == "rejected"
+    assert insert_calls[1]["reviewer_notes"] == "Needs fuller context"
+    assert insert_calls[1]["guru_slug"] == "sri-amma"
 
 
 def test_okf_compile_dispatches_celery_and_falls_back_to_sync(admin_user, tmp_path, monkeypatch):
-    monkeypatch.setattr("app.config.settings.celery_task_always_eager", False, raising=False)
     mock_task = MagicMock()
     mock_task.id = "celery-okf-42"
 
@@ -305,9 +305,10 @@ def test_governed_okf_reviews_crud_decision_and_drain(admin_user):
         assert drain_resp.status_code == 200
         assert drain_resp.json() == {
             "ok": True,
-            "status": "drained",
+            "status": "ok",
             "delivered": 1,
             "mode": "sync",
+            "counts": {"okf": 1},
         }
 
 
@@ -339,12 +340,13 @@ def test_ingest_jobs_and_ingest_url_route_paths(admin_user):
             assert resp.json()[0]["id"] == "job-1"
 
     mock_task = MagicMock(id="web-task-1")
+    mock_task.delay.return_value = mock_task
     with (
         patch(
             "ingestion.web_ingest_pipeline._validate_and_normalize",
             new=AsyncMock(return_value="https://example.com/guide"),
         ),
-        patch("tasks.web_ingest_tasks.ingest_url_task.delay", return_value=mock_task),
+        patch("tasks.web_ingest_tasks.ingest_url_task", mock_task),
     ):
         url_resp = client.post("/api/admin/ingest-url", json={"url": "https://example.com/guide"})
         assert url_resp.status_code == 200
@@ -389,7 +391,7 @@ def test_create_annotation_and_blank_id_upserts_and_settings(admin_user):
             "annotations": ann_tbl,
             "alert_rules": rules_tbl,
             "golden_questions": gq_tbl,
-            "admin_settings": settings_tbl,
+            "app_settings": settings_tbl,
         }[name]
 
     mock_client.table.side_effect = _table
@@ -455,16 +457,16 @@ def test_cost_breakdown_includes_tokens_and_openrouter_budget(admin_user):
         unique_users=3,
         unique_sessions=5,
     )
-    fake_ledger = {
-        "available": True,
-        "daily_cap_usd": 10.0,
-        "monthly_cap_usd": 100.0,
-        "daily_spent_usd": 2.5,
-        "monthly_spent_usd": 14.0,
-    }
+    fake_ledger = (2.5, 14.0)
+    budget_settings = SimpleNamespace(
+        openrouter_budget_guard_enabled=True,
+        openrouter_daily_budget_usd=10.0,
+        openrouter_monthly_budget_usd=100.0,
+    )
     with (
         patch("services.cost_tracker.get_cost_tracker") as mock_tracker_fn,
-        patch("app.runtime_budget.read_spend_ledger", return_value=fake_ledger),
+        patch("app.api.admin.read_spend_ledger", return_value=fake_ledger),
+        patch("app.api.admin.settings", budget_settings),
     ):
         mock_tracker_fn.return_value.get_usage_report.return_value = fake_report
         resp = client.get("/api/admin/cost-breakdown")
