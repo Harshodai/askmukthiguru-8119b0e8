@@ -2775,6 +2775,9 @@ def _build_related_clip(clip: dict[str, Any], score: float) -> Optional[dict[str
     verified = cit.get("speaker_verified") is True
     entry: dict[str, Any] = {
         "point_id": cit.get("point_id"),
+        **{key: cit[key] for key in ("evidence_id", "source_version", "teacher_id",
+                                     "start_ms", "end_ms", "source_url", "verbatim_text")
+           if key in cit},
         "video_id": cit.get("video_id"),
         "title": cit.get("title"),
         # Raw speaker only when voice-verified; otherwise the resolved label alone

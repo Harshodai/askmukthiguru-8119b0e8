@@ -294,6 +294,80 @@ async def test_context_harness_skips_withdrawn_parent_before_scoring(monkeypatch
     assert scorer_inputs == [t2]
 
 
+@pytest.mark.parametrize(
+    "rail_outcome", ["pass", "blocked", "unavailable", "withdrawn", "empty", "indeterminate"]
+)
+def test_first_person_route_projects_current_related_clip_without_internal_fields(
+    monkeypatch, rail_outcome
+):
+    monkeypatch.setattr(settings, "first_person_route_enabled", True)
+    monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    quote = "A related source excerpt."
+    from services.first_person_pipeline import _related_clips_for
+
+    monkeypatch.setattr(settings, "first_person_abstain_related_clips_enabled", True)
+    related = _related_clips_for(
+        [_clip_payload("ev-related-current", "vid-related-current", quote)]
+    )[0]
+    related["text_snippet"] = "divergent unverified snippet"
+    related["private_payload"] = "must not be exposed"
+    active = {"ev-related-current": _candidate("ev-related-current", "vid-related-current", quote)}
+    monkeypatch.setattr(
+        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_: active)
+    )
+    screened = []
+
+    async def check_output(text):
+        screened.append(text)
+        if rail_outcome == "withdrawn":
+            active.clear()
+        if rail_outcome == "unavailable":
+            raise RuntimeError("rail unavailable")
+        if rail_outcome == "empty":
+            return {}
+        if rail_outcome == "indeterminate":
+            return {"blocked": None}
+        return {"blocked": rail_outcome == "blocked"}
+
+    container = SimpleNamespace(
+        embedding=SimpleNamespace(
+            encode_single_full_async=AsyncMock(return_value={"dense": [0.1] * 1024, "sparse": {}})
+        ),
+        guardrails=SimpleNamespace(check_output=check_output),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: container)
+    with patch("app.api.first_person._pipeline") as pipeline:
+        pipeline.return_value.execute.return_value = FirstPersonPipelineResult(
+            answer_text="No verified first-person discourse found for this question.",
+            citations=[],
+            related_clips=[related],
+            related_clips_heading="Related teaching",
+            status="abstained",
+            is_direct_answer=False,
+            latency_ms=12.0,
+        )
+        response = TestClient(app).post(
+            "/api/first-person/query",
+            json={"query": "What is awareness?"},
+            headers={"X-Session-Id": "anon:current-related"},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert screened == [quote]
+    assert "divergent unverified snippet" not in response.text
+    if rail_outcome != "pass":
+        assert body["related_clips"] == []
+        assert body["related_clips_heading"] is None
+        return
+    assert body["related_clips_heading"] == "Related teaching"
+    assert len(body["related_clips"]) == 1
+    assert body["related_clips"][0]["evidence_id"] == "ev-related-current"
+    assert body["related_clips"][0]["text_snippet"] == quote
+    assert "private_payload" not in body["related_clips"][0]
+    assert "must not be exposed" not in response.text
+
+
 def test_first_person_route_strips_withdrawn_related_clips(monkeypatch):
     """Abstained /api/first-person/query responses drop withdrawn related_clips."""
     monkeypatch.setattr(settings, "first_person_route_enabled", True)
@@ -341,7 +415,9 @@ def test_first_person_route_strips_withdrawn_related_clips(monkeypatch):
 
 
 @pytest.mark.parametrize("withdrawal_point", ["output_rail", "token_record"])
-def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypatch, withdrawal_point):
+def test_first_person_route_withholds_clip_withdrawn_during_output_rail(
+    monkeypatch, withdrawal_point
+):
     monkeypatch.setattr(settings, "first_person_route_enabled", True)
     monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
     monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
@@ -361,7 +437,9 @@ def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypa
         if withdrawal_point == "token_record":
             active.clear()
 
-    tracker = SimpleNamespace(is_user_over_budget=lambda _user: False, record=MagicMock(side_effect=record))
+    tracker = SimpleNamespace(
+        is_user_over_budget=lambda _user: False, record=MagicMock(side_effect=record)
+    )
     monkeypatch.setattr("app.api.first_person.get_cost_tracker", lambda: tracker)
 
     container = SimpleNamespace(
@@ -372,6 +450,7 @@ def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypa
     )
     monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: container)
     with patch("app.api.first_person._pipeline") as pipeline:
+
         def execute(*_args, **_kwargs):
             from services.cost_tracker import token_accumulator_var
 
@@ -399,7 +478,9 @@ def test_first_person_route_withholds_clip_withdrawn_during_output_rail(monkeypa
 
 
 @pytest.mark.parametrize("withdrawn_id", ["ev-primary", "ev-related"])
-def test_first_person_route_rechecks_primary_and_related_after_output_rail(monkeypatch, withdrawn_id):
+def test_first_person_route_rechecks_primary_and_related_after_output_rail(
+    monkeypatch, withdrawn_id
+):
     monkeypatch.setattr(settings, "first_person_route_enabled", True)
     monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
     monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)

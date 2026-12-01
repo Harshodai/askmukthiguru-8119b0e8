@@ -92,6 +92,7 @@ class FirstPersonQueryResponse(BaseModel):
     # Invariant 1: the "related clips" pointer is a UI affordance carried beside
     # the answer, never prepended to the verbatim quote.
     related_clips_heading: Optional[str] = None
+    related_clips: list[dict[str, Any]] = Field(default_factory=list)
     practice_recommendation: Optional[dict[str, Any]] = None
     stage_timings: dict[str, float] = Field(default_factory=dict)
     editorial_set: Optional[dict[str, Any]] = None
@@ -485,6 +486,17 @@ async def query_first_person_teaching(
                 logger.warning("[FirstPersonRoute] Failed to record token usage: %s", e)
         token_accumulator_var.reset(fp_acc_token)
 
+    # Screen the exact source excerpt used for the related card, never a separate
+    # unverified snippet. A failed or unavailable rail suppresses that card.
+    safe_related = []
+    for clip in payload.get("related_clips") or []:
+        if not isinstance(clip, dict):
+            continue
+        excerpt = clip.get("verbatim_text") or clip.get("text_snippet")
+        if isinstance(excerpt, str) and excerpt and await _output_rail_passes(container, excerpt):
+            safe_related.append({**clip, "text_snippet": excerpt})
+    payload["related_clips"] = safe_related
+
     # The output rail and usage recording can yield after the first evidence read.
     final_citations = payload.get("citations") or []
     final_related = payload.get("related_clips") or []
@@ -503,6 +515,18 @@ async def query_first_person_teaching(
                 latency_ms=result.latency_ms,
                 cached=result.cached,
             ).model_dump()
+    # Reuse the chat citation projection rather than exposing raw retrieval payloads.
+    from app.orchestrator import _coerce_citations
+
+    payload["related_clips"] = _coerce_citations(
+        [
+            {**clip, "text_snippet": clip.get("verbatim_text") or clip.get("text_snippet")}
+            for clip in (payload.get("related_clips") or [])
+            if isinstance(clip, dict)
+        ]
+    )
+    if not payload["related_clips"]:
+        payload["related_clips_heading"] = None
     _schedule_context_shadow(
         dense_vec,
         req.teacher_id,
@@ -561,7 +585,7 @@ async def _output_rail_passes(container: Any, text: str) -> bool:
     except Exception as e:  # noqa: BLE001 -- a crashed rail is not a passed rail
         logger.warning("[FirstPersonRoute] Output rail failed; abstaining (%s)", type(e).__name__)
         return False
-    if not isinstance(verdict, dict) or verdict.get("blocked"):
+    if not isinstance(verdict, dict) or verdict.get("blocked") is not False:
         logger.info(
             "[FirstPersonRoute] Output rail blocked a clip answer (reason=%s).",
             verdict.get("reason") if isinstance(verdict, dict) else "malformed verdict",
