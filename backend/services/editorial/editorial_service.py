@@ -127,7 +127,11 @@ class ContentOpportunity(BaseModel):
 
     topic: str
     opportunity_type: Literal[
-        "high_demand_low_coverage", "cross_source_synthesis", "missing_source_ingestion"
+        "high_demand_low_coverage",
+        "cross_source_synthesis",
+        "missing_source_ingestion",
+        "coverage_unknown",
+        "single_source_depth",
     ]
     seeker_query_count: int = 0
     abstain_rate: float = 0.0
@@ -303,7 +307,7 @@ class EditorialIntelligenceService:
         angles: list[str] = []
         if "book" not in type_counts:
             angles.append(
-                "Cross-reference relevant chapters from The Four Sacred Secrets / Sufkor (books not yet in active first-person index)."
+                "No book passages appeared in this result; check available licensed sources before drawing a coverage conclusion."
             )
         if len(teacher_counts) > 1:
             angles.append(
@@ -333,12 +337,24 @@ class EditorialIntelligenceService:
     def discover_opportunities(self, *, limit: int = 10) -> list[ContentOpportunity]:
         demand_rows = self._seeker_demand_fn() if self._seeker_demand_fn else []
         ingest_meta = self._ingestion_status_fn() if self._ingestion_status_fn else {}
-        books_indexed = bool(ingest_meta.get("books_indexed", False))
-        completeness_note = (
-            "All registered source formats (videos + books) indexed."
-            if books_indexed
-            else "Ingestion incomplete: books/websites not yet fully indexed in first-person store; absence may reflect indexing gaps rather than lack of teachings."
-        )
+        registration = ingest_meta.get("book_registration", "unknown")
+        projection = ingest_meta.get("book_projection", "unknown")
+        if registration == "none":
+            completeness_note = (
+                "No active licensed book evidence was found in the scanned tenant and corpus."
+            )
+        elif registration != "present":
+            completeness_note = (
+                "Current book registration could not be established; coverage is unknown."
+            )
+        elif projection == "present":
+            completeness_note = "Some active licensed book evidence is projected; overall source coverage is unknown."
+        elif projection == "none":
+            completeness_note = "Active licensed book evidence exists, but none was found in the governed projection."
+        else:
+            completeness_note = (
+                "Active licensed book evidence exists; governed projection availability is unknown."
+            )
 
         opportunities: list[ContentOpportunity] = []
         for row in demand_rows[:limit]:
@@ -350,15 +366,23 @@ class EditorialIntelligenceService:
             abstain_rate = float(row.get("abstain_rate", 0.0))
             ev_cnt = len(evidence)
 
-            if ev_cnt == 0 and not books_indexed:
+            source_count = len({item.source_id for item in evidence if item.source_id})
+
+            if ev_cnt == 0 and getattr(evidence, "lane_errors", []):
+                opp_type = "coverage_unknown"
+                rationale = f"{q_cnt} seeker queries; retrieval was degraded, so evidence coverage is unknown."
+            elif ev_cnt == 0 and registration == "none":
                 opp_type = "missing_source_ingestion"
                 rationale = f"{q_cnt} seeker queries with 0 indexed first-person hits; verify uningested books/talks before concluding a teaching gap."
             elif abstain_rate >= 0.4 or ev_cnt <= 2:
                 opp_type = "high_demand_low_coverage"
                 rationale = f"{q_cnt} seeker queries (abstain rate {abstain_rate:.0%}) backed by only {ev_cnt} indexed evidence passages."
-            else:
+            elif source_count >= 2:
                 opp_type = "cross_source_synthesis"
-                rationale = f"{q_cnt} seeker queries with {ev_cnt} verified passages across {len({e.source_id for e in evidence})} sources."
+                rationale = f"{q_cnt} seeker queries with {ev_cnt} verified passages across {source_count} sources."
+            else:
+                opp_type = "single_source_depth"
+                rationale = f"{q_cnt} seeker queries with {ev_cnt} passages; no independent second source was established."
 
             opportunities.append(
                 ContentOpportunity(

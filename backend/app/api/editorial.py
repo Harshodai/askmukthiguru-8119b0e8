@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
@@ -42,6 +43,7 @@ from services.evidence_adapters import (
     QdrantEvidenceAdapter,
 )
 from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
+from services.evidence_adapters.qdrant_projection import GOVERNED_QDRANT_PREFIX
 from services.evidence_governance import (
     EvidenceGovernanceStore,
     EvidenceGovernanceUnavailable,
@@ -87,6 +89,75 @@ def _actor(user: dict) -> str:
 
 def _lane_err(lane: str, exc: Exception) -> str:
     return f"{lane}: {type(exc).__name__}: {str(exc)[:200]}"
+
+
+def _book_coverage_status(
+    client, qdrant, collection: str, tenant: str, corpus: str
+) -> dict[str, str]:
+    """Report current registration and projection separately; never infer completeness."""
+    status = {"book_registration": "unknown", "book_projection": "unknown"}
+    if client is None:
+        return status
+    try:
+        ids = []
+        # Refuse to call a truncated scan complete. Candidate resolution checks
+        # current rights, source version, checksum and corpus scope.
+        for offset in range(0, 1000, 100):
+            rows = (
+                client.table("canonical_evidence")
+                .select("evidence_id")
+                .eq("tenant_id", tenant)
+                .eq("source_type", "book")
+                .order("evidence_id")
+                .range(offset, offset + 99)
+                .execute()
+                .data
+            )
+            if not isinstance(rows, list):
+                return status
+            ids.extend(
+                str(row["evidence_id"])
+                for row in rows
+                if isinstance(row, dict) and row.get("evidence_id")
+            )
+            if len(rows) < 100:
+                break
+        else:
+            return status
+        active = {}
+        store = EvidenceGovernanceStore(client)
+        for offset in range(0, len(ids), 100):
+            active.update(
+                store.resolve(ids[offset : offset + 100], corpus_id=corpus, tenant_id=tenant)
+            )
+        status["book_registration"] = "present" if active else "none"
+        if not active:
+            return status
+        if not collection.startswith(GOVERNED_QDRANT_PREFIX) or qdrant is None:
+            return status
+        adapter = QdrantEvidenceAdapter(qdrant, collection, tenant_id=tenant, corpus_id=corpus)
+        projected = {}
+        active_ids = list(active)
+        for offset in range(0, len(active_ids), 100):
+            projected.update(adapter.fetch_by_ids(active_ids[offset : offset + 100]))
+        status["book_projection"] = (
+            "present"
+            if any(
+                eid in projected
+                and projected[eid].content_hash == candidate.content_hash
+                and projected[eid].source_version == candidate.source_version
+                and projected[eid].source_id == candidate.source_id
+                and hashlib.sha256(projected[eid].text.encode("utf-8")).hexdigest()
+                == candidate.content_hash
+                and projected[eid].provenance.get("release_checksum")
+                == candidate.provenance.get("release_checksum")
+                for eid, candidate in active.items()
+            )
+            else "none"
+        )
+    except Exception:
+        logger.warning("[EditorialAPI] Book coverage lookup unavailable", exc_info=True)
+    return status
 
 
 def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceService:
@@ -158,44 +229,16 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
         )
 
     def _ingestion_status_fn() -> dict[str, Any]:
-        books_indexed = False
-        try:
-            client = telemetry_db._get_client()
-            if client is not None:
-                tenant = TenantContext.get()
-                rows = list(
-                    getattr(
-                        client.table("canonical_evidence")
-                        .select("evidence_id")
-                        .eq("tenant_id", tenant)
-                        .eq("source_type", "book")
-                        .limit(20)
-                        .execute(),
-                        "data",
-                        None,
-                    )
-                    or []
-                )
-                candidate_ids = [
-                    str(r["evidence_id"])
-                    for r in rows
-                    if isinstance(r, dict) and r.get("evidence_id")
-                ]
-                if candidate_ids:
-                    active = EvidenceGovernanceStore(client).resolve(
-                        candidate_ids, corpus_id=settings.default_corpus_id, tenant_id=tenant
-                    )
-                    books_indexed = any(
-                        cand.rights_status == "licensed" for cand in active.values()
-                    )
-        except Exception:
-            books_indexed = False
-        return {
-            "collection": settings.canonical_evidence_collection
-            or settings.first_person_context_collection
-            or settings.first_person_collection,
-            "books_indexed": books_indexed,
-        }
+        tenant = TenantContext.get()
+        client = telemetry_db._get_client()
+        collection = (settings.canonical_evidence_collection or "").strip()
+        return _book_coverage_status(
+            client,
+            getattr(container, "qdrant_client", None),
+            collection,
+            tenant,
+            settings.default_corpus_id,
+        )
 
     def _resolve_evidence(ids: list[str]) -> dict[str, EvidenceCandidate]:
         if not ids:
