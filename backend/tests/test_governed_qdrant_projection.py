@@ -34,7 +34,8 @@ def test_projection_refuses_changed_text_after_embedding_and_preserves_withdrawa
     embed = MagicMock(return_value=[1.0, 0.0])
     projection = GovernedQdrantProjection(canonical, qdrant, "governed_evidence_test", embed)
     canonical.rpc.return_value.execute.side_effect = [
-        SimpleNamespace(data=first), SimpleNamespace(data=changed)
+        SimpleNamespace(data=first),
+        SimpleNamespace(data=changed),
     ]
     with pytest.raises(ValueError, match="text changed during embedding"):
         projection.apply(delivery)
@@ -42,7 +43,8 @@ def test_projection_refuses_changed_text_after_embedding_and_preserves_withdrawa
     qdrant.upsert.assert_not_called()
 
     canonical.rpc.return_value.execute.side_effect = [
-        SimpleNamespace(data=first), SimpleNamespace(data=withdrawn)
+        SimpleNamespace(data=first),
+        SimpleNamespace(data=withdrawn),
     ]
     projection.apply(delivery)
     tombstone = qdrant.upsert.call_args.kwargs["points"][0]
@@ -57,9 +59,12 @@ def test_qdrant_projection_is_scoped_replayable_and_revocable():
     if not dsn or not port:
         pytest.skip("Requires disposable PostgreSQL migrations and a disposable Qdrant port")
 
-    def sql(query):
+    def sql(query, **variables):
+        assignments = [
+            arg for name, value in variables.items() for arg in ("-v", f"{name}={value}")
+        ]
         return subprocess.run(
-            ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", dsn],
+            ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", *assignments, dsn],
             input=query,
             capture_output=True,
             text=True,
@@ -70,31 +75,30 @@ def test_qdrant_projection_is_scoped_replayable_and_revocable():
         """Drive the production RPCs in PostgreSQL using the serving role."""
 
         def rpc(self, name, params):
+            variables = {}
             if name == "claim_evidence_delivery":
                 assert params["p_store"] == "qdrant"
+                variables["lease"] = int(params["p_lease_seconds"])
                 query = (
                     "SELECT coalesce(jsonb_agg(to_jsonb(d)), '[]'::jsonb)"
-                    f" FROM claim_evidence_delivery('qdrant',{int(params['p_lease_seconds'])}) d;"
+                    " FROM claim_evidence_delivery('qdrant',:'lease'::integer) d;"
                 )
             else:
-                row = int(params["p_id"])
-                token = UUID(params["p_token"])
+                variables = {"row": int(params["p_id"]), "token": UUID(params["p_token"])}
                 if name == "read_evidence_qdrant_projection":
                     query = (
-                        f"SELECT coalesce(read_evidence_qdrant_projection({row},'{token}'),"
+                        "SELECT coalesce(read_evidence_qdrant_projection(:'row'::bigint,:'token'::uuid),"
                         "'null'::jsonb);"
                     )
                 elif name == "complete_evidence_delivery":
-                    query = f"SELECT to_jsonb(complete_evidence_delivery({row},'{token}'));"
+                    query = "SELECT to_jsonb(complete_evidence_delivery(:'row'::bigint,:'token'::uuid));"
                 else:
                     assert name == "fail_evidence_delivery"
                     assert params["p_error"] == "RuntimeError"
-                    query = (
-                        f"SELECT to_jsonb(fail_evidence_delivery({row},'{token}','RuntimeError'));"
-                    )
+                    query = "SELECT to_jsonb(fail_evidence_delivery(:'row'::bigint,:'token'::uuid,'RuntimeError'));"
             return SimpleNamespace(
                 execute=lambda: SimpleNamespace(
-                    data=json.loads(sql("SET ROLE service_role; " + query))
+                    data=json.loads(sql("SET ROLE service_role;\n" + query, **variables))
                 )
             )
 
@@ -113,11 +117,12 @@ def test_qdrant_projection_is_scoped_replayable_and_revocable():
         """
     )
     sql(
-        f"""
+        """
         UPDATE source_releases SET status='active', rights_status='licensed',
             approved_by='fixture approver', approved_at=now(), rights_basis_ref='fixture license'
-        WHERE id='{release}';
-        """
+        WHERE id=:'release'::uuid;
+        """,
+        release=release,
     )
     collection = "governed_evidence_fixture"
     with closing(QdrantClient(url=f"http://127.0.0.1:{int(port)}")) as qdrant:
@@ -157,7 +162,10 @@ def test_qdrant_projection_is_scoped_replayable_and_revocable():
             assert not other.search(query_dense=[1.0, 0.0, 0.0], raise_on_error=True)
             assert not other.fetch_by_ids(["fixture-passage"])
 
-        sql(f"SELECT withdraw_evidence_release('{release}', 'fixture withdrawal');")
+        sql(
+            "SELECT withdraw_evidence_release(:'release'::uuid, 'fixture withdrawal');",
+            release=release,
+        )
         while outbox.dispatch_one("qdrant", projection.apply):
             pass
         assert not reader.search(query_dense=[1.0, 0.0, 0.0], raise_on_error=True)

@@ -218,10 +218,13 @@ def test_multilingual_indic_aliases_and_review_packet_parity(tmp_path):
         rows = list(csv.DictReader(handle))
     languages = {row["language"] for row in rows}
     assert {"hi", "te", "ta", "kn", "ml", "mr", "bn"} <= languages
+
     def normalize(value):
         return unicodedata.normalize("NFKC", value).strip().lower()
 
-    identities = [(normalize(row["script_alias"]), row["canonical_entity"], row["language"]) for row in rows]
+    identities = [
+        (normalize(row["script_alias"]), row["canonical_entity"], row["language"]) for row in rows
+    ]
     assert len(identities) == len(set(identities))
     assert len({row["id"] for row in rows}) == len(rows)
     packet_pairs = {(alias, target) for alias, target, _locale in identities}
