@@ -150,6 +150,7 @@ LiteralStatus = str
 @dataclass(frozen=True)
 class HarnessConfig:
     store_timeout_s: float = 5.0
+    qdrant_configured: bool = True
     rrf_k0: int = 60
     qdrant_weight: float = 1.0
     memgraph_weight: float = 0.75
@@ -261,7 +262,9 @@ class UnifiedEvidenceHarness:
         discovery_deadline = deadline - min(1.0, self._config.store_timeout_s / 3)
         teacher = None if eff_teacher == "both" else eff_teacher
         calls: dict[str, Callable[[], list[EvidenceCandidate]]] = {}
-        if self._qdrant is None or not query_dense:
+        if not self._config.qdrant_configured:
+            degraded.append("qdrant:unconfigured")
+        elif self._qdrant is None or not query_dense:
             degraded.append("qdrant:unavailable")
         else:
             calls["qdrant"] = partial(
@@ -430,6 +433,8 @@ class UnifiedEvidenceHarness:
                 unconfigured.add("memgraph:unavailable")
             if self._okf is None:
                 unconfigured.add("okf:unavailable")
+            if ranked_lists:
+                unconfigured.add("qdrant:unconfigured")
             failed = any(lane not in unconfigured for lane in degraded)
             return EpistemicResponsePackage(
                 query=query,

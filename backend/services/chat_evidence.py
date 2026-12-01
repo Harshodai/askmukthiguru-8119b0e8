@@ -289,7 +289,7 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
     def resolve(ids):
         return asyncio.run(resolve_active_candidates(ids, corpus_id=scope.corpus_id))
 
-    collection = settings.canonical_evidence_collection
+    collection = (settings.canonical_evidence_collection or "").strip()
     client = getattr(container, "qdrant_client", None)
     driver = getattr(container, "memgraph_driver", None)
     okf = None
@@ -310,7 +310,10 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
         else None,
         okf_adapter=okf,
         resolve_candidates=resolve,
-        config=HarnessConfig(store_timeout_s=max(0, deadline - asyncio.get_running_loop().time())),
+        config=HarnessConfig(
+            store_timeout_s=max(0, deadline - asyncio.get_running_loop().time()),
+            qdrant_configured=bool(collection),
+        ),
     )
     with TenantContext.scope(scope.tenant_id):
         package = await asyncio.to_thread(

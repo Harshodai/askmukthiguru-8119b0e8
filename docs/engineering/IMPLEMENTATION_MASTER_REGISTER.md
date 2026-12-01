@@ -41,6 +41,16 @@ Use the disposable Compose project above to verify migrations and worker behavio
 
 ## Next integration milestone
 
+### Unified evidence reconciliation
+
+- The required end state combines the authoritative PostgreSQL evidence registry, a versioned governed Qdrant collection, reviewed Memgraph and OKF projections, and one evidence contract through normal chat, first-person delivery and Editorial. The rollout fix in PR #132 preserves legacy serving during provisioning. It does not close §§5–6 or §26.3.1.
+- A fresh read of Railway app configuration showed no `CANONICAL_EVIDENCE_*` variable names. The app still tracks `main` with check-suite gating disabled. The disposable corpus journey proved synthetic projection and ablation; hosted provisioning, eligible source onboarding, and candidate cutover are open.
+- Luna owns local release collection tooling and acceptance. Terra owns runtime integration analysis and scoped implementation. Astra owns cross-path architecture and approval-boundary review. Draft PR #133 head `5c195812d` preserves related-clip provenance, screens the exact displayed excerpt and rechecks withdrawal after the rail. Astra cleared the scoped hold. Local route/parity tests passed 32 cases and exact-head CI remains open.
+- Astra confirmed that the reader and writer currently share one collection setting, while completed outbox deliveries are keyed by store. A new collection therefore requires an independently scoped replay or backfill and validation before switching the read target. The projector currently writes dense vectors only. Hybrid evidence requires a verified sparse projection or explicit dense-only reporting. Scope: §§5–6, §26.1.8–10 and §26.3.4.
+- On the current checkout, the focused evidence adapter and Part 13 suites passed 15 tests. This proves the covered adapter and acceptance behavior locally. The two independent runtime constructors, legacy first-person retrieval and hosted version cutover remain open.
+- Governed chat now reports a missing Qdrant setting separately from a configured store failure. The harness distinguishes a healthy empty independent lane from having no usable lanes and still abstains when evidence is unavailable. Sol identified the original misclassification. The corrected local configuration, adapter and Part 13 batch passed 21 tests, including three real-harness cases. Sol re-reviewed the corrected abstention and configuration behavior and found no blocker.
+- The 73-item acceptance count remains provisional. Revalidate changed rows against current main and mark closure only with a qualifying entry point, store lifecycle and delivery test. Human rights, speaker and release sign-offs remain separate.
+
 ### December 1 post-deployment continuation
 
 - Railway reported successful app and worker deployments on `834f7f97e` (PR #132). The existing repository was fast-forwarded to that same main revision. The four untracked analysis files were preserved.
