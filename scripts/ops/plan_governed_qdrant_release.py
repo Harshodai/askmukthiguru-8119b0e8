@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
 import re
@@ -43,7 +45,6 @@ from app.config import settings  # noqa: E402
 from app.index_fingerprint import build_index_fingerprint  # noqa: E402
 
 _TARGET_RE = re.compile(r"^governed_evidence_[a-z0-9][a-z0-9_-]{0,120}$")
-_LOOPBACKS = {"localhost", "127.0.0.1", "::1"}
 _PAYLOAD_INDEXES = {
     "tenant_id": "keyword",
     "corpus_id": "keyword",
@@ -110,7 +111,9 @@ def validate_target(
     if not _TARGET_RE.fullmatch(target):
         raise ReleasePlanError("target must be a dedicated governed_evidence_* physical collection")
     if target == active_collection:
-        raise ReleasePlanError("candidate target must differ from the current read/write collection")
+        raise ReleasePlanError(
+            "candidate target must differ from the current read/write collection"
+        )
     if target in collections:
         raise ReleasePlanError("candidate target already exists; refusing to reuse a collection")
     if target in aliases:
@@ -154,9 +157,10 @@ def build_checkpoint(
         if row.get("status") != "active" or row.get("withdrawn_at") is not None:
             rejected["release_not_active"] += 1
             continue
-        if row.get("rights_status") != "licensed" or not str(
-            row.get("rights_basis_ref") or ""
-        ).strip():
+        if (
+            row.get("rights_status") != "licensed"
+            or not str(row.get("rights_basis_ref") or "").strip()
+        ):
             rejected["rights_not_licensed_or_unreferenced"] += 1
             continue
         if not row.get("approved_by") or not row.get("approved_at"):
@@ -186,7 +190,9 @@ def build_checkpoint(
         raise ReleasePlanError("no active, licensed, approved, integrity-valid evidence to plan")
 
     planned: list[dict[str, Any]] = []
-    for row in sorted(eligible, key=lambda item: (str(item["source_id"]), str(item["evidence_id"]))):
+    for row in sorted(
+        eligible, key=lambda item: (str(item["source_id"]), str(item["evidence_id"]))
+    ):
         planned.append(
             {
                 "point_id": projection_point_id(row),
@@ -199,26 +205,27 @@ def build_checkpoint(
                 "chunker_version": str(row["chunker_version"]),
                 "speaker_verified": bool(row.get("speaker_verified", False)),
                 "speaker_review_fingerprint": _speaker_review_fingerprint(row),
+                "release_decision_fingerprint": _sha256_json(
+                    {
+                        key: str(row.get(key) or "")
+                        for key in (
+                            "approved_by",
+                            "approved_at",
+                            "rights_status",
+                            "rights_basis_ref",
+                        )
+                    }
+                ),
             }
         )
     point_ids = [row["point_id"] for row in planned]
     if len(point_ids) != len(set(point_ids)):
         raise ReleasePlanError("stable projection point ID collision")
 
-    source_snapshot = [
-        {
-            "evidence_id": row["evidence_id"],
-            "release_id": row["release_id"],
-            "source_id": row["source_id"],
-            "source_version": row["source_version"],
-            "release_checksum": row["release_checksum"],
-            "content_hash": row["content_hash"],
-                "chunker_version": row["chunker_version"],
-                "speaker_verified": bool(row.get("speaker_verified", False)),
-                "speaker_review_fingerprint": _speaker_review_fingerprint(row),
-            }
-        for row in planned
-    ]
+    physical_schema = {
+        "vectors": {"passage_dense": {"size": dense_dimension, "distance": "Cosine"}},
+        "payload_indexes": _PAYLOAD_INDEXES,
+    }
     return {
         "schema_version": 1,
         "mode": "read_only_candidate_build_checkpoint",
@@ -233,41 +240,87 @@ def build_checkpoint(
         "cutover_performed": False,
         "build_status": "not_started",
         "source_rows_seen": len(rows),
+        "source_rows_seen_scope": "rows_after_registry_sql_eligibility_filter",
         "eligible_points": len(planned),
         "distinct_sources": len({row["source_id"] for row in planned}),
         "speaker_verified_points": sum(row["speaker_verified"] for row in planned),
         "speaker_unverified_points": sum(not row["speaker_verified"] for row in planned),
         "excluded_rows_by_reason": dict(sorted(rejected.items())),
         "expected_point_ids_sha256": _sha256_json(sorted(point_ids)),
-        "canonical_snapshot_sha256": _sha256_json(source_snapshot),
+        "canonical_snapshot_sha256": _sha256_json(planned),
         "speaker_review_state_sha256": _sha256_json(
             sorted(row["speaker_review_fingerprint"] for row in planned)
         ),
         "qdrant_outbox_watermark": outbox_watermark,
+        "index_contract_scope": "application_configuration",
         "index_contract": index_contract,
         "index_contract_sha256": _sha256_json(index_contract),
-        "qdrant_schema_plan": {
-            "vectors": {
-                "passage_dense": {"size": dense_dimension, "distance": "Cosine"}
-            },
-            "payload_indexes": _PAYLOAD_INDEXES,
-        },
+        "qdrant_schema_plan": physical_schema,
+        "qdrant_schema_plan_sha256": _sha256_json(physical_schema),
         "expected_points": planned,
         "next_gate": "provision_and_build_candidate_in_disposable_or_approved_staging_qdrant",
     }
 
 
-def _require_loopback(value: str, label: str) -> None:
-    parsed = urlparse(value if "://" in value else "postgresql://" + value)
-    if parsed.hostname not in _LOOPBACKS:
-        raise ReleasePlanError(f"{label} must resolve to loopback; hosted endpoints are refused")
+def _local_pg_params(dsn: str) -> dict[str, str]:
+    """Validate libpq's effective endpoint, then pin it to a numeric loopback."""
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        params = conninfo_to_dict(dsn)
+    except Exception as exc:
+        raise ReleasePlanError("PostgreSQL connection string is malformed") from exc
+    if params.get("service") or params.get("servicefile"):
+        raise ReleasePlanError("PostgreSQL service routing is refused")
+    host = params.get("host", "")
+    hostaddr = params.get("hostaddr", "")
+    if "," in host or "," in hostaddr:
+        raise ReleasePlanError("multiple PostgreSQL endpoints are refused")
+    try:
+        host_ip = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise ReleasePlanError("PostgreSQL host must be numeric loopback") from exc
+    if not host_ip.is_loopback:
+        raise ReleasePlanError("PostgreSQL host must be loopback")
+    if hostaddr:
+        try:
+            address_ip = ipaddress.ip_address(hostaddr)
+        except ValueError as exc:
+            raise ReleasePlanError("PostgreSQL hostaddr must be numeric loopback") from exc
+        if not address_ip.is_loopback:
+            raise ReleasePlanError("PostgreSQL hostaddr must be loopback")
+    else:
+        params["hostaddr"] = str(host_ip)
+    return params
 
 
-def load_registry_rows(dsn: str, tenant: str, corpus: str) -> list[dict[str, Any]]:
-    """Read the current canonical rows in a PostgreSQL read-only transaction."""
+def _local_qdrant_endpoint(url: str) -> tuple[str, int]:
+    """Only accept direct literal loopback HTTP; no proxy/path/redirect routing."""
+    parsed = urlparse(url)
+    if (
+        parsed.scheme != "http"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in ("", "/")
+    ):
+        raise ReleasePlanError("Qdrant URL must be plain local HTTP without routing modifiers")
+    try:
+        address = ipaddress.ip_address(parsed.hostname or "")
+        port = parsed.port or 6333
+    except ValueError as exc:
+        raise ReleasePlanError("Qdrant host must be a numeric loopback address") from exc
+    if not address.is_loopback or not 1 <= port <= 65535:
+        raise ReleasePlanError("Qdrant endpoint must be loopback with a valid port")
+    return str(address), port
+
+
+def load_registry_snapshot(dsn: str, tenant: str, corpus: str) -> tuple[list[dict[str, Any]], int]:
+    """Read eligible evidence and outbox watermark from one consistent snapshot."""
     import psycopg
 
-    _require_loopback(dsn, "PostgreSQL DSN")
+    conninfo = _local_pg_params(dsn)
     query = """
         SELECT e.evidence_id, e.source_id, e.tenant_id, e.source_version,
                e.content_hash, e.release_checksum, e.release_id, e.chunker_version,
@@ -291,20 +344,7 @@ def load_registry_rows(dsn: str, tenant: str, corpus: str) -> list[dict[str, Any
           AND e.verification_status NOT IN ('quarantined','revoked')
         ORDER BY e.source_id, e.evidence_id
     """
-    with psycopg.connect(dsn) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute("SET TRANSACTION READ ONLY")
-            cursor.execute(query, (tenant, corpus))
-            names = [column.name for column in cursor.description]
-            return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
-
-
-def load_outbox_watermark(dsn: str, tenant: str, corpus: str) -> int:
-    """Return the Qdrant delivery high-water mark for this governed scope."""
-    import psycopg
-
-    _require_loopback(dsn, "PostgreSQL DSN")
-    query = """
+    watermark_query = """
         SELECT COALESCE(MAX(d.id), 0)
         FROM public.corpus_sync_outbox AS d
         JOIN public.canonical_evidence AS e
@@ -312,29 +352,53 @@ def load_outbox_watermark(dsn: str, tenant: str, corpus: str) -> int:
         JOIN public.source_releases AS r ON r.id = d.release_id
         WHERE d.target_store = 'qdrant' AND e.tenant_id = %s AND r.corpus_id = %s
     """
-    with psycopg.connect(dsn) as connection:
+    with psycopg.connect(**conninfo) as connection:
         with connection.cursor() as cursor:
-            cursor.execute("SET TRANSACTION READ ONLY")
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             cursor.execute(query, (tenant, corpus))
-            return int(cursor.fetchone()[0])
+            names = [column.name for column in cursor.description]
+            rows = [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+            cursor.execute(watermark_query, (tenant, corpus))
+            watermark = int(cursor.fetchone()[0])
+            return rows, watermark
 
 
 def inspect_qdrant(url: str, target: str) -> tuple[set[str], set[str]]:
     """Read collection/alias metadata only; reject remote URLs before connecting."""
-    _require_loopback(url, "Qdrant URL")
-    from qdrant_client import QdrantClient
-
-    client = QdrantClient(
-        url=url,
-        api_key=os.environ.get("QDRANT_READ_ONLY_API_KEY") or None,
-        timeout=5,
-    )
+    host, port = _local_qdrant_endpoint(url)
+    connection = http.client.HTTPConnection(host, port, timeout=5)
+    api_key = os.environ.get("QDRANT_READ_ONLY_API_KEY")
     try:
-        collections = {entry.name for entry in client.get_collections().collections}
-        aliases = {entry.alias_name for entry in client.get_aliases().aliases}
-        return collections, aliases
+
+        def names(path: str, array: str, name: str) -> set[str]:
+            headers = {"api-key": api_key} if api_key else {}
+            connection.request("GET", path, headers=headers)
+            response = connection.getresponse()
+            raw = response.read(1_048_576)
+            if response.status != 200:
+                raise ReleasePlanError(
+                    f"Qdrant metadata request refused with HTTP {response.status}"
+                )
+            try:
+                body = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ReleasePlanError("Qdrant returned malformed metadata") from exc
+            if not isinstance(body, dict) or body.get("status") != "ok":
+                raise ReleasePlanError("Qdrant metadata response was not successful")
+            result = body.get("result")
+            rows = result.get(array) if isinstance(result, dict) else None
+            if not isinstance(rows, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get(name), str) or not row[name]
+                for row in rows
+            ):
+                raise ReleasePlanError("Qdrant returned incomplete inventory metadata")
+            return {row[name] for row in rows}
+
+        return names("/collections", "collections", "name"), names(
+            "/aliases", "aliases", "alias_name"
+        )
     finally:
-        client.close()
+        connection.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -353,13 +417,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--output must name a new file in an existing local directory")
 
     active = (settings.canonical_evidence_collection or "").strip()
-    legacy_active = (settings.first_person_context_collection or settings.first_person_collection).strip()
+    legacy_active = (
+        settings.first_person_context_collection or settings.first_person_collection
+    ).strip()
     try:
-        rows = load_registry_rows(dsn, args.tenant, args.corpus)
-        outbox_watermark = load_outbox_watermark(dsn, args.tenant, args.corpus)
+        rows, outbox_watermark = load_registry_snapshot(dsn, args.tenant, args.corpus)
         collections, aliases = inspect_qdrant(qdrant_url, args.target_collection)
         if args.target_collection == legacy_active:
-            raise ReleasePlanError("candidate must differ from active first-person serving collection")
+            raise ReleasePlanError(
+                "candidate must differ from active first-person serving collection"
+            )
         validate_target(
             target=args.target_collection,
             active_collection=active,
@@ -384,7 +451,9 @@ def main(argv: list[str] | None = None) -> int:
             outbox_watermark=outbox_watermark,
         )
         with args.output.open("x", encoding="utf-8") as handle:
-            handle.write(json.dumps(checkpoint, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
+            handle.write(
+                json.dumps(checkpoint, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+            )
     except Exception as exc:
         # Do not forward driver error text: some clients include authenticated URLs.
         print(f"REFUSED: candidate checkpoint failed ({type(exc).__name__})", file=sys.stderr)
