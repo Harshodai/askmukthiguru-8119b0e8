@@ -20,6 +20,37 @@ def test_governed_discovery_requires_tenant_and_corpus():
         QdrantEvidenceAdapter(None, "governed_evidence_fixture")
 
 
+def test_projection_refuses_changed_text_after_embedding_and_preserves_withdrawal():
+    from unittest.mock import MagicMock
+
+    delivery = {"id": 4, "delivery_token": "token", "evidence_id": "e1", "release_id": "r1"}
+    base = {"evidence_id": "e1", "release_id": "r1", "tenant_id": "t1", "corpus_id": "c1"}
+    first = {**base, "candidate": {"text": "old text"}}
+    changed = {**base, "candidate": {"text": "corrected text"}}
+    withdrawn = {**base, "candidate": None}
+    qdrant = MagicMock()
+    qdrant.get_aliases.return_value.aliases = []
+    canonical = MagicMock()
+    embed = MagicMock(return_value=[1.0, 0.0])
+    projection = GovernedQdrantProjection(canonical, qdrant, "governed_evidence_test", embed)
+    canonical.rpc.return_value.execute.side_effect = [
+        SimpleNamespace(data=first), SimpleNamespace(data=changed)
+    ]
+    with pytest.raises(ValueError, match="text changed during embedding"):
+        projection.apply(delivery)
+    embed.assert_called_once_with("old text")
+    qdrant.upsert.assert_not_called()
+
+    canonical.rpc.return_value.execute.side_effect = [
+        SimpleNamespace(data=first), SimpleNamespace(data=withdrawn)
+    ]
+    projection.apply(delivery)
+    tombstone = qdrant.upsert.call_args.kwargs["points"][0]
+    assert not tombstone.vector
+    assert tombstone.payload["domain_rights_status"] == "unverified"
+    assert "verbatim_text" not in tombstone.payload
+
+
 def test_qdrant_projection_is_scoped_replayable_and_revocable():
     dsn = os.environ.get("GOVERNED_QDRANT_TEST_PG_DSN")
     port = os.environ.get("GOVERNED_QDRANT_TEST_PORT")
