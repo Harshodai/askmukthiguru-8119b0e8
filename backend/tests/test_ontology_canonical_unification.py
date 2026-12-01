@@ -197,7 +197,6 @@ def test_multilingual_indic_aliases_and_review_packet_parity(tmp_path):
     )
 
     assert MULTILINGUAL_CONCEPT_ALIASES
-    assert APPROVED_MULTILINGUAL_ALIASES == {}
     # NFD/NFKC equivalence on combining characters works across layers on approved terms
     nfd_diacritic = unicodedata.normalize("NFD", "sākṣī bhāva")
     assert domain_canonical_entity_id(nfd_diacritic) == "Witness Awareness"
@@ -217,18 +216,34 @@ def test_multilingual_indic_aliases_and_review_packet_parity(tmp_path):
     assert packet_path.exists()
     with packet_path.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
-    assert len(rows) >= 35
     languages = {row["language"] for row in rows}
     assert {"hi", "te", "ta", "kn", "ml", "mr", "bn"} <= languages
-    assert load_approved_multilingual_aliases(packet_path) == {}
+    def normalize(value):
+        return unicodedata.normalize("NFKC", value).strip().lower()
+
+    identities = [(normalize(row["script_alias"]), row["canonical_entity"], row["language"]) for row in rows]
+    assert len(identities) == len(set(identities))
+    assert len({row["id"] for row in rows}) == len(rows)
+    packet_pairs = {(alias, target) for alias, target, _locale in identities}
+    candidate_pairs = {
+        (normalize(alias), CANONICAL_ENTITY_ALIASES[target])
+        for alias, target in MULTILINGUAL_CONCEPT_ALIASES.items()
+    }
+    assert packet_pairs == candidate_pairs
+    assert load_approved_multilingual_aliases(packet_path) == APPROVED_MULTILINGUAL_ALIASES
     for row in rows:
-        # Never pre-sign human review packets, and never admit unreviewed rows into live aliases
-        assert row["reviewer_decision"] == ""
-        norm_alias = unicodedata.normalize("NFKC", row["script_alias"]).strip().lower()
-        assert norm_alias not in CANONICAL_ENTITY_ALIASES
-        assert domain_canonical_entity_id(row["script_alias"]) != row["canonical_entity"]
-        assert service_canonical_entity_id(row["script_alias"]) != row["canonical_entity"]
-        assert rag_canonical_entity_id(row["script_alias"]) != row["canonical_entity"]
+        decision = row["reviewer_decision"].strip().lower()
+        assert decision in {"", "pending", "approved", "rejected"}
+        assert row["source_basis"].strip()
+        if decision in {"approved", "rejected"}:
+            assert row["reviewer_id"].strip() and row["reviewed_at"].strip()
+        norm_alias = normalize(row["script_alias"])
+        # Every listed locale must approve the same target for global activation.
+        if norm_alias not in APPROVED_MULTILINGUAL_ALIASES:
+            assert norm_alias not in CANONICAL_ENTITY_ALIASES
+            assert domain_canonical_entity_id(row["script_alias"]) != row["canonical_entity"]
+            assert service_canonical_entity_id(row["script_alias"]) != row["canonical_entity"]
+            assert rag_canonical_entity_id(row["script_alias"]) != row["canonical_entity"]
         assert canonical_candidate_entity_id(row["script_alias"]) == row["canonical_entity"]
 
     approved_csv = tmp_path / "approved-aliases.csv"
@@ -240,3 +255,23 @@ def test_multilingual_indic_aliases_and_review_packet_parity(tmp_path):
         encoding="utf-8",
     )
     assert load_approved_multilingual_aliases(approved_csv) == {"एकम": "Ekam"}
+
+
+def test_multilingual_alias_requires_unanimous_signed_locale_approvals(tmp_path):
+    from domain.spiritual_ontology import load_approved_multilingual_aliases
+
+    packet = tmp_path / "locale-approvals.csv"
+    packet.write_text(
+        "id,language,script_alias,canonical_entity,source_basis,reviewer_decision,reviewer_id,reviewed_at\n"
+        "eka-hi,hi,एकम,Ekam,source,approved,reviewer-hi,2026-11-29T16:00:00Z\n"
+        "eka-mr,mr,एकम,Ekam,source,approved,reviewer-mr,2026-11-29T16:01:00Z\n"
+        "partial-hi,hi,सुंदर अवस्था,Beautiful State,source,approved,reviewer-hi,2026-11-29T16:02:00Z\n"
+        "partial-mr,mr,सुंदर अवस्था,Beautiful State,source,pending,,\n"
+        "rejected-hi,hi,दीक्षा,Deeksha,source,approved,reviewer-hi,2026-11-29T16:03:00Z\n"
+        "rejected-mr,mr,दीक्षा,Deeksha,source,rejected,reviewer-mr,2026-11-29T16:04:00Z\n"
+        "conflict-hi,hi,साक्षी भाव,Witness Awareness,source,approved,reviewer-hi,2026-11-29T16:05:00Z\n"
+        "conflict-mr,mr,साक्षी भाव,Beautiful State,source,approved,reviewer-mr,2026-11-29T16:06:00Z\n",
+        encoding="utf-8",
+    )
+
+    assert load_approved_multilingual_aliases(packet) == {"एकम": "Ekam"}

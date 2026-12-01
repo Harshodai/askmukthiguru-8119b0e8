@@ -363,9 +363,11 @@ def load_approved_multilingual_aliases(
 ) -> dict[str, str]:
     """Return ONLY explicitly human-approved Indic script aliases -> canonical entities.
 
-    Unreviewed rows (empty ``reviewer_decision``, missing ``reviewer_id``/``reviewed_at``,
-    or decisions other than ``approved``) are excluded so unreviewed multilingual aliases
-    never enter live canonicalization.
+    An alias is admitted only when every row for its NFKC-normalized spelling
+    in the review packet is a signed approval for the same canonical target.
+    This makes approval global across listed locales: one pending, rejected,
+    unsigned, or conflicting locale row keeps the alias out of runtime
+    canonicalization.
     """
     path = (
         Path(packet_path)
@@ -378,7 +380,7 @@ def load_approved_multilingual_aliases(
     if not path.is_file():
         return {}
     canonical_targets = set(CANONICAL_ENTITY_ALIASES.values())
-    approved: dict[str, str] = {}
+    rows_by_alias: dict[str, list[tuple[str, str, str, str]]] = {}
     with path.open(encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle):
             decision = (row.get("reviewer_decision") or "").strip().lower()
@@ -386,14 +388,24 @@ def load_approved_multilingual_aliases(
             reviewed_at = (row.get("reviewed_at") or "").strip()
             alias = unicodedata.normalize("NFKC", row.get("script_alias") or "").strip().lower()
             target = (row.get("canonical_entity") or "").strip()
-            if (
-                decision == "approved"
-                and reviewer_id
-                and reviewed_at
-                and alias
-                and target in canonical_targets
-            ):
-                approved[alias] = target
+            if alias:
+                rows_by_alias.setdefault(alias, []).append(
+                    (decision, reviewer_id, reviewed_at, target)
+                )
+
+    approved: dict[str, str] = {}
+    for alias, rows in rows_by_alias.items():
+        targets = {target for _decision, _reviewer, _reviewed_at, target in rows}
+        if len(targets) != 1:
+            continue
+        target = next(iter(targets))
+        if target not in canonical_targets:
+            continue
+        if all(
+            decision == "approved" and reviewer_id and reviewed_at
+            for decision, reviewer_id, reviewed_at, _target in rows
+        ):
+            approved[alias] = target
     return approved
 
 
