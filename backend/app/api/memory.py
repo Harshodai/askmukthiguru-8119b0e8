@@ -955,7 +955,10 @@ async def export_knowledge_graph_endpoint(
     return StreamingResponse(
         StringIO(html_content),
         media_type="text/html",
-        headers={"Content-Disposition": f"attachment; filename={filename}"},
+        headers={
+            "Content-Disposition": f"attachment; filename={filename}",
+            "Cache-Control": "private, no-store",
+        },
     )
 
 

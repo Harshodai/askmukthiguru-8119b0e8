@@ -37,7 +37,7 @@ services:
       retries: 20
 
   seeker-api:
-    image: backend-backend:latest
+    image: ${SEEKER_LIVE_BACKEND_IMAGE:-backend-backend:latest}
     depends_on:
       db:
         condition: service_healthy
@@ -72,6 +72,7 @@ services:
       CANONICAL_CHAT_LOCAL_ENABLED: "true"
       SEEKER_COMPREHENSION_RECOVERY_ENABLED: "true"
       LOG_TURN_TRACE_ENABLED: "true"
+      KG_EXPORT_ENABLED: ${SEEKER_LIVE_VERIFY_HTML_EXPORT:-false}
       FIRST_PERSON_COLLECTION: first_person_v1
       FIRST_PERSON_CONTEXT_HARNESS_ENABLED: "false"
       FIRST_PERSON_CHAT_BRIDGE_ENABLED: "true"

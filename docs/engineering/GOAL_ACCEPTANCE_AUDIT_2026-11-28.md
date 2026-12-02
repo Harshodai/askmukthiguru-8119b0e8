@@ -75,7 +75,7 @@ Astra's independent whole-goal review comes after the engineering workstreams ha
 | 26.4.6 | P2 | Ingestion | Lease replay and rendering recovery passed. Repeat against actual ingestion workers and cross-store delivery at scale. [G][M] |
 | 26.4.7 | P2 | Ingestion | Test registry, outbox, citations and media manifest link synthetic originals to consumed records. Audit lineage for the release corpus. [G][J][M] |
 | 26.5.5 | P2 | Seeker and consent | Tenant, user and teacher-evidence boundaries exist. Verify the live Personal Wisdom graph and provenance against consented records. [J][A] |
-| 26.5.6 | P2 | Seeker and consent | Deletion, export, tenant isolation and browser stale-response isolation passed. Verify retention and downstream deletion of derived records end to end. [J] |
+| 26.5.6 | P2 | Seeker and consent | Signed JSON export and disposable whole-account erasure passed. Verify browser erasure interaction, retention and restoration from backups on the candidate. [J][G] |
 | 26.6.3 | P2 | Editorial | Opportunity scorer and demand controls exist. Prove meaningful actual demand plus corpus coverage and privacy at production granularity. [E][A] |
 | 26.6.7 | P2 | Editorial | Durable project/publication records and media worker restarts were tested. Explicit application restart verification for project revision and publication is pending. [E][M] |
 | 26.6.8 | P2 | Editorial | Secured MP4/VTT/SRT/JSON downloads work locally. Prove all requested editorial exports and authorized production handoff. [E][M] |
@@ -166,7 +166,7 @@ Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**
 | 26.5.3 | Understanding and confusion feedback can be recorded through supported workflows. | Verified | Supported feedback endpoints and UI checks cover understanding/confusion, incognito denial and consent revocation. [J] |
 | 26.5.4 | Future explanations can adapt to valid learning-state information. | Verified | The signed browser journey rendered an alternate teaching after feedback. After consent revocation and source withdrawal, it rendered the remaining teaching and then abstained after both releases were withdrawn. [J][G] |
 | 26.5.5 | Personal knowledge relationships are separate from teacher knowledge. | Partial | Tenant, user and teacher-evidence boundaries exist. Verify the live Personal Wisdom graph and provenance against consented records. [J][A] |
-| 26.5.6 | Memory deletion, export, retention and isolation are verified. | Partial | Deletion, export, tenant isolation and browser stale-response isolation passed. Verify retention and downstream deletion of derived records end to end. [J] |
+| 26.5.6 | Memory deletion, export, retention and isolation are verified. | Partial | Chromium verified the signed JSON export. The disposable HTTP erasure test in `76109a2c0` verified a completed receipt and representative deletions across SQL, Redis, Qdrant, Memgraph and Second Brain, with the unrelated account preserved. Browser erasure interaction, retention and backup restoration remain open. [J][G] |
 | 26.5.7 | Temporary conversations do not contaminate persistent memory. | Verified | Temporary or incognito turns were denied persistent feedback and excluded from personal learning in the signed journey. [J] |
 
 ### §26.6 Editorial Intelligence

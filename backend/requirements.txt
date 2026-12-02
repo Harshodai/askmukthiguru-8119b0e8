@@ -185,3 +185,9 @@ flashrank>=0.2.10
 jellyfish>=1.2.1      # MIT
 rapidfuzz>=3.14.5     # MIT
 wordfreq>=3.1.1       # Apache-2.0
+
+# Interactive HTML export for the personal knowledge graph.
+d3blocks==1.7.5
+# D3Blocks 1.7.5 passes background_color to d3graph.show; 3.2.1 removed it.
+d3graph==3.0.1
+matplotlib>=3.10,<4

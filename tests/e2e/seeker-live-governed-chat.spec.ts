@@ -226,6 +226,21 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
     expect.objectContaining({ type: 'Memory', label: 'Synthetic personal reflection.' }),
   ]));
 
+  if (process.env.SEEKER_LIVE_VERIFY_HTML_EXPORT === 'true') {
+    const htmlExport = await page.request.post(
+      new URL('/api/memory/knowledge-graph/export', chatRequest.url()).toString(),
+      {
+        headers: { Authorization: authorization! },
+        data: { view: 'personal', title: 'Disposable Wisdom Map' },
+        timeout: 35_000,
+      },
+    );
+    expect(htmlExport.ok()).toBe(true);
+    expect(htmlExport.headers()['content-type']).toContain('text/html');
+    expect(htmlExport.headers()['cache-control']).toContain('no-store');
+    expect(await htmlExport.text()).toContain('Synthetic personal reflection.');
+  }
+
   const needsExampleBtn = page.getByRole('button', { name: /i need another example/i }).last();
   await expect(needsExampleBtn).toBeVisible({ timeout: 10_000 });
   await needsExampleBtn.click();
