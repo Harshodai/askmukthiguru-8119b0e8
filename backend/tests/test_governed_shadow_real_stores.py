@@ -61,6 +61,20 @@ def test_shadow_resume_correction_and_withdrawal_on_real_stores(tmp_path, monkey
                 execute=lambda: SimpleNamespace(data=sql(query, values, service=True))
             )
 
+    from app.config import settings
+    from app.index_fingerprint import build_index_fingerprint
+    from services import embedding_service
+
+    real_encoder = os.environ.get("GOVERNED_SHADOW_TEST_REAL_ENCODER") == "1"
+    dimension = settings.embedding_dimension if real_encoder else 2
+
+    def fixture_embed(_):
+        return [3.0, 4.0]
+
+    embed = (
+        embedding_service.get_embedding_service().encode_single if real_encoder else fixture_embed
+    )
+
     assert sql("SELECT count(*) FROM public.source_releases;") == 0
     with closing(QdrantClient(url=f"http://127.0.0.1:{int(port)}")) as qdrant:
         assert not qdrant.get_collections().collections
@@ -71,14 +85,13 @@ def test_shadow_resume_correction_and_withdrawal_on_real_stores(tmp_path, monkey
         qdrant.create_collection(
             baseline,
             vectors_config={
-                "passage_dense": models.VectorParams(size=2, distance=models.Distance.COSINE)
+                "passage_dense": models.VectorParams(
+                    size=dimension, distance=models.Distance.COSINE
+                )
             },
         )
         client = Client()
         outbox = EvidenceGovernanceStore(client)
-
-        def embed(_):
-            return [3.0, 4.0]
 
         def register(
             version,
@@ -143,10 +156,6 @@ def test_shadow_resume_correction_and_withdrawal_on_real_stores(tmp_path, monkey
             pass
         from plan_governed_qdrant_release import build_checkpoint, load_registry_snapshot
 
-        from app.config import settings
-        from app.index_fingerprint import build_index_fingerprint
-        from services import embedding_service
-
         registry, watermark = load_registry_snapshot(dsn, "fixture-tenant", "fixture-corpus")
         checkpoint = build_checkpoint(
             rows=registry,
@@ -156,7 +165,7 @@ def test_shadow_resume_correction_and_withdrawal_on_real_stores(tmp_path, monkey
             active_collection=baseline,
             collections={baseline},
             aliases=set(),
-            dense_dimension=2,
+            dense_dimension=dimension,
             index_contract=build_index_fingerprint(
                 settings, collection=target, corpus_version="fixture-corpus:candidate"
             ).published_payload(),
@@ -178,15 +187,18 @@ def test_shadow_resume_correction_and_withdrawal_on_real_stores(tmp_path, monkey
             "--target-collection",
             target,
             "--dimension",
-            "2",
+            str(dimension),
             "--checkpoint",
             str(checkpoint_path),
         ]
         monkeypatch.setenv("LOCAL_CANONICAL_EVIDENCE_DSN", dsn)
         monkeypatch.setenv("LOCAL_QDRANT_URL", f"http://127.0.0.1:{int(port)}")
-        monkeypatch.setattr(
-            embedding_service, "get_embedding_service", lambda: SimpleNamespace(encode_single=embed)
-        )
+        if not real_encoder:
+            monkeypatch.setattr(
+                embedding_service,
+                "get_embedding_service",
+                lambda: SimpleNamespace(encode_single=embed),
+            )
         with monkeypatch.context() as interrupted:
             interrupted.setattr("qdrant_client.QdrantClient", InterruptedClient)
             assert builder.main(args) == 2
@@ -200,7 +212,12 @@ def test_shadow_resume_correction_and_withdrawal_on_real_stores(tmp_path, monkey
             "old-2": "teacher-a",
             "other-1": "teacher-b",
         }
-        assert all(point.vector["passage_dense"] == pytest.approx([0.6, 0.8]) for point in points)
+        for point in points:
+            vector = point.vector["passage_dense"]
+            assert len(vector) == dimension
+            assert sum(value * value for value in vector) == pytest.approx(1.0, abs=1e-5)
+            if not real_encoder:
+                assert vector == pytest.approx([0.6, 0.8])
 
         race_target = "governed_evidence_disposable_race"
         race_checkpoint = {**checkpoint, "target_collection": race_target}
@@ -230,7 +247,7 @@ def test_shadow_resume_correction_and_withdrawal_on_real_stores(tmp_path, monkey
                 rows=rows,
                 qdrant=ConcurrentDeliveryClient(),
                 collection=race_target,
-                dimension=2,
+                dimension=dimension,
                 embed=embed,
                 checkpoint=race_checkpoint,
                 manifest_identity=builder._build_manifest_identity(
