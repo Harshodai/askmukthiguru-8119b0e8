@@ -87,19 +87,7 @@ def seed_erasure_replay_fixture(source) -> None:
 
 def simulate_post_snapshot_erasure(source) -> tuple[str, str, str]:
     """Write a synthetic erasure after the backup artifact has been captured."""
-    run(
-        *source,
-        PSQL[0],
-        *PSQL[1:],
-        "-c",
-        f"""
-        DELETE FROM public.recovery_personal_rows
-        WHERE subject_digest = '{ERASED_SUBJECT_DIGEST}' AND tenant_id = 'recovery-tenant';
-        INSERT INTO public.recovery_erasure_tombstones
-          (receipt_id, subject_digest, tenant_id, recorded_at)
-        VALUES ('{ERASURE_RECEIPT_ID}', '{ERASED_SUBJECT_DIGEST}', 'recovery-tenant', now());
-        """,
-    )
+    apply_fixture_erasure(source, (ERASURE_RECEIPT_ID, ERASED_SUBJECT_DIGEST, "recovery-tenant"))
     row = run(
         *source,
         PSQL[0],
@@ -118,67 +106,70 @@ def simulate_post_snapshot_erasure(source) -> tuple[str, str, str]:
     return values
 
 
-def replay_erasure_tombstone(target, tombstone: tuple[str, str, str]) -> None:
-    """Apply a post-backup tombstone to the restored disposable PostgreSQL cluster."""
+def apply_fixture_erasure(cluster, tombstone: tuple[str, str, str]) -> None:
     receipt_id, subject_digest, tenant_id = tombstone
-    # Values are accepted only after exact comparison to the fixed fixture tuple above.
-    if tombstone != (ERASURE_RECEIPT_ID, ERASED_SUBJECT_DIGEST, "recovery-tenant"):
-        raise RuntimeError("Refusing an unrecognized erasure tombstone")
-    before = run(
-        *target,
-        PSQL[0],
-        *PSQL[1:],
-        "-F",
-        "|",
-        "-c",
-        f"""
-        SELECT
-          (SELECT count(*) FROM public.recovery_personal_rows
-           WHERE subject_digest = '{ERASED_SUBJECT_DIGEST}')::text,
-          (SELECT count(*) FROM public.recovery_personal_rows
-           WHERE subject_digest = '{PRESERVED_SUBJECT_DIGEST}')::text,
-          (SELECT count(*) FROM public.recovery_erasure_tombstones
-           WHERE receipt_id = '{ERASURE_RECEIPT_ID}')::text;
-        """,
-        stdout=subprocess.PIPE,
-        text=True,
-    ).stdout.strip()
-    if before != "1|1|0":
-        raise RuntimeError(f"Expected stale restore state 1|1|0 before replay, got {before!r}")
     run(
-        *target,
-        PSQL[0],
-        *PSQL[1:],
-        "-c",
-        f"""
+        *cluster,
+        *PSQL,
+        "-v",
+        f"receipt_id={receipt_id}",
+        "-v",
+        f"subject_digest={subject_digest}",
+        "-v",
+        f"tenant_id={tenant_id}",
+        "--single-transaction",
+        "-f",
+        "-",
+        input="""
         INSERT INTO public.recovery_erasure_tombstones
           (receipt_id, subject_digest, tenant_id, recorded_at)
-        VALUES ('{receipt_id}', '{subject_digest}', '{tenant_id}', now());
+        VALUES (:'receipt_id', :'subject_digest', :'tenant_id', now());
         DELETE FROM public.recovery_personal_rows
-        WHERE subject_digest = '{subject_digest}' AND tenant_id = '{tenant_id}';
+        WHERE subject_digest = :'subject_digest' AND tenant_id = :'tenant_id';
         """,
+        text=True,
     )
-    rows = run(
-        *target,
-        PSQL[0],
-        *PSQL[1:],
+
+
+def erasure_fixture_state(cluster) -> str:
+    return run(
+        *cluster,
+        *PSQL,
         "-F",
         "|",
-        "-c",
-        """
+        "-v",
+        f"erased={ERASED_SUBJECT_DIGEST}",
+        "-v",
+        f"preserved={PRESERVED_SUBJECT_DIGEST}",
+        "-v",
+        f"receipt_id={ERASURE_RECEIPT_ID}",
+        "-f",
+        "-",
+        input="""
         SELECT
           (SELECT count(*) FROM public.recovery_personal_rows
-           WHERE subject_digest = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')::text,
+           WHERE subject_digest = :'erased')::text,
           (SELECT count(*) FROM public.recovery_personal_rows
-           WHERE subject_digest = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')::text,
+           WHERE subject_digest = :'preserved')::text,
           (SELECT count(*) FROM public.recovery_erasure_tombstones
-           WHERE receipt_id = '81818181-0000-4000-8000-000000000099')::text;
+           WHERE receipt_id = :'receipt_id')::text;
         """,
         stdout=subprocess.PIPE,
         text=True,
     ).stdout.strip()
-    if rows != "0|1|1":
-        raise RuntimeError(f"Erasure replay verification failed; expected 0|1|1, got {rows!r}")
+
+
+def replay_erasure_tombstone(target, tombstone: tuple[str, str, str]) -> None:
+    """Apply a post-backup tombstone to the restored disposable PostgreSQL cluster."""
+    if tombstone != (ERASURE_RECEIPT_ID, ERASED_SUBJECT_DIGEST, "recovery-tenant"):
+        raise RuntimeError("Refusing an unrecognized erasure tombstone")
+    before = erasure_fixture_state(target)
+    if before != "1|1|0":
+        raise RuntimeError(f"Expected stale restore state 1|1|0 before replay, got {before!r}")
+    apply_fixture_erasure(target, tombstone)
+    after = erasure_fixture_state(target)
+    if after != "0|1|1":
+        raise RuntimeError(f"Erasure replay verification failed; expected 0|1|1, got {after!r}")
 
 
 def drill(docker: str) -> dict:

@@ -448,4 +448,3 @@ Supabase Pro includes built-in leaked password checks, but on the Free plan, thi
 - **Test Coverage**:
   - `src/lib/passwordBreachCheck.test.ts`: 9 unit tests verifying k-anonymity contract, prefix extraction, breach detection on "password123", and clean password acceptance.
   - `src/test/AuthPageBreachCheck.test.tsx`: Component integration tests verifying rejection before signup call.
-
