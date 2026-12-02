@@ -67,6 +67,11 @@ preview_pid=""
 cleanup() {
     local rc=$?
     if [[ $rc -ne 0 ]]; then
+        local api_container
+        api_container="$("${compose[@]}" ps -a -q seeker-api 2>/dev/null || true)"
+        if [[ -n "$api_container" ]]; then
+            docker inspect --format 'seeker-api state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$api_container" >&2 || true
+        fi
         echo "[seeker-live] Tail of seeker-api logs on failure (rc=$rc):" >&2
         "${compose[@]}" logs --tail=80 seeker-api >&2 || true
     fi

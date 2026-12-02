@@ -85,6 +85,8 @@ def _seed_aware_rights_status(db: SyncPostgrestClient, url: str, video_id: str) 
 
 
 def create_live_app() -> FastAPI:
+    if settings.log_turn_trace_enabled:
+        logging.basicConfig(level=logging.INFO)
     postgrest_url = os.environ.get(
         "SEEKER_LIVE_POSTGREST_URL", "http://editorial-integration-rest:3000"
     ).rstrip("/")

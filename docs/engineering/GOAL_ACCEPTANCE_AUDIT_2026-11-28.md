@@ -23,7 +23,7 @@ The local matrix below applies to the pre-reconciliation worktree. The independe
 
 GitHub main and the successful Railway app and worker deployments were both verified at `834f7f97e` (PR #132). This proves deployment identity. The deployment result does not prove governed collection provisioning or end-to-end withdrawal. Draft PR #133 at `f303fb825` passed 23 focused local tests, including withdrawal during output screening. Exact-head CI, merge, deployment and real hosted withdrawal remain pending. See [PR #133](https://github.com/Harshodai/askmukthiguru-8119b0e8/pull/133).
 
-**Provisional §26 tally across 73 items** — 22 prior verified, 43 pending engineering (42 partial and one open), eight external acceptance rows. The existing matrix supplies the per-item evidence below. The prior verified rows still need exact-current evidence where implementation or configuration changed. The external rows include device and operational acceptance as well as human decisions. No old row was promoted based on a successful deployment or on a draft PR. Sections 25, 27 and 28 remain in scope in the section-level table below.
+**Provisional §26 tally across 73 items** — 22 prior verified, 43 partial engineering, and eight external acceptance rows. Automated multilingual alias coverage moved §26.2.2 from open to partial. The prior verified rows still need exact-current evidence where implementation or configuration changed. The external rows include device and operational acceptance as well as human decisions. Sections 25, 27 and 28 remain in scope in the section-level table below.
 
 ### Current integration and workstream ownership
 
@@ -124,7 +124,7 @@ Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**
 | Box | Original criterion | Status | Evidence and remaining scope |
 |---|---|---|---|
 | 26.2.1 | Teaching units have useful, provenance-backed concept and topic relationships. | Partial | Approved concept links passed locally. Confirm useful coverage of concept and topic relationships in representative approved teaching units. [G][A] |
-| 26.2.2 | Canonical concepts and multilingual aliases are consistent. | Open engineering | Multilingual ontology alias consistency lacks a complete automated comparison and approved alias review evidence. [A] |
+| 26.2.2 | Canonical concepts and multilingual aliases are consistent. | Partial | Automated checks cover the alias inventory, normalization, unanimous locale approval and conflict exclusion. A derivative runtime image resolved a synthetic approved alias. Native-speaker decisions and the full candidate runtime check remain pending. [A][G] |
 | 26.2.3 | Graph traversal is bounded, tenant-safe and rights-aware. | Partial | Governed fixture query paths enforce tenant, eligibility and bounded traversal. Cover every production discovery path on exact commit. [G][A] |
 | 26.2.4 | Cross-video and book-to-video discovery works against real approved data. | External approval | The specification explicitly requires real approved data. Rights and speaker-certified cross-video and book-to-video cases are unavailable in current evidence. [G][H] |
 | 26.2.5 | Unverified graph relationships cannot appear as authoritative teaching evidence. | Verified | Governed graph returns identifiers. Canonical rules reject unverified or withdrawn records and downstream text cannot substitute for a quote. [G][E] |
@@ -162,9 +162,9 @@ Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**
 | Box | Original criterion | Status | Evidence and remaining scope |
 |---|---|---|---|
 | 26.5.1 | Personal memory is consent-controlled. | Verified | Signed consent receipt, revoke, export and erasure exercised against isolated PostgreSQL/PostgREST. [J] |
-| 26.5.2 | Comprehension recovery is connected to the actual chat journey. | Verified | Real signed-in orchestrator used prior context and applied seeker feedback on the next request. [J] |
+| 26.5.2 | Comprehension recovery is connected to the actual chat journey. | Verified | Chromium on `efe395b4f` with fixture diagnostics used local Supabase Auth and real SSE and ONNX retrieval. Consented feedback changed which teaching appeared on the next turn. [J][G] |
 | 26.5.3 | Understanding and confusion feedback can be recorded through supported workflows. | Verified | Supported feedback endpoints and UI checks cover understanding/confusion, incognito denial and consent revocation. [J] |
-| 26.5.4 | Future explanations can adapt to valid learning-state information. | Verified | The signed chat journey observed ranking changes and restoration after revocation. [J] |
+| 26.5.4 | Future explanations can adapt to valid learning-state information. | Verified | The signed browser journey rendered an alternate teaching after feedback. After consent revocation and source withdrawal, it rendered the remaining teaching and then abstained after both releases were withdrawn. [J][G] |
 | 26.5.5 | Personal knowledge relationships are separate from teacher knowledge. | Partial | Tenant, user and teacher-evidence boundaries exist. Verify the live Personal Wisdom graph and provenance against consented records. [J][A] |
 | 26.5.6 | Memory deletion, export, retention and isolation are verified. | Partial | Deletion, export, tenant isolation and browser stale-response isolation passed. Verify retention and downstream deletion of derived records end to end. [J] |
 | 26.5.7 | Temporary conversations do not contaminate persistent memory. | Verified | Temporary or incognito turns were denied persistent feedback and excluded from personal learning in the signed journey. [J] |
