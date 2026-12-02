@@ -27,12 +27,12 @@ GitHub main and the successful Railway app and worker deployments were both veri
 
 ### Current integration and workstream ownership
 
-PR #133 remains open and draft. The topic branch incorporates `365fa302c` from `main`, including the verified-email admin promotion migration. The last verified Railway SHA in this audit is `834f7f97e`. No new deployment evidence is claimed. The committed planner in `c3a9a0c1b` is a preflight artifact. Building, replaying and verifying the candidate collection remain engineering work.
+PR #133 remains open and draft. The Dec 2 check verified published head `71fd807e4` and `main` at `365fa302c`, which is an ancestor of the draft and includes the verified-email admin promotion migration. The last verified Railway SHA in this audit is `834f7f97e`. The planner and projection suites returned 19 passed and one skipped locally. The shadow builder and its disposable acceptance test are local work in progress. Validation on the published head does not exercise either of those changes.
 
 | Workstream | Execution and review | Acceptance |
 |---|---|---|
-| Registry and release | Luna dispatched for disposable build. Astra reviews lifecycle and promotion boundaries. | Compare exact active IDs, payloads and fingerprint. Interrupt, correct, withdraw and resume against real local stores. |
-| Ontology and graph | Terra dispatched for alias review workflow. Astra reviews canonicalization. | Candidate packet coverage, genuine decision handling, pending alias exclusion and bounded graph proof. |
+| Registry and release | Luna owns builder and unit coverage. Terra owns the independent disposable PostgreSQL and Qdrant test. Astra reviews lifecycle and promotion boundaries. | Compare exact active IDs, payloads and decision fingerprints, and compare normalized stored vectors. Interrupt and resume, then process correction and withdrawal through the leased worker. |
+| Ontology and graph | Astra reviewed the multilingual approval behavior. Docker packaging is on the published draft. | The derivative image resolved a synthetic approved alias. Full candidate image, bounded graph proof and genuine locale approvals remain pending. |
 | Unified runtime | Next Luna lane after collection build. Astra reviews shared retrieval and delivery. | One fixture release through chat, first-person and Editorial, with tenant, withdrawal and outage checks. |
 | Ingestion | Queued Luna lane after registry contract review. Sol reviews. | Document, timed and remaining source entry points, partial outcomes, checkpoints and retries. |
 | Seeker and consent | Queued Terra lane. Astra reviews privacy boundaries. | Live local Auth, consent, feedback, personal graph, export and downstream erasure. |
@@ -42,6 +42,8 @@ PR #133 remains open and draft. The topic branch incorporates `365fa302c` from `
 | Verification and operations | Queued Luna lane plus integration lead. Sol reviews gates and Astra independently reviews the final candidate. | Exact-head CI, traces, load, outage recovery and local rollback. Hosted cutover requires separate authorization. |
 
 Queued rows specify ownership and dependencies. They do not imply that an agent has started or that a criterion has passed.
+
+Astra's independent whole-goal review comes after the engineering workstreams have been integrated and the acceptance evidence has been collected on the exact candidate. Give Astra the combined diff, acceptance matrix, test results, and separately recorded external gates. Fix any findings and rerun the affected gates before signing off the candidate.
 
 | Original ID | Priority | Workstream | Missing proof or fix |
 |---|---|---|---|

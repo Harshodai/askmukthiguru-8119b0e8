@@ -22,6 +22,7 @@ For compatible rights and operational policies, initially use one physical colle
 
 ## Engineering acceptance
 
+- The release planner and disposable Qdrant builder require the additional PostgreSQL driver pinned in [the operator requirements](../../scripts/ops/requirements-governed-qdrant.txt). Use a disposable test environment with the backend dependencies and an empty PostgreSQL and Qdrant stack for lifecycle acceptance.
 - Luna owns the disposable versioned builder and registry comparison. Exercise two unrelated teacher domains and a foreign tenant, interrupt the build, resume, and process real leased correction and withdrawal. Compare IDs, payloads and digests with current canonical data. Keep the existing read target unchanged.
 - Terra owns entry-point integration and ingestion quality after the build contract stabilizes. Reuse the same authorized test release through normal chat, source-only first-person and Editorial. Exercise original and corrected passages, unknown speakers, duplicate identities, a mixed batch and one unavailable store.
 - Sol reviews routine implementation and verification. Astra reviews scope, authority and write-fence boundaries and independently reviews the combined exact candidate at the end. Production data admission and hosted cutover require the separate owner gates.
