@@ -80,6 +80,7 @@ import { LanguageSelector, LANGUAGES } from './LanguageSelector';
 import { DailyTeaching } from './DailyTeaching';
 import gurusPhoto from '@/assets/gurus-photo.jpg';
 import { ConversationSourcesPanel } from './ConversationSourcesPanel';
+import { sourceIdentity, structuredDisplayCitations } from '@/lib/chat/displayCitations';
 import { ThinkingPills, type PipelineStep, mapStatusToLabel, mapNodeToLabel } from './ThinkingPills';
 import { QueuedMessagesTray, type QueuedMessage } from './QueuedMessagesTray';
 import { decideSubmit, isDuplicateSubmit, resolveTurnFiles } from '@/lib/chat/submitGuard';
@@ -236,27 +237,24 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
   const [messages, setMessages] = useState<Message[]>([]);
   const [sourcesPanelOpen, setSourcesPanelOpen] = useState(false);
   const [sourcesFilterMessageId, setSourcesFilterMessageId] = useState<string | null>(null);
+  const [selectedSourceUrl, setSelectedSourceUrl] = useState<string | null>(null);
   const [showPersonalizeModal, setShowPersonalizeModal] = useState(false);
   const [personalizeModalMode, setPersonalizeModalMode] = useState<PersonalizeModalMode>('auth_required');
   const sourceVisibleMessages = useMemo(() => messages.map((message) => {
-    const citations = message.citations ?? [];
-    const isVerifiedServedClip =
-      citations.length > 0
-      && message.citationsVerified === true
-      && message.verification?.passed === true
-      && message.verification?.partial !== true
-      && citations.some((citation) => Boolean(citation.quote || citation.textSnippet));
     return {
       id: message.id,
       role: message.role,
-      citations: message.groundingState === 'abstained' && !isVerifiedServedClip ? [] : citations,
+      citations: structuredDisplayCitations(message),
     };
   }), [messages]);
   const uniqueSourcesCount = useMemo(() => {
     const set = new Set<string>();
     for (const m of sourceVisibleMessages) {
       if (m.role !== 'guru') continue;
-      for (const c of m.citations ?? []) if (c?.url) set.add(c.url);
+      for (const citation of m.citations) {
+        const identity = sourceIdentity(citation);
+        if (identity) set.add(identity);
+      }
     }
     return set.size;
   }, [sourceVisibleMessages]);
@@ -269,10 +267,14 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       el.classList.remove('ring-2', 'ring-ojas/60', 'ring-offset-2', 'ring-offset-background');
     }, 1800);
   }, []);
-  const handleCitationClick = useCallback((messageId: string, _citationIndex: number) => {
+  const handleCitationClick = useCallback((messageId: string, citationIndex: number) => {
+    const citation = sourceVisibleMessages.find((m) => m.id === messageId)?.citations?.[citationIndex];
+    const identity = sourceIdentity(citation);
+    if (!identity) return;
     setSourcesFilterMessageId(messageId);
+    setSelectedSourceUrl(identity);
     setSourcesPanelOpen(true);
-  }, []);
+  }, [sourceVisibleMessages]);
   // Keyboard shortcut: "s" opens/closes the Sources panel (skips when typing).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -3358,11 +3360,12 @@ return (
     {/* Conversation-wide Sources panel (ChatGPT-style side sheet) */}
     <ConversationSourcesPanel
       isOpen={sourcesPanelOpen}
-      onClose={() => { setSourcesPanelOpen(false); setSourcesFilterMessageId(null); }}
+      onClose={() => { setSourcesPanelOpen(false); setSourcesFilterMessageId(null); setSelectedSourceUrl(null); }}
       messages={sourceVisibleMessages}
       onJumpToMessage={jumpToMessage}
       filterMessageId={sourcesFilterMessageId}
-      onClearFilter={() => setSourcesFilterMessageId(null)}
+      selectedSourceUrl={selectedSourceUrl}
+      onClearFilter={() => { setSourcesFilterMessageId(null); setSelectedSourceUrl(null); }}
     />
 
     {/* In-Chat Personal Memory & Knowledge Graph Settings Modal */}

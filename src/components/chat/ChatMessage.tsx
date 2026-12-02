@@ -1,3 +1,4 @@
+import { getYouTubeId, isUsableSourceUrl, resolveDisplayCitations } from '@/lib/chat/displayCitations';
 import { RELATED_NOT_DIRECT_KEY, RELATED_NOT_DIRECT_LABEL } from '@/lib/relatedLabel';
 import { quoteLang } from '@/lib/quoteLang';
 import { useTranslation } from 'react-i18next';
@@ -76,13 +77,15 @@ interface ChatMessageProps {
  * `a` renderer converts into accessible buttons.
  * Only markers whose N maps to a real citation URL are transformed.
  */
-const injectCitationLinks = (content: string, citationsLen: number): string => {
-  if (!content || citationsLen === 0) return content;
+export const injectCitationLinks = (content: string, citations: Citation[], original?: Citation[]): string => {
+  if (!content || citations.length === 0) return content;
   // Match [1], [ 2 ], [1,2], [1, 2, 3] — expand comma lists into adjacent markers.
   return content.replace(/\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]/g, (match, group: string) => {
-    const nums = group.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 1 && n <= citationsLen);
-    if (nums.length === 0) return match;
-    return nums.map((n) => `[[${n}]](#cite-${n})`).join('');
+    const nums = group.split(',').map((s) => parseInt(s.trim(), 10));
+    return nums.map((n) => {
+      const index = original?.length ? citations.indexOf(original[n - 1]) : n - 1;
+      return index >= 0 && index < citations.length ? `[[${n}]](#cite-${index + 1}-${n})` : `[${n}]`;
+    }).join('');
   });
 };
 
@@ -131,42 +134,6 @@ const parseEditorialSetMetadata = (value: unknown): EditorialSetMetadata | null 
     planner_version: typeof raw.planner_version === 'string' ? raw.planner_version.slice(0, 80) : undefined,
     selector_version: typeof raw.selector_version === 'string' ? raw.selector_version.slice(0, 80) : undefined,
   };
-};
-
-/** Extract a valid 11-character YouTube video ID from a source URL. */
-const getYouTubeId = (url: string): string | null => {
-  try {
-    const parsed = new URL(url);
-    const hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    let candidate: string | null = null;
-    if (hostname === 'youtu.be') {
-      candidate = parsed.pathname.split('/').filter(Boolean)[0] ?? null;
-    } else if (hostname === 'youtube.com') {
-      if (parsed.pathname === '/watch') candidate = parsed.searchParams.get('v');
-      if (parsed.pathname.startsWith('/embed/')) candidate = parsed.pathname.split('/')[2] ?? null;
-      if (parsed.pathname.startsWith('/shorts/')) candidate = parsed.pathname.split('/')[2] ?? null;
-    }
-    return candidate && /^[A-Za-z0-9_-]{11}$/.test(candidate) ? candidate : null;
-  } catch {
-    return null;
-  }
-};
-
-/** Check if a URL is a usable HTTP(S) or direct media source. */
-const isUsableSourceUrl = (url: string): boolean => {
-  if (url.startsWith('/api/media/videos/') || url.startsWith('video:')) return true;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    if (!parsed.hostname) return false;
-    const hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    if (hostname === 'youtube.com' || hostname === 'youtu.be') {
-      return getYouTubeId(url) !== null;
-    }
-    return true;
-  } catch {
-    return false;
-  }
 };
 
 /**
@@ -941,38 +908,9 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
     const navigate = useNavigate();
     const { profile } = useProfile();
     const { open: openSereneMind } = useSereneMind();
-    // Extract any https:// URL from the guru's response as a fallback citation.
-    // Covers: YouTube links, source references like "Source: https://...", inline citations.
-    // No title is available for these — the panel falls back to the domain.
-    const inlineCitations: Citation[] = isGuru
-      ? Array.from(new Set(
-        (message.content.match(/https?:\/\/[^\s)"'<>]+/g) ?? [])
-          .filter(isUsableSourceUrl)
-      )).map((url) => ({ url }))
-      : [];
-    const citations: Citation[] = (message.citations && message.citations.length > 0)
-      ? message.citations.filter((c) => isUsableSourceUrl(c.url))
-      : inlineCitations;
+    const { citations, visibleCitations } = resolveDisplayCitations(message);
     const groundingState = message.groundingState ?? 'abstained';
-    // The structured server outcome is authoritative.  Copy-based detection
-    // remains only as a fallback for old responses which predate
-    // `groundingState`; generic safety copy must never acquire a meditation or
-    // reflective-practice CTA merely because it does not contain a legacy
-    // crisis keyword.
     const isSafetyRedirect = groundingState === 'safety_redirect';
-    // Do not turn retrieval remnants into evidence.  A first-person clip can
-    // be intentionally labelled "related, not direct" while still being a
-    // verified source artifact; every other abstained result must hide its
-    // candidate citations rather than offering "closest passages" as proof.
-    const isVerifiedServedClip =
-      citations.length > 0
-      && message.citationsVerified === true
-      && message.verification?.passed === true
-      && message.verification?.partial !== true
-      && citations.some((citation) => Boolean(citation.quote || citation.textSnippet));
-    const visibleCitations = message.groundingState === 'abstained' && !isVerifiedServedClip
-      ? []
-      : citations;
     // First served clip with a real YouTube id and start second; null hides the button.
     const personalizeRef = onPersonalizeTeaching && isGuru && !isStreaming
       ? visibleCitations.map((c) => buildPersonalizeRef(c)).find((r) => r !== null) ?? null
@@ -1230,12 +1168,12 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
       hr: () => <hr className="border-0 border-t border-border/40 my-6" />,
       // `node` is react-markdown's AST; destructured so it never reaches the DOM.
       a: ({ href, children, node, ...rest }: React.ComponentPropsWithoutRef<'a'> & { node?: unknown }) => {
-        const match = typeof href === 'string' ? href.match(/^#cite-(\d+)$/) : null;
+        const match = typeof href === 'string' ? href.match(/^#cite-(\d+)-(\d+)$/) : null;
         if (match) {
           const n = parseInt(match[1], 10);
           const citationData = visibleCitations[n - 1];
           const discourseCitation: DiscourseCitation = {
-            index: n,
+            index: parseInt(match[2], 10),
             url: citationData?.url || '#',
             title: citationData?.title || citationData?.source || 'Sacred Discourse Teaching',
             speaker: resolveAttributionLabel(citationData ?? {}) || undefined,
@@ -1580,7 +1518,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                                 urlTransform={safeUrlTransform}
                                 components={markdownComponents}
                               >
-                                {injectCitationLinks(teachingBody, visibleCitations.length)}
+                                {injectCitationLinks(teachingBody, visibleCitations, message.citations)}
                               </ReactMarkdown>
                             </div>
                           )}
@@ -1651,7 +1589,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                                   urlTransform={safeUrlTransform}
                                   components={markdownComponents}
                                 >
-                                  {injectCitationLinks(inquiryBody, visibleCitations.length)}
+                                  {injectCitationLinks(inquiryBody, visibleCitations, message.citations)}
                                 </ReactMarkdown>
                               </div>
                             </aside>
