@@ -12,7 +12,8 @@ CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
 $$;
 GRANT USAGE ON SCHEMA auth TO authenticated, service_role;
 INSERT INTO auth.users(id) VALUES
-    ('81818181-1111-4111-8111-111111111111'), ('81818181-2222-4222-8222-222222222222');
+    ('81818181-1111-4111-8111-111111111111'), ('81818181-2222-4222-8222-222222222222'),
+    ('81818181-3333-4333-8333-333333333333'), ('81818181-4444-4444-8444-444444444444');
 CREATE TABLE public.profiles (id uuid PRIMARY KEY REFERENCES auth.users(id));
 -- Legacy memory read shape used by the disposable seeker graph journey.
 CREATE TABLE public.guru_memories (
@@ -28,11 +29,14 @@ GRANT SELECT, DELETE ON public.guru_memories TO service_role;
 -- The remaining legacy table shells are required by the consent policy migration.
 CREATE TABLE public.guru_core_memory (user_id uuid, tenant_id text);
 CREATE TABLE public.guru_session_summaries (user_id uuid, tenant_id text);
+GRANT SELECT, DELETE ON public.guru_core_memory, public.guru_session_summaries TO service_role;
 
 -- Emulate Supabase defaults before applying the application's privilege migrations.
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO service_role;
 
+\i /migrations/20260717191006_second_brain_vault.sql
+\i /migrations/20260718120001_second_brain_keys_table.sql
 \i /migrations/20260506064449_d698be63-b027-463b-ba24-a90cec443811.sql
 \i /migrations/20260825000000_restore_conversation_table_grants.sql
 \i /migrations/20261107000000_create_message_citations.sql
@@ -72,3 +76,32 @@ VALUES ('00000000-0000-4000-8000-000000000003', 'Pre-scope fixture', 'fixture');
 \i /migrations/20261128010000_timed_caption_batch_intake.sql
 \i /migrations/20261028000001_corpus_gate_rejections.sql
 \i /migrations/20261030000000_corpus_gate_rejections_verdict.sql
+-- Minimal disposable rows for the account-erasure HTTP journey. These shells
+-- represent legacy memory tables that are not needed by the other fixtures.
+DO $$
+DECLARE table_name text;
+BEGIN
+    FOREACH table_name IN ARRAY ARRAY[
+        'user_episodes', 'memory_compaction_snapshots', 'user_scene_blocks',
+        'user_skills', 'memory_audit_events', 'conversation_memories',
+        'user_profiles', 'user_personas', 'pending_extractions'
+    ] LOOP
+        EXECUTE format(
+            'CREATE TABLE IF NOT EXISTS public.%I '
+            '(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, tenant_id text, content text)',
+            table_name
+        );
+    END LOOP;
+END $$;
+
+CREATE TABLE IF NOT EXISTS public.study_notebooks (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, title text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS public.study_notebook_items (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    notebook_id uuid NOT NULL REFERENCES public.study_notebooks(id) ON DELETE CASCADE,
+    query text NOT NULL, answer text NOT NULL, citations jsonb DEFAULT '[]'::jsonb,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+GRANT SELECT, INSERT, DELETE ON public.study_notebooks, public.study_notebook_items TO service_role;
