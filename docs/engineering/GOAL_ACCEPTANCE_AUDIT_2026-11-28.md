@@ -1,47 +1,44 @@
-# AskMukthiGuru goal acceptance audit (Historical Pre-Reconciliation Snapshot)
+# AskMukthiGuru full-goal acceptance audit
 
-> [!WARNING]
-> **Historical Pre-Reconciliation Artifact — Superseded for PR #130 Evaluation.**
-> This file records the **2026-11-28 pre-reconciliation** matrix (`bbfc62712` / `85ca520cd`). Its counts (**22 verified / 41 partial / 2 open engineering / 8 external approval**) do NOT apply to the reconciled PR #130 branch (`codex/evidence-pr129-reconciled-20261129`). For current PR #130 status and exact-head verification, see `docs/engineering/IMPLEMENTATION_MASTER_REGISTER.md` and `docs/engineering/RAILWAY_PRERELEASE_RUNBOOK_PR130.md`.
+## Refreshed checkpoint — 2026-12-03
 
-The local matrix below applies to the pre-reconciliation worktree. The independent Antigravity snapshot uses a stricter acceptance standard and records a separate count. A locally verified criterion does not establish hosted acceptance. Counts use one status per requirement.
+This is a refreshed reconciliation of the three original specifications, the 10 implementation phases, §§25–28, and all 73 individually enumerated §26 criteria. The reviewed checkout is `codex/first-person-delivery-withdrawal` at **`74fa2a0975a8fba6385141717660e289fc22e344`**, based on local `origin/main` **`48f01321a5c5fee17ff62d80aa0e4cb36cb47817`**. This is the locally available Git state; it does not assert a fresh GitHub fetch, final PR checks, or a current Railway deployment. The worktree also contains in-progress changes outside this audit, so those are not counted as candidate acceptance.
+
+| Scope | Verified | Pending engineering | Human or external | Total |
+|---|---:|---:|---:|---:|
+| §26 individually enumerated criteria | 22 | 43 partial | 8 | 73 |
+
+The §26 count is exact for the statuses in the matrix below, but acceptance remains provisional until changed rows are replayed on the final exact candidate. **Within §26, no row is classified “open engineering”**: each unfinished criterion has meaningful implementation or fixture evidence and remains Partial. Four additional, non-overlapping expansion outcomes are still open engineering: guided learning paths, retreat/program intelligence, research/discovery workspace, and organizational workspaces (A §12 / B §13). Counting only the explicitly itemized §26 rows plus these four distinct expansion outcomes gives 22 verified, 43 partial, 4 open engineering, and 8 external (77 total). The 8 external §26 rows are 26.1.3, 26.1.4, 26.2.4, 26.7.8, 26.7.9, 26.8.1, 26.8.4 and 26.9.9. Hosted configuration, candidate deployment, approved-corpus evaluation and restore evidence are engineering/operational dependencies inside partial rows, not human approvals.
+
+The earlier Antigravity tally of **23 verified / 82 partial / 5 open engineering / 10 external out of 120** belongs to revision `1f4ed657487ba261243343a54d1d7308054b5549`; it is not a current count. No refreshed, individually sourced 120-row ledger is available in this checkout, so those historical totals are not combined with the 73 §26 items or presented as current. The section map below reconciles the numbered specification sections, §§25, 27 and 28, and all phases without double-counting them.
+
+Current CI/deployment limits: GitHub Actions were reported started for `74fa2a097`; no completed exact-head result is recorded here. The latest hosted app/worker SHA in the register is the older `834f7f97e`, so the reconciled candidate has not been shown deployed. Railway’s `production`-named environment is the user-designated pre-release target; no new hosted mutation is authorized by this audit. Public production remains **NO-GO**.
 
 ## Readiness and critical path
 
-- **Technical merge NO-GO.** GitHub main was reverified at `bbfc627124924e01e679ff89c9d169badbf9e007` (PR #127). The isolated candidate initially reconciled `5367ee6ca` with 28 overlaps and 11 textual conflicts. The new upstream delta touches 25 files and adds two textual conflicts. Preserve upstream first-person source-only behavior and authenticated admin requests, then rerun exact-revision gates. The private preservation commit is `85ca520cd3fdee44a7c18d405306f3fcab7a24ed`.
-- **Railway pre-release candidate requires validation.** The existing `production`-named environment is the pre-release target. The latest read-only deployment lookup returned SUCCESS for both app and worker on `bbfc62712492`. Verify the goal candidate's configuration, migrations, queues, durable shared media access, smoke and rollback. [P]
-- **Production NO_GO.** Required source rights, span attribution, safety and clinical review, native-language and devices, gold labels, hosted recovery and production authorization are incomplete. [H]
+- **Merge:** HOLD pending completed exact-head GitHub checks, review of the in-progress dirty changes, and final independent Astra review. The current local head is `74fa2a097`; the register says GitHub started workflows for that SHA but records no completed result.
+- **Railway pre-release:** NOT VERIFIED for this candidate. The last hosted app/worker deployment recorded in the register is `834f7f97e`, which predates this candidate. Verify candidate config, migrations, queue behavior, shared media storage, authenticated smoke, backup and rollback against the existing environment designated as pre-release. No hosted mutation has been made here.
+- **Faculty preview:** NOT READY to claim end-to-end acceptance. Local signed-in seeker and editorial journeys use disposable services and synthetic data, with some fixture APIs. A hosted authenticated journey on the candidate with an approved source corpus remains unverified.
+- **Public production:** NO-GO while rights and attribution decisions, clinical and language review, gold labels, physical-device acceptance and operational recovery gates remain open.
 
-| Ordered checkpoint | Estimate | Confidence and assumptions |
-|---|---:|---|
-| Preserve shared edits and upstream tip, isolate replay, produce reviewable commits | 4–12 engineering hours | Medium. One integration lead with parallel read-only review. Conflicts in startup, chat, queue and first-person are likely. |
-| Run exact-revision lint/build/security, bounded backend batches, migrations, frontend and local journeys | 1–3 engineering days after candidate | Medium-low. About 15,653 collected backend cases in prior checkout. Prior aggregate runs showed failures and exit 137. An interrupted batch stays incomplete. |
-| Prepare approved Railway staging cutover and validate health, workers, grants, restore and rollback | 1–3 engineering days after merge candidate and isolated resources | Low. Requires authorization for changes to the existing pre-release target, durable media architecture, eligible sources and a rollback target. No production operation is part of this estimate. |
-| Complete approved-corpus evaluation and external gates | 2–6+ weeks after reviewers, approved data and devices are available | Low. No committed date. Engineering can prepare packets and fixture runs in parallel. |
+Critical path: complete pending branch-local integration and exact-revision CI; independently review and fix the combined diff; verify the governed corpus builder/runtime parity; prepare the authorized pre-release migration/configuration, queue, shared-storage, smoke, backup and rollback rehearsal; collect external release decisions separately. Checkpoint ETAs are intentionally omitted because the current CI and hosted state have not been refreshed.
 
-## December 1 pending checkpoint
+### Current integration and remaining workstream coverage
 
-GitHub main and the successful Railway app and worker deployments were both verified at `834f7f97e` (PR #132). This proves deployment identity. The deployment result does not prove governed collection provisioning or end-to-end withdrawal. Draft PR #133 at `f303fb825` passed 23 focused local tests, including withdrawal during output screening. Exact-head CI, merge, deployment and real hosted withdrawal remain pending. See [PR #133](https://github.com/Harshodai/askmukthiguru-8119b0e8/pull/133).
+The latest tracked checkpoint is draft PR #133 with published head `74fa2a097`; local `origin/main` is `48f01321a`, an ancestor of the current branch. The register records that GitHub started automatic workflows for the published head, but no completed result is present. The latest hosted app/worker SHA in the register is `834f7f97e`. Recent local work has since completed disposable shadow collection planning/build/lifecycle checks with real PostgreSQL, Qdrant and cached ONNX embeddings, plus seeker graph/export/erasure and four-store restore checks. These local results do not prove hosted cutover, exact-head CI, post-erasure restore safety, or external acceptance.
 
-**Provisional §26 tally across 73 items** — 22 prior verified, 43 partial engineering, and eight external acceptance rows. Automated multilingual alias coverage moved §26.2.2 from open to partial. The prior verified rows still need exact-current evidence where implementation or configuration changed. The external rows include device and operational acceptance as well as human decisions. Sections 25, 27 and 28 remain in scope in the section-level table below.
-
-### Current integration and workstream ownership
-
-PR #133 remains open and draft. The Dec 2 check verified published head `71fd807e4` and `main` at `365fa302c`, which is an ancestor of the draft and includes the verified-email admin promotion migration. The last verified Railway SHA in this audit is `834f7f97e`. The planner and projection suites returned 19 passed and one skipped locally. The shadow builder and its disposable acceptance test are local work in progress. Validation on the published head does not exercise either of those changes.
-
-| Workstream | Execution and review | Acceptance |
+| Workstream | Current evidence | Remaining owner and acceptance action |
 |---|---|---|
-| Registry and release | Luna owns builder and unit coverage. Terra owns the independent disposable PostgreSQL and Qdrant test. Astra reviews lifecycle and promotion boundaries. | Compare exact active IDs, payloads and decision fingerprints, and compare normalized stored vectors. Interrupt and resume, then process correction and withdrawal through the leased worker. |
-| Ontology and graph | Astra reviewed the multilingual approval behavior. Docker packaging is on the published draft. | The derivative image resolved a synthetic approved alias. Full candidate image, bounded graph proof and genuine locale approvals remain pending. |
-| Unified runtime | Next Luna lane after collection build. Astra reviews shared retrieval and delivery. | One fixture release through chat, first-person and Editorial, with tenant, withdrawal and outage checks. |
-| Ingestion | Queued Luna lane after registry contract review. Sol reviews. | Document, timed and remaining source entry points, partial outcomes, checkpoints and retries. |
-| Seeker and consent | Queued Terra lane. Astra reviews privacy boundaries. | Live local Auth, consent, feedback, personal graph, export and downstream erasure. |
-| Editorial | Queued Terra lane after shared runtime. Sol reviews, with Astra on publication controls. | Scoped coverage, restart durability, approval and export, including withdrawal during delivery. |
-| Media and product UX | Queued Terra lane. Sol reviews. | Browser-to-worker media, accessible captions and voice paths using the applicable device and backend evidence. |
-| Evaluation and safety | Queued Luna lane after a verified release fixture. Astra reviews. | Fingerprinted ablation, attribution, calibrated abstention and safety regression. Approved labels and clinical decisions stay external. |
-| Verification and operations | Queued Luna lane plus integration lead. Sol reviews gates and Astra independently reviews the final candidate. | Exact-head CI, traces, load, outage recovery and local rollback. Hosted cutover requires separate authorization. |
+| Registry and release | Disposable shadow planner/builder lifecycle passed against PostgreSQL 16, Qdrant 1.20.1 and cached ONNX vectors, including interruption, resume, multiple teachers, correction and withdrawal. | Integration lead: replay on final candidate, review promotion boundaries, and connect normal worker/runtime reads to the versioned release. Approved corpus and hosted release remain gates. |
+| Ontology and graph | Alias approval and runtime packaging fixes have focused tests; synthetic approved alias resolved in a derivative runtime image. | Integration lead: verify graph discovery paths and bounded tenant/rights behavior on the final candidate. Native locale approval and real approved-data coverage remain external. |
+| Unified runtime and ingestion | Signed local chat/recovery, cross-store projection and timed caption intake have disposable evidence. | Integration lead: prove all legacy and new source/runtime entry points, partial outcomes, withdrawal, outage and replay together on final candidate. |
+| Seeker and consent | Local Auth journeys covered consented learning, personal graph, JSON/HTML export and disposable multi-store erasure. | Integration lead: complete browser erasure/receipt journey and post-backup deletion-ledger restore test; verify hosted Auth separately. |
+| Editorial and media | AAL2 local browser-to-worker journeys, application-restart persistence, real FFmpeg rendering, captions, voice emulation, and withdrawal tests are recorded. | Integration lead: verify current candidate, approved-source coverage and final browser-to-worker journey; live speech and physical-device checks remain external. |
+| Evaluation and safety | Mechanical evaluator, synthetic ablation and regression packets exist. | Integration lead: run exact-fingerprint approved-corpus evaluation when labels/data are approved; continue cross-service failure and safety regression tests. Clinical approval remains external. |
+| Reliability and operations | Four-store disposable restore and existing runbooks are evidenced. | Integration lead: finish exact-head CI, candidate tracing/load/failure checks, hosted backup verification, and authorized pre-release migration/config/rollback rehearsal. |
+| Product expansions | Foundations exist in ontology, demand and media discovery; some requested surfaces are absent. | Integration lead: implement and accept guided learning paths, retreat/program intelligence, research/discovery workspace and organizational workspaces; prioritize against core release gates. |
 
-Queued rows specify ownership and dependencies. They do not imply that an agent has started or that a criterion has passed.
+The available evidence does not identify a separate active coding agent for each remaining lane. “Integration lead” means the current task owner; it does not imply delegated work has started.
 
 Astra's independent whole-goal review comes after the engineering workstreams have been integrated and the acceptance evidence has been collected on the exact candidate. Give Astra the combined diff, acceptance matrix, test results, and separately recorded external gates. Fix any findings and rerun the affected gates before signing off the candidate.
 
@@ -55,7 +52,7 @@ Astra's independent whole-goal review comes after the engineering workstreams ha
 | 26.1.9 | P1 | Registry and release | Cross-store fixture projections are checked and governed retrieval detects Qdrant point drift. An approved-corpus reconciliation run across every projection remains open. [G][Q] |
 | 26.1.10 | P1 | Registry and release | Scoped fingerprints and source rollback drill exist. Run validated release and rollback for the approved governed corpus. [G][Q][R] |
 | 26.2.1 | P2 | Ontology and graph | Approved concept links passed locally. Confirm useful coverage of concept and topic relationships in representative approved teaching units. [G][A] |
-| 26.2.2 | P2 | Ontology and graph | Multilingual ontology alias consistency lacks a complete automated comparison and approved alias review evidence. [A] |
+| 26.2.2 | P2 | Ontology and graph | Automated inventory, normalization, unanimous-approval and conflicting-target tests pass; the runtime image resolved a synthetic approved alias. The real locale packet remains unsigned, and full candidate runtime plus native-speaker validation are still required. [A][G] |
 | 26.2.3 | P2 | Ontology and graph | Governed fixture query paths enforce tenant, eligibility and bounded traversal. Cover every production discovery path on exact commit. [G][A] |
 | 26.2.4 | Human gate | External acceptance | The specification explicitly requires real approved data. Rights and speaker-certified cross-video and book-to-video cases are unavailable in current evidence. [G][H] |
 | 26.2.6 | P2 | Ontology and graph | Reviewed OKF projection, correction and withdrawal worked locally. Run scoped publishing lifecycle with approved content and deployment roles. [G][A] |
@@ -74,15 +71,15 @@ Astra's independent whole-goal review comes after the engineering workstreams ha
 | 26.4.5 | P2 | Ingestion | Malformed and missing tenant paths fail in timed intake and persist policy rejections. Demonstrate no partial-success reporting for all batch adapters. [G] |
 | 26.4.6 | P2 | Ingestion | Lease replay and rendering recovery passed. Repeat against actual ingestion workers and cross-store delivery at scale. [G][M] |
 | 26.4.7 | P2 | Ingestion | Test registry, outbox, citations and media manifest link synthetic originals to consumed records. Audit lineage for the release corpus. [G][J][M] |
-| 26.5.5 | P2 | Seeker and consent | Tenant, user and teacher-evidence boundaries exist. Verify the live Personal Wisdom graph and provenance against consented records. [J][A] |
-| 26.5.6 | P2 | Seeker and consent | Signed JSON export and disposable whole-account erasure passed. Verify browser erasure interaction, retention and restoration from backups on the candidate. [J][G] |
+| 26.5.5 | P2 | Seeker and consent | A signed Chromium journey on local Auth returned the consented synthetic personal subgraph; authenticated graph export rendered privately with `no-store`. Verify graph provenance and the complete journey on the final candidate and hosted Auth. [J][G] |
+| 26.5.6 | P2 | Seeker and consent | Signed JSON and HTML graph exports passed authenticated browser checks. A disposable HTTP erasure returned a persisted completed receipt and verified representative deletion across SQL, Redis, Qdrant, Memgraph and Second Brain while preserving another account. Browser confirmation/receipt is only unit-tested; retention is intentionally disabled with TTLs unset. Reapply a post-backup deletion ledger and verify before restored personal data is served. [J][G] |
 | 26.6.3 | P2 | Editorial | Opportunity scorer and demand controls exist. Prove meaningful actual demand plus corpus coverage and privacy at production granularity. [E][A] |
-| 26.6.7 | P2 | Editorial | Durable project/publication records and media worker restarts were tested. Explicit application restart verification for project revision and publication is pending. [E][M] |
+| 26.6.7 | P2 | Editorial | Application restart persistence passed in the PR #130 disposable PostgREST suite. Replay the project revision/publication restart case on this reconciled candidate. [E][M] |
 | 26.6.8 | P2 | Editorial | Secured MP4/VTT/SRT/JSON downloads work locally. Prove all requested editorial exports and authorized production handoff. [E][M] |
 | 26.7.1 | P2 | Media and product UX | Clip discovery worked with approved synthetic evidence in the live Workbench. Validate against approved release corpus. [E][M] |
 | 26.7.2 | P2 | Media and product UX | Ordered sequence, edit offsets and provenance are visible and tested. Validate learning objectives, pacing and evidence-based sequence explanation. [E][M] |
 | 26.7.5 | P2 | Media and product UX | Signed chat route and browser source interactions have local evidence. The full deployed browser-to-real approved-corpus/provider journey remains unverified. [J] |
-| 26.7.6 | P2 | Media and product UX | Personal data separation and graph UI components exist. Verify real consented relationships through the user-facing Personal Wisdom path. [J][A] |
+| 26.7.6 | P2 | Media and product UX | Signed local Auth returned the consented synthetic subgraph and authenticated graph export. Verify the user-facing graph visualization and provenance on the final candidate. [J][A] |
 | 26.7.7 | P2 | Media and product UX | Capability, permissions and interruption checks pass with emulated transports. Live microphone, native STT/TTS and hosted transport checks remain. [H][J] |
 | 26.7.8 | Human gate | External acceptance | Locale checks and emulation pass. Native-speaker review and language-specific approved acceptance artifacts remain external. [H] |
 | 26.7.9 | Human gate | External acceptance | Desktop and mobile emulation have detailed evidence. Physical iOS and Android hardware sign-offs remain pending. [H] |
@@ -91,7 +88,7 @@ Astra's independent whole-goal review comes after the engineering workstreams ha
 | 26.8.3 | P1 | Evaluation and safety | Local measures and targeted fixture assertions exist. No signed, release-wide citation and attribution measurement. [Q][H] |
 | 26.8.4 | Human gate | External acceptance | Safety review packets exist. Qualified clinical sign-off remains mandatory and open. [H] |
 | 26.8.7 | P1 | Evaluation and safety | Quality workflows and refusal gates exist. Prove complete candidate CI and reviewer thresholds before promotion. [Q][T][H] |
-| 26.9.1 | P1 | Verification and operations | Frontend, backend, migration and fixture workflows exist. Exact candidate CI did not run and the full backend was not completed. [T][R] |
+| 26.9.1 | P1 | Verification and operations | Frontend, backend, migration and fixture workflows exist. GitHub workflows were reported started for `74fa2a097`; no completed exact-head result is recorded here. A previous bulk backend run exited 137 without a failure summary, so full candidate backend acceptance remains open. [T][R] |
 | 26.9.3 | P1 | Verification and operations | Trace and metric code plus historical correlation evidence exist. Confirm candidate coverage for chat, worker, outbox and media jobs. [R] |
 | 26.9.4 | P1 | Verification and operations | Per-tier SLOs and metrics exist. Candidate-load distributions and staged alert validation are pending. [S][R] |
 | 26.9.5 | P1 | Verification and operations | Historical load results and nightly jobs exist. Run bounded and sustained workload against the candidate and retain measurements. [S][R] |
@@ -102,7 +99,7 @@ Astra's independent whole-goal review comes after the engineering workstreams ha
 
 ## §26 acceptance matrix
 
-Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**, and **8 external approval or external acceptance**. A verified row requires a direct evidence path within its stated environment. Partial has meaningful implemented or verified evidence but an unmet criterion. Open engineering has no qualifying verification of the stated outcome. External rows have a named human, device, or release-data dependency.
+Across all **73** boxes, **22 are verified, 43 are partial, and 8 are external**. No criterion is currently labeled open engineering; unfinished engineering criteria have partial implementation or fixture evidence. A verified row requires direct evidence within the environment stated. External rows have a human, physical-device, or approved-release-data dependency. Partial rows can still require hosted operations or fresh exact-candidate verification.
 
 ### §26.1 Canonical evidence and source governance
 
@@ -165,8 +162,8 @@ Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**
 | 26.5.2 | Comprehension recovery is connected to the actual chat journey. | Verified | Chromium on `efe395b4f` with fixture diagnostics used local Supabase Auth and real SSE and ONNX retrieval. Consented feedback changed which teaching appeared on the next turn. [J][G] |
 | 26.5.3 | Understanding and confusion feedback can be recorded through supported workflows. | Verified | Supported feedback endpoints and UI checks cover understanding/confusion, incognito denial and consent revocation. [J] |
 | 26.5.4 | Future explanations can adapt to valid learning-state information. | Verified | The signed browser journey rendered an alternate teaching after feedback. After consent revocation and source withdrawal, it rendered the remaining teaching and then abstained after both releases were withdrawn. [J][G] |
-| 26.5.5 | Personal knowledge relationships are separate from teacher knowledge. | Partial | Tenant, user and teacher-evidence boundaries exist. Verify the live Personal Wisdom graph and provenance against consented records. [J][A] |
-| 26.5.6 | Memory deletion, export, retention and isolation are verified. | Partial | Chromium verified the signed JSON export. The disposable HTTP erasure test in `76109a2c0` verified a completed receipt and representative deletions across SQL, Redis, Qdrant, Memgraph and Second Brain, with the unrelated account preserved. Browser erasure interaction, retention and backup restoration remain open. [J][G] |
+| 26.5.5 | Personal knowledge relationships are separate from teacher knowledge. | Partial | A signed Chromium journey on local Auth returned the consented synthetic personal subgraph; authenticated graph export rendered privately with `no-store`. Verify graph provenance and the complete journey on the final candidate and hosted Auth. [J][G] |
+| 26.5.6 | Memory deletion, export, retention and isolation are verified. | Partial | Authenticated Chromium verified signed JSON and HTML graph exports. The disposable HTTP erasure test verified a completed receipt and representative deletions across SQL, Redis, Qdrant, Memgraph and Second Brain, with the unrelated account preserved. Browser confirmation/receipt is only unit-tested. Retention remains disabled and TTLs unset; restore must reapply a post-backup deletion ledger before personal data becomes available. [J][G] |
 | 26.5.7 | Temporary conversations do not contaminate persistent memory. | Verified | Temporary or incognito turns were denied persistent feedback and excluded from personal learning in the signed journey. [J] |
 
 ### §26.6 Editorial Intelligence
@@ -179,7 +176,7 @@ Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**
 | 26.6.4 | Briefs and outlines retain source references. | Verified | Browser-to-API editorial journey exercised dossier, brief and outline source references. [E] |
 | 26.6.5 | Scripts use claim-level evidence mapping. | Verified | Persisted revisions carry block-level claim/evidence identifiers, with exact quotes verified against the registry. Semantic fidelity remains separately open. [E] |
 | 26.6.6 | Human approval is authenticated and auditable. | Verified | Real local AAL2 browser Auth enforced two actors, current revision and audited approval. [E] |
-| 26.6.7 | Revisions and publication states survive application restarts. | Partial | Durable project/publication records and media worker restarts were tested. Explicit application restart verification for project revision and publication is pending. [E][M] |
+| 26.6.7 | Revisions and publication states survive application restarts. | Partial | An application-restart persistence case passed in the PR #130 disposable PostgREST suite. Re-run it on the reconciled candidate after publication and verify revision, reviewer, script ID and eligibility reload from PostgreSQL. [E][G] [E][M] |
 | 26.6.8 | Editorial output can be securely exported and handed to production workflows. | Partial | Secured MP4/VTT/SRT/JSON downloads work locally. Prove all requested editorial exports and authorized production handoff. [E][M] |
 
 ### §26.7 Media and product experience
@@ -191,7 +188,7 @@ Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**
 | 26.7.3 | Asynchronous media rendering works in an authorized test environment. | Verified | Authorized local Workbench called Celery and FFmpeg and rendered single and ordered clips. [M] |
 | 26.7.4 | Rendered artifacts retain source provenance. | Verified | Preview manifests, cue and segment coordinates and source binding were tested, including withdrawal denial. [M] |
 | 26.7.5 | Chat and source navigation work end to end. | Partial | Signed chat route and browser source interactions have local evidence. The full deployed browser-to-real approved-corpus/provider journey remains unverified. [J] |
-| 26.7.6 | Personal Wisdom displays real relationships. | Partial | Personal data separation and graph UI components exist. Verify real consented relationships through the user-facing Personal Wisdom path. [J][A] |
+| 26.7.6 | Personal Wisdom displays real relationships. | Partial | Signed local Auth returned the consented synthetic personal subgraph and authenticated graph export; HTML rendered with private, no-store headers. The user-facing graph visualization and final-candidate provenance path still need acceptance. [J][A][G] |
 | 26.7.7 | Voice behavior accurately reflects the actual transport and supported capabilities. | Partial | Capability, permissions and interruption checks pass with emulated transports. Live microphone, native STT/TTS and hosted transport checks remain. [H][J] |
 | 26.7.8 | Multilingual behavior has language-specific validation. | External approval | Locale checks and emulation pass. Native-speaker review and language-specific approved acceptance artifacts remain external. [H] |
 | 26.7.9 | Supported mobile journeys have been tested. | External approval | Desktop and mobile emulation have detailed evidence. Physical iOS and Android hardware sign-offs remain pending. [H] |
@@ -212,19 +209,19 @@ Across all **73** boxes, **22 verified**, **41 partial**, **2 open engineering**
 
 | Box | Original criterion | Status | Evidence and remaining scope |
 |---|---|---|---|
-| 26.9.1 | Complete frontend and backend CI workflows run automatically. | Partial | Frontend, backend, migration and fixture workflows exist. Exact candidate CI did not run and the full backend was not completed. [T][R] |
+| 26.9.1 | Complete frontend and backend CI workflows run automatically. | Partial | Frontend, backend, migration and fixture workflows exist. GitHub workflows were reported started for `74fa2a097`; no completed exact-head result is recorded here. A previous bulk backend run exited 137 without a failure summary, so full candidate backend acceptance remains open. [T][R] |
 | 26.9.2 | Security and dependency checks are integrated. | Verified | Repository workflows include CodeQL/security and dependency checks. This confirms integration of checks, with exact candidate CI tracked separately. [T] |
 | 26.9.3 | Important workflows have distributed tracing and operational metrics. | Partial | Trace and metric code plus historical correlation evidence exist. Confirm candidate coverage for chat, worker, outbox and media jobs. [R] |
 | 26.9.4 | SLOs are defined and measured. | Partial | Per-tier SLOs and metrics exist. Candidate-load distributions and staged alert validation are pending. [S][R] |
 | 26.9.5 | Load and soak tests have documented results. | Partial | Historical load results and nightly jobs exist. Run bounded and sustained workload against the candidate and retain measurements. [S][R] |
 | 26.9.6 | Failure-injection tests verify recovery. | Partial | Projection crash retry and media worker recovery passed locally. Required service/provider outage matrix is incomplete. [G][M][R] |
-| 26.9.7 | Backup and isolated restoration have been demonstrated. | Verified | Isolated PostgreSQL, Qdrant, Memgraph and Redis backup restoration was demonstrated. Hosted scheduled artifacts remain independently unverified. [R] |
+| 26.9.7 | Backup and isolated restoration have been demonstrated. | Verified | A clean disposable four-store restore verified PostgreSQL, Qdrant, Memgraph and Redis data and relationships. Hosted scheduled artifacts and restore from an actual hosted backup remain independently unverified. [R] |
 | 26.9.8 | Deployment, rollback and recovery runbooks are accurate. | Partial | Migration, Railway and rollback docs exist. Verify against reconciled topology, hosted credentials and a named rollback target. [R] |
 | 26.9.9 | Human and operational release approvals are recorded. | External approval | Operational, rights, attribution, clinical and device approvals for the candidate remain open. [H][R] |
 
 ## Numbered requirements by specification
 
-Overlapping requirements retain their attachment labels. This map shows the checkpoint for each numbered section, and does not add to the independent 120-item denominator.
+Overlapping requirements retain their attachment labels. This section map reconciles coverage; it is not added to the 77 explicitly counted product acceptance rows.
 
 | Attachment and section | Status | Evidence or remaining work |
 |---|---|---|
@@ -239,7 +236,7 @@ Overlapping requirements retain their attachment labels. This map shows the chec
 | A §9 Editorial Intelligence | Partial | Workbench, evidence-bound script, separate approval and media worker passed locally. Release content acceptance remains. [M] |
 | A §10 Media | Partial | Real FFmpeg, captions, revocation, retry and operator retention controls verified on synthetic data. Physical playback and retention authorization remain. [M][H] |
 | A §11 Seeker UX | Partial | Chromium and emulated mobile journeys exist. Native speech, language and physical access need acceptance. [H] |
-| A §12 Expansion | Partial | Foundations exist. Dedicated retreats, research workspace and media library remain open engineering. [A] |
+| A §12 Expansion | Partial plus open engineering | Multilingual teaching, rights archive, demand intelligence and media discovery have partial foundations (26.2.2, 26.6.3, 26.7.1). Guided learning paths, retreats/program intelligence, research workspace and organizational workspaces remain open engineering. [A] |
 | A §13 Safety and privacy | Partial | Local boundary, tenant, consent and stale evidence checks exist. Clinical and adversarial acceptance remain. [H][J] |
 | A §14 Evaluation | Partial | Fingerprinted mechanical evaluation and unsigned packet exist. Independent gold and approved corpus remain. [Q] |
 | A §15 Production engineering | Partial | Local worker and restore drills passed. Staged load, soak and alerts remain. [R] |
@@ -249,7 +246,7 @@ Overlapping requirements retain their attachment labels. This map shows the chec
 | A §19 External approvals | External approval | Use owner and reviewer packets. [H] |
 | B §11 Frontend, voice and mobile | Partial | Desktop and device emulation verified. Physical permissions, hardware speech and independent locale review remain. [H] |
 | B §12 Media platform | Partial | Actual AAL2 browser-to-worker render and withdrawal passed. Pedagogical and release-media acceptance remain. [M] |
-| B §13 Next product surfaces | Partial | Foundations for learning paths, language, archive, demand and organizations. Retreats, research workspace and media library remain open. [A] |
+| B §13 Next product surfaces | Partial plus open engineering | Multilingual, rights archive, demand and media-library foundations are partial; guided learning paths, retreats/program intelligence, research/discovery workspace, and organizational workspaces remain open engineering. [A] |
 | B §14 Safety, privacy and trust | Partial | Consent, export, erase and crisis fixtures exist. Clinical and release privacy gates remain. [H][J] |
 | B §15 Engineering evaluation | Partial | Machine evaluation and dataset fingerprints operate. Approved labels and real release corpus remain. [Q] |
 | B §16 Reliability and scale | Partial | Retry, failure and local restore evidence exist. Hosted restore and soak remain. [R] |
@@ -262,7 +259,7 @@ Overlapping requirements retain their attachment labels. This map shows the chec
 | B §23 Autonomous execution | Verified within this worktree | Register, preservation snapshots, reproducible runs and active follow-through exist. [G] |
 | B §24 Git and change management | Partial | Private snapshot and latest-main reconciliation are in progress. Clean candidate, CI and PR review remain. |
 | B/C §25 Human approvals | External approval | §25.1 local work is authorized, §25.2 blockers remain identified, and §25.3 requires evidence before readiness claims. [H] |
-| C §26 Definition of done | Partial | See the exact 73 rows above and the separate independent snapshot counts below. |
+| C §26 Definition of done | Partial | See the exact 73 rows above; the four separately listed expansion deliverables are outside the §26 denominator. |
 | C §27 Final deliverables | Partial | §27.1 summary, §27.2 matrix, §27.3 architecture, §27.4 evidence, §27.5 verdicts and §27.6 owner actions have working artifacts. Final exact revision and release proof remain. [A][G][H] |
 | C §28 Immediate execution | Partial | Specs, local topology, architecture and owner plan were reviewed. Implementation and verification continue through reconciliation and release gates. [A][G] |
 
@@ -281,14 +278,11 @@ Overlapping requirements retain their attachment labels. This map shows the chec
 | 8 Expansion and UX | Partial | Implemented foundations and emulated checks. Product expansions and hardware acceptance remain. |
 | 9 Evaluation and release | Partial | Fixture evaluator and local restore passed. Complete candidate gates, approved evaluation and release decisions remain. |
 
-B §22 Phase A maps to 0, B to 1–2, C to 3–4, D to 5–8, E to 9, and F to the remaining expansion scope in 8. All six remain partial. The eight goal directives are scoped in the approved plan, preservation and architecture evidence, workstream matrix, numbered sections, verification and release gates above. [A][G]
+B §22 Phase A maps to 0, B to 1–2, C to 3–4, D to 5–8, E to 9, and F to the remaining expansion scope in 8. All six remain partial. The eight goal directives are scoped in the approved plan, preservation and architecture evidence, workstream matrix, numbered sections, verification and release gates above. Expansion rows are tracked separately so they are not double-counted against §26. [A][G]
 
-## Independent snapshot classification
+## Scope and confidence
 
-The Antigravity ledger applies to `1f4ed657487ba261243343a54d1d7308054b5549`. It classifies **23 verified, 82 partial, 5 open engineering, and 10 external approvals across 120 non-overlapping items**. Its §26 subset is **16 verified, 47 partial, 2 open engineering, and 8 external**. The difference from the local §26 matrix reflects stricter reruns and unresolved regressions. Neither count is an exact-reconciled-revision acceptance result.
-
-- Critical path is latest-main reconciliation, evidence/stream regression review, exact-revision type and full backend/frontend gates, then Railway staging provisioning and validation. Rights, attribution, clinical, language, physical-device and hosted approval gates follow independently.
-- Checkpoint ranges above are planning estimates. The published candidate, exact CI evidence and signed acceptance rows establish actual completion.
+The historical Antigravity 120-item classification is retained only as provenance in the checkpoint note above. The current itemized matrix is the 73 acceptance boxes in the supplied §26 specification, plus four explicitly separated expansion outcomes not represented as §26 boxes. Numbered section mappings, implementation phases and the final deliverable checklist below are coverage maps and do not increase the 77-row product acceptance subtotal. A row may be promoted only when its missing scope is verified on the candidate and its named environment; human and external decisions cannot be inferred from automated tests.
 
 [A]: ../architecture/2026-11-26-master-audit-and-evolution.md
 [E]: COMPREHENSIVE_REMEDIATION_PR_REGISTER.md
