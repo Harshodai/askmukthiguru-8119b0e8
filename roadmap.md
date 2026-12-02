@@ -1,5 +1,13 @@
 # Active UI and backend reliability roadmap
 
+## Current request — 2026-12-02: guided WhatsApp menus and enhanced launch signup
+
+- [ ] Replace mismatched WhatsApp shortcuts with linked-account menus for questions, website guides, practice, journey and privacy; keep phone-app coexistence unchanged.
+- [ ] Refine existing `/launch` and confirmation email using approved brand imagery and existing consent-first intake.
+- [ ] Deploy the revised email sender and send one explicitly authorized second test to kharshaengineer@gmail.com; check provider delivery without claiming inbox access.
+- [ ] Run focused tests and phone/tablet/desktop funnel navigation; document live WhatsApp activation and runtime-test dependencies.
+- Scope continues the approved launch-emails/linked-WhatsApp plan; no number registration, hosting migration, teaching fallback or recurring email campaign.
+
 ## Current request — 2026-11-25: launch emails, WhatsApp, funnel and search
 
 - [x] Owner requested blocked Brevo IP on 2026-11-29; fresh gateway check confirmed `2a07:8241:fca:1001:0:87:0:d`. Allow only this observed address, not a guessed range; email retry waits on owner approval in Brevo.

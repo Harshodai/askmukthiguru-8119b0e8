@@ -607,3 +607,44 @@ def build_meta_interactive_buttons(
     if footer_text:
         payload["interactive"]["footer"] = {"text": footer_text[:60]}
     return payload
+
+
+def build_whatsapp_guided_menu(to_number: str, guides: bool = False) -> dict[str, Any]:
+    """Reuse native three-button menus; account resolution happens before dispatch."""
+    return build_meta_interactive_buttons(
+        to_number=to_number,
+        header_text="AskMukthiGuru · Guides" if guides else "AskMukthiGuru",
+        body_text=(
+            "Choose a website guide to read at your own pace."
+            if guides
+            else "Your account is connected. Ask a spiritual question, explore a guide, or continue your journey. History and memory follow your Profile choices."
+        ),
+        buttons=(
+            [("guide_spiritual", "Spiritual Guidance"), ("guide_serene", "3-minute Practice"), ("guide_spirit", "Spirit Guides")]
+            if guides
+            else [("btn_ask", "Ask a Question"), ("btn_guides", "Explore Guides"), ("btn_profile", "My Journey")]
+        ),
+    )
+
+
+def whatsapp_website_reply(command: str, base_url: str) -> str | None:
+    """Fixed website destinations only; never include account/session credentials."""
+    destinations = {
+        "GUIDE_SPIRITUAL": ("Spiritual guidance, with sources", "/guides/ai-spiritual-companion"),
+        "GUIDE_SERENE": ("3-minute Serene Mind practice", "/guides/serene-mind-practice"),
+        "BTN_PRACTICE": ("3-minute Serene Mind practice", "/guides/serene-mind-practice"),
+        "TODAY'S PRACTICE": ("3-minute Serene Mind practice", "/guides/serene-mind-practice"),
+        "GUIDE_SPIRIT": ("Spirit guides: reflection and discernment", "/guides/spirit-guides"),
+        "BTN_PROFILE": ("Continue your journey and saved reflections", "/profile?tab=journey"),
+        "PROFILE": ("Continue your journey and saved reflections", "/profile?tab=journey"),
+        "PRIVACY": ("Manage history and memory consent", "/profile?tab=memory"),
+    }
+    destination = destinations.get(command.upper().strip())
+    if destination is None:
+        return None
+    # Only approved public hosts; configuration cannot inject a credential-bearing link.
+    origin = base_url.rstrip("/")
+    if origin not in {"https://askmukthiguru.com", "https://askmukthiguru.lovable.app"}:
+        origin = "https://askmukthiguru.lovable.app"
+    title, path = destination
+    return f"*{title}*\n\n{origin}{path}\n\nSign in with your linked website account for private pages. Send MENU to return, PRIVACY to manage consent, or STOP to pause messages."
