@@ -26,6 +26,7 @@ from app.api import (  # noqa: E402
     chat,
     first_person,
     job_routes,
+    kg,
     memory,
     profile,
     teachings,
@@ -42,6 +43,7 @@ from services.first_person_pipeline import FirstPersonPipeline  # noqa: E402
 from services.first_person_store import FirstPersonStore  # noqa: E402
 from services.language_router import LanguageRouter  # noqa: E402
 from services.memory_outbox import MemoryOutbox  # noqa: E402
+from services.memory_service_v2 import MemoryServiceV2  # noqa: E402
 from services.qdrant import indexer as qdrant_indexer  # noqa: E402
 from services.youtube_availability import _default_service as yt_service  # noqa: E402
 
@@ -127,6 +129,7 @@ def create_live_app() -> FastAPI:
     orchestrator._coalescer = _InMemoryCoalescer()
 
     graph = build_cached("fast")
+    memory_service = MemoryServiceV2(supabase_client=db, embedding_service=embedder)
     container = SimpleNamespace(
         job_queue=None,
         anon_quota_service=AnonQuotaService(redis_url),
@@ -141,6 +144,8 @@ def create_live_app() -> FastAPI:
         qdrant=None,
         qdrant_client=qdrant,
         memory_outbox=MemoryOutbox(supabase_client=db),
+        memory_service=memory_service,
+        memory_service_v2=memory_service,
         exact_cache=InMemoryCacheAdapter(),
         coalescer=_InMemoryCoalescer(),
         fast_graph=graph,
@@ -148,7 +153,9 @@ def create_live_app() -> FastAPI:
         deep_graph=graph,
         telemetry_sink=SimpleNamespace(client=db, log_query_trace=AsyncMock()),
     )
-    dependencies.get_container = lambda: container
+    # Routes may import get_container before this fixture is configured.
+    # Populate the singleton so those imports also use the disposable services.
+    dependencies._container = container
     dependencies.startup_complete = True
 
     app = FastAPI(title="AskMukthiGuru Seeker Live Governed Chat E2E API")
@@ -165,6 +172,7 @@ def create_live_app() -> FastAPI:
         capabilities.router,
         chat.router,
         memory.router,
+        kg.router,
         canonical_memory.router,
         first_person.router,
         profile.router,

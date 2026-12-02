@@ -14,9 +14,18 @@ GRANT USAGE ON SCHEMA auth TO authenticated, service_role;
 INSERT INTO auth.users(id) VALUES
     ('81818181-1111-4111-8111-111111111111'), ('81818181-2222-4222-8222-222222222222');
 CREATE TABLE public.profiles (id uuid PRIMARY KEY REFERENCES auth.users(id));
--- Legacy table shells required by the consent policy migration. These tables
--- are empty and are outside the disposable seeker feedback test.
-CREATE TABLE public.guru_memories (user_id uuid, tenant_id text);
+-- Legacy memory read shape used by the disposable seeker graph journey.
+CREATE TABLE public.guru_memories (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+    tenant_id text, content text, source text, summary text, claim text,
+    created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(),
+    confidence double precision, decay_score double precision, fact_key text,
+    valid_from timestamptz DEFAULT now(), valid_to timestamptz,
+    metadata jsonb, source_conversation_id uuid
+);
+GRANT SELECT, DELETE ON public.guru_memories TO service_role;
+-- The remaining legacy table shells are required by the consent policy migration.
 CREATE TABLE public.guru_core_memory (user_id uuid, tenant_id text);
 CREATE TABLE public.guru_session_summaries (user_id uuid, tenant_id text);
 

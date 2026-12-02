@@ -75,31 +75,8 @@ async function createUser(cfg: ReturnType<typeof discoverSupabaseConfig>) {
   if (!res.ok) throw new Error(`createUser failed: ${res.status}`);
   const data = await res.json();
   const userId = String(data.id);
-  const project = process.env.SEEKER_LIVE_PROJECT;
-  const composeFile = process.env.SEEKER_LIVE_COMPOSE_FILE;
-  if (project && composeFile && /^[0-9a-f-]{36}$/i.test(userId)) {
-    execFileSync(
-      'docker',
-      [
-        'compose',
-        '--project-name',
-        project,
-        '--env-file',
-        '/dev/null',
-        '-f',
-        composeFile,
-        'exec',
-        '-T',
-        'db',
-        'psql',
-        '-U',
-        'postgres',
-        '-c',
-        `INSERT INTO auth.users(id) VALUES ('${userId}') ON CONFLICT DO NOTHING;`,
-      ],
-      { env: dockerEnv(), stdio: 'pipe' },
-    );
-  }
+  if (!/^[0-9a-f-]{36}$/i.test(userId)) throw new Error('Invalid fixture user ID');
+  runFixtureSql(`INSERT INTO auth.users(id) VALUES ('${userId}') ON CONFLICT DO NOTHING;`);
   return { id: userId, email, password: PASSWORD };
 }
 
@@ -108,6 +85,18 @@ async function deleteUser(cfg: ReturnType<typeof discoverSupabaseConfig>, userId
     method: 'DELETE',
     headers: { apikey: cfg.serviceRoleKey, Authorization: `Bearer ${cfg.serviceRoleKey}` },
   }).catch(() => undefined);
+}
+
+function runFixtureSql(statement: string) {
+  const project = process.env.SEEKER_LIVE_PROJECT;
+  const composeFile = process.env.SEEKER_LIVE_COMPOSE_FILE;
+  if (!project || !composeFile) throw new Error('Disposable seeker compose configuration is required');
+  execFileSync(
+    'docker',
+    ['compose', '--project-name', project, '--env-file', '/dev/null', '-f', composeFile,
+      'exec', '-T', 'db', 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-c', statement],
+    { env: dockerEnv(), stdio: 'pipe', timeout: 15_000 },
+  );
 }
 
 function withdrawRelease(releaseId: string) {
@@ -196,11 +185,18 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
   await expect(composer).toBeVisible({ timeout: 15_000 });
 
   // Turn 1: real /api/chat/stream -> real BGE-M3 onnx_int8 -> real Qdrant & PG canonical verification
+  const firstStreamRequest = page.waitForRequest(
+    (request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/chat/stream',
+    { timeout: 30_000 },
+  );
   await composer.fill(question);
   await composer.press('Enter');
 
   const firstCard = page.getByTestId('guru-teaching-card').first();
   await expect(firstCard).toBeVisible({ timeout: 30_000 });
+  const chatRequest = await firstStreamRequest;
+  const authorization = await chatRequest.headerValue('authorization');
+  expect(Boolean(authorization), 'Signed-in chat should send a bearer token').toBe(true);
   const cardText1 = (await firstCard.innerText()).trim();
   const clipA = liveFixture.clips.find((c) => cardText1.includes(c.verbatim_text.slice(0, 32)));
   expect(clipA, `Expected one of the 2 seeded clips, got: ${cardText1}`).toBeTruthy();
@@ -214,6 +210,21 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
   await memModal.getByTestId('toggle-memory-consent-button').click();
   await expect(memBadge).toContainText(/memory active/i, { timeout: 10_000 });
   await memModal.getByRole('button', { name: 'Close' }).click();
+
+  runFixtureSql(
+    `INSERT INTO public.guru_memories(user_id, tenant_id, content, claim)
+     VALUES ('${liveFixture.user.id}', 'oneness', 'Synthetic personal reflection.', 'Synthetic personal reflection.');`,
+  );
+  const graphUrl = new URL('/api/kg/personal-subgraph', chatRequest.url());
+  const graphResponse = await page.request.get(graphUrl.toString(), {
+    headers: { Authorization: authorization! },
+    timeout: 20_000,
+  });
+  expect(graphResponse.ok()).toBe(true);
+  const graph = await graphResponse.json();
+  expect(graph.nodes).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: 'Memory', label: 'Synthetic personal reflection.' }),
+  ]));
 
   const needsExampleBtn = page.getByRole('button', { name: /i need another example/i }).last();
   await expect(needsExampleBtn).toBeVisible({ timeout: 10_000 });
