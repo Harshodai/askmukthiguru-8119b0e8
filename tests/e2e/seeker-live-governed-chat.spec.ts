@@ -231,6 +231,20 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
   await needsExampleBtn.click();
   await expect(page.getByText(/learning feedback saved/i)).toBeVisible({ timeout: 10_000 });
 
+  const exportUrl = new URL('/api/memory/export', chatRequest.url()).toString();
+  expect((await page.request.get(exportUrl, { timeout: 15_000 })).status()).toBe(401);
+  const exportResponse = await page.request.get(exportUrl, {
+    headers: { Authorization: authorization! },
+    timeout: 20_000,
+  });
+  expect(exportResponse.ok()).toBe(true);
+  const exported = await exportResponse.json();
+  expect(exported.user_id).toBe(liveFixture.user.id);
+  expect(exported.consent_receipts.length).toBeGreaterThan(0);
+  expect(exported.comprehension_signals).toEqual(expect.arrayContaining([
+    expect.objectContaining({ evidence_id: clipA!.evidence_id, signal_type: 'needs_example' }),
+  ]));
+
   // Turn 2: repeated question shifts to alternate clip B under consented feedback recovery
   await composer.fill(question);
   await composer.press('Enter');
