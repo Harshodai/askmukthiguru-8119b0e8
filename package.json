@@ -33,7 +33,6 @@
   },
   "dependencies": {
     "@capacitor/app": "^8.1.0",
-    "@capacitor/cli": "~8.4.3",
     "@capacitor/core": "^8.5.3",
     "@capacitor/device": "^8.0.2",
     "@capacitor/preferences": "^8.0.1",
@@ -112,6 +111,7 @@
   "devDependencies": {
     "@axe-core/playwright": "^4.12.1",
     "@capacitor/android": "^8.5.3",
+    "@capacitor/cli": "~8.4.3",
     "@capacitor/ios": "^8.5.3",
     "@eslint/js": "^9.32.0",
     "@lovable.dev/vite-plugin-dev-server-bridge": "^1.0.2",

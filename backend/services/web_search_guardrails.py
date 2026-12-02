@@ -222,7 +222,8 @@ def check_url_safety(url: str) -> tuple[bool, str]:
 
         hostname = parsed.hostname or ""
         # Check for localhost
-        if hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        # This literal is a prohibited destination, never a listener address.
+        if hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):  # nosec B104
             return False, "Blocked localhost reference"
 
         # Check for suspicious TLD

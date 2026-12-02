@@ -1315,7 +1315,8 @@ class Settings(BaseSettings):
     llm_queue_maxsize: int = 150
 
     # --- Server ---
-    host: str = "0.0.0.0"
+    # Container HTTP ingress requires a bind on all container interfaces.
+    host: str = "0.0.0.0"  # nosec B104
     port: int = 8000
     cors_origins: str = "http://localhost:5173,http://localhost:8080,http://localhost:3000"
     # --- Security ---

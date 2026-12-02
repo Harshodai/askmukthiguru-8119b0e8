@@ -532,11 +532,9 @@ async def _background_startup_body(container, fastapi_app) -> None:
             getattr(settings, "corpus_publication_enforcement_enabled", False)
         )
 
-        # Redis is the durable cross-deploy publication store. The local file
-        # preserves diagnostic visibility for development only; it never
-        # satisfies enforcement because it cannot establish release continuity.
+        # Redis is the durable cross-deploy publication store. A Redis outage
+        # leaves the publication unverified.
         _stored_contract = None
-        _redis_available = False
         try:
             import redis as _redis_lib
 
@@ -546,15 +544,10 @@ async def _background_startup_body(container, fastapi_app) -> None:
             _stored_raw = _r.get(_fp_redis_key)
             if _stored_raw:
                 _stored_contract = _json.loads(_stored_raw)
-            _redis_available = True
-        except Exception:
-            _fp_path = "/tmp/embedding_model_fingerprint.json"
-            if __import__("os").path.exists(_fp_path):
-                try:
-                    with open(_fp_path) as _f:
-                        _stored_contract = _json.load(_f)
-                except Exception as _e:
-                    logger.debug("[startup/shutdown] suppressed non-critical error: %s", _e)
+        except Exception as _e:
+            logger.debug(
+                "Lifespan: retrieval-index publication unavailable (%s)", type(_e).__name__
+            )
 
         if _stored_contract is not None:
             try:
@@ -601,16 +594,6 @@ async def _background_startup_body(container, fastapi_app) -> None:
                 "enforcement is disabled — publish to Redis to enable validation",
                 _collection,
             )
-            # Preserve a development diagnostic without claiming it was a
-            # publication. Operators must explicitly publish to Redis before
-            # enabling the fail-closed setting.
-            if not _redis_available:
-                _fp_path = "/tmp/embedding_model_fingerprint.json"
-                try:
-                    with open(_fp_path, "w") as _f:
-                        _json.dump(_contract.published_payload(), _f)
-                except Exception as _e:
-                    logger.debug("[startup/shutdown] suppressed non-critical error: %s", _e)
     except Exception as e:
         if bool(
             getattr(settings, "index_contract_enforcement_enabled", False)
