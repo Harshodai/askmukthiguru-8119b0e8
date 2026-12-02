@@ -94,6 +94,22 @@ class WhatsAppLinkSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(update["sync_history_consent"])
         self.assertFalse(update["memory_write_consent"])
 
+    async def test_guided_menu_offers_questions_guides_and_linked_journey(self):
+        menu = self.functions["build_whatsapp_guided_menu"]("+919030690781")
+        buttons = menu["interactive"]["action"]["buttons"]
+        self.assertEqual([b["reply"]["id"] for b in buttons], ["btn_ask", "btn_guides", "btn_profile"])
+
+    async def test_practice_links_to_same_serene_mind_guide_as_website(self):
+        reply = self.functions["whatsapp_website_reply"]("BTN_PRACTICE", "https://askmukthiguru.lovable.app")
+        self.assertIn("https://askmukthiguru.lovable.app/guides/serene-mind-practice", reply)
+        self.assertIsNone(self.functions["whatsapp_website_reply"]("my spiritual question", "https://askmukthiguru.lovable.app"))
+
+    async def test_profile_navigation_contains_no_identity_or_link_token(self):
+        reply = self.functions["whatsapp_website_reply"]("BTN_PROFILE", "https://evil.example")
+        self.assertIn("https://askmukthiguru.lovable.app/profile?tab=journey", reply)
+        self.assertNotIn("evil.example", reply)
+        self.assertNotIn("token=", reply)
+
 
 if __name__ == "__main__":
     unittest.main()

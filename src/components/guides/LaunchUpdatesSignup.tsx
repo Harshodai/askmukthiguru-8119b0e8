@@ -1,6 +1,7 @@
 import { FormEvent, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
+import { CheckCircle2, Mail, ArrowRight, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -75,11 +76,12 @@ export function LaunchUpdatesSignup({ source }: { source: LaunchSignupSource }) 
   return (
     <section
       aria-labelledby={titleId}
-      className="space-y-3 rounded-xl border border-border bg-card/60 p-4 sm:p-6"
+      className="space-y-5 rounded-lg border border-border bg-card/80 p-5 sm:p-7"
     >
       <div className="space-y-1">
+        <Mail className="mb-3 h-6 w-6 text-ojas-ink dark:text-ojas" aria-hidden="true" />
         <h2 id={titleId} className="text-lg font-semibold text-foreground">
-          Launch updates by email
+          {t('launchUpdates.title', 'Launch updates by email')}
         </h2>
         <p className="text-sm text-muted-foreground">
           Occasional email when new guides or practices are ready. No account needed.
@@ -87,9 +89,10 @@ export function LaunchUpdatesSignup({ source }: { source: LaunchSignupSource }) 
       </div>
 
       {status === 'success' ? (
-        <p role="status" className="text-sm text-foreground">
-          You are on the launch list. We will contact you only about launch updates.
-        </p>
+        <div role="status" className="flex items-start gap-3 text-sm leading-relaxed text-foreground">
+          <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-ojas-ink dark:text-ojas" aria-hidden="true" />
+          <p>You are on the launch list. We will contact you only about launch updates.</p>
+        </div>
       ) : (
         <form onSubmit={submit} className="space-y-3" noValidate>
           <div className="space-y-1.5">
@@ -142,8 +145,9 @@ export function LaunchUpdatesSignup({ source }: { source: LaunchSignupSource }) 
             </Link>
           </p>
 
-          <Button type="submit" disabled={pending} aria-busy={pending}>
+          <Button type="submit" disabled={pending} aria-busy={pending} className="min-h-12 w-full gap-2">
             {pending ? 'Joining…' : 'Join launch list'}
+            {pending ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <ArrowRight className="h-4 w-4" aria-hidden="true" />}
           </Button>
 
           {status === 'error' && error ? (

@@ -31,6 +31,7 @@ from services.auth_service import get_current_user_from_supabase
 from services.whatsapp_service import (
     CRISIS_HELPLINE_COPY,
     build_meta_interactive_buttons,
+    build_whatsapp_guided_menu,
     clean_phone,
     clear_whatsapp_session,
     confirm_whatsapp_link,
@@ -50,6 +51,7 @@ from services.whatsapp_service import (
     update_link_consent,
     validate_meta_signature,
     verify_link_challenge,
+    whatsapp_website_reply,
 )
 
 logger = logging.getLogger(__name__)
@@ -401,38 +403,6 @@ async def meta_webhook_receiver(
                     _record_processed_event(wamid)
                     continue
 
-                # Interactive Quick Menu
-                if upper_body in ("MENU", "OPTIONS"):
-                    buttons = [
-                        ("btn_ask", "Ask a Question"),
-                        ("btn_practice", "Today's Practice"),
-                        ("btn_human", "Pause Replies"),
-                    ]
-                    btn_payload = build_meta_interactive_buttons(
-                        to_number=clean_from,
-                        header_text="🙏 AskMukthiGuru Menu",
-                        body_text="Choose an option below or type your spiritual question directly:",
-                        buttons=buttons,
-                    )
-                    from tasks.whatsapp_tasks import _send_meta_interactive
-
-                    _send_meta_interactive(phone_number_id, btn_payload)
-                    _record_processed_event(wamid)
-                    continue
-
-                if upper_body in ("BTN_ASK", "ASK A QUESTION"):
-                    from services.guru_registry import default_founders_label
-
-                    prompt_msg = f"Please type any question you have on meditation, relationships, stress, or spiritual teachings from {default_founders_label(' and ')}."
-                    from tasks.whatsapp_tasks import _send_meta_outbound
-
-                    _send_meta_outbound(phone_number_id, clean_from, prompt_msg)
-                    _record_processed_event(wamid)
-                    continue
-
-                if upper_body in ("BTN_PRACTICE", "TODAY'S PRACTICE"):
-                    text_body = "Can you share today's 3-minute Soul Sync meditation practice?"
-
                 # B. Crisis Preemption
                 if likely_crisis(text_body):
                     logger.warning(
@@ -491,26 +461,25 @@ async def meta_webhook_receiver(
                     _record_processed_event(wamid)
                     continue
 
-                # D. Connected/Returning Greetings
-                if upper_body in ("START", "CONFIRM"):
-                    buttons = [
-                        ("btn_ask", "Ask a Question"),
-                        ("btn_practice", "Today's Practice"),
-                        ("btn_human", "Pause Replies"),
-                    ]
-                    welcome_btn_payload = build_meta_interactive_buttons(
-                        to_number=clean_from,
-                        header_text="🙏 Welcome to AskMukthiGuru",
-                        body_text=(
-                            "Your WhatsApp is connected to your AskMukthiGuru account.\n\n"
-                            "You can now ask questions on meditation, inner peace, and spiritual teachings—just like on our website.\n\n"
-                            "Choose an option below or type your inquiry directly:"
-                        ),
-                        buttons=buttons,
-                    )
+                # D. All guided actions require the same live linked-account gate as questions.
+                if upper_body in ("START", "CONFIRM", "MENU", "OPTIONS", "HI", "HELLO", "NAMASTE", "BTN_GUIDES", "GUIDES"):
                     from tasks.whatsapp_tasks import _send_meta_interactive
+                    sent = _send_meta_interactive(
+                        phone_number_id,
+                        build_whatsapp_guided_menu(clean_from, guides=upper_body in ("BTN_GUIDES", "GUIDES")),
+                    )
+                    if not sent:
+                        raise HTTPException(status_code=503, detail="Menu reply unavailable")
+                    _record_processed_event(wamid)
+                    continue
 
-                    _send_meta_interactive(phone_number_id, welcome_btn_payload)
+                website_reply = whatsapp_website_reply(upper_body, base_url)
+                if upper_body in ("BTN_ASK", "ASK A QUESTION"):
+                    website_reply = "What would you like to reflect on? Send your spiritual question here. Your reply uses your linked account and the same teaching checks as website Chat. Send GUIDES to explore a guide."
+                if website_reply:
+                    from tasks.whatsapp_tasks import _send_meta_outbound
+                    if not _send_meta_outbound(phone_number_id, clean_from, website_reply):
+                        raise HTTPException(status_code=503, detail="Guide reply unavailable")
                     _record_processed_event(wamid)
                     continue
 
