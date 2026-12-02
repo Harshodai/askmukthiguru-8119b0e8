@@ -292,5 +292,89 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
     timeout: 30_000,
   });
   await expect(page.getByTestId('guru-teaching-card')).toHaveCount(3);
+
+  await context.close();
+});
+
+test('signed-in seeker erases cloud memories and receives a completed receipt', async ({
+  browser,
+  liveFixture,
+}) => {
+  test.setTimeout(90_000);
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    localStorage.setItem('askmukthiguru_disclaimer_accepted', 'true');
+    localStorage.setItem('askmukthiguru_tour_completed', '1');
+    localStorage.setItem('askmukthiguru_consent_v1', 'rejected');
+    localStorage.setItem('askmukthiguru_onboarded', '1');
+  });
+  const page = await context.newPage();
+  await page.goto('/auth');
+  await page.locator('#email').fill(liveFixture.user.email);
+  await page.locator('#password').fill(liveFixture.user.password);
+  await dismissSafetyDisclaimer(page);
+  await dismissCookieBanner(page);
+  const signIn = page.waitForResponse((response) =>
+    response.request().method() === 'POST' &&
+    new URL(response.url()).pathname.endsWith('/auth/v1/token'),
+  );
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const signInResponse = await signIn;
+  expect(signInResponse.ok()).toBe(true);
+  const authorization = `Bearer ${(await signInResponse.json()).access_token}`;
+  const languageHeading = page.getByRole('heading', { name: /choose your language/i });
+  if (await languageHeading.waitFor({ state: 'visible', timeout: 8_000 }).then(() => true, () => false)) {
+    await page.getByRole('button', { name: /^continue$/i }).click();
+  }
+  await page.waitForURL((url) => !/^\/auth(\/|$)/.test(url.pathname), { timeout: 15_000 });
+  const backend = process.env.SEEKER_LIVE_BACKEND_URL;
+  if (!backend) throw new Error('Missing disposable seeker backend URL');
+  const graphUrl = new URL('/api/kg/personal-subgraph', backend);
+  const consent = await page.request.post(new URL('/api/memory/consent', backend).toString(), {
+    headers: { Authorization: authorization }, data: { granted: true },
+  });
+  expect(consent.ok()).toBe(true);
+  runFixtureSql(
+    `INSERT INTO public.guru_memories(user_id, tenant_id, content, claim)
+     VALUES ('${liveFixture.user.id}', 'oneness', 'Disposable erasure reflection.', 'Disposable erasure reflection.');`,
+  );
+  const graphBeforeErasure = await page.request.get(graphUrl.toString(), {
+    headers: { Authorization: authorization }, timeout: 20_000,
+  });
+  expect(graphBeforeErasure.ok()).toBe(true);
+  expect((await graphBeforeErasure.json()).nodes).toEqual(expect.arrayContaining([
+    expect.objectContaining({ label: 'Disposable erasure reflection.' }),
+  ]));
+  await page.goto('/profile');
+  const settings = page.getByRole('tab', { name: /settings/i });
+  const ageCheckbox = page.getByRole('checkbox', { name: /18 years of age/i });
+  await expect(settings.or(ageCheckbox)).toBeVisible({ timeout: 15_000 });
+  if (await ageCheckbox.isVisible()) {
+    await ageCheckbox.check();
+    await page.getByRole('button', { name: /^continue$/i }).click();
+  }
+  await settings.click({ timeout: 15_000 });
+  await page.locator('summary').filter({ hasText: /erase cloud memories/i }).click();
+  await page.getByRole('button', { name: /erase cloud memories/i }).click();
+  const dialog = page.getByRole('alertdialog');
+  await dialog.getByPlaceholder('DELETE').fill('DELETE');
+  const erasureResponse = page.waitForResponse(
+    (response) => response.request().method() === 'DELETE' &&
+      new URL(response.url()).pathname === '/api/memory/all',
+    { timeout: 30_000 },
+  );
+  await dialog.getByRole('button', { name: /^confirm$/i }).click();
+  const erased = await erasureResponse;
+  expect(erased.ok()).toBe(true);
+  expect(await erased.json()).toMatchObject({
+    status: 'completed', receipt_id: expect.any(String), failures: [],
+  });
+  await expect(dialog).toBeHidden();
+  const graphAfterErasure = await page.request.get(graphUrl.toString(), {
+    headers: { Authorization: authorization! },
+    timeout: 20_000,
+  });
+  expect(graphAfterErasure.ok()).toBe(true);
+  expect((await graphAfterErasure.json()).nodes).toEqual([]);
   await context.close();
 });

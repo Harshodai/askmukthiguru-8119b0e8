@@ -28,6 +28,15 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.0
 
+  memgraph:
+    image: memgraph/memgraph-mage:latest@sha256:97383094cd266c1091e69ead8db91e162b0feb356cae438dd0422ce8559d514f
+    tmpfs: ["/var/lib/memgraph:uid=101,gid=101"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'RETURN 1;\\n' | mgconsole --output-format=csv"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   seeker-redis:
     image: redis:7-alpine
     healthcheck:
@@ -47,6 +56,8 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_started
+      memgraph:
+        condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -62,6 +73,8 @@ services:
       SEEKER_LIVE_POSTGREST_URL: http://editorial-integration-rest:3000
       SEEKER_LIVE_QDRANT_URL: http://qdrant:6333
       QDRANT_URL: http://qdrant:6333
+      NEO4J_URI: bolt://memgraph:7687
+      MEMGRAPH_URI: bolt://memgraph:7687
       DEFAULT_CORPUS_ID: oneness
       DEFAULT_TENANT_ID: oneness
       EMBEDDING_BACKEND: onnx_int8
@@ -73,6 +86,7 @@ services:
       SEEKER_COMPREHENSION_RECOVERY_ENABLED: "true"
       LOG_TURN_TRACE_ENABLED: "true"
       KG_EXPORT_ENABLED: ${SEEKER_LIVE_VERIFY_HTML_EXPORT:-false}
+      SEEKER_LIVE_WARM_EMBEDDINGS: ${SEEKER_LIVE_WARM_EMBEDDINGS:-true}
       FIRST_PERSON_COLLECTION: first_person_v1
       FIRST_PERSON_CONTEXT_HARNESS_ENABLED: "false"
       FIRST_PERSON_CHAT_BRIDGE_ENABLED: "true"

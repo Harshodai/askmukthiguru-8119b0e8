@@ -85,7 +85,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[seeker-live] Starting disposable data stores ($project)..."
-"${compose[@]}" up -d --wait db editorial-integration-rest seeker-redis qdrant
+"${compose[@]}" up -d --wait db editorial-integration-rest seeker-redis qdrant memgraph
 
 echo "[seeker-live] Seeding governed passages with real ONNX BGE-M3 vectors (isolated one-shot)..."
 seed_json="$("${compose[@]}" run --rm -T --no-deps --entrypoint python seeker-api /workspace/backend/tests/integration/seed_seeker_live.py seed)"
@@ -137,9 +137,10 @@ BASE_URL="http://127.0.0.1:$vite_port" \
 SEEKER_LIVE_PROJECT="$project" \
 SEEKER_LIVE_COMPOSE_FILE="$compose_file" \
 SEEKER_LIVE_SEED_JSON="$seed_json" \
+SEEKER_LIVE_BACKEND_URL="http://127.0.0.1:$api_port" \
 SUPABASE_URL="$supa_api_url" \
 SUPABASE_ANON_KEY="$supa_anon_key" \
 SUPABASE_SERVICE_ROLE_KEY="$supa_service_key" \
     ./node_modules/.bin/playwright test tests/e2e/seeker-live-governed-chat.spec.ts \
-    --project=chromium --retries=0 --reporter=list
+    --project=chromium --retries=0 --reporter=list "$@"
 popd >/dev/null

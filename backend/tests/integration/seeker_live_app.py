@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from neo4j import GraphDatabase
 from postgrest import SyncPostgrestClient
 from qdrant_client import QdrantClient
 from redis import Redis
@@ -38,6 +39,7 @@ from guardrails.lightweight_handler import LightweightGuardrailHandler  # noqa: 
 from rag.graph_strategies import build_cached  # noqa: E402
 from services.anon_quota_service import AnonQuotaService  # noqa: E402
 from services.cache.memory_adapter import InMemoryCacheAdapter  # noqa: E402
+from services.canonical_memory.vector_index import CanonicalMemoryVectorIndex  # noqa: E402
 from services.embedding_service import EmbeddingService  # noqa: E402
 from services.first_person_pipeline import FirstPersonPipeline  # noqa: E402
 from services.first_person_store import FirstPersonStore  # noqa: E402
@@ -45,6 +47,8 @@ from services.language_router import LanguageRouter  # noqa: E402
 from services.memory_outbox import MemoryOutbox  # noqa: E402
 from services.memory_service_v2 import MemoryServiceV2  # noqa: E402
 from services.qdrant import indexer as qdrant_indexer  # noqa: E402
+from services.second_brain.second_brain_service import SecondBrainService  # noqa: E402
+from services.second_brain.vault_index import VaultIndex  # noqa: E402
 from services.youtube_availability import _default_service as yt_service  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -110,7 +114,8 @@ def create_live_app() -> FastAPI:
     )
 
     embedder = EmbeddingService()
-    embedder.warm_up()
+    if os.environ.get("SEEKER_LIVE_WARM_EMBEDDINGS", "true") == "true":
+        embedder.warm_up()
 
     pipeline = FirstPersonPipeline(
         store=FirstPersonStore(collection=collection, client=qdrant, dimension=1024),
@@ -129,7 +134,14 @@ def create_live_app() -> FastAPI:
     orchestrator._coalescer = _InMemoryCoalescer()
 
     graph = build_cached("fast")
-    memory_service = MemoryServiceV2(supabase_client=db, embedding_service=embedder)
+    graph_driver = GraphDatabase.driver("bolt://memgraph:7687", auth=("", ""))
+    memory_service = MemoryServiceV2(
+        supabase_client=db, embedding_service=embedder, neo4j_driver=graph_driver
+    )
+    canonical_index = CanonicalMemoryVectorIndex(qdrant_client=qdrant, supabase_client=db)
+    canonical_index.ensure_collection()
+    vault_index = VaultIndex(qdrant_service=SimpleNamespace(_client=qdrant))
+    vault_index.ensure_collection()
     container = SimpleNamespace(
         job_queue=None,
         anon_quota_service=AnonQuotaService(redis_url),
@@ -146,6 +158,10 @@ def create_live_app() -> FastAPI:
         memory_outbox=MemoryOutbox(supabase_client=db),
         memory_service=memory_service,
         memory_service_v2=memory_service,
+        canonical_memory_integration=SimpleNamespace(
+            memory_retriever=SimpleNamespace(_vector_index=canonical_index)
+        ),
+        second_brain=SecondBrainService(supabase_client=db, qdrant_client=vault_index),
         exact_cache=InMemoryCacheAdapter(),
         coalescer=_InMemoryCoalescer(),
         fast_graph=graph,
