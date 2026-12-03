@@ -157,12 +157,14 @@ jobs:
         run: python3 scripts/security/check_benchmark_backdoor.py
 
       - name: Run pytest (coverage floor + mypy ratchet run as part of the suite)
-        # Fresh pytest processes bound suite-wide memory growth. Append branch
+        # Fresh pytest processes bound suite-wide memory growth. Append
         # coverage across batches and enforce the existing floor on the aggregate.
+        shell: bash
         run: |
           coverage erase
-          mapfile -t files < <(find tests \( -name repos -o -name .git -o -name .venv -o -name __pycache__ \) -prune -o -name 'test_*.py' -type f -print | LC_ALL=C sort)
-          test "${#files[@]}" -gt 0
+          inventory=$(find tests \( -name repos -o -name .git -o -name .venv -o -name __pycache__ \) -prune -o -name 'test_*.py' -type f -print | LC_ALL=C sort)
+          test -n "$inventory"
+          mapfile -t files <<< "$inventory"
           status=0
           for ((offset=0; offset<${#files[@]}; offset+=50)); do
             echo "::group::Backend test batch $((offset/50+1))"

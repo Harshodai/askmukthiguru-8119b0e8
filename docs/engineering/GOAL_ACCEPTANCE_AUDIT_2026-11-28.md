@@ -93,7 +93,7 @@ Astra's independent whole-goal review comes after the engineering workstreams ha
 | 26.9.4 | P1 | Verification and operations | Per-tier SLOs and metrics exist. Candidate-load distributions and staged alert validation are pending. [S][R] |
 | 26.9.5 | P1 | Verification and operations | Historical load results and nightly jobs exist. Run bounded and sustained workload against the candidate and retain measurements. [S][R] |
 | 26.9.6 | P1 | Verification and operations | Projection crash retry and media worker recovery passed locally. Required service/provider outage matrix is incomplete. [G][M][R] |
-| 26.9.8 | P1 | Verification and operations | Migration, Railway and rollback docs exist. Verify against reconciled topology, hosted credentials and a named rollback target. [R] |
+| 26.9.8 | P1 | Verification and operations | Railway baseline health and a successful scheduled Celery drain are verified. The daily hosted schedule differs from the five-minute cadence documented in the worker. Verify acceptable queue delay, shared artifact delivery, migration state and a rehearsal with a named rollback target. [R] |
 | 26.9.9 | Human gate | External acceptance | Operational, rights, attribution, clinical and device approvals for the candidate remain open. [H][R] |
 
 
@@ -216,7 +216,7 @@ Across all **73** boxes, **22 are verified, 43 are partial, and 8 are external**
 | 26.9.5 | Load and soak tests have documented results. | Partial | Historical load results and nightly jobs exist. Run bounded and sustained workload against the candidate and retain measurements. [S][R] |
 | 26.9.6 | Failure-injection tests verify recovery. | Partial | Projection crash retry and media worker recovery passed locally. Required service/provider outage matrix is incomplete. [G][M][R] |
 | 26.9.7 | Backup and isolated restoration have been demonstrated. | Verified | A clean disposable four-store restore verified PostgreSQL, Qdrant, Memgraph and Redis data and relationships. Hosted scheduled artifacts and restore from an actual hosted backup remain independently unverified. [R] |
-| 26.9.8 | Deployment, rollback and recovery runbooks are accurate. | Partial | Migration, Railway and rollback docs exist. Verify against reconciled topology, hosted credentials and a named rollback target. [R] |
+| 26.9.8 | Deployment, rollback and recovery runbooks are accurate. | Partial | Railway baseline health and one scheduled Celery drain are verified. Confirm the intended worker cadence, shared artifact delivery, hosted migration state and a rehearsal with a named rollback target. [R] |
 | 26.9.9 | Human and operational release approvals are recorded. | External approval | Operational, rights, attribution, clinical and device approvals for the candidate remain open. [H][R] |
 
 ## Numbered requirements by specification
