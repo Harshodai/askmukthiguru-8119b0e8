@@ -1187,10 +1187,8 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
               onOpenVideoModal={(c) => {
                 setActiveVideoCitation(c);
               }}
-              onOpenSearchModal={(c) => {
-                setActiveSearchCitation(c);
-                onCitationClick?.(message.id, n - 1);
-              }}
+              onOpenSearchModal={message.citations?.length && onCitationClick ? () => onCitationClick(message.id, n - 1) : undefined}
+              onInspectPassage={setActiveSearchCitation}
             />
           );
         }

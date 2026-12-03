@@ -102,10 +102,9 @@ function SourceRow({
   const { t } = useTranslation();
   const ref = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
-    if (autoFocus) {
-      const btn = ref.current?.querySelector<HTMLElement>('a, button');
-      btn?.focus();
-    }
+    if (!autoFocus) return;
+    const frame = requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>('a')?.focus());
+    return () => cancelAnimationFrame(frame);
   }, [autoFocus]);
 
   return (
@@ -321,6 +320,9 @@ export function ConversationSourcesPanel({
       <Sheet open={isOpen} onOpenChange={(open) => !open && onClose()}>
         <SheetContent
           side="right"
+          onOpenAutoFocus={(event) => {
+            if (selectedSourceUrl) event.preventDefault();
+          }}
           className="w-full sm:max-w-md p-0 flex flex-col h-[100dvh]"
           aria-label={t('chat.sources')}
         >

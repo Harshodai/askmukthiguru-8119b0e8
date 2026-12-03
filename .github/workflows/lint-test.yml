@@ -157,14 +157,22 @@ jobs:
         run: python3 scripts/security/check_benchmark_backdoor.py
 
       - name: Run pytest (coverage floor + mypy ratchet run as part of the suite)
-        # Coverage floor (pyproject [tool.coverage.report] fail_under) and the
-        # mypy error-count ratchet (tests/test_type_check_baseline.py) are
-        # both plain pytest tests/config, not separate steps — one command
-        # gives the same verdict here and in `make quality` locally.
-        run: >
-          pytest tests/ -v --tb=short -o faulthandler_timeout=300 --durations=25
-          --cov=app --cov=rag --cov=domain --cov=services --cov=routers
-          --cov=ingest --cov=schemas --cov=tasks --cov-report=term
+        # Fresh pytest processes bound suite-wide memory growth. Append branch
+        # coverage across batches and enforce the existing floor on the aggregate.
+        run: |
+          coverage erase
+          mapfile -t files < <(find tests \( -name repos -o -name .git -o -name .venv -o -name __pycache__ \) -prune -o -name 'test_*.py' -type f -print | LC_ALL=C sort)
+          test "${#files[@]}" -gt 0
+          status=0
+          for ((offset=0; offset<${#files[@]}; offset+=50)); do
+            echo "::group::Backend test batch $((offset/50+1))"
+            pytest "${files[@]:offset:50}" -q --tb=short -o faulthandler_timeout=300 --durations=10 \
+              --cov=app --cov=rag --cov=domain --cov=services --cov=routers \
+              --cov=ingest --cov=schemas --cov=tasks --cov-report= --cov-fail-under=0 --cov-append || status=1
+            echo '::endgroup::'
+          done
+          coverage report || status=1
+          exit "$status"
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
           JWT_SECRET: dummy-jwt-secret-key-for-ci-runs

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Youtube, Play, Clock, Quote, Sprout, ExternalLink, X, BookOpen, Search, Video, Flag, Check, AlertCircle } from 'lucide-react';
@@ -47,14 +47,18 @@ interface CitationBadgeProps {
   citation: DiscourseCitation;
   onOpenVideoModal: (citation: DiscourseCitation) => void;
   onOpenSearchModal?: (citation: DiscourseCitation) => void;
+  onInspectPassage?: (citation: DiscourseCitation) => void;
 }
 
 export const CitationBadge: React.FC<CitationBadgeProps> = ({
   citation,
   onOpenVideoModal,
   onOpenSearchModal,
+  onInspectPassage,
 }) => {
   const [hovered, setHovered] = useState(false);
+  const touchStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const openedByTouch = useRef(false);
 
   const formatTimestamp = (sec?: number) => {
     if (sec == null) return '00:00';
@@ -64,20 +68,54 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
   };
 
   return (
-    <span className="relative inline-block align-super" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+    <span
+      className="relative inline-block select-none align-super"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
       <button
         type="button"
-        onClick={() => {
-          onOpenVideoModal(citation);
+        onPointerDown={(event) => {
+          openedByTouch.current = false;
+          if (onOpenSearchModal && event.pointerType === 'touch' && event.isPrimary) {
+            touchStart.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+          }
+        }}
+        onPointerCancel={() => { touchStart.current = null; }}
+        onPointerUp={(event) => {
+          const start = touchStart.current;
+          touchStart.current = null;
+          if (start?.id !== event.pointerId || !onOpenSearchModal) return;
+          if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) return;
+          openedByTouch.current = true;
+          onOpenSearchModal(citation);
+        }}
+        onClick={(event) => {
+          if (openedByTouch.current && event.detail > 0) return;
+          if (onOpenSearchModal) onOpenSearchModal(citation);
+          else onOpenVideoModal(citation);
         }}
         aria-label={`Citation ${citation.index}: ${citation.title}`}
-        className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center gap-0.5 rounded-md border border-saffron-gold/40 bg-saffron-gold/10 px-1 font-mono text-[10px] font-semibold text-ojas-ink transition-all hover:scale-110 hover:bg-saffron-gold/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+        className="mx-0.5 inline-flex h-9 min-w-9 sm:h-6 sm:min-w-6 items-center justify-center gap-0.5 rounded-md border border-saffron-gold/40 bg-saffron-gold/10 px-1 font-mono text-[10px] font-semibold text-ojas-ink touch-manipulation transition-colors hover:bg-saffron-gold/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
       >
         {(citation.url?.includes('youtube.com') || citation.url?.includes('youtu.be')) && (
           <Play className="w-2 h-2 fill-red-600 text-red-600 shrink-0" aria-hidden="true" />
         )}
         <span>{citation.index}</span>
       </button>
+      {onInspectPassage && <button type="button" onClick={() => onInspectPassage(citation)}
+        aria-label={`Inspect passage ${citation.index}: ${citation.title}`}
+        className="inline-flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <Search className="h-3 w-3" aria-hidden="true" />
+      </button>}
+      {onOpenSearchModal && <button
+        type="button"
+        onClick={() => onOpenVideoModal(citation)}
+        aria-label={`Watch citation ${citation.index}: ${citation.title}`}
+        className="inline-flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Play className="h-3 w-3" aria-hidden="true" />
+      </button>}
 
       {/* Hovercard Preview */}
       <AnimatePresence>
@@ -87,7 +125,7 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 4, scale: 0.96 }}
             transition={{ duration: 0.18 }}
-            className="absolute bottom-full left-1/2 z-50 mb-2 w-72 -translate-x-1/2 rounded-2xl border border-border/50 bg-card/95 p-3 shadow-xl backdrop-blur-xl"
+            className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-72 -translate-x-1/2 rounded-2xl border border-border/50 bg-card/95 p-3 shadow-xl backdrop-blur-xl"
           >
             <div className="flex items-start gap-2.5">
               <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-red-500/10 text-red-500">
@@ -124,25 +162,6 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
               </p>
             )}
 
-            <div className={`mt-2.5 ${onOpenSearchModal ? 'grid grid-cols-2 gap-1.5' : ''}`}>
-              <button
-                type="button"
-                onClick={() => onOpenVideoModal(citation)}
-                className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-saffron-gold/15 py-1.5 text-xs font-medium text-ojas-ink hover:bg-saffron-gold/25 transition-colors"
-              >
-                <Play className="h-3 w-3 fill-current" /> Watch Video
-              </button>
-
-              {onOpenSearchModal && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSearchModal(citation)}
-                  className="flex items-center justify-center gap-1 rounded-xl bg-white/10 py-1.5 text-xs font-medium text-white hover:bg-white/15 transition-colors"
-                >
-                  <Search className="h-3 w-3" /> Inspect
-                </button>
-              )}
-            </div>
           </motion.div>
         )}
       </AnimatePresence>
