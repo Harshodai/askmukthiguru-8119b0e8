@@ -2,11 +2,12 @@
 
 ## Current request — 2026-12-02: guided WhatsApp menus and enhanced launch signup
 
-- [ ] Replace mismatched WhatsApp shortcuts with linked-account menus for questions, website guides, practice, journey and privacy; keep phone-app coexistence unchanged.
-- [ ] Refine existing `/launch` and confirmation email using approved brand imagery and existing consent-first intake.
-- [ ] Deploy the revised email sender and send one explicitly authorized second test to kharshaengineer@gmail.com; check provider delivery without claiming inbox access.
-- [ ] Run focused tests and phone/tablet/desktop funnel navigation; document live WhatsApp activation and runtime-test dependencies.
+- [x] Replace mismatched WhatsApp shortcuts with linked-account menus for questions, website guides, practice, journey and privacy; keep phone-app coexistence unchanged.
+- [x] Refine existing `/launch` and confirmation email using approved brand imagery and existing consent-first intake.
+- [x] Deploy the revised email sender and send one explicitly authorized second test to kharshaengineer@gmail.com; check provider delivery without claiming inbox access.
+- [x] Run focused tests and phone/tablet/desktop funnel navigation; document live WhatsApp activation and runtime-test dependencies.
 - Scope continues the approved launch-emails/linked-WhatsApp plan; no number registration, hosting migration, teaching fallback or recurring email campaign.
+- Verified 2026-12-02: 39 frontend tests and 10 isolated WhatsApp checks passed; /launch reached both guides at 390/772/1280px without overflow. Second redesigned confirmation was accepted by Brevo; inbox receipt and live WhatsApp/Meta delivery remain unverified.
 
 ## Current request — 2026-11-25: launch emails, WhatsApp, funnel and search
 
