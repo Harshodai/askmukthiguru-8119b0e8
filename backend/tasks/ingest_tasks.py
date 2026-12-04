@@ -179,6 +179,9 @@ def ingest_book_task(
     bind=True,
     autoretry_for=RETRYABLE_INGEST_ERRORS,
     retry_kwargs={"max_retries": 3},
+    # Same value set on the task itself: the governed retries-exhausted check
+    # reads self.max_retries, which retry_kwargs alone does not set.
+    max_retries=3,
     retry_backoff=True,
     retry_jitter=True,
 )

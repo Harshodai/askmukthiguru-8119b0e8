@@ -8,19 +8,27 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import os
 import sys
 from argparse import Namespace
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts" / "ingestion"
 
 
 def _load(name: str):
+    """Import a script by path without leaking real config into the test process.
+
+    The scripts call load_dotenv(backend/.env) and setdefault env vars at import.
+    Unstubbed, that pulled the developer's real REDIS_URL/QDRANT_URL into os.environ
+    and broke later tests' Redis safety check (and could reach real stores).
+    """
     spec = importlib.util.spec_from_file_location(f"{name}_rejection_test", _SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    with patch.dict(os.environ, clear=False), patch("dotenv.load_dotenv", lambda *a, **k: False):
+        spec.loader.exec_module(module)
     return module
 
 
