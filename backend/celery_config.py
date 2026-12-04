@@ -160,6 +160,10 @@ task_queues = (
 
 celery_app.conf.task_queues = task_queues
 
+# Connect trace-context/correlation-id propagation (26.9.3). Imported here, not in a task
+# module, so the API and beat processes (which only publish) get the publish-side hook too.
+import app.workflow_telemetry  # noqa: E402,F401
+
 celery_app.conf.task_routes = {
     "tasks.ingest_tasks.orchestrate_ingestion": {"queue": "ingestion"},
     "tasks.ingest_tasks.ingest_document_task": {"queue": "ingestion"},

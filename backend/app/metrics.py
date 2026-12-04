@@ -158,6 +158,20 @@ ANSWER_ROUTE_TOTAL = Counter(
 )
 
 # T2-03: one outcome per turn. Lane/outcome are small closed sets.
+# §26.3.8: graph expansion/sizing fail open by design, so without a counter an
+# outage of Memgraph is invisible. Labels are bounded sets (stage x reason).
+GRAPH_DEGRADED_TOTAL = Counter(
+    "guru_graph_degraded_total",
+    "Graph expansion or sizing degraded to the non-graph path",
+    ["stage", "reason"],
+)
+# §26.3.8: "registry down" must be countable separately from "source withdrawn";
+# both fail closed, but only the first is an outage to page on.
+CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL = Counter(
+    "guru_canonical_evidence_unavailable_total",
+    "Canonical evidence registry lookups that failed (fail-closed)",
+    ["site"],
+)
 ANSWER_OUTCOME_TOTAL = Counter(
     "guru_answer_outcome_total",
     "Chat turns by lane and outcome (served|abstained|crisis|boundary|error)",
@@ -783,6 +797,10 @@ FIRST_PERSON_ABSTAIN_REASONS = frozenset(
         # nothing. A distinct reason keeps "the contract is broken" apart from
         # "the corpus had nothing good".
         "serving_contract_violation",
+        # 2026-12-04 (live outage matrix): the canonical registry could not be
+        # read, so the evidence check did not run. Kept apart from
+        # "no_verified_clips" so an outage is not counted as an empty corpus.
+        "canonical_evidence_unavailable",
     }
 )
 

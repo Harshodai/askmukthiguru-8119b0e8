@@ -72,7 +72,11 @@ from services.crisis_helplines import format_helplines_block
 from services.first_person_context_selector import select_span_ids
 from services.first_person_evidence_policy import first_person_evidence_policy
 from services.first_person_facet_planner import get_default_planner
-from services.first_person_graph_expansion import expand_query_concepts, expand_teaching_units
+from services.first_person_graph_expansion import (
+    expand_query_concepts,
+    expand_teaching_units,
+    record_graph_degraded,
+)
 from services.first_person_legacy import LegacyStoreServingMixin
 from services.first_person_rights import source_is_authoritatively_licensed
 from services.first_person_serving_contract import legacy_slot_aliases_context
@@ -3316,10 +3320,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     ),
                 )
             except Exception as exc:
-                logger.debug(
-                    "[FirstPersonPipeline] expand_query_concepts failed: %s; no graph concepts",
-                    type(exc).__name__,
-                )
+                # Fail-open: serving continues without the graph; count it so it is visible.
+                record_graph_degraded("expand_query", "error", type(exc).__name__)
                 return [], []
             if not concepts:
                 return [], []
@@ -3334,10 +3336,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 )
                 return concepts, extra_contexts
             except Exception as exc:
-                logger.debug(
-                    "[FirstPersonPipeline] graph-expanded retrieval failed: %s; keeping primary contexts",
-                    type(exc).__name__,
-                )
+                # Fail-open: serving continues without the graph; count it so it is visible.
+                record_graph_degraded("graph_retrieval", "error", type(exc).__name__)
                 return concepts, []
 
         run_okf = bool(okf_enabled and query_dense_vector)
@@ -3440,10 +3440,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                         ),
                     )
                 except Exception as exc:
-                    logger.debug(
-                        "[FirstPersonPipeline] expand_teaching_units failed: %s; no TU expansion",
-                        type(exc).__name__,
-                    )
+                    # Fail-open: serving continues without the graph; count it so it is visible.
+                    record_graph_degraded("expand_teaching_units", "error", type(exc).__name__)
                     tu_neighbors = []
 
                 if tu_neighbors:
@@ -3457,10 +3455,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                             span_ids=tu_neighbors,
                         )
                     except Exception as exc:
-                        logger.debug(
-                            "[FirstPersonPipeline] TU graph retrieval failed: %s",
-                            type(exc).__name__,
-                        )
+                        # Fail-open: serving continues without the graph; count it so it is visible.
+                        record_graph_degraded("tu_retrieval", "error", type(exc).__name__)
                         tu_contexts = []
 
                     tu_appended = _dedupe_bounded(tu_contexts)

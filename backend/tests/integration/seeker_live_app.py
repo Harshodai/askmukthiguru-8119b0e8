@@ -109,9 +109,24 @@ def create_live_app() -> FastAPI:
     for vid in ("dQw4w9WgXcQ", "jNQXAC9IVRw"):
         yt_service._set_memory_cache(vid, True)
 
-    qdrant_indexer.resolve_source_rights_status = lambda url, video_id: _seed_aware_rights_status(
-        db, url, video_id
-    )
+    # Why memoize: production's resolve_source_rights_status reads a static curated register
+    # file, so serving never depends on PostgREST for this check. This fixture stands in for
+    # that register with a PostgREST lookup; left live, a PostgREST outage would zero out every
+    # clip here (source_is_authoritatively_licensed swallows the error -> fail closed -> "no
+    # evidence") and the outage would be mislabelled before the real canonical-evidence gate
+    # ever runs. Only "licensed" is cached (a miss is re-queried), so this never widens rights.
+    _licensed: set[tuple[str, str]] = set()
+
+    def _resolve_rights(url: str, video_id: str) -> str:
+        key = (url or "", video_id or "")
+        if key in _licensed:
+            return "licensed"
+        status = _seed_aware_rights_status(db, url, video_id)
+        if status == "licensed":
+            _licensed.add(key)
+        return status
+
+    qdrant_indexer.resolve_source_rights_status = _resolve_rights
 
     embedder = EmbeddingService()
     if os.environ.get("SEEKER_LIVE_WARM_EMBEDDINGS", "true") == "true":
@@ -163,6 +178,11 @@ def create_live_app() -> FastAPI:
         ),
         second_brain=SecondBrainService(supabase_client=db, qdrant_client=vault_index),
         exact_cache=InMemoryCacheAdapter(),
+        # Why: cache_stage reads container.semantic_cache on every exact-cache miss; the real
+        # ServiceContainer always defines it. None is the real "unavailable" value the stage
+        # guards for, and keeps this live harness from serving a shared semantic hit that could
+        # mask an outage (a cached answer would skip Qdrant/PostgREST entirely).
+        semantic_cache=None,
         coalescer=_InMemoryCoalescer(),
         fast_graph=graph,
         standard_graph=graph,

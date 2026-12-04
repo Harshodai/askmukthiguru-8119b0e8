@@ -17,6 +17,10 @@ _SYSTEM_REASONS = frozenset(
         "quote_contract_violation",
         "output_rail_unavailable",
         "served_integrity_failure",
+        # Why: the PostgreSQL canonical registry could not confirm the clip is still
+        # active/licensed, so the check did not run. Reporting that as "no_evidence"
+        # told the seeker no teaching exists instead of "try again".
+        "canonical_evidence_unavailable",
     }
 )
 _TOPIC_REASONS = frozenset({"topic_blocked"})

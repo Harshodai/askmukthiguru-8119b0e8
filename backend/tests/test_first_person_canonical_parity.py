@@ -669,3 +669,51 @@ async def test_citations_current_allows_pre_cutover_shadow_spans_until_governed_
     )
     governed_clip = {**shadow_clip, "evidence_id": "ev-123", "source_version": "1"}
     assert await chat_evidence.citations_current([governed_clip], verbatim=True) is False
+
+
+def test_legacy_registry_outage_raises_for_honest_abstain(monkeypatch):
+    """Live outage matrix 2026-12-04: PostgREST down must not read as 'no clip'.
+
+    Real: the legacy serve-time gate and chat_evidence filter. Fixture: the
+    registry lookup raises EvidenceGovernanceUnavailable. The gate raises
+    CanonicalRegistryUnavailable, which _serve_from_legacy_store turns into an
+    abstain with reason canonical_evidence_unavailable (system_unavailable).
+    """
+    from app.answer_contract import abstain_cause
+    from services.evidence_governance import EvidenceGovernanceUnavailable
+
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    monkeypatch.setattr(
+        "services.first_person_pipeline._passes_integrity_gate", lambda *a, **k: True
+    )
+    monkeypatch.setattr(
+        "services.first_person_pipeline._passes_content_quality_gate", lambda *a, **k: True
+    )
+    monkeypatch.setattr(
+        "services.qdrant.indexer.resolve_source_rights_status", lambda *a, **k: "licensed"
+    )
+    monkeypatch.setattr(
+        chat_evidence,
+        "resolve_active_candidates",
+        AsyncMock(side_effect=EvidenceGovernanceUnavailable("registry down")),
+    )
+    text = "Active licensed clip text that is long enough to clear quality gates cleanly."
+    pipeline = FirstPersonPipeline(store=MagicMock(spec=FirstPersonStore))
+    with TenantContext.scope("oneness"), pytest.raises(chat_evidence.CanonicalRegistryUnavailable):
+        pipeline._verify_candidates(
+            raw_clips=[_clip_payload("ev-active", "vid-a", text)],
+            teacher_id="preethaji",
+            query="stillness",
+            retrieval_query="stillness",
+        )
+    # The abstain reason the caller emits is classified as an outage.
+    assert (
+        abstain_cause("abstained", "canonical_evidence_unavailable", None) == "system_unavailable"
+    )
+    # Default callers keep the old fail-closed [] (no behaviour change for them).
+    assert (
+        chat_evidence.filter_current_verbatim_clips_sync(
+            [_clip_payload("ev-active", "vid-a", text)]
+        )
+        == []
+    )

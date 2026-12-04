@@ -1797,9 +1797,16 @@ async def get_breath_teaching(
             status_code=503, detail="The recorded passage did not pass output safety checks."
         )
 
+    # Carry the evidence identity beside the quote (never inside it) so the
+    # client can re-verify source/version/speaker state; same wire projection
+    # as /api/chat citations. Every served span is a verbatim stored span.
+    from app.orchestrator import _coerce_citations
+
     return {
         "technique_id": technique_id,
         "teaching": teaching,
+        "citations": _coerce_citations([citation]),
+        "epistemic_category": "verbatim_evidence",
         "cached": False,
         "is_direct_answer": is_direct_answer,
         "verification_method": (

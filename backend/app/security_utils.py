@@ -608,10 +608,19 @@ class RedisBackedRateLimiter:
             import logging
 
             logging.getLogger(__name__).warning(
-                "RedisBackedRateLimiter: Redis error on is_allowed (%s) — degrading to allow", exc
+                "RedisBackedRateLimiter: Redis error on is_allowed (%s) — using process-local fallback",
+                exc,
             )
-            # Fail-open on transient Redis error to avoid locking out all users.
-            return True, 0.0
+            # Why: a live Redis client can fail after connect. Returning (True, 0.0)
+            # here was an unbounded, unrecorded bypass of the limiter (speech and KG
+            # routes call this sync path). Mirror the async path: enter the bounded
+            # process-local limiter, flag the degradation, and count this request once.
+            # _maybe_reconnect() resumes Redis after _RECONNECT_INTERVAL.
+            self._fallback_active = True
+            allowed, retry_after = self._fallback.is_allowed(key, now)
+            if allowed:
+                self._fallback.record_attempt(key, True, now)
+            return allowed, retry_after
 
     def record_attempt(self, key: str, success: bool, now: Optional[float] = None) -> None:
         """Record an attempt outcome for exponential-backoff tracking."""

@@ -615,6 +615,9 @@ def _coerce_citations(citations) -> list[dict]:
                     field: c[field]
                     for field in (
                         "evidence_id",
+                        # source_id was dropped at this boundary, so a client could
+                        # not tell which source a version number belonged to.
+                        "source_id",
                         "source_version",
                         "teacher_id",
                         "chapter",
@@ -659,6 +662,17 @@ def _coerce_citations(citations) -> list[dict]:
                 )
             text_snippet = c.get("text_snippet") or None
             transcript_status = c.get("transcript_status") or None
+            # Support labels must survive this rebuild: without them a
+            # "Related, not a direct answer" clip is indistinguishable from an
+            # answer on the wire (invariant: related clips never read as answers).
+            # Type-checked copy: these fields feed the typed Citation model, so a wrong-typed
+            # value from a stored/legacy citation must be dropped, not fail validation or
+            # silently coerce (e.g. "false" -> True would mislabel a related clip as an answer).
+            support = {
+                field: c[field]
+                for field, kind in (("related", bool), ("is_answer", bool), ("label", str))
+                if isinstance(c.get(field), kind)
+            }
             asr_artifacts = (
                 list(c["asr_artifacts"]) if isinstance(c.get("asr_artifacts"), list) else None
             )
@@ -677,6 +691,7 @@ def _coerce_citations(citations) -> list[dict]:
             text_snippet = None
             transcript_status = None
             asr_artifacts = None
+            support = {}
         if not valid_url:
             continue
         key = (valid_url, canonical.get("evidence_id"))
@@ -695,6 +710,7 @@ def _coerce_citations(citations) -> list[dict]:
                 "transcript_status": transcript_status,
                 "asr_artifacts": asr_artifacts,
                 **canonical,
+                **support,
             }
         )
     return out

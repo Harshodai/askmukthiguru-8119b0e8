@@ -10,10 +10,50 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+# Throttle state for the WARNING only (the counter still counts every call): a Memgraph
+# outage degrades every request, and one WARNING per request floods the logs and hides
+# real signals. Monotonic so wall-clock steps cannot reopen or wedge the window.
+_WARN_INTERVAL_S = 60.0
+_last_warned: dict[tuple[str, str], float] = {}
+_warn_lock = threading.Lock()
+
+
+def _should_warn(stage: str, reason: str, detail: str) -> bool:
+    key = (stage, reason)
+    now = time.monotonic()
+    with _warn_lock:
+        last = _last_warned.get(key)
+        # A no-driver state is permanent for the process (nothing will recover it), so
+        # it warns once and then drops to DEBUG instead of re-warning every minute.
+        if last is not None and (detail == "no_driver" or now - last < _WARN_INTERVAL_S):
+            return False
+        _last_warned[key] = now
+        return True
+
+
+def record_graph_degraded(stage: str, reason: str, detail: str = "") -> None:
+    """Count and WARN one fail-open graph degradation.
+
+    These paths deliberately never raise (serving continues without the graph), so
+    this is the only signal that Memgraph is down or slow. ``detail`` is an
+    exception class name only: never query text. Total: telemetry cannot raise.
+    """
+    level = logging.WARNING if _should_warn(stage, reason, detail) else logging.DEBUG
+    logger.log(level, "[FPGraph] degraded stage=%s reason=%s %s", stage, reason, detail)
+    try:
+        from app.metrics import GRAPH_DEGRADED_TOTAL
+
+        GRAPH_DEGRADED_TOTAL.labels(stage=stage, reason=reason).inc()
+    except Exception:  # noqa: BLE001 - metrics must never break serving
+        logger.debug("[FPGraph] degraded counter unavailable")
+
 
 # Same defaults as app.config (first_person_graph_expansion_max_neighbors /
 # _timeout_s) but passed by the caller, so this module stays pure w.r.t.
@@ -48,7 +88,9 @@ def _normalise(neighbors: Any, query: str, max_neighbors: int) -> list[str]:
     return out
 
 
-def _run_bounded(make_awaitable: Callable[[], Awaitable[Any]], timeout_s: float) -> list[str]:
+def _run_bounded(
+    make_awaitable: Callable[[], Awaitable[Any]], timeout_s: float, stage: str = "expand_query"
+) -> list[str]:
     """Run one coroutine on its own loop in a throwaway thread, bounded in time.
 
     A pipeline caller may already own a running loop in this thread, so
@@ -79,13 +121,14 @@ def _run_bounded(make_awaitable: Callable[[], Awaitable[Any]], timeout_s: float)
     thread.start()
     thread.join(timeout_s + _JOIN_MARGIN_S)
     if thread.is_alive():
-        logger.debug(
-            "[FPGraphExpansion] expansion thread still running after %.2fs; dropping result",
-            timeout_s + _JOIN_MARGIN_S,
-        )
+        record_graph_degraded(stage, "timeout")
         return []
     if "error" in box:
-        logger.debug("[FPGraphExpansion] expansion failed (non-fatal): %r", box["error"])
+        # A wait_for timeout surfaces here as TimeoutError; keep it distinguishable.
+        err = box["error"]
+        record_graph_degraded(
+            stage, "timeout" if isinstance(err, TimeoutError) else "error", type(err).__name__
+        )
         return []
     return list(box.get("value") or [])
 
@@ -111,10 +154,10 @@ def expand_query_concepts(
 
         driver = getattr(get_container(), "neo4j_driver", None)
     except Exception as exc:  # container unavailable / import-time failure
-        logger.debug("[FPGraphExpansion] container unavailable: %r", exc)
+        record_graph_degraded("expand_query", "unavailable", type(exc).__name__)
         return []
     if driver is None:
-        logger.debug("[FPGraphExpansion] no neo4j driver; skipping expansion")
+        record_graph_degraded("expand_query", "unavailable", "no_driver")
         return []
 
     try:
@@ -179,10 +222,10 @@ def expand_teaching_units(
 
         driver = getattr(get_container(), "neo4j_driver", None)
     except Exception as exc:  # container unavailable / import-time failure
-        logger.debug("[FPGraphExpansion] container unavailable for TU expansion: %r", exc)
+        record_graph_degraded("expand_teaching_units", "unavailable", type(exc).__name__)
         return []
     if driver is None:
-        logger.debug("[FPGraphExpansion] no graph driver; skipping TU expansion")
+        record_graph_degraded("expand_teaching_units", "unavailable", "no_driver")
         return []
 
     import json as _json  # noqa: PLC0415 — lazy to keep module-level imports minimal
@@ -331,7 +374,7 @@ def expand_teaching_units(
                             return results
         return results
 
-    neighbors = _run_bounded(lambda: _fetch(), timeout_val)
+    neighbors = _run_bounded(lambda: _fetch(), timeout_val, "expand_teaching_units")
     # Final dedup + cap (defensive, _fetch already deduplicates)
     out: list[str] = []
     seen_final: set[str] = set()

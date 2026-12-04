@@ -1,0 +1,13 @@
+# REAL vs FIXTURE: layered OVER compose.seeker-live.yml (real FastAPI routes, real ONNX BGE-M3,
+# real disposable Postgres/PostgREST/Qdrant/Redis/Memgraph; all data synthetic). This file only
+# changes seeker-api settings so the matrix needs no Supabase CLI and cannot be throttled.
+services:
+  seeker-api:
+    environment:
+      # Why: the matrix sends many anonymous turns; the default 25/day quota would turn a real
+      # outage into a 429 and hide the behavior under test. Redis-down still exercises the
+      # quota adapter's degraded path because quota stays ENABLED, only the ceiling rises.
+      ANON_QUOTA_MESSAGES: "1000"
+      ANON_QUOTA_DEGRADED_LIMIT: "1000"
+      # Why: the per-minute limiter would otherwise 429 the retry loops during recovery checks.
+      CHAT_RATE_LIMIT: "1000/minute"

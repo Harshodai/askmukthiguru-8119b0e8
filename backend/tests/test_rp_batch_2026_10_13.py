@@ -205,6 +205,7 @@ def test_abstain_reasons_are_a_fixed_bounded_set():
             # collection, so the path served nothing. Deliberate vocabulary
             # change, not a drive-by.
             "serving_contract_violation",
+            "canonical_evidence_unavailable",
         }
     )
 

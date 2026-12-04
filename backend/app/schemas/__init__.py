@@ -297,7 +297,15 @@ class Citation(BaseModel):
     url: str = Field(..., description="Absolute HTTP(S) source URL")
     title: Optional[str] = Field(None, description="Real source title, when known")
     evidence_id: Optional[str] = Field(None, description="Canonical passage identifier")
+    source_id: Optional[str] = Field(
+        None, description="Canonical source identifier the source_version belongs to"
+    )
     source_version: Optional[str] = Field(None, description="Revision of the cited source")
+    related: Optional[bool] = Field(
+        None, description="True when the clip is related context, not an answer"
+    )
+    is_answer: Optional[bool] = Field(None, description="False for related-only clips")
+    label: Optional[str] = Field(None, description="User-facing support label for the clip")
     teacher_id: Optional[str] = Field(None, description="Verified teacher identifier, when known")
     chapter: Optional[str] = Field(None, description="Chapter containing the cited passage")
     page_number: Optional[int] = Field(None, description="Page containing the cited passage")
