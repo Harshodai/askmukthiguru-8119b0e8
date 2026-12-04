@@ -222,3 +222,47 @@ def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch):
     assert ablation["summary"]["top1_changed_count"] == 1
     assert ablation["per_item"][0]["added_evidence_ids"] == ["graph-added-2"]
     assert ablation["combined_report"]["mechanical_passed"] is True
+
+
+def test_vector_vs_graph_ablation_reuses_the_same_embedding_for_both_arms(monkeypatch):
+    from evaluation.governed_retrieval import evaluate_vector_vs_graph_ablation
+    from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
+
+    class _FakeQdrant:
+        def search(self, **_kwargs):
+            return []
+
+    class _FakeMemgraph:
+        def discover_by_concepts(self, *_args, **_kwargs):
+            return []
+
+    harness = UnifiedEvidenceHarness(
+        qdrant_adapter=_FakeQdrant(),
+        memgraph_adapter=_FakeMemgraph(),
+        okf_adapter=None,
+        resolve_candidates=lambda _ids: {},
+        config=HarnessConfig(require_licensed=True, require_speaker_verified=True),
+    )
+    vectors_seen = []
+
+    def _fake_retrieve(self, *, query, query_dense, research_mode=False):
+        vectors_seen.append(list(query_dense))
+        return package(evidence=[], status="abstained")
+
+    monkeypatch.setattr(UnifiedEvidenceHarness, "retrieve_and_verify", _fake_retrieve)
+    embed_calls = []
+
+    def _changing_embed(query):
+        embed_calls.append(query)
+        return [float(len(embed_calls)), 1.0]
+
+    result = evaluate_vector_vs_graph_ablation(
+        [{"id": "case-1", "query": "same paired query"}],
+        _changing_embed,
+        harness,
+        research_mode=True,
+    )
+
+    assert result["summary"]["total_cases"] == 1
+    assert embed_calls == ["same paired query"]
+    assert vectors_seen == [[1.0, 1.0], [1.0, 1.0]]

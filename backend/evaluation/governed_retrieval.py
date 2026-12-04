@@ -155,8 +155,28 @@ def evaluate_vector_vs_graph_ablation(
         rerank_fn=getattr(harness, "_rerank_fn", None),
         config=config,
     )
-    vector_report = evaluate_candidates(items, embed, vector_harness, research_mode=research_mode)
-    combined_report = evaluate_candidates(items, embed, harness, research_mode=research_mode)
+    # A paired ablation must vary the retrieval stores, not the query vector.
+    # Reusing successful embeddings also avoids running an expensive encoder
+    # twice per query. Cache failures too, so both arms record the same outcome.
+    embeddings: dict[str, tuple[bool, Any]] = {}
+
+    def embed_once(query: str) -> list[float]:
+        if query not in embeddings:
+            try:
+                embeddings[query] = (True, embed(query))
+            except Exception as exc:
+                embeddings[query] = (False, exc)
+        succeeded, value = embeddings[query]
+        if not succeeded:
+            raise value
+        return list(value)
+
+    vector_report = evaluate_candidates(
+        items, embed_once, vector_harness, research_mode=research_mode
+    )
+    combined_report = evaluate_candidates(
+        items, embed_once, harness, research_mode=research_mode
+    )
 
     vec_obs = {row["item_id"]: row for row in vector_report["observations"]}
     comb_obs = {row["item_id"]: row for row in combined_report["observations"]}
