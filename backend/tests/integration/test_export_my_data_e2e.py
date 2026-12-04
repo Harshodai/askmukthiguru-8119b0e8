@@ -421,8 +421,22 @@ def run() -> None:
         created_users.append(user_a)
         user_b, _ = _create_user(http, project, email_b, password_b)
         created_users.append(user_b)
+        http.request(
+            "POST",
+            project.api_url + "/rest/v1/user_roles",
+            headers={**_admin_headers(project), "Prefer": "resolution=merge-duplicates"},
+            body={"user_id": user_a, "role": "admin"},
+            expected=(201, 204),
+        )
         token_a = _access_token(http, project, email_a, password_a)
         token_b = _access_token(http, project, email_b, password_b)
+        account_role_query = urllib.parse.urlencode({"select": "role", "user_id": f"eq.{user_b}"})
+        http.request(
+            "GET",
+            f"{project.api_url}/rest/v1/user_roles?{account_role_query}",
+            headers={"apikey": project.anon_key, "Authorization": f"Bearer {token_a}"},
+            expected=(403,),
+        )
         session_ids_a = _seed_sessions(http, project, user_a, count=USER_A_ROWS, prefix="a")
         session_ids_b = _seed_sessions(http, project, user_b, count=USER_B_ROWS, prefix="b")
 
@@ -456,7 +470,6 @@ def run() -> None:
             "conversations",
             "chat_messages",
             "meditation_sessions",
-            "user_roles",
             "canonical_memories",
             "guru_memories",
         ):
@@ -480,6 +493,10 @@ def run() -> None:
             foreign_session_ids=session_ids_b,
         )
         headers_b, body_b = _wait_for_function(http, project, endpoint, token_b, function_process)
+        if {"role": "admin"} not in body_a.get("roles", []):
+            raise SafeFailure("Export omitted the caller's own administrator role")
+        if {"role": "admin"} in body_b.get("roles", []):
+            raise SafeFailure("Export included another account's administrator role")
         _assert_export(
             body_b,
             headers_b,

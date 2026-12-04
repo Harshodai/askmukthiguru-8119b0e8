@@ -76,7 +76,7 @@ export async function exportMyData(req: Request): Promise<Response> {
           .order("id").range(start, end)
       ),
       readExportPages((start, end) =>
-        supabase.from("user_roles").select("role").eq("user_id", userId).order(
+        supabase.rpc("export_own_account_roles").order(
           "role",
         ).range(start, end)
       ),
