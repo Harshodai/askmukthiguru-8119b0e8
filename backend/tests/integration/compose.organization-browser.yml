@@ -1,0 +1,56 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: disposable
+    volumes:
+      - ../../../supabase/migrations:/migrations:ro
+      - ./organization_browser_bootstrap.sql:/docker-entrypoint-initdb.d/01-organization.sql:ro
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+  rest:
+    image: postgrest/postgrest:v14.3
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      PGRST_DB_URI: postgres://postgres:disposable@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: service_role
+  api:
+    image: backend-backend:latest
+    depends_on:
+      rest: { condition: service_started }
+    ports: ["127.0.0.1:55326:8000"]
+    environment:
+      ORGANIZATION_BROWSER_DISPOSABLE: "1"
+      ORG_REST_URL: http://rest:3000
+      SUPABASE_URL: http://127.0.0.1:55321
+      SUPABASE_JWT_ISSUER: http://127.0.0.1:55321/auth/v1
+      SUPABASE_JWKS_URL: http://127.0.0.1:8000/__test/jwks
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_DATASETS_OFFLINE: "1"
+      DO_NOT_TRACK: "1"
+      SUPABASE_KEY: ${ORG_BROWSER_SUPABASE_ANON_KEY:?required}
+      IS_PRODUCTION: "false"
+      JWT_SECRET: disposable-org-browser-only-secret
+      OPENROUTER_API_KEY: disposable-no-provider-calls
+      PYTHONPATH: /workspace/backend
+    volumes:
+      - ../../..:/workspace:ro
+      - ${ORG_BROWSER_JWKS_FILE:?Set path to isolated local Auth public JWKS}:/run/organization-jwks.json:ro
+      - /dev/null:/workspace/.env:ro
+      - /dev/null:/workspace/backend/.env:ro
+    working_dir: /workspace/backend
+    entrypoint: ["uvicorn"]
+    command: ["tests.integration.organization_browser_app:app", "--host", "0.0.0.0", "--port", "8000"]
+    networks: [default, browser]
+
+networks:
+  default:
+    internal: true
+  browser: {}
