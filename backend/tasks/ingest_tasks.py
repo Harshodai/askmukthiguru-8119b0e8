@@ -186,6 +186,7 @@ def orchestrate_ingestion(
     require_governed: bool = False,
 ) -> dict[str, Any]:
     """Orchestrate the full ingestion pipeline using the unified IngestionPipeline."""
+    # Governed (scheduled) runs refuse to start on a worker with legacy settings or no tenant.
     _require_governed_caption_worker(require_governed, tenant_id)
     logger.info(f"Orchestrating ingestion for: {video_url}")
 
@@ -478,6 +479,8 @@ def ingest_playlist(
             update_job_progress(job_id, "failed", error_message=err_msg)
         return {"status": "failed", "error": err_msg}
 
+    # Governed playlists accept only strict single YouTube videos; any other URL rejects the whole
+    # batch up front so no playlist/channel routing input reaches the child tasks.
     if require_governed:
         from ingest.youtube_loader import extract_video_id
 
@@ -699,6 +702,8 @@ def playlist_complete(
     }
 
 
+# Guard shared by the playlist and child tasks: tenant isolation (explicit tenant) and the
+# canonical-evidence intake flag must both hold on the worker that actually executes the task.
 def _require_governed_caption_worker(require_governed: bool, tenant_id: str | None) -> None:
     """Refuse scheduled governed work on a worker with legacy settings."""
     if not require_governed:

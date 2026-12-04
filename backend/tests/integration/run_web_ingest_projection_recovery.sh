@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Runs the projection-recovery phases one pytest invocation at a time on a disposable stack, so
+# each phase (register, projection outage, recover/correct/withdraw) starts from a known state.
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

@@ -831,6 +831,8 @@ async def download_editorial_render_captions(
     )
 
 
+# Collections/plans persist through the same Supabase client as telemetry; None client surfaces
+# as a store-unavailable error in the store (503), not a silent in-memory fallback.
 def _workspace_store(container: ServiceContainer) -> WorkspaceStore:
     sink = getattr(container, "telemetry_sink", None)
     return SupabaseWorkspaceStore(getattr(sink, "client", None))

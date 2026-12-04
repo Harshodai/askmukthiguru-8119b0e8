@@ -77,6 +77,7 @@ EXTENDED_USER_TABLES: tuple[str, ...] = (
     "memory_outbox",
     "memory_deletion_receipts",
     "seeker_comprehension_signals",
+    # Per-user learning-path progress is personal data; erasure must cover it (DPDP Art. 17).
     "learning_path_progress",
     "conversations",
     "chat_messages",
@@ -129,6 +130,7 @@ CASCADE_DELETION_ORDER: tuple[str, ...] = (
     "push_devices",
     "meditation_sessions",
     "seeker_comprehension_signals",
+    # Deleted before the consent receipts so the consent record outlives the data it governed.
     "learning_path_progress",
     "memory_consent_receipts",
     "memory_outbox",

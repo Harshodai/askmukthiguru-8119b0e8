@@ -617,14 +617,21 @@ export const KGConceptMap = ({
 
   const fetchSubgraph = useCallback(
     async (q: string, lifecycleSignal: AbortSignal) => {
+    // lifecycleSignal is aborted by the effect cleanup (query change or unmount), so a stale
+    // response can never overwrite state from the current request. A separate local controller
+    // carries the 8s timeout so a timeout (shown as an error) is distinguishable from a cancel (silent).
       setLoading(true);
       setError(null);
       setNeedsAuth(false);
+      // Default to the personal-graph decision made from props so the catch path never mislabels
+      // a failed personal request as the general graph (personal data stays scoped to its owner).
       let personal = scope === 'personal' || embedded;
       let timedOut = false;
       const controller = new AbortController();
       const abortForLifecycle = () => controller.abort();
       lifecycleSignal.addEventListener('abort', abortForLifecycle, { once: true });
+      // True when the result must be dropped. Throws on timeout so it surfaces as a visible error
+      // instead of a silent blank map.
       const wasCancelled = () => {
         if (lifecycleSignal.aborted) return true;
         if (timedOut) throw new Error('Knowledge graph request timed out');
@@ -638,6 +645,7 @@ export const KGConceptMap = ({
       try {
         const { endpoint } = getAIConfig();
         const baseUrl = (endpoint ?? '').replace(/\/api\/chat\/?$/, '');
+        // Token acquisition can hang; race it against the abort signal so the timeout also covers it.
         const token = await new Promise<string | undefined>((resolve, reject) => {
           const onAbort = () => reject(
             timedOut ? new Error('Knowledge graph request timed out') : new DOMException('Aborted', 'AbortError'),
@@ -710,6 +718,8 @@ export const KGConceptMap = ({
           setError(t('kg.errorLoading', "Couldn't load teachings right now."));
         }
       } finally {
+        // Cleanup always runs; loading is cleared only for the live request so a superseded one
+        // cannot flip the spinner off while the newer request is still in flight.
         window.clearTimeout(timeoutId);
         lifecycleSignal.removeEventListener('abort', abortForLifecycle);
         if (!lifecycleSignal.aborted) setLoading(false);
@@ -719,6 +729,7 @@ export const KGConceptMap = ({
   );
 
   useEffect(() => {
+    // One controller per effect run: cleanup aborts the previous query's request on change/unmount.
     const lifecycleController = new AbortController();
     void fetchSubgraph(submitted, lifecycleController.signal);
     return () => lifecycleController.abort();

@@ -17,8 +17,12 @@ logger = logging.getLogger(__name__)
 
 scheduler = AsyncIOScheduler()
 
+# Cross-replica dedup: one Redis key per ISO week; TTL (8 days) outlives the slot so a late replica
+# still sees the claim.
 _YOUTUBE_SYNC_CLAIM_PREFIX = "scheduler:youtube-sync:slot:"
 _YOUTUBE_SYNC_CLAIM_TTL_SECONDS = 8 * 24 * 60 * 60
+# Atomic compare-and-set: only the process that holds the claim may overwrite its marker,
+# so a late or duplicate process cannot clobber another replica's dispatch state.
 _COMPARE_AND_SET_VALUE = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
     redis.call('set', KEYS[1], ARGV[2], 'EX', ARGV[3])
@@ -50,6 +54,8 @@ def _configured_playlist_url() -> str:
     return f"https://www.youtube.com/playlist?list={playlist_ids[0].strip()}"
 
 
+# Redis is mandatory here (fail closed): without it two replicas could each queue the weekly
+# ingestion, so the job refuses to run rather than risk a duplicate.
 def _get_scheduler_redis():
     redis_url = (getattr(settings, "redis_url", "") or "").strip()
     if not redis_url:
@@ -87,6 +93,8 @@ async def sync_youtube_playlist() -> None:
         raise RuntimeError(
             "Scheduled YouTube sync requires canonical timed-caption intake to remain enabled"
         )
+    # Fail closed on config: the tenant, the timed-caption (canonical evidence) intake and an explicit
+    # playlist are all required, so scheduled intake can never fall back to a legacy or channel-wide crawl.
     playlist_url = _configured_playlist_url()
 
     # Import before claiming the slot so an import/configuration failure does not
@@ -114,6 +122,7 @@ async def sync_youtube_playlist() -> None:
             logger.info("Weekly YouTube sync slot %s already claimed; skipping duplicate", slot)
             return
 
+        # Deterministic task id so operators can reconcile this slot against Celery if dispatch is ambiguous.
         task_id = f"weekly-youtube-sync-{slot}"
         try:
             queued = await asyncio.to_thread(
@@ -143,6 +152,8 @@ async def sync_youtube_playlist() -> None:
             )
             raise
 
+        # Success path: replace our own 'dispatching' marker with the accepted task id (CAS, so it only
+        # updates a claim this process still owns).
         marker = f"queued:{queued.id}"
         finalized = await asyncio.to_thread(
             redis_client.eval,

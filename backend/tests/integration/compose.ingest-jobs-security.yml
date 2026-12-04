@@ -1,3 +1,7 @@
+# Disposable, network-less Postgres for the ingest_jobs access-hardening migration.
+# Real: PostgreSQL 16 and the actual migration SQL. Fixture-backed: the bootstrap schema/roles
+# (ingest_jobs_security_bootstrap.sql). No Supabase/PostgREST is involved, so RLS is checked at
+# the SQL-role level only. network_mode none keeps it from touching any real database.
 services:
   ingest-jobs-security-db:
     image: postgres:16-alpine

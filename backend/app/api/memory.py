@@ -1046,6 +1046,7 @@ async def set_memory_consent_endpoint(
     )
     pending_deleted = 0
     pending_extractions_deleted = 0
+    # Reported in the response so the caller can see progress rows were erased.
     learning_path_progress_deleted = 0
     cache_entries_invalidated = 0
     graph_cache_entries_invalidated = 0
@@ -1075,6 +1076,8 @@ async def set_memory_consent_endpoint(
             from services.seeker.consent import erase_seeker_signals
 
             await erase_seeker_signals(container, user["id"], tenant_id)
+            # Consent withdrawal erases learning-path progress too (consent: it was collected
+            # under the memory consent); scoped to this user and tenant only.
             learning_path_progress_deleted = await _delete_supabase_memory_rows(
                 client,
                 "learning_path_progress",

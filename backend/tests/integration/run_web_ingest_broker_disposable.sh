@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Runs the website-ingestion integration test against a disposable compose stack (real broker),
+# uniquely named per run and torn down afterwards so runs cannot share state.
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

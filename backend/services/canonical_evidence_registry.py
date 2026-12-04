@@ -201,6 +201,8 @@ class IngestionQualityValidator:
 
             speaker_role = str(seg.get("speaker_role") or "").strip().lower()
             teacher_id = seg.get("teacher_id") or source.default_teacher_id
+            # Strict type check (not bool()): a string like "false" is truthy and would
+            # silently mark a clip as speaker-verified. Fail closed by rejecting the segment.
             raw_speaker_verified = seg.get("speaker_verified", False)
             if type(raw_speaker_verified) is not bool:
                 rejections.append(
@@ -257,6 +259,10 @@ class IngestionQualityValidator:
                 locator=locator,
                 text_hash=thash,
             )
+            # A verified-speaker claim is only honoured when it carries a provenance artifact
+            # bound to this exact span (evidence id, source version, content hash, locator).
+            # A bare speaker_verified=True from the caller is rejected, so verification can
+            # never be asserted, only proven.
             speaker_verification = None
             if speaker_verified:
                 verification = seg.get("speaker_verification")
@@ -280,6 +286,8 @@ class IngestionQualityValidator:
                         )
                     )
                     continue
+                # Second gate: the artifact itself must say verified, name the same teacher, have
+                # timing, and pass the shared write-violation check (domain.speaker_provenance).
                 artifact = verification.get("artifact")
                 if (
                     not isinstance(artifact, dict)
@@ -347,6 +355,8 @@ class IngestionQualityValidator:
                     },
                 )
             )
+            # Recorded only after the segment is fully accepted, so a segment rejected above
+            # (e.g. bad speaker provenance) does not poison dedup for a later valid copy.
             seen_hashes.add(dedup_key)
 
         if total == 0 or (accepted == [] and rejections):
@@ -396,6 +406,8 @@ class CanonicalEvidenceRegistry:
         combined_hash = content_sha256(
             "|".join(str(s.get("original_text") or s.get("text") or "") for s in segments)
         )
+        # Rights fail closed: licensed without a rights_basis_ref is downgraded to
+        # unverified so nothing becomes publicly eligible on a bare flag.
         effective_rights_status = rights_status
         if rights_status == "licensed" and not rights_basis_ref.strip():
             # A license bit without a reference to the controlling rights

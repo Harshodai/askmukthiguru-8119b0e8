@@ -154,6 +154,7 @@ class GDPRExportResponse(BaseModel):
     audit_events: list[dict[str, Any]]
     total_memories: int
     comprehension_signals: list[dict[str, Any]] = Field(default_factory=list)
+    # Part of the user's portable data export (progress rows, tenant+user scoped).
     learning_path_progress: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -1091,6 +1092,8 @@ async def export_canonical_memories(
         from services.learning_path_store import LearningPathStore
         from services.seeker.consent import export_comprehension_signals
 
+        # GDPR/DPDP export must include learning-path progress now that it is stored per user.
+        # Scoped by (tenant_id, user_id); store call is sync, so run it off the event loop.
         learning_path_progress = await asyncio.to_thread(
             LearningPathStore(db).export_progress, tenant_id, user_id
         )

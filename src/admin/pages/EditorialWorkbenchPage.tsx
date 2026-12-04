@@ -152,6 +152,9 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   const [blockType, setBlockType] = useState<ScriptBlock["block_type"]>("exact_quote");
   const [attributedTeacher, setAttributedTeacher] = useState("");
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
+  // Bumped on every user selection and on each run start. An async research result only
+  // auto-selects its first evidence item if no newer action happened, so a slow response
+  // cannot overwrite the evidence the editor chose by hand (stale-write guard).
   const evidenceSelectionGeneration = useRef(0);
   const [factCheck, setFactCheck] = useState<FactCheckResponse | null>(null);
   const [activeProject, setActiveProject] = useState<EditorialProject | null>(null);
@@ -1121,9 +1124,12 @@ function OrganizationProjects({ organization }: { organization: OrganizationOpti
   useEffect(() => () => { generation.current += 1; }, []);
   const headers = { "X-Organization-ID": organization.id };
   // Explicit grant from the membership list; the server re-checks it on every write.
+  // (UI gate only; authorization is enforced by the server per organization on every write.)
   const canWrite = organization.permissions.includes("editorial.write");
   const [newTitle, setNewTitle] = useState("");
 
+  // Creates a project inside the selected organization (X-Organization-ID header scopes the
+  // write server-side). Generation guard drops stale results if the org view changed meanwhile.
   const createProject = async () => {
     const current = ++generation.current;
     setError(null);

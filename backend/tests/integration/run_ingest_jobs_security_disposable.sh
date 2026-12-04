@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Runs the ingest_jobs hardening migration and its verify SQL in a throwaway Postgres container,
+# then tears it down (trap) so no state survives between runs.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"

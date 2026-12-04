@@ -115,6 +115,9 @@ def _compile(row: dict, decision: dict, client, tenant: str):
         raise HTTPException(503, "Evidence verification unavailable") from None
 
 
+# Consent gate for progress: returns the user's ACTIVE memory-consent receipt id or refuses.
+# Fail closed: a lookup error is 503 (cannot verify) and no/revoked consent is 403, so progress
+# is never read or written without consent; the receipt id is stored on each event.
 async def _active_progress_receipt(client, user_id: str, tenant: str) -> str:
     try:
         receipt = await MemoryOutbox(supabase_client=client).active_consent(
@@ -223,6 +226,8 @@ async def read_progress(
     path = _compile(row, decision, client, tenant)
     receipt_id = await _active_progress_receipt(client, user_id, tenant)
     events = store.progress_events(tenant, user_id, str(revision_id), receipt_id)
+    # Only teachings that are steps of this reviewed revision are reported (no leakage of other
+    # evidence ids), and only the latest event per teaching decides completed vs reopened.
     allowed = {step["evidence_id"] for step in path["steps"]}
     completed = sorted(
         evidence_id
@@ -255,6 +260,7 @@ async def record_progress(
     if not row or not decision:
         raise HTTPException(404, "Path unavailable")
     path = _compile(row, decision, client, tenant)
+    # Reject ids outside the reviewed path so a client cannot write arbitrary rows under this revision.
     if body.evidence_id not in {step["evidence_id"] for step in path["steps"]}:
         raise HTTPException(404, "Teaching is not part of this path")
     receipt_id = await _active_progress_receipt(client, user_id, tenant)

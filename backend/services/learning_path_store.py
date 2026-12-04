@@ -64,6 +64,9 @@ class LearningPathStore:
             (by_id[row["revision_id"]], row) for row in decisions if row["revision_id"] in by_id
         ]
 
+    # Reads one user's progress for one path revision, scoped by tenant, user and the consent receipt
+    # the events were recorded under (so progress from a withdrawn consent is never replayed).
+    # Paged in 500-row slices to stay under PostgREST's row cap; latest event per evidence wins.
     def progress_events(
         self, tenant: str, user_id: str, revision_id: str, consent_receipt_id: str
     ) -> list[dict]:
@@ -90,9 +93,12 @@ class LearningPathStore:
             latest[row["evidence_id"]] = row
         return list(latest.values())
 
+    # Append-only insert; the caller supplies tenant, user and consent receipt (checked in the API layer).
     def record_progress(self, row: dict) -> dict:
         return self.client.table("learning_path_progress").insert(row).execute().data[0]
 
+    # Data-subject export: every progress row for this user in this tenant only (no consent filter,
+    # since export must return all held data). Paged for the same row-cap reason as progress_events.
     def export_progress(self, tenant: str, user_id: str) -> list[dict]:
         rows = []
         while True:

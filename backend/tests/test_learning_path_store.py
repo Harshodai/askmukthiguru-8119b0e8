@@ -1,3 +1,10 @@
+"""LearningPathStore paging and scoping, against an in-memory fake PostgREST client.
+
+Fixture-backed: FakeClient/FakeQuery stand in for Supabase and only model eq/order/range. They
+prove the store pages past the 500-row slice and takes the latest event per teaching; they do not
+prove PostgREST's real row cap or RLS (see the integration test_learning_path_postgrest.py).
+"""
+
 from types import SimpleNamespace
 
 from services.learning_path_store import LearningPathStore
