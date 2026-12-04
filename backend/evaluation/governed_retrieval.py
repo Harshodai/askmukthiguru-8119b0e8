@@ -174,9 +174,7 @@ def evaluate_vector_vs_graph_ablation(
     vector_report = evaluate_candidates(
         items, embed_once, vector_harness, research_mode=research_mode
     )
-    combined_report = evaluate_candidates(
-        items, embed_once, harness, research_mode=research_mode
-    )
+    combined_report = evaluate_candidates(items, embed_once, harness, research_mode=research_mode)
 
     vec_obs = {row["item_id"]: row for row in vector_report["observations"]}
     comb_obs = {row["item_id"]: row for row in combined_report["observations"]}
@@ -188,25 +186,37 @@ def evaluate_vector_vs_graph_ablation(
     per_item: list[dict[str, Any]] = []
     added_evidence_total = 0
     top1_changed_count = 0
+    vec_failed = {row["item_id"] for row in vector_report["mechanical_failures"]}
+    comb_failed = {row["item_id"] for row in combined_report["mechanical_failures"]}
     for item in items:
         item_id = item["id"]
         v_ids = list(vec_obs.get(item_id, {}).get("evidence_ids") or [])
         c_ids = list(comb_obs.get(item_id, {}).get("evidence_ids") or [])
-        added = [eid for eid in c_ids if eid not in v_ids]
+        # A one-sided failure is not evidence that the surviving arm contributed
+        # anything. Keep it visible as an incomplete comparison instead of
+        # treating the failed arm like a successful empty retrieval.
+        comparable = (
+            item_id in vec_obs
+            and item_id in comb_obs
+            and item_id not in vec_failed
+            and item_id not in comb_failed
+        )
+        added = [eid for eid in c_ids if eid not in v_ids] if comparable else []
         added_evidence_total += len(added)
         v_top = (vec_cases.get(item_id) or {}).get("top_evidence_id", "")
         c_top = (comb_cases.get(item_id) or {}).get("top_evidence_id", "")
-        if v_top != c_top:
+        if comparable and v_top != c_top:
             top1_changed_count += 1
         per_item.append(
             {
                 "item_id": item_id,
+                "comparison_status": "comparable" if comparable else "incomplete",
                 "vector_only_status": (vec_cases.get(item_id) or {}).get("status", "error"),
                 "combined_status": (comb_cases.get(item_id) or {}).get("status", "error"),
                 "vector_only_count": len(v_ids),
                 "combined_count": len(c_ids),
                 "added_evidence_ids": added,
-                "top1_changed": v_top != c_top,
+                "top1_changed": comparable and v_top != c_top,
             }
         )
 
@@ -214,6 +224,7 @@ def evaluate_vector_vs_graph_ablation(
         "combined_report": combined_report,
         "summary": {
             "total_cases": len(items),
+            "comparable_cases": sum(row["comparison_status"] == "comparable" for row in per_item),
             "vector_only_answered": sum(
                 1 for row in vec_cases.values() if row.get("status") == "answered"
             ),

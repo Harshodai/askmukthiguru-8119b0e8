@@ -266,3 +266,53 @@ def test_vector_vs_graph_ablation_reuses_the_same_embedding_for_both_arms(monkey
     assert result["summary"]["total_cases"] == 1
     assert embed_calls == ["same paired query"]
     assert vectors_seen == [[1.0, 1.0], [1.0, 1.0]]
+
+
+def test_vector_vs_graph_ablation_does_not_count_failed_arm_as_empty_retrieval(monkeypatch):
+    from evaluation.governed_retrieval import evaluate_vector_vs_graph_ablation
+    from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
+
+    graph_evidence = SimpleNamespace(
+        evidence_id="graph-item",
+        source_id="source",
+        source_version="1",
+        content_hash="hash",
+        teacher_id="teacher",
+        speaker_verified=True,
+        rights_status="licensed",
+        provenance={},
+        source_url="https://example.invalid/source",
+        start_time=0,
+        text="Evidence found by the combined arm.",
+    )
+
+    class _Qdrant:
+        def search(self, **_kwargs):
+            return []
+
+    harness = UnifiedEvidenceHarness(
+        qdrant_adapter=_Qdrant(),
+        memgraph_adapter=object(),
+        okf_adapter=None,
+        resolve_candidates=lambda _ids: {},
+        config=HarnessConfig(),
+    )
+
+    def _retrieve(self, *, query, query_dense, research_mode=False):
+        if self._memgraph is None:
+            raise RuntimeError("vector store unavailable")
+        return package(evidence=[graph_evidence])
+
+    monkeypatch.setattr(UnifiedEvidenceHarness, "retrieve_and_verify", _retrieve)
+    result = evaluate_vector_vs_graph_ablation(
+        [{"id": "case", "query": "question"}], lambda _: [1.0], harness
+    )
+
+    assert result["summary"]["vector_only_mechanical_passed"] is False
+    assert result["summary"]["combined_mechanical_passed"] is True
+    assert result["summary"]["graph_added_evidence_count"] == 0
+    assert result["summary"]["top1_changed_count"] == 0
+    assert result["summary"]["comparable_cases"] == 0
+    assert result["per_item"][0]["comparison_status"] == "incomplete"
+    assert result["per_item"][0]["top1_changed"] is False
+    assert result["per_item"][0]["added_evidence_ids"] == []
