@@ -469,12 +469,6 @@ def _install_tracer_provider() -> tuple[str, str]:
     endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://jaeger:4317")
 
     _apply_export_size_defaults()
-    resource = Resource.create({"service.name": service_name})
-    provider = TracerProvider(resource=resource)
-    otlp_exporter = OTLPSpanExporter(endpoint=endpoint, insecure=True)
-    provider.add_span_processor(PrivacyRedactionSpanProcessor())
-    provider.add_span_processor(BatchSpanProcessor(otlp_exporter))
-
     current_provider = trace.get_tracer_provider()
     if isinstance(current_provider, TracerProvider):
         existing_processors = getattr(
@@ -493,6 +487,11 @@ def _install_tracer_provider() -> tuple[str, str]:
             "OpenTelemetry TracerProvider already registered globally; reusing existing provider."
         )
     else:
+        resource = Resource.create({"service.name": service_name})
+        provider = TracerProvider(resource=resource)
+        otlp_exporter = OTLPSpanExporter(endpoint=endpoint, insecure=True)
+        provider.add_span_processor(PrivacyRedactionSpanProcessor())
+        provider.add_span_processor(BatchSpanProcessor(otlp_exporter))
         trace.set_tracer_provider(provider)
     return service_name, endpoint
 

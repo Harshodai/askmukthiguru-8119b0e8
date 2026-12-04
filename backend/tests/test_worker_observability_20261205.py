@@ -49,6 +49,27 @@ def test_worker_init_is_idempotent(captured):
     captured[0].shutdown()
 
 
+def test_worker_reuses_provider_without_starting_an_unused_exporter(captured, monkeypatch):
+    from opentelemetry.exporter.otlp.proto.grpc import trace_exporter
+
+    provider = TracerProvider(shutdown_on_exit=False)
+    monkeypatch.setattr(trace, "get_tracer_provider", lambda: provider)
+
+    def unexpected_exporter(**_kwargs):
+        pytest.fail("provider reuse must not start a second exporter")
+
+    monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", unexpected_exporter)
+    try:
+        assert observability.init_worker_observability() is True
+        assert captured == []
+        assert isinstance(
+            provider._active_span_processor._span_processors[0],
+            observability.PrivacyRedactionSpanProcessor,
+        )
+    finally:
+        provider.shutdown()
+
+
 def test_worker_init_never_raises(monkeypatch):
     monkeypatch.setenv("OTEL_ENABLED", "true")
     monkeypatch.setattr(observability, "_WORKER_INITIALIZED", False)
