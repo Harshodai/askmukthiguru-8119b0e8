@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { JourneyOverview } from '@/components/profile/JourneyOverview';
 import type { MeditationStats } from '@/lib/meditationStorage';
 import type { Conversation } from '@/lib/chatStorage';
@@ -48,7 +49,7 @@ const baseProps = {
 
 describe('JourneyOverview (Profile UX overhaul)', () => {
   it('renders Journey metrics without secondary hero duplication', () => {
-    render(<JourneyOverview {...baseProps} />);
+    render(<JourneyOverview {...baseProps} />, { wrapper: MemoryRouter });
 
     // Metric tiles carry real values from ProfileStatTiles.
     expect(screen.getByText('12')).toBeInTheDocument();
@@ -62,7 +63,7 @@ describe('JourneyOverview (Profile UX overhaul)', () => {
   });
 
   it('shows exactly one next-step action: continue when practiced, choose when fresh', () => {
-    const { rerender } = render(<JourneyOverview {...baseProps} />);
+    const { rerender } = render(<JourneyOverview {...baseProps} />, { wrapper: MemoryRouter });
     expect(screen.getByText('Continue your practice')).toBeInTheDocument();
     expect(screen.queryByText('Choose a practice')).toBeNull();
 
@@ -72,7 +73,7 @@ describe('JourneyOverview (Profile UX overhaul)', () => {
   });
 
   it('merges conversations and reflections into one recent-activity list', () => {
-    render(<JourneyOverview {...baseProps} />);
+    render(<JourneyOverview {...baseProps} />, { wrapper: MemoryRouter });
     expect(screen.getByText('Recent activity')).toBeInTheDocument();
     expect(screen.getByText('What is the beautiful state?')).toBeInTheDocument();
     expect(screen.getByText('Steady practice this week.')).toBeInTheDocument();
@@ -84,7 +85,7 @@ describe('JourneyOverview (Profile UX overhaul)', () => {
   });
 
   it('routes empty and populated conversation states without dead ends', () => {
-    const { rerender } = render(<JourneyOverview {...baseProps} />);
+    const { rerender } = render(<JourneyOverview {...baseProps} />, { wrapper: MemoryRouter });
     fireEvent.click(screen.getByText('What is the beautiful state?'));
     expect(baseProps.onContinueChat).toHaveBeenCalledWith('c1');
 
@@ -94,7 +95,7 @@ describe('JourneyOverview (Profile UX overhaul)', () => {
 
   it('explains personalization through a single link to the profile tab', () => {
     const onNavigate = vi.fn();
-    render(<JourneyOverview {...baseProps} conversations={[]} personalInsights={[]} onNavigate={onNavigate} />);
+    render(<JourneyOverview {...baseProps} conversations={[]} personalInsights={[]} onNavigate={onNavigate} />, { wrapper: MemoryRouter });
     fireEvent.click(screen.getByText('How personalization works'));
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith('profile');
