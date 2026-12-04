@@ -108,6 +108,7 @@ from app.api.compliance import router as compliance_router
 from app.api.endpoints.auth import router as auth_router
 from app.api.feedback import router as feedback_router
 from app.api.healing_course import router as healing_course_router
+from app.api.learning_paths import router as learning_paths_router
 from app.api.health import router as health_router
 from app.api.ingest import router as ingest_router
 from app.api.memory import router as memory_router
@@ -1798,6 +1799,7 @@ app.include_router(push_router, prefix="/api")
 app.include_router(cancel_flow_router, prefix="/api")
 app.include_router(compliance_router)
 app.include_router(retention_router)
+app.include_router(learning_paths_router)
 app.include_router(ritual_router)
 app.include_router(metrics_router)
 app.include_router(healing_course_router)
