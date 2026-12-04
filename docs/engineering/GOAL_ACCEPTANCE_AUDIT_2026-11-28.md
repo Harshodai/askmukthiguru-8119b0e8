@@ -12,12 +12,12 @@ The §26 count is exact for the statuses in the matrix below, but acceptance rem
 
 The earlier Antigravity tally of **23 verified / 82 partial / 5 open engineering / 10 external out of 120** belongs to revision `1f4ed657487ba261243343a54d1d7308054b5549`; it is not a current count. No refreshed, individually sourced 120-row ledger is available in this checkout, so those historical totals are not combined with the 73 §26 items or presented as current. The section map below reconciles the numbered specification sections, §§25, 27 and 28, and all phases without double-counting them.
 
-Current CI/deployment limits: at the live check for `74fa2a097`, frontend and release invariants passed, the backend job remained pending, and Supabase Preview was skipped. Those checks belong to an earlier PR head. Railway reports the current main SHA `48f01321a` as `SUCCESS` for the app and `SLEEPING` for the Celery worker in the `production`-named pre-release target. This establishes the deployed baseline only. Public production remains **NO-GO**.
+Current CI/deployment limits: GitHub started checks for published head `fa7237181`, including the production dependency fix. Railway reports `SKIPPED` for the app and worker deployment of main `c5759ef71`. The latest successful hosted app and scheduled worker run are both from `48f01321a`. Public production remains **NO-GO**.
 
 ## Readiness and critical path
 
-- **Merge:** HOLD pending completed exact-head GitHub checks, review of the in-progress dirty changes, and final independent Astra review. The current local head is `74fa2a097`; the register says GitHub started workflows for that SHA but records no completed result.
-- **Railway pre-release:** Candidate readiness remains open. The app deployed `48f01321a` successfully and the worker deployment for the same revision is sleeping. Verify candidate config, migrations, queue behavior, shared media storage, authenticated smoke, backup and rollback against the existing pre-release environment.
+- **Merge:** HOLD pending checks on published head `fa7237181`, verification of the remaining engineering changes, and final independent Astra review.
+- **Railway pre-release:** Candidate readiness remains open. The last successful app deployment and worker run use `48f01321a`. Verify candidate config, migrations, queue behavior, shared media storage, authenticated smoke, backup and rollback against the existing pre-release environment.
 - **Faculty preview:** NOT READY to claim end-to-end acceptance. Local signed-in seeker and editorial journeys use disposable services and synthetic data, with some fixture APIs. A hosted authenticated journey on the candidate with an approved source corpus remains unverified.
 - **Public production:** NO-GO while rights and attribution decisions, clinical and language review, gold labels, physical-device acceptance and operational recovery gates remain open.
 
@@ -25,7 +25,7 @@ Critical path: complete pending branch-local integration and exact-revision CI; 
 
 ### Current integration and remaining workstream coverage
 
-Draft PR #133 is based on current main `48f01321a`. Recent local work completed disposable shadow collection planning, build and lifecycle checks with PostgreSQL, Qdrant and cached ONNX embeddings, seeker graph export and signed erasure, and synthetic post-snapshot erasure replay across four stores. Hosted cutover, exact-head CI, service-backed restoration of personal stores and external acceptance remain open.
+Draft PR #133 includes current main `c5759ef71`. Recent local work completed disposable shadow collection planning, build and lifecycle checks with PostgreSQL, Qdrant and cached ONNX embeddings, seeker graph export and signed erasure, and synthetic post-snapshot erasure replay across four stores. Hosted cutover, exact-head CI, service-backed restoration of personal stores and external acceptance remain open.
 
 | Workstream | Current evidence | Remaining owner and acceptance action |
 |---|---|---|
