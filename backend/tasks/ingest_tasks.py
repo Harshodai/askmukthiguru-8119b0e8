@@ -260,11 +260,9 @@ def orchestrate_ingestion(
             or result.get("publication_state") != "pending_review"
         ):
             raw = result.get("status") if isinstance(result, dict) else None
-            reason = (
-                (result.get("message") if isinstance(result, dict) else None)
-                or "Governed playlist child must register a pending-review release; "
-                "legacy or incomplete ingestion result refused"
-            )
+            # Why: pipeline messages can embed str(e) from elsewhere; a fixed reason keeps
+            # exception detail out of the job row and the returned (chord) result.
+            reason = f"governed intake {raw or 'incomplete'}"
             if job_id:
                 update_job_progress(job_id, "failed", error_message=reason)
             chunks = result.get("chunks_indexed", 0) if isinstance(result, dict) else 0
@@ -321,12 +319,18 @@ def orchestrate_ingestion(
             "result": result,
         }
     except Exception as exc:
-        logger.error(f"Orchestration failed for {video_url}: {exc}")
+        # Why: str(exc) may carry URLs/paths/credentials; log only the type at ERROR and
+        # keep the full detail at DEBUG.
+        logger.error(f"Orchestration failed for {video_url}: {type(exc).__name__}")
+        logger.debug(f"Orchestration failure detail for {video_url}: {exc}")
         # Why: transient errors keep raising so autoretry (max 3) makes progress.
         # Deterministic faults (SafeIngestionAbort, registry outage) retry identically
         # and would fail the chord, so governed runs report them structurally; only the
-        # exception TYPE is returned to avoid leaking details into results.
-        if require_governed and not isinstance(exc, RETRYABLE_INGEST_ERRORS):
+        # exception TYPE is returned to avoid leaking details into results. Once retries
+        # are exhausted a retryable error would also re-raise and fail the chord (no
+        # playlist_complete, no scheduled-run report), so it is reported structurally too.
+        retries_exhausted = self.request.retries >= self.max_retries
+        if require_governed and (not isinstance(exc, RETRYABLE_INGEST_ERRORS) or retries_exhausted):
             if job_id:
                 update_job_progress(job_id, "failed", error_message=type(exc).__name__)
             return {

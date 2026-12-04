@@ -319,6 +319,67 @@ def test_governed_child_reports_pipeline_exception_by_type_only(monkeypatch):
     assert "secret detail" not in str(result)
 
 
+def _governed_child_raising(monkeypatch, exc, retries):
+    """Run a governed child whose pipeline raises `exc` at the given Celery retry count."""
+    from unittest.mock import patch
+
+    from tasks import ingest_tasks
+
+    container = Mock()
+    container.ingestion.ingest_url = Mock(side_effect=exc)
+    monkeypatch.setattr("app.dependencies.get_container", lambda: container)
+    monkeypatch.setattr(
+        ingest_tasks.settings, "canonical_evidence_timed_caption_intake_enabled", True
+    )
+    monkeypatch.setattr(ingest_tasks.orchestrate_ingestion, "run_async", lambda value: value)
+    monkeypatch.setattr(ingest_tasks, "update_job_progress", Mock())
+    task = ingest_tasks.orchestrate_ingestion
+    # Why: push_request is how Celery sets request.retries; max_retries is the task attr.
+    task.push_request(retries=retries)
+    try:
+        with patch("celery.app.task.Task.update_state"):
+            return task.run(
+                "https://www.youtube.com/watch?v=abcDE123456",
+                tenant_id="scheduled-tenant",
+                require_governed=True,
+            )
+    finally:
+        task.pop_request()
+
+
+def test_governed_child_retryable_error_still_raises_before_retries_exhausted(monkeypatch):
+    # Why: transient faults must keep raising so autoretry can make progress.
+    with pytest.raises(ConnectionError):
+        _governed_child_raising(monkeypatch, ConnectionError("down"), retries=0)
+
+
+def test_governed_child_retryable_error_returns_structure_after_retries_exhausted(monkeypatch):
+    # Why: re-raising on the final attempt failed the chord, so a scheduled run left no report.
+    from tasks import ingest_tasks
+
+    result = _governed_child_raising(
+        monkeypatch,
+        ConnectionError("secret detail"),
+        retries=ingest_tasks.orchestrate_ingestion.max_retries,
+    )
+
+    assert result["status"] == "error"
+    assert result["classification"] == "ingest_exception"
+    assert result["reason"] == "ConnectionError"
+    assert "secret detail" not in str(result)
+
+
+def test_governed_incomplete_release_uses_fixed_reason_not_pipeline_message(monkeypatch):
+    # Why: pipeline messages can embed str(e); they must not reach the job row or result.
+    result, update, _ = _governed_child_run(
+        monkeypatch, {"status": "error", "message": "token=abc123 leaked"}
+    )
+
+    assert result["reason"] == "governed intake error"
+    assert update.call_args.kwargs["error_message"] == "governed intake error"
+    assert "abc123" not in str(result)
+
+
 def test_ordinary_playlist_with_failed_child_marks_parent_failed(monkeypatch):
     from tasks import ingest_tasks
 
