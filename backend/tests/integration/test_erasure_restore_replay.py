@@ -1,0 +1,433 @@
+"""Reapply a real, persisted account-erasure receipt after a disposable PG restore."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+import uuid
+from base64 import urlsafe_b64encode
+from pathlib import Path
+from types import SimpleNamespace
+
+import jwt
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from neo4j import GraphDatabase
+from postgrest import SyncPostgrestClient
+from qdrant_client import QdrantClient, models
+from redis import Redis
+
+from app import telemetry_db
+from app.api import memory
+from app.config import settings
+from app.dependencies import get_container_async
+from services.auth_service import SupabaseAuthStrategy
+from services.cache.memory_adapter import InMemoryCacheAdapter
+from services.canonical_memory.vector_index import CanonicalMemoryVectorIndex
+from services.memory_outbox import MemoryOutbox
+from services.memory_service_v2 import MemoryServiceV2
+from services.second_brain.second_brain_service import SecondBrainService
+from services.second_brain.vault_index import VaultIndex
+from tests.integration.erasure_recovery_harness import replay_completed_receipt
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("ERASURE_RESTORE_REPLAY_FIXTURE") != "1",
+    reason="requires the disposable receipt-backed restore Compose fixture",
+)
+
+SCRATCH = Path("/scratch")
+USER_ID = "81818181-3333-4333-8333-333333333333"
+OTHER_ID = "81818181-4444-4444-8444-444444444444"
+TENANT = "erase-recovery-a"
+OTHER_TENANT = "erase-recovery-other"
+
+
+@pytest.mark.asyncio
+async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatch):
+    """Restore pre-erasure rows, then consume the copied receipt in the shared core."""
+    _assert_fixture_environment()
+    source_url = os.environ["ERASURE_RESTORE_SOURCE_URL"]
+    target_url = os.environ["ERASURE_RESTORE_TARGET_URL"]
+    suffix = uuid.uuid4().hex
+    global_collection = f"fixture_{suffix}_memory"
+    canonical_collection = f"canonical_memory_{suffix}"
+    vault_collection = f"second_brain_{suffix}"
+    signing_key = uuid.uuid4().hex + uuid.uuid4().hex
+    redis_url = os.environ["ERASURE_RESTORE_REDIS_URL"]
+
+    monkeypatch.setattr(settings, "jwt_secret", signing_key)
+    monkeypatch.setattr(settings, "qdrant_url", os.environ["ERASURE_RESTORE_QDRANT_URL"])
+    monkeypatch.setattr(settings, "embedding_dimension", 1024)
+    monkeypatch.setattr(settings, "brain_kek", urlsafe_b64encode(os.urandom(32)).decode())
+    monkeypatch.setattr("services.memory_service_v2.REDIS_URL", redis_url)
+    monkeypatch.setattr(SupabaseAuthStrategy, "_check_admin_role", _ordinary_user)
+
+    def authorization(user_id: str, tenant: str) -> dict[str, str]:
+        token = jwt.encode(
+            {
+                "sub": user_id,
+                "email": "synthetic-erasure@example.invalid",
+                "aud": settings.supabase_jwt_audience,
+                "iss": "http://localhost:54321/auth/v1",
+                "exp": int(time.time()) + 600,
+                "tenant_id": tenant,
+            },
+            signing_key,
+            algorithm="HS256",
+        )
+        return {"Authorization": f"Bearer {token}"}
+
+    qdrant = QdrantClient(url=os.environ["ERASURE_RESTORE_QDRANT_URL"], timeout=20)
+    redis = Redis.from_url(redis_url, decode_responses=True)
+    graph = GraphDatabase.driver(os.environ["ERASURE_RESTORE_GRAPH_URI"], auth=("", ""))
+    try:
+        with SyncPostgrestClient(source_url) as source_db:
+            monkeypatch.setattr(telemetry_db, "_get_client", lambda: source_db)
+            source_container, source_helpers = await _build_container(
+                source_db,
+                qdrant,
+                redis,
+                graph,
+                global_collection,
+                canonical_collection,
+                vault_collection,
+            )
+            await _seed_private_state(
+                source_db,
+                source_helpers,
+                qdrant,
+                redis,
+                graph,
+                global_collection,
+                USER_ID,
+                OTHER_ID,
+            )
+            _write_marker("seeded")
+            _wait_for_marker("snapshot_ready")
+
+            source_receipt_id, source_deleted = await _delete_through_route(
+                source_container, USER_ID, TENANT, authorization
+            )
+            source_receipt = _read_one(
+                source_db,
+                "memory_deletion_receipts",
+                "id,user_id,tenant_id,status,store_counts",
+                "id",
+                source_receipt_id,
+            )
+            _require_receipt(source_receipt, source_receipt_id, source_deleted)
+            _assert_erased(
+                source_db,
+                qdrant,
+                redis,
+                graph,
+                global_collection,
+                canonical_collection,
+                vault_collection,
+            )
+            _write_marker("receipt_id", source_receipt_id)
+            _write_marker("source_erasure_done")
+
+        _wait_for_marker("restored_receipt_ready")
+        await _wait_for_restored_receipt_table(target_url)
+        with SyncPostgrestClient(target_url) as restored_db:
+            monkeypatch.setattr(telemetry_db, "_get_client", lambda: restored_db)
+            restored_receipt = _read_one(
+                restored_db,
+                "memory_deletion_receipts",
+                "id,user_id,tenant_id,status,store_counts",
+                "id",
+                source_receipt_id,
+            )
+            _require_receipt(restored_receipt, source_receipt_id, source_deleted)
+            _assert_snapshot_pre_replay(restored_db, source_receipt_id)
+            # The isolated recovery helper reads the imported receipt and passes
+            # its user identity into the established erasure core. It is not a
+            # production endpoint; no target app is exposed by this fixture.
+            restored_container, _ = await _build_container(
+                restored_db,
+                qdrant,
+                redis,
+                graph,
+                global_collection,
+                canonical_collection,
+                vault_collection,
+            )
+            replay_result = await replay_completed_receipt(
+                restored_db, source_receipt_id, restored_container
+            )
+            replay_receipt_id = str(replay_result["receipt_id"])
+            replay_deleted = replay_result["deleted"]
+            if replay_deleted.get("user_profiles") != 1:
+                raise AssertionError("Receipt replay did not purge the restored synthetic profile")
+            replay_receipt = _read_one(
+                restored_db,
+                "memory_deletion_receipts",
+                "id,user_id,tenant_id,status,store_counts",
+                "id",
+                replay_receipt_id,
+            )
+            _require_receipt(replay_receipt, replay_receipt_id, replay_deleted)
+            _assert_erased(
+                restored_db,
+                qdrant,
+                redis,
+                graph,
+                global_collection,
+                canonical_collection,
+                vault_collection,
+            )
+            _write_marker("replay_done")
+    finally:
+        qdrant.close()
+        redis.close()
+        graph.close()
+
+
+async def _build_container(
+    db, qdrant, redis, graph, global_collection, canonical_collection, vault_collection
+):
+    outbox = MemoryOutbox(supabase_client=db)
+    memory_service = MemoryServiceV2(supabase_client=db)
+    memory_service._get_qdrant_v2 = lambda: qdrant
+    memory_service._get_neo4j = lambda: graph
+    canonical_index = CanonicalMemoryVectorIndex(
+        collection=canonical_collection, qdrant_client=qdrant, supabase_client=db
+    )
+    canonical_index.ensure_collection()
+    vault_index = VaultIndex(
+        collection=vault_collection, qdrant_service=SimpleNamespace(_client=qdrant)
+    )
+    vault_index.ensure_collection()
+    second_brain = SecondBrainService(supabase_client=db, qdrant_client=vault_index)
+    cache = InMemoryCacheAdapter()
+    container = SimpleNamespace(
+        supabase_client=db,
+        memory_outbox=outbox,
+        memory_service=memory_service,
+        canonical_memory_integration=SimpleNamespace(
+            memory_retriever=SimpleNamespace(_vector_index=canonical_index)
+        ),
+        second_brain=second_brain,
+        exact_cache=cache,
+        redis_client=None,
+    )
+    return container, (outbox, memory_service, canonical_index, vault_index, second_brain)
+
+
+async def _seed_private_state(
+    db, helpers, qdrant, redis, graph, global_collection, user_id, other_id
+):
+    outbox, _memory_service, canonical_index, vault_index, second_brain = helpers
+    user_receipt = await outbox.record_consent(user_id=user_id, tenant_id=TENANT, granted=True)
+    other_receipt = await outbox.record_consent(
+        user_id=other_id, tenant_id=OTHER_TENANT, granted=True
+    )
+    db.table("user_profiles").insert(
+        [
+            {"user_id": user_id, "tenant_id": TENANT, "content": "synthetic private profile"},
+            {"user_id": other_id, "tenant_id": OTHER_TENANT, "content": "preserved profile"},
+        ]
+    ).execute()
+    db.table("memory_outbox").insert(
+        [
+            {
+                "user_id": user_id,
+                "tenant_id": TENANT,
+                "session_id": "synthetic-recovery-user",
+                "consent_receipt_id": user_receipt["id"],
+                "payload": {"synthetic": True},
+            },
+            {
+                "user_id": other_id,
+                "tenant_id": OTHER_TENANT,
+                "session_id": "synthetic-recovery-other",
+                "consent_receipt_id": other_receipt["id"],
+                "payload": {"synthetic": True},
+            },
+        ]
+    ).execute()
+    db.table("user_episodes").insert(
+        [
+            {"user_id": user_id, "tenant_id": TENANT, "content": "synthetic episode"},
+            {"user_id": other_id, "tenant_id": OTHER_TENANT, "content": "preserved episode"},
+        ]
+    ).execute()
+    vector = [1.0] + [0.0] * 1023
+    qdrant.create_collection(
+        global_collection,
+        vectors_config=models.VectorParams(size=1024, distance=models.Distance.COSINE),
+    )
+    qdrant.upsert(
+        global_collection,
+        [
+            models.PointStruct(id=str(uuid.uuid4()), vector=vector, payload={"user_id": uid})
+            for uid in (user_id, other_id)
+        ],
+        wait=True,
+    )
+    for uid, tenant in ((user_id, TENANT), (other_id, OTHER_TENANT)):
+        await canonical_index.upsert(uid, str(uuid.uuid4()), vector, "reflection", tenant_id=tenant)
+        await vault_index.upsert(uid, str(uuid.uuid4()), vector, "reflection")
+        if not (await second_brain.provision_vault(uid))["created"]:
+            raise AssertionError("Expected a newly provisioned disposable vault")
+    redis.set(f"ephemeral:{TENANT}:{user_id}:private", "synthetic")
+    redis.set(f"ephemeral:{OTHER_TENANT}:{other_id}:private", "preserve")
+    with graph.session() as session:
+        session.run(
+            "CREATE (:User {id: $uid}), (:GlobalMemory {id: $mid, user_id: $uid}), "
+            "(:User {id: $other}), (:GlobalMemory {id: $omid, user_id: $other})",
+            uid=user_id,
+            mid=str(uuid.uuid4()),
+            other=other_id,
+            omid=str(uuid.uuid4()),
+        ).consume()
+
+
+async def _delete_through_route(container, user_id, tenant, authorization):
+    app = FastAPI()
+    app.include_router(memory.router, prefix="/api")
+    app.dependency_overrides[get_container_async] = lambda: container
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        response = await http.delete("/api/memory/all", headers=authorization(user_id, tenant))
+    app.dependency_overrides.clear()
+    if response.status_code != 200:
+        raise AssertionError("Actual account-erasure route did not complete")
+    body = response.json()
+    if body.get("status") != "completed" or body.get("failures") != []:
+        raise AssertionError("Actual account-erasure route returned an incomplete result")
+    return str(body["receipt_id"]), body["deleted"]
+
+
+def _read_one(db, table, columns, key, value):
+    result = db.table(table).select(columns).eq(key, value).single().execute().data
+    if not result:
+        raise AssertionError("Expected the persisted synthetic receipt row")
+    return result
+
+
+def _require_receipt(receipt, receipt_id, counts):
+    if (
+        receipt.get("id") != receipt_id
+        or receipt.get("user_id") != USER_ID
+        or receipt.get("tenant_id") != "*"
+        or receipt.get("status") != "completed"
+        or receipt.get("store_counts") != counts
+    ):
+        raise AssertionError("Persisted synthetic receipt did not match the completed erasure")
+
+
+def _assert_snapshot_pre_replay(db, receipt_id):
+    if _count(db, "user_profiles", USER_ID) != 1 or _count(db, "user_profiles", OTHER_ID) != 1:
+        raise AssertionError("Restored pre-erasure state does not contain both synthetic controls")
+    if _count(db, "memory_outbox", USER_ID) != 1 or _count(db, "user_episodes", USER_ID) != 1:
+        raise AssertionError("Restored snapshot omitted the erased user's synthetic state")
+    if _count(db, "memory_deletion_receipts", USER_ID) != 1:
+        raise AssertionError("Actual post-snapshot receipt was not imported before replay")
+    if (
+        _read_one(
+            db,
+            "memory_deletion_receipts",
+            "id,user_id,tenant_id,status,store_counts",
+            "id",
+            receipt_id,
+        ).get("status")
+        != "completed"
+    ):
+        raise AssertionError("Imported post-snapshot receipt is not complete")
+
+
+def _assert_erased(
+    db, qdrant, redis, graph, global_collection, canonical_collection, vault_collection
+):
+    for table in ("user_profiles", "memory_outbox", "user_episodes", "user_brain_keys"):
+        if _count(db, table, USER_ID) != 0 or _count(db, table, OTHER_ID) == 0:
+            raise AssertionError("Account-erasure replay failed isolation verification")
+    for collection in (global_collection, canonical_collection, vault_collection):
+        if (
+            _count_user(qdrant, collection, USER_ID) != 0
+            or _count_user(qdrant, collection, OTHER_ID) == 0
+        ):
+            raise AssertionError("Account-erasure replay failed vector isolation verification")
+    if redis.exists(f"ephemeral:{TENANT}:{USER_ID}:private") != 0:
+        raise AssertionError("Account-erasure replay left a synthetic Redis key")
+    if redis.get(f"ephemeral:{OTHER_TENANT}:{OTHER_ID}:private") != "preserve":
+        raise AssertionError("Account-erasure replay changed the unrelated synthetic Redis key")
+    with graph.session() as session:
+        erased = session.run(
+            "MATCH (n) WHERE n.id = $uid OR n.user_id = $uid RETURN count(n) AS n",
+            uid=USER_ID,
+        ).single()["n"]
+        preserved = session.run(
+            "MATCH (n) WHERE n.id = $uid OR n.user_id = $uid RETURN count(n) AS n",
+            uid=OTHER_ID,
+        ).single()["n"]
+    if erased != 0 or preserved != 2:
+        raise AssertionError("Account-erasure replay failed Memgraph isolation verification")
+
+
+def _count(db, table, user_id):
+    return len(db.table(table).select("user_id").eq("user_id", user_id).execute().data or [])
+
+
+def _count_user(qdrant, collection, user_id):
+    result = qdrant.count(
+        collection_name=collection,
+        count_filter=models.Filter(
+            must=[models.FieldCondition(key="user_id", match=models.MatchValue(value=user_id))]
+        ),
+        exact=True,
+    )
+    return int(result.count)
+
+
+async def _ordinary_user(*_args):
+    return False
+
+
+def _assert_fixture_environment() -> None:
+    if os.environ.get("ERASURE_RESTORE_REPLAY_FIXTURE") != "1":
+        raise RuntimeError("Receipt replay requires the explicit disposable fixture sentinel")
+    expected = {
+        "ERASURE_RESTORE_SOURCE_URL": "http://source-rest:3000",
+        "ERASURE_RESTORE_TARGET_URL": "http://restore-rest:3000",
+        "ERASURE_RESTORE_REDIS_URL": "redis://chat-redis:6379/12",
+        "ERASURE_RESTORE_QDRANT_URL": "http://qdrant:6333",
+        "ERASURE_RESTORE_GRAPH_URI": "bolt://memgraph:7687",
+    }
+    if any(os.environ.get(key) != value for key, value in expected.items()):
+        raise RuntimeError(
+            "Refusing receipt replay outside the exact isolated Compose service URLs"
+        )
+
+
+def _write_marker(name: str, value: str = "ready") -> None:
+    (SCRATCH / name).write_text(value, encoding="utf-8")
+
+
+def _wait_for_marker(name: str) -> None:
+    deadline = time.monotonic() + 300
+    marker = SCRATCH / name
+    while not marker.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Timed out waiting for disposable restore marker {name}")
+        time.sleep(0.25)
+
+
+async def _wait_for_restored_receipt_table(base_url: str) -> None:
+    deadline = time.monotonic() + 30
+    async with AsyncClient(timeout=2) as client:
+        while time.monotonic() < deadline:
+            try:
+                response = await client.get(
+                    f"{base_url}/memory_deletion_receipts",
+                    params={"select": "id", "limit": "0"},
+                )
+                if response.status_code == 200:
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(0.25)
+    raise TimeoutError("Restored PostgREST receipt table never entered its schema cache")

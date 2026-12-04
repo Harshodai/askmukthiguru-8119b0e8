@@ -1,0 +1,117 @@
+# Disposable receipt-backed Postgres restore rehearsal. The test fixture does
+# not expose an application to the restored database before replay is complete.
+x-postgres: &postgres
+  image: postgres:16-alpine
+  environment:
+    POSTGRES_HOST_AUTH_METHOD: trust
+  tmpfs: [/var/lib/postgresql/data]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+    interval: 1s
+    timeout: 3s
+    retries: 45
+
+services:
+  db:
+    <<: *postgres
+    volumes:
+      - ../../../supabase/migrations:/migrations:ro
+      - ./evidence_fixture_bootstrap.sql:/docker-entrypoint-initdb.d/01-evidence.sql:ro
+
+  restore-db:
+    <<: *postgres
+    volumes:
+      - ./restore_target_bootstrap.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+
+  source-rest:
+    image: postgrest/postgrest:v14.3
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgresql://postgres@db/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: service_role
+      PGRST_JWT_SECRET: disposable-erasure-recovery-fixture-secret
+
+  restore-rest:
+    image: postgrest/postgrest:v14.3
+    depends_on:
+      restore-db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgresql://postgres@restore-db/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: service_role
+      PGRST_JWT_SECRET: disposable-erasure-recovery-fixture-secret
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    tmpfs: [/qdrant/storage]
+
+  chat-redis:
+    image: redis:7-alpine
+
+  memgraph:
+    image: memgraph/memgraph-mage:latest@sha256:97383094cd266c1091e69ead8db91e162b0feb356cae438dd0422ce8559d514f
+    tmpfs: ["/var/lib/memgraph:uid=101,gid=101"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'RETURN 1;\\n' | mgconsole --output-format=csv"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  controller:
+    image: postgres:16-alpine
+    depends_on:
+      db:
+        condition: service_healthy
+      restore-db:
+        condition: service_healthy
+    entrypoint: ["bash", "/fixture/erasure_restore_controller.sh"]
+    volumes:
+      - ./erasure_restore_controller.sh:/fixture/erasure_restore_controller.sh:ro
+      - erasure-recovery-scratch:/scratch
+
+  tests:
+    image: backend-backend:latest
+    entrypoint: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    command: ["tests/integration/test_erasure_restore_replay.py"]
+    working_dir: /workspace/backend
+    environment:
+      ERASURE_RESTORE_REPLAY_FIXTURE: "1"
+      PYTEST_ADDOPTS: "--tb=short"
+      ERASURE_RESTORE_SOURCE_URL: http://source-rest:3000
+      ERASURE_RESTORE_TARGET_URL: http://restore-rest:3000
+      ERASURE_RESTORE_REDIS_URL: redis://chat-redis:6379/12
+      ERASURE_RESTORE_QDRANT_URL: http://qdrant:6333
+      ERASURE_RESTORE_GRAPH_URI: bolt://memgraph:7687
+      IS_PRODUCTION: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - erasure-recovery-scratch:/scratch
+    depends_on:
+      source-rest:
+        condition: service_started
+      restore-rest:
+        condition: service_started
+      qdrant:
+        condition: service_started
+      chat-redis:
+        condition: service_started
+      memgraph:
+        condition: service_healthy
+
+volumes:
+  erasure-recovery-scratch:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1000,gid=1000,mode=0700,size=64m
+
+networks:
+  default:
+    internal: true
