@@ -35,6 +35,15 @@ RETRYABLE_INGEST_ERRORS = (
 )
 
 
+def _invalidate_ingest_caches(container) -> None:
+    """Drop serving caches after content reached the live collection (best effort)."""
+    try:
+        container.exact_cache.invalidate_all()
+        container.semantic_cache.invalidate_all()
+    except Exception as cache_e:
+        logger.warning(f"Failed to invalidate cache: {cache_e}")
+
+
 def classify_ingest_error(error: BaseException) -> str:
     """Classify a failed ingestion as 'no_speech' | 'permanent' | 'transient'.
 
@@ -239,18 +248,38 @@ def orchestrate_ingestion(
                 "result": result,
             }
 
-        # Anything else that is not a pending-review release (legacy result,
-        # error, partial) stays a hard failure so it retries/alerts as before
-        # and an incomplete release can never be treated as registered.
+        # Anything else that is not a pending-review release (legacy result, error,
+        # partial) is a failed member. Why return, not raise: RuntimeError is not in
+        # RETRYABLE_INGEST_ERRORS, so raising never retried; it only failed the chord,
+        # so playlist_complete never ran and a scheduled run (job_id=None) left no
+        # report. A structured failure lets playlist_complete count it. An incomplete
+        # release is still never treated as registered (status != "success").
         if require_governed and (
             not isinstance(result, dict)
             or result.get("status") != "success"
             or result.get("publication_state") != "pending_review"
         ):
-            raise RuntimeError(
-                "Governed playlist child must register a pending-review release; "
+            raw = result.get("status") if isinstance(result, dict) else None
+            reason = (
+                (result.get("message") if isinstance(result, dict) else None)
+                or "Governed playlist child must register a pending-review release; "
                 "legacy or incomplete ingestion result refused"
             )
+            if job_id:
+                update_job_progress(job_id, "failed", error_message=reason)
+            chunks = result.get("chunks_indexed", 0) if isinstance(result, dict) else 0
+            if chunks:
+                # Why: a partial result may already have indexed members into the live
+                # collection, so serving caches must not keep stale answers.
+                _invalidate_ingest_caches(container)
+            return {
+                "status": "partial" if raw == "partial" else "error",
+                "video_url": video_url,
+                "reason": reason,
+                "classification": "incomplete_release",
+                "publication_state": None,
+                "chunks_indexed": chunks,
+            }
 
         if isinstance(result, dict) and result.get("status") == "error":
             raise RuntimeError(result.get("message", "Ingestion failed"))
@@ -262,6 +291,10 @@ def orchestrate_ingestion(
                     "failed",
                     error_message=result.get("message") or f"Ingestion {result.get('status')}",
                 )
+            # Why: partial members were indexed into the live collection; skipping
+            # invalidation left stale cached answers.
+            if result.get("chunks_indexed", result.get("chunks_added", 0)):
+                _invalidate_ingest_caches(container)
             return result
 
         chunks_indexed = 0
@@ -289,6 +322,21 @@ def orchestrate_ingestion(
         }
     except Exception as exc:
         logger.error(f"Orchestration failed for {video_url}: {exc}")
+        # Why: transient errors keep raising so autoretry (max 3) makes progress.
+        # Deterministic faults (SafeIngestionAbort, registry outage) retry identically
+        # and would fail the chord, so governed runs report them structurally; only the
+        # exception TYPE is returned to avoid leaking details into results.
+        if require_governed and not isinstance(exc, RETRYABLE_INGEST_ERRORS):
+            if job_id:
+                update_job_progress(job_id, "failed", error_message=type(exc).__name__)
+            return {
+                "status": "error",
+                "video_url": video_url,
+                "reason": type(exc).__name__,
+                "classification": "ingest_exception",
+                "publication_state": None,
+                "chunks_indexed": 0,
+            }
         raise
 
 
@@ -396,7 +444,7 @@ def ingest_document_task(
 
         # Why: norm_status was only telemetry; a partial/failed result still marked the
         # job completed and returned success. Mirror the video task: record the
-        # non-ok outcome on the job and return it without invalidating caches.
+        # non-ok outcome on the job and return it invalidating caches only when something was indexed.
         if norm_status != "ok":
             if job_id:
                 update_job_progress(
@@ -407,6 +455,9 @@ def ingest_document_task(
                         or f"Ingestion {raw_status}"
                     ),
                 )
+            # Why: partial members may already be live in the collection.
+            if chunks_indexed:
+                _invalidate_ingest_caches(container)
             return result
 
         if job_id:
@@ -675,9 +726,9 @@ def playlist_complete(
         else:
             batch_status = "success"
     else:
-        # Preserve the legacy return shape for ordinary callers. The scheduled
-        # governed path above requires every success to carry review metadata.
-        batch_status = "success"
+        # Why: restore the pre-governed semantics. Always "success" here made an admin
+        # playlist with failed children mark the parent job completed with no error.
+        batch_status = "success" if fail_count == 0 else "failed"
 
     if parent_job_id:
         # ingest_jobs has no "partial" state; explicit "failed" plus the message

@@ -206,6 +206,10 @@ _progress: ProgressTracker | None = None
 
 
 # ── Error Categorization ─────────────────────────────────────
+class IngestionRejected(ValueError):
+    """Deterministic policy/quality rejection; retrying cannot change the outcome."""
+
+
 def classify_error(error: Exception) -> str:
     """
     Classify error as: 'permanent' | 'transient' | 'partial'
@@ -777,6 +781,10 @@ async def process_video_worker(
                 # §26.4.5: only a fully successful result may mark the video processed.
                 # "partial"/"rejected"/"failed"/unknown previously fell through and the
                 # video was checkpointed as done; raising routes them into the retry/DLQ path.
+                # Why: "rejected" is deterministic; retrying it 3x burned sleeps and tripped
+                # the circuit breaker, halting healthy work. It goes straight to the DLQ.
+                if res.get("status") == "rejected":
+                    raise IngestionRejected(res.get("message") or "Ingestion rejected")
                 if res.get("status") not in ("success", "ok", "indexed"):
                     raise ValueError(
                         res.get("message")
@@ -888,6 +896,36 @@ async def process_video_worker(
                     logger.info(f"✅ {vid} ({title}) done in {total_latency:.1f}s")
                 break  # Success
 
+            except IngestionRejected as e:
+                # Permanent DLQ entry, no retry, and no circuit-breaker failure (a rejection
+                # is a property of the video, not a sign the pipeline is unhealthy).
+                latency = time.time() - start_video_time
+                state["metrics"][vid] = {
+                    "latency": latency,
+                    "status": "failed",
+                    "qdrant_status": "failed",
+                    "lightrag_status": "skipped",
+                    "error": str(e),
+                    "error_category": "permanent",
+                }
+                state["dead_letter_queue"] = [
+                    d for d in state.get("dead_letter_queue", []) if d.get("video_id") != vid
+                ]
+                state["dead_letter_queue"].append(
+                    {
+                        "video_id": vid,
+                        "error_category": "permanent",
+                        "error_message": str(e),
+                        "attempt_count": attempt,
+                        "last_attempt_ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "will_retry": False,
+                    }
+                )
+                save_state_fn()
+                if _progress:
+                    _progress.record(latency, success=False)
+                logger.error(f"❌ {vid} rejected (permanent, not retried): {e}")
+                break
             except Exception as e:
                 latency = time.time() - start_video_time
                 logger.warning(f"⚠️ Attempt {attempt}/{max_attempts} failed for {vid}: {e}")

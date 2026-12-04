@@ -242,8 +242,9 @@ async def test_book_ingest_reports_success_when_every_chunk_indexed(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_book_ingest_quality_gate_drop_is_partial_with_true_count(tmp_path):
-    """Why: chunks_indexed used to be len(chunks) even when the gate dropped some."""
+async def test_book_ingest_quality_gate_drop_stays_success_with_true_count(tmp_path):
+    """Why: chunks_indexed used to be len(chunks) even when the gate dropped some. Gate drops
+    are intended (L-INGEST-1), so status stays success; the drop is reported, not failed."""
     result = await _run_book(
         tmp_path,
         lambda texts: (
@@ -252,7 +253,7 @@ async def test_book_ingest_quality_gate_drop_is_partial_with_true_count(tmp_path
             else (list(range(len(texts))), [])
         ),
     )
-    assert result["status"] == "partial"
+    assert result["status"] == "success"
     assert result["chunks_dropped"] >= 1
     assert result["chunks_indexed"] > 0
 

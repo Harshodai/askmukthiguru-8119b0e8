@@ -331,10 +331,12 @@ async def ingest_book(json_path: str, collection: str) -> dict[str, Any]:
             okf_status = "failed"
             logger.warning("book_ingest: OKF extraction failed (non-fatal): %s", e)
 
-        # Partial when any chunk (Qdrant quality-gate drop) or graph piece failed;
-        # the caller must see this in the return value, not only in telemetry.
+        # Why: quality-gate drops are intended behaviour (L-INGEST-1), not failures, so
+        # they must not flip the book to partial (the job would read failed). They stay
+        # visible via chunks_dropped; Qdrant write failures raise earlier, so partial is
+        # reserved for graph (LightRAG) pieces that failed.
         dropped_chunks = len(chunks) - upserted_chunks
-        norm_status = "partial" if (lightrag_failed > 0 or dropped_chunks > 0) else "ok"
+        norm_status = "partial" if lightrag_failed > 0 else "ok"
         try:
             await log_ingestion_run(
                 {

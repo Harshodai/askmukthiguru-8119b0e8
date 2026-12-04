@@ -81,14 +81,15 @@ def _run_document(monkeypatch, ingest_result):
 
 
 @pytest.mark.parametrize("status", ["partial", "rejected"])
-def test_partial_document_marks_job_failed_and_keeps_caches(monkeypatch, update, status):
+def test_partial_document_marks_job_failed_and_invalidates_caches(monkeypatch, update, status):
     out, container = _run_document(
         monkeypatch, {"status": status, "chunks_indexed": 1, "message": "dropped 2 chunks"}
     )
     assert out["status"] == status
     assert _states(update) == ["running", "failed"]
     assert update.call_args.kwargs["error_message"] == "dropped 2 chunks"
-    container.exact_cache.invalidate_all.assert_not_called()
+    # Why: chunks_indexed=1 means members are already live, so stale answers must go.
+    container.exact_cache.invalidate_all.assert_called_once()
 
 
 def test_successful_document_marks_job_completed(monkeypatch, update):

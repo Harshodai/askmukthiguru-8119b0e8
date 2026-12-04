@@ -267,18 +267,95 @@ def test_governed_child_returns_structured_rejection_instead_of_raising(monkeypa
 
 
 @pytest.mark.parametrize(
-    "bad_result",
+    ("bad_result", "expected_status"),
     [
-        {"status": "error", "message": "boom"},
-        {"status": "partial", "message": "half registered"},
-        {"status": "success"},
+        ({"status": "error", "message": "boom"}, "error"),
+        ({"status": "partial", "message": "half registered", "chunks_indexed": 2}, "partial"),
+        ({"status": "success"}, "error"),
     ],
 )
-def test_governed_child_still_raises_for_non_rejection_failures(monkeypatch, bad_result):
-    # Why: infrastructure errors and incomplete/legacy releases must keep raising so
-    # they retry and are never treated as a clean policy rejection.
-    with pytest.raises(RuntimeError):
-        _governed_child_run(monkeypatch, bad_result)
+def test_governed_child_returns_structured_failure_for_non_rejection(
+    monkeypatch, bad_result, expected_status
+):
+    # Why: raising failed the chord (RuntimeError is not retryable), so playlist_complete
+    # never ran. A structured failure is counted by playlist_complete instead.
+    result, update, container = _governed_child_run(monkeypatch, bad_result)
+
+    assert result["status"] == expected_status
+    assert result["publication_state"] is None
+    assert result["classification"] == "incomplete_release"
+    if bad_result.get("chunks_indexed"):
+        # Why: partial members may already be live, so caches must be invalidated.
+        container.exact_cache.invalidate_all.assert_called_once()
+    else:
+        container.exact_cache.invalidate_all.assert_not_called()
+
+
+def test_governed_child_reports_pipeline_exception_by_type_only(monkeypatch):
+    from unittest.mock import patch
+
+    from tasks import ingest_tasks
+
+    class SafeIngestionAbort(Exception):
+        pass
+
+    container = Mock()
+    container.ingestion.ingest_url = Mock(side_effect=SafeIngestionAbort("secret detail"))
+    monkeypatch.setattr("app.dependencies.get_container", lambda: container)
+    monkeypatch.setattr(
+        ingest_tasks.settings, "canonical_evidence_timed_caption_intake_enabled", True
+    )
+    monkeypatch.setattr(ingest_tasks.orchestrate_ingestion, "run_async", lambda value: value)
+    monkeypatch.setattr(ingest_tasks, "update_job_progress", Mock())
+    with patch("celery.app.task.Task.update_state"):
+        result = ingest_tasks.orchestrate_ingestion.run(
+            "https://www.youtube.com/watch?v=abcDE123456",
+            tenant_id="scheduled-tenant",
+            require_governed=True,
+        )
+
+    assert result["status"] == "error"
+    assert result["reason"] == "SafeIngestionAbort"
+    assert "secret detail" not in str(result)
+
+
+def test_ordinary_playlist_with_failed_child_marks_parent_failed(monkeypatch):
+    from tasks import ingest_tasks
+
+    update = Mock()
+    monkeypatch.setattr(ingest_tasks, "update_job_progress", update)
+    monkeypatch.setattr(ingest_tasks.post_ingestion_maintenance, "delay", Mock())
+
+    result = ingest_tasks.playlist_complete.run(
+        [{"status": "success", "indexing": {"count": 1}}, {"status": "error"}],
+        "https://www.youtube.com/playlist?list=PLFixture",
+        parent_job_id="job-1",
+        total_count=2,
+    )
+
+    # Why: the reviewer reproduced "completed" with no error for this input.
+    assert result["status"] == "failed"
+    assert update.call_args.args[:2] == ("job-1", "failed")
+    assert update.call_args.kwargs["error_message"]
+
+
+def test_ordinary_playlist_all_success_marks_parent_completed(monkeypatch):
+    from tasks import ingest_tasks
+
+    update = Mock()
+    monkeypatch.setattr(ingest_tasks, "update_job_progress", update)
+    monkeypatch.setattr(ingest_tasks.post_ingestion_maintenance, "delay", Mock())
+
+    result = ingest_tasks.playlist_complete.run(
+        [{"status": "success", "indexing": {"count": 1}}],
+        "https://www.youtube.com/playlist?list=PLFixture",
+        parent_job_id="job-1",
+        total_count=1,
+    )
+
+    assert result["status"] == "success"
+    assert update.call_args.args[:2] == ("job-1", "completed")
+    assert update.call_args.kwargs["error_message"] is None
 
 
 def test_governed_mixed_batch_updates_parent_job_to_non_success(monkeypatch):

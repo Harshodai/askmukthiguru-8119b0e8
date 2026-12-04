@@ -80,6 +80,10 @@ LIGHTRAG_CHUNK_OVERLAP = int(os.environ.get("RAG_CHUNK_OVERLAP", 200))
 LIGHTRAG_SLEEP_BETWEEN = 3.0  # seconds between chunks (thermal throttling)
 
 
+class IngestionRejected(ValueError):
+    """Deterministic policy/quality rejection; retrying cannot change the outcome."""
+
+
 def chunk_text(
     text: str,
     chunk_size: int = LIGHTRAG_CHUNK_SIZE,
@@ -855,6 +859,9 @@ async def main():
                 # §26.4.5: only a fully successful result may mark the video processed.
                 # "partial"/"rejected"/"failed"/unknown previously fell through and the
                 # video was checkpointed as done; raising routes them into the retry/DLQ path.
+                # Why: "rejected" is deterministic; retrying it only burns cooldown sleeps.
+                if res.get("status") == "rejected":
+                    raise IngestionRejected(res.get("message") or "Ingestion rejected")
                 if res.get("status") not in ("success", "ok", "indexed"):
                     raise ValueError(
                         res.get("message")
@@ -928,6 +935,18 @@ async def main():
                 save_state()
                 logger.info(f"✅ Video Ingested: {vid} ({title}) in {latency:.1f}s")
                 success = True
+                break
+
+            except IngestionRejected as e:
+                # Record once as failed and stop retrying (no DLQ exists in this script).
+                state["metrics"][vid] = {
+                    "latency": time.time() - start_video_time,
+                    "status": "failed",
+                    "error": str(e),
+                    "error_category": "permanent",
+                }
+                save_state()
+                logger.error(f"❌ Video rejected (permanent, not retried): {vid} | {e}")
                 break
 
             except Exception as e:
