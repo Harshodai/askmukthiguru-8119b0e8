@@ -75,7 +75,7 @@ Astra's independent whole-goal review comes after the engineering workstreams ha
 | 26.5.6 | P2 | Seeker and consent | Signed JSON and HTML graph exports passed authenticated browser checks. A disposable HTTP erasure returned a persisted completed receipt and verified representative deletion across SQL, Redis, Qdrant, Memgraph and Second Brain while preserving another account. Chromium passed the local Settings confirmation and completed receipt flow and verified the personal graph was empty. A disposable four-store drill replayed synthetic post-snapshot erasure. Verify actual receipt-backed replay before serving restored personal data. Retention remains disabled with TTLs unset. [J][G] |
 | 26.6.3 | P2 | Editorial | Opportunity scorer and demand controls exist. Prove meaningful actual demand plus corpus coverage and privacy at production granularity. [E][A] |
 | 26.6.7 | P2 | Editorial | Application restart persistence passed in the PR #130 disposable PostgREST suite. Replay the project revision/publication restart case on this reconciled candidate. [E][M] |
-| 26.6.8 | P2 | Editorial | Secured MP4/VTT/SRT/JSON downloads work locally. Prove all requested editorial exports and authorized production handoff. [E][M] |
+| 26.6.8 | P2 | Editorial | Secured MP4/VTT/SRT/JSON downloads passed locally. A real local browser and worker run also denied a caption export after withdrawal with its preview still open. Hosted delivery and production handoff remain unverified. [E][M] |
 | 26.7.1 | P2 | Media and product UX | Clip discovery worked with approved synthetic evidence in the live Workbench. Validate against approved release corpus. [E][M] |
 | 26.7.2 | P2 | Media and product UX | Ordered sequence, edit offsets and provenance are visible and tested. Validate learning objectives, pacing and evidence-based sequence explanation. [E][M] |
 | 26.7.5 | P2 | Media and product UX | Signed chat route and browser source interactions have local evidence. The full deployed browser-to-real approved-corpus/provider journey remains unverified. [J] |
@@ -177,7 +177,7 @@ Across all **73** boxes, **22 are verified, 43 are partial, and 8 are external**
 | 26.6.5 | Scripts use claim-level evidence mapping. | Verified | Persisted revisions carry block-level claim/evidence identifiers, with exact quotes verified against the registry. Semantic fidelity remains separately open. [E] |
 | 26.6.6 | Human approval is authenticated and auditable. | Verified | Real local AAL2 browser Auth enforced two actors, current revision and audited approval. [E] |
 | 26.6.7 | Revisions and publication states survive application restarts. | Partial | An application-restart persistence case passed in the PR #130 disposable PostgREST suite. Re-run it on the reconciled candidate after publication and verify revision, reviewer, script ID and eligibility reload from PostgreSQL. [E][G] [E][M] |
-| 26.6.8 | Editorial output can be securely exported and handed to production workflows. | Partial | Secured MP4/VTT/SRT/JSON downloads work locally. Prove all requested editorial exports and authorized production handoff. [E][M] |
+| 26.6.8 | Editorial output can be securely exported and handed to production workflows. | Partial | Secured MP4/VTT/SRT/JSON downloads passed locally. Commit `17b922892` also verifies fresh authorization and preview clearing after withdrawal in the real local browser and worker journey. Hosted delivery and production handoff remain unverified. [E][M] |
 
 ### §26.7 Media and product experience
 
