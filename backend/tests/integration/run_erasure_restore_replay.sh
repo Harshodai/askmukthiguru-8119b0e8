@@ -15,6 +15,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"${compose[@]}" up -d --wait db restore-db source-rest restore-rest qdrant chat-redis memgraph controller
+"${compose[@]}" up -d --wait db restore-db source-rest restore-rest qdrant restore-qdrant chat-redis restore-redis memgraph restore-memgraph controller
 "${compose[@]}" run --rm --no-deps tests
 "${compose[@]}" wait controller >/dev/null

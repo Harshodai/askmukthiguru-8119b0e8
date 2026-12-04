@@ -49,10 +49,26 @@ services:
     image: qdrant/qdrant:v1.20.0
     tmpfs: [/qdrant/storage]
 
+  restore-qdrant:
+    image: qdrant/qdrant:v1.20.0
+    tmpfs: [/qdrant/storage]
+
   chat-redis:
     image: redis:7-alpine
 
+  restore-redis:
+    image: redis:7-alpine
+
   memgraph:
+    image: memgraph/memgraph-mage:latest@sha256:97383094cd266c1091e69ead8db91e162b0feb356cae438dd0422ce8559d514f
+    tmpfs: ["/var/lib/memgraph:uid=101,gid=101"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'RETURN 1;\\n' | mgconsole --output-format=csv"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  restore-memgraph:
     image: memgraph/memgraph-mage:latest@sha256:97383094cd266c1091e69ead8db91e162b0feb356cae438dd0422ce8559d514f
     tmpfs: ["/var/lib/memgraph:uid=101,gid=101"]
     healthcheck:
@@ -86,6 +102,9 @@ services:
       ERASURE_RESTORE_REDIS_URL: redis://chat-redis:6379/12
       ERASURE_RESTORE_QDRANT_URL: http://qdrant:6333
       ERASURE_RESTORE_GRAPH_URI: bolt://memgraph:7687
+      ERASURE_RESTORE_TARGET_REDIS_URL: redis://restore-redis:6379/12
+      ERASURE_RESTORE_TARGET_QDRANT_URL: http://restore-qdrant:6333
+      ERASURE_RESTORE_TARGET_GRAPH_URI: bolt://restore-memgraph:7687
       IS_PRODUCTION: "false"
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
@@ -102,6 +121,12 @@ services:
       chat-redis:
         condition: service_started
       memgraph:
+        condition: service_healthy
+      restore-qdrant:
+        condition: service_started
+      restore-redis:
+        condition: service_started
+      restore-memgraph:
         condition: service_healthy
 
 volumes:

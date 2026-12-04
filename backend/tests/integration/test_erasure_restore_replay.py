@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import os
 import time
 import uuid
@@ -56,6 +58,7 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
     vault_collection = f"second_brain_{suffix}"
     signing_key = uuid.uuid4().hex + uuid.uuid4().hex
     redis_url = os.environ["ERASURE_RESTORE_REDIS_URL"]
+    target_redis_url = os.environ["ERASURE_RESTORE_TARGET_REDIS_URL"]
 
     monkeypatch.setattr(settings, "jwt_secret", signing_key)
     monkeypatch.setattr(settings, "qdrant_url", os.environ["ERASURE_RESTORE_QDRANT_URL"])
@@ -82,6 +85,11 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
     qdrant = QdrantClient(url=os.environ["ERASURE_RESTORE_QDRANT_URL"], timeout=20)
     redis = Redis.from_url(redis_url, decode_responses=True)
     graph = GraphDatabase.driver(os.environ["ERASURE_RESTORE_GRAPH_URI"], auth=("", ""))
+    target_qdrant = QdrantClient(url=os.environ["ERASURE_RESTORE_TARGET_QDRANT_URL"], timeout=20)
+    target_redis = Redis.from_url(target_redis_url, decode_responses=True)
+    target_graph = GraphDatabase.driver(
+        os.environ["ERASURE_RESTORE_TARGET_GRAPH_URI"], auth=("", "")
+    )
     try:
         with SyncPostgrestClient(source_url) as source_db:
             monkeypatch.setattr(telemetry_db, "_get_client", lambda: source_db)
@@ -103,6 +111,12 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
                 global_collection,
                 USER_ID,
                 OTHER_ID,
+            )
+            _capture_projection_snapshot(
+                qdrant,
+                redis,
+                graph,
+                (global_collection, canonical_collection, vault_collection),
             )
             _write_marker("seeded")
             _wait_for_marker("snapshot_ready")
@@ -143,14 +157,35 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
             )
             _require_receipt(restored_receipt, source_receipt_id, source_deleted)
             _assert_snapshot_pre_replay(restored_db, source_receipt_id)
+            _restore_projection_snapshot(
+                target_qdrant,
+                target_redis,
+                target_graph,
+                (global_collection, canonical_collection, vault_collection),
+            )
+            _assert_snapshot_pre_replay(
+                restored_db,
+                source_receipt_id,
+                qdrant=target_qdrant,
+                redis=target_redis,
+                graph=target_graph,
+                collections=(global_collection, canonical_collection, vault_collection),
+            )
+            # Prove a source endpoint cannot accidentally be accepted as its
+            # own recovery target; restore clients must resolve to isolated URLs.
+            monkeypatch.setenv("ERASURE_RESTORE_TARGET_QDRANT_URL", "http://qdrant:6333")
+            with pytest.raises(RuntimeError, match="exact isolated Compose service URLs"):
+                _assert_fixture_environment()
+            monkeypatch.setenv("ERASURE_RESTORE_TARGET_QDRANT_URL", "http://restore-qdrant:6333")
+            monkeypatch.setattr("services.memory_service_v2.REDIS_URL", target_redis_url)
             # The isolated recovery helper reads the imported receipt and passes
             # its user identity into the established erasure core. It is not a
             # production endpoint; no target app is exposed by this fixture.
             restored_container, _ = await _build_container(
                 restored_db,
-                qdrant,
-                redis,
-                graph,
+                target_qdrant,
+                target_redis,
+                target_graph,
                 global_collection,
                 canonical_collection,
                 vault_collection,
@@ -172,9 +207,9 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
             _require_receipt(replay_receipt, replay_receipt_id, replay_deleted)
             _assert_erased(
                 restored_db,
-                qdrant,
-                redis,
-                graph,
+                target_qdrant,
+                target_redis,
+                target_graph,
                 global_collection,
                 canonical_collection,
                 vault_collection,
@@ -184,6 +219,9 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
         qdrant.close()
         redis.close()
         graph.close()
+        target_qdrant.close()
+        target_redis.close()
+        target_graph.close()
 
 
 async def _build_container(
@@ -319,7 +357,9 @@ def _require_receipt(receipt, receipt_id, counts):
         raise AssertionError("Persisted synthetic receipt did not match the completed erasure")
 
 
-def _assert_snapshot_pre_replay(db, receipt_id):
+def _assert_snapshot_pre_replay(
+    db, receipt_id, *, qdrant=None, redis=None, graph=None, collections=()
+):
     if _count(db, "user_profiles", USER_ID) != 1 or _count(db, "user_profiles", OTHER_ID) != 1:
         raise AssertionError("Restored pre-erasure state does not contain both synthetic controls")
     if _count(db, "memory_outbox", USER_ID) != 1 or _count(db, "user_episodes", USER_ID) != 1:
@@ -337,6 +377,137 @@ def _assert_snapshot_pre_replay(db, receipt_id):
         != "completed"
     ):
         raise AssertionError("Imported post-snapshot receipt is not complete")
+    if qdrant is not None:
+        global_collection, canonical_collection, vault_collection = collections
+        for collection in collections:
+            if (
+                _count_user(qdrant, collection, USER_ID) != 1
+                or _count_user(qdrant, collection, OTHER_ID) != 1
+            ):
+                raise AssertionError("Restored vector snapshot omitted a synthetic control")
+        if redis.get(f"ephemeral:{TENANT}:{USER_ID}:private") != "synthetic":
+            raise AssertionError("Restored Redis snapshot omitted the private synthetic key")
+        if redis.get(f"ephemeral:{OTHER_TENANT}:{OTHER_ID}:private") != "preserve":
+            raise AssertionError("Restored Redis snapshot omitted the unrelated control key")
+        with graph.session() as session:
+            counts = session.run(
+                "MATCH (n) WHERE n.id = $uid OR n.user_id = $uid RETURN count(n) AS n",
+                uid=USER_ID,
+            ).single()["n"]
+            preserved = session.run(
+                "MATCH (n) WHERE n.id = $uid OR n.user_id = $uid RETURN count(n) AS n",
+                uid=OTHER_ID,
+            ).single()["n"]
+        if counts != 2 or preserved != 2:
+            raise AssertionError("Restored Memgraph snapshot omitted a synthetic control")
+
+
+def _capture_projection_snapshot(qdrant, redis, graph, collections):
+    """Capture only known synthetic fixtures before the source erasure runs."""
+    vector_state = {}
+    for collection in collections:
+        records, _next = qdrant.scroll(
+            collection_name=collection,
+            scroll_filter=models.Filter(
+                should=[
+                    models.FieldCondition(key="user_id", match=models.MatchValue(value=USER_ID)),
+                    models.FieldCondition(key="user_id", match=models.MatchValue(value=OTHER_ID)),
+                ]
+            ),
+            with_payload=True,
+            with_vectors=True,
+            limit=20,
+        )
+        vector_state[collection] = [
+            {
+                "id": str(record.id),
+                "vector": record.vector,
+                "payload": record.payload,
+            }
+            for record in records
+        ]
+        if len(vector_state[collection]) != 2:
+            raise AssertionError("Fixture Qdrant snapshot did not capture both controls")
+
+    redis_state = {}
+    for key in (
+        f"ephemeral:{TENANT}:{USER_ID}:private",
+        f"ephemeral:{OTHER_TENANT}:{OTHER_ID}:private",
+    ):
+        payload = redis.dump(key)
+        ttl = redis.pttl(key)
+        if payload is None or ttl == -2:
+            raise AssertionError("Fixture Redis snapshot missed a seeded control key")
+        redis_state[key] = {"dump": base64.b64encode(payload).decode("ascii"), "pttl": ttl}
+
+    with graph.session() as session:
+        result = session.run(
+            "MATCH (n) WHERE n.id IN $ids OR n.user_id IN $ids "
+            "RETURN labels(n) AS labels, properties(n) AS properties",
+            ids=[USER_ID, OTHER_ID],
+        )
+        graph_state = [dict(row) for row in result]
+    if len(graph_state) != 4:
+        raise AssertionError("Fixture Memgraph snapshot did not capture both user controls")
+
+    snapshot_path = SCRATCH / "projection_snapshot.json"
+    snapshot_path.write_text(
+        json.dumps(
+            {"qdrant": vector_state, "redis": redis_state, "memgraph": graph_state},
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    snapshot_path.chmod(0o600)
+
+
+def _restore_projection_snapshot(qdrant, redis, graph, collections):
+    """Restore synthetic pre-erasure projection rows into separate target stores."""
+    state = json.loads((SCRATCH / "projection_snapshot.json").read_text(encoding="utf-8"))
+    if set(state) != {"qdrant", "redis", "memgraph"}:
+        raise AssertionError("Projection snapshot manifest has an unexpected shape")
+    if set(state["qdrant"]) != set(collections):
+        raise AssertionError("Projection snapshot collection set does not match this fixture")
+
+    for collection, records in state["qdrant"].items():
+        if collection == collections[0]:
+            vectors_config = models.VectorParams(size=1024, distance=models.Distance.COSINE)
+        else:
+            vectors_config = models.VectorParams(
+                size=1024, distance=models.Distance.COSINE, on_disk=True
+            )
+        qdrant.create_collection(collection, vectors_config=vectors_config)
+        qdrant.upsert(
+            collection,
+            [
+                models.PointStruct(
+                    id=record["id"], vector=record["vector"], payload=record["payload"]
+                )
+                for record in records
+            ],
+            wait=True,
+        )
+    for key, record in state["redis"].items():
+        redis.restore(
+            key,
+            max(0, int(record["pttl"])),
+            base64.b64decode(record["dump"], validate=True),
+            replace=True,
+        )
+    with graph.session() as session:
+        for record in state["memgraph"]:
+            labels = set(record.get("labels", []))
+            props = record.get("properties", {})
+            if labels == {"User"}:
+                session.run("CREATE (:User {id: $id})", id=props["id"]).consume()
+            elif labels == {"GlobalMemory"}:
+                session.run(
+                    "CREATE (:GlobalMemory {id: $id, user_id: $user_id})",
+                    id=props["id"],
+                    user_id=props["user_id"],
+                ).consume()
+            else:
+                raise AssertionError("Projection snapshot contains an unexpected graph label")
 
 
 def _assert_erased(
@@ -396,6 +567,9 @@ def _assert_fixture_environment() -> None:
         "ERASURE_RESTORE_REDIS_URL": "redis://chat-redis:6379/12",
         "ERASURE_RESTORE_QDRANT_URL": "http://qdrant:6333",
         "ERASURE_RESTORE_GRAPH_URI": "bolt://memgraph:7687",
+        "ERASURE_RESTORE_TARGET_REDIS_URL": "redis://restore-redis:6379/12",
+        "ERASURE_RESTORE_TARGET_QDRANT_URL": "http://restore-qdrant:6333",
+        "ERASURE_RESTORE_TARGET_GRAPH_URI": "bolt://restore-memgraph:7687",
     }
     if any(os.environ.get(key) != value for key, value in expected.items()):
         raise RuntimeError(
