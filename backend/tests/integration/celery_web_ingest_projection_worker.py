@@ -1,4 +1,10 @@
-"""Synthetic-vector wrapper for the real canonical outbox worker task."""
+"""Synthetic-vector wrapper for the real canonical outbox worker task.
+
+REAL: the Celery worker, drain_evidence_outbox task, PostgREST outbox claims, and the
+Qdrant/Memgraph/OKF adapters it writes through.
+FIXTURE: only the embedding service, replaced by a constant unit vector so no model is loaded;
+the guard below refuses anything but the disposable compose destinations.
+"""
 
 from __future__ import annotations
 

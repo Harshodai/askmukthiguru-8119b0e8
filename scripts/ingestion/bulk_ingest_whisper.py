@@ -852,8 +852,14 @@ async def main():
                 res = await pipeline.ingest_url(url, max_accuracy=True, tags=tags)
 
                 # Check status return to throw error and trigger the retry delays
-                if res.get("status") == "error":
-                    raise ValueError(res.get("message", "Ingestion pipeline returned error status"))
+                # §26.4.5: only a fully successful result may mark the video processed.
+                # "partial"/"rejected"/"failed"/unknown previously fell through and the
+                # video was checkpointed as done; raising routes them into the retry/DLQ path.
+                if res.get("status") not in ("success", "ok", "indexed"):
+                    raise ValueError(
+                        res.get("message")
+                        or f"Ingestion pipeline returned non-success status: {res.get('status')!r}"
+                    )
 
                 chunks = res.get("chunks_indexed", 0)
                 title = res.get("title") or res.get("metadata", {}).get("title") or "Unknown"
@@ -969,6 +975,10 @@ async def main():
         logger.warning(f"\n⚠️  {len(failed)} items failed. Re-run this script to retry them.")
 
     logger.info(f"{'=' * 60}")
+    if failed:
+        # Non-zero exit so a run with failed items is never read as fully successful
+        # (§26.4.5). State is already saved, so a re-run resumes from the checkpoint.
+        sys.exit(1)
 
 
 if __name__ == "__main__":

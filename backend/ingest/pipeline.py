@@ -2760,6 +2760,9 @@ class IngestionPipeline:
                     use_boundary=max_accuracy,
                 )
                 if not chunks:
+                    # A video that yields no chunks was NOT ingested; silently
+                    # skipping it let the batch report full success (§26.4.5).
+                    errors.append({"url": video["url"], "error": "No chunks produced"})
                     continue
 
                 final_chunks = chunks
@@ -2910,8 +2913,20 @@ class IngestionPipeline:
                 logger.error(f"Failed to process {video['url']}: {e}")
 
         self._notify(on_progress, "Complete!", 1.0)
+        # §26.4.5: a batch only reports "success" when every member was indexed.
+        # Mirrors the timed-caption playlist branch (success / partial / failure);
+        # "error" (not "rejected") for zero successes so callers raise the job
+        # instead of marking it completed. Retry is safe: indexed members have
+        # durable checkpoints and are skipped in Phase 1 above.
+        if not errors:
+            batch_status = "success"
+        elif processed:
+            batch_status = "partial"
+        else:
+            batch_status = "error"
         return {
-            "status": "success",
+            "status": batch_status,
+            **({"message": f"{processed} succeeded, {len(errors)} failed"} if errors else {}),
             "source_url": url,
             "videos_total": len(videos),
             "videos_processed": processed,

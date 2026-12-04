@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
+from urllib.parse import parse_qs, urlsplit
 
 from celery import Task
 from httpx import HTTPError
@@ -138,6 +140,25 @@ def ingest_book_task(
 
     result = self.run_async(ingest_book(json_path, collection))
 
+    # Why: ingest_book returns status "partial" when chunks were dropped or graph
+    # pieces failed. ingest_jobs has no "partial" state, so (like the governed
+    # playlist path) a partial run is marked "failed" with the report, never
+    # "completed" -- partial ingestion must not look like success.
+    if isinstance(result, dict) and result.get("status") == "partial":
+        if job_id:
+            update_job_progress(
+                job_id,
+                "failed",
+                error_message=(
+                    "Partial book ingestion: "
+                    f"chunks_indexed={result.get('chunks_indexed')} "
+                    f"chunks_dropped={result.get('chunks_dropped')} "
+                    f"lightrag_chunks_failed={result.get('lightrag_chunks_failed')}"
+                ),
+            )
+        logger.warning(f"Book ingestion partial: {result}")
+        return result
+
     if job_id:
         update_job_progress(job_id, "completed", progress_pct=100)
     logger.info(f"Book ingestion done: {result}")
@@ -162,8 +183,10 @@ def orchestrate_ingestion(
     max_accuracy: bool = True,
     assistant_slug: Optional[str] = None,
     tenant_id: str | None = None,
+    require_governed: bool = False,
 ) -> dict[str, Any]:
     """Orchestrate the full ingestion pipeline using the unified IngestionPipeline."""
+    _require_governed_caption_worker(require_governed, tenant_id)
     logger.info(f"Orchestrating ingestion for: {video_url}")
 
     if job_id:
@@ -195,6 +218,38 @@ def orchestrate_ingestion(
                 **({"tenant_id": tenant_id} if tenant_id else {}),
             )
         )
+
+        # A policy/quality rejection (e.g. empty or low-quality captions) is a
+        # deterministic outcome, not an infrastructure fault. Raising here made
+        # the Celery chord fail with ChordError, so playlist_complete never ran
+        # and the parent job was stuck (§26.4.5). Return a structured, release-free
+        # result instead so the aggregate can report a partial batch.
+        if require_governed and isinstance(result, dict) and result.get("status") == "rejected":
+            reason = result.get("message") or "Governed intake rejected"
+            if job_id:
+                update_job_progress(job_id, "failed", error_message=reason)
+            return {
+                "status": "rejected",
+                "video_url": video_url,
+                "reason": reason,
+                "classification": "policy_rejection",
+                "publication_state": None,
+                "chunks_indexed": 0,
+                "result": result,
+            }
+
+        # Anything else that is not a pending-review release (legacy result,
+        # error, partial) stays a hard failure so it retries/alerts as before
+        # and an incomplete release can never be treated as registered.
+        if require_governed and (
+            not isinstance(result, dict)
+            or result.get("status") != "success"
+            or result.get("publication_state") != "pending_review"
+        ):
+            raise RuntimeError(
+                "Governed playlist child must register a pending-review release; "
+                "legacy or incomplete ingestion result refused"
+            )
 
         if isinstance(result, dict) and result.get("status") == "error":
             raise RuntimeError(result.get("message", "Ingestion failed"))
@@ -338,6 +393,21 @@ def ingest_document_task(
             ),
         )
 
+        # Why: norm_status was only telemetry; a partial/failed result still marked the
+        # job completed and returned success. Mirror the video task: record the
+        # non-ok outcome on the job and return it without invalidating caches.
+        if norm_status != "ok":
+            if job_id:
+                update_job_progress(
+                    job_id,
+                    "failed",
+                    error_message=(
+                        (result.get("message") if isinstance(result, dict) else None)
+                        or f"Ingestion {raw_status}"
+                    ),
+                )
+            return result
+
         if job_id:
             update_job_progress(
                 job_id, "completed", progress_pct=100, chunks_indexed=chunks_indexed
@@ -385,8 +455,10 @@ def ingest_playlist(
     max_accuracy: bool = True,
     assistant_slug: Optional[str] = None,
     tenant_id: str | None = None,
+    require_governed: bool = False,
 ) -> dict[str, Any]:
     """Process a playlist: extract video URLs, create ingest_jobs for each, and chain them as a Celery chord."""
+    _require_governed_caption_worker(require_governed, tenant_id)
     from celery import chord
 
     from ingest.youtube_loader import get_playlist_video_urls
@@ -405,6 +477,22 @@ def ingest_playlist(
         if job_id:
             update_job_progress(job_id, "failed", error_message=err_msg)
         return {"status": "failed", "error": err_msg}
+
+    if require_governed:
+        from ingest.youtube_loader import extract_video_id
+
+        normalized_videos = []
+        for video in videos:
+            video_url = video.get("url") if isinstance(video, dict) else None
+            normalized_url = _canonical_governed_video_url(video_url, extract_video_id)
+            if normalized_url is None:
+                message = "Governed playlist contained a non-video or invalid YouTube URL"
+                logger.error(message)
+                if job_id:
+                    update_job_progress(job_id, "failed", error_message=message)
+                return {"status": "rejected", "error": message, "processed": 0}
+            normalized_videos.append({**video, "url": normalized_url})
+        videos = normalized_videos
 
     child_tasks = []
     supabase_client = None
@@ -451,12 +539,16 @@ def ingest_playlist(
                     "max_accuracy": max_accuracy,
                     "assistant_slug": assistant_slug,
                     **({"tenant_id": tenant_id} if tenant_id else {}),
+                    "require_governed": require_governed,
                 },
             )
         )
 
     callback = playlist_complete.s(
-        playlist_url=playlist_url, parent_job_id=job_id, total_count=len(videos)
+        playlist_url=playlist_url,
+        parent_job_id=job_id,
+        total_count=len(videos),
+        require_governed=require_governed,
     )
     chord(child_tasks)(callback)
 
@@ -519,7 +611,12 @@ def post_ingestion_maintenance(self, trigger: str = "playlist_complete") -> dict
     retry_jitter=True,
 )
 def playlist_complete(
-    self, results, playlist_url: str, parent_job_id: str = None, total_count: int = 0
+    self,
+    results,
+    playlist_url: str,
+    parent_job_id: str = None,
+    total_count: int = 0,
+    require_governed: bool = False,
 ) -> dict[str, Any]:
     """Called when all orchestrate_ingestion tasks in the playlist chord finish."""
     success_count = 0
@@ -534,9 +631,15 @@ def playlist_complete(
             continue
         status = r.get("status")
         if status == "success":
+            details = r.get("result")
+            if require_governed and (
+                not isinstance(details, dict)
+                or details.get("publication_state") != "pending_review"
+            ):
+                fail_count += 1
+                continue
             success_count += 1
             indexed_chunks += r.get("indexing", {}).get("count", 0)
-            details = r.get("result")
             if (
                 not isinstance(details, dict)
                 or details.get("publication_state") != "pending_review"
@@ -544,6 +647,10 @@ def playlist_complete(
                 published_success = True
         elif status == "rejected":
             rejected_count += 1
+            # Governed: a rejected child produced no pending-review release, so
+            # it is a failed member of the batch, never a silent success.
+            if require_governed:
+                fail_count += 1
         else:
             fail_count += 1
 
@@ -553,18 +660,36 @@ def playlist_complete(
     if published_success:
         post_ingestion_maintenance.delay(trigger="playlist_complete")
 
+    if require_governed:
+        # Members that never reported (lost results) also count as failed.
+        counted = success_count + fail_count
+        if counted < total_count:
+            fail_count += total_count - counted
+        # Mixed batches must be "partial" and an all-bad batch "failed"; only a
+        # fully pending-review batch may report success.
+        if fail_count:
+            batch_status = "partial" if success_count else "failed"
+        else:
+            batch_status = "success"
+    else:
+        # Preserve the legacy return shape for ordinary callers. The scheduled
+        # governed path above requires every success to carry review metadata.
+        batch_status = "success"
+
     if parent_job_id:
-        status_str = "completed" if fail_count == 0 else "failed"
+        # ingest_jobs has no "partial" state; explicit "failed" plus the message
+        # keeps the parent from sticking in "running" and from reading as success.
+        status_str = "completed" if batch_status == "success" else "failed"
         update_job_progress(
             parent_job_id,
             status_str,
             progress_pct=100,
             chunks_indexed=indexed_chunks,
-            error_message=None if fail_count == 0 else msg,
+            error_message=None if batch_status == "success" else msg,
         )
 
     return {
-        "status": "success",
+        "status": batch_status,
         "playlist_url": playlist_url,
         "total": total_count,
         "success": success_count,
@@ -572,6 +697,54 @@ def playlist_complete(
         "failed": fail_count,
         "chunks_indexed": indexed_chunks,
     }
+
+
+def _require_governed_caption_worker(require_governed: bool, tenant_id: str | None) -> None:
+    """Refuse scheduled governed work on a worker with legacy settings."""
+    if not require_governed:
+        return
+    if not settings.canonical_evidence_timed_caption_intake_enabled:
+        raise RuntimeError(
+            "Governed playlist task refused: worker canonical timed-caption intake is disabled"
+        )
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise RuntimeError("Governed playlist task refused: explicit tenant_id is required")
+
+
+def _canonical_governed_video_url(url: Any, extract_video_id) -> str | None:
+    """Allow one strict YouTube video only; remove playlist/channel routing inputs."""
+    if not isinstance(url, str) or not url or len(url) > 250:
+        return None
+    from app.security_utils import is_valid_youtube_url
+
+    try:
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname
+            not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+            or parsed.fragment
+            or not is_valid_youtube_url(url)
+        ):
+            return None
+        video_id = extract_video_id(url)
+    except (TypeError, ValueError):
+        return None
+    if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        return None
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if parsed.hostname == "youtu.be":
+        valid_path = bool(re.fullmatch(rf"/{re.escape(video_id)}/?", parsed.path))
+    elif parsed.path == "/watch":
+        valid_path = query.get("v") == [video_id]
+    else:
+        valid_path = bool(re.fullmatch(rf"/(?:shorts|embed)/{re.escape(video_id)}/?", parsed.path))
+    if not valid_path:
+        return None
+    return f"https://www.youtube.com/watch?v={video_id}"
 
 
 @celery_app.task(

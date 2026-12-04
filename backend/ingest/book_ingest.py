@@ -250,6 +250,9 @@ async def ingest_book(json_path: str, collection: str) -> dict[str, Any]:
         embeddings = get_embedding_service()
 
         batch_size = 20
+        # Count what actually reached Qdrant: the quality gate below drops chunks,
+        # and reporting len(chunks) hid that loss (§26.4.5).
+        upserted_chunks = 0
         for i in range(0, len(chunks), batch_size):
             batch = chunks[i : i + batch_size]
             texts = [c["text"] for c in batch]
@@ -276,7 +279,13 @@ async def ingest_book(json_path: str, collection: str) -> dict[str, Any]:
                 metadatas=metadatas,
                 sparse_vectors=encoded["sparse"],
             )
-        logger.info("book_ingest: %d chunks upserted to %s", len(chunks), collection)
+            upserted_chunks += len(texts)
+        logger.info(
+            "book_ingest: %d/%d chunks upserted to %s", upserted_chunks, len(chunks), collection
+        )
+        if upserted_chunks == 0:
+            # Nothing indexed is a failure, not an empty success.
+            raise ValueError(f"book_ingest: no chunks passed the quality gate for {json_path}")
 
         container = get_container()
         lightrag_ok, lightrag_failed = 0, 0
@@ -322,18 +331,23 @@ async def ingest_book(json_path: str, collection: str) -> dict[str, Any]:
             okf_status = "failed"
             logger.warning("book_ingest: OKF extraction failed (non-fatal): %s", e)
 
-        norm_status = "partial" if lightrag_failed > 0 and len(chunks) > 0 else "ok"
+        # Partial when any chunk (Qdrant quality-gate drop) or graph piece failed;
+        # the caller must see this in the return value, not only in telemetry.
+        dropped_chunks = len(chunks) - upserted_chunks
+        norm_status = "partial" if (lightrag_failed > 0 or dropped_chunks > 0) else "ok"
         try:
             await log_ingestion_run(
                 {
                     "id": run_id,
                     "source": BOOK_SOURCE_NAME,
-                    "chunks_added": len(chunks),
+                    "chunks_added": upserted_chunks,
                     "embedding_model": getattr(settings, "embedding_model", None),
                     "duration_ms": int((_time.time() - start_ts) * 1000),
                     "status": norm_status,
                     "error_log": (
-                        f"lightrag_chunks_failed={lightrag_failed}" if lightrag_failed > 0 else None
+                        f"lightrag_chunks_failed={lightrag_failed} chunks_dropped={dropped_chunks}"
+                        if norm_status == "partial"
+                        else None
                     ),
                 }
             )
@@ -341,7 +355,9 @@ async def ingest_book(json_path: str, collection: str) -> dict[str, Any]:
             logger.debug("log_ingestion_run failed for book_ingest (non-fatal): %s", telemetry_err)
 
         return {
-            "chunks_indexed": len(chunks),
+            "status": "partial" if norm_status == "partial" else "success",
+            "chunks_indexed": upserted_chunks,
+            "chunks_dropped": dropped_chunks,
             "lightrag_chunks_ok": lightrag_ok,
             "lightrag_chunks_failed": lightrag_failed,
             "okf_status": okf_status,

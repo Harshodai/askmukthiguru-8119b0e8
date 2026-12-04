@@ -198,7 +198,12 @@ class FederatedDataSourceIngestionEngine:
     and atomic dual-write (Qdrant vectors + Memgraph relational ontology).
     """
 
-    def __init__(self, qdrant_service: Any = None, memgraph_driver: Any = None):
+    def __init__(
+        self,
+        qdrant_service: Any = None,
+        memgraph_driver: Any = None,
+        embedder: Any = None,
+    ):
         self.adapters = {
             "youtube": YouTubeAdapter(),
             "pdf_doctrine": PDFDoctrineAdapter(),
@@ -208,6 +213,9 @@ class FederatedDataSourceIngestionEngine:
         }
         self.qdrant_service = qdrant_service
         self.memgraph_driver = memgraph_driver
+        # Why: QdrantService.upsert_chunks takes precomputed vectors, so the engine
+        # needs something with encode(texts) -> list[vector] (e.g. EmbeddingService).
+        self.embedder = embedder
 
     def ingest_source(self, source_type: str, source_ref: str, **kwargs: Any) -> dict[str, Any]:
         adapter = self.adapters.get(source_type)
@@ -234,13 +242,24 @@ class FederatedDataSourceIngestionEngine:
         written_qdrant = 0
         written_memgraph = 0
 
-        # Qdrant write
-        if self.qdrant_service and hasattr(self.qdrant_service, "upsert_chunks"):
-            try:
-                written_qdrant = self.qdrant_service.upsert_chunks(chunks)
-            except Exception as e:
-                logger.error("Qdrant dual-write failed: %s", e)
-                raise RuntimeError(f"Atomic dual-write Qdrant failed: {e}")
+        # Qdrant write. A missing sink must fail loudly: previously it fell through to
+        # status "success" with written_qdrant=0, i.e. nothing indexed but reported done.
+        if not (self.qdrant_service and hasattr(self.qdrant_service, "upsert_chunks")):
+            raise RuntimeError("Federated ingestion has no Qdrant sink configured")
+        # Why: the real signature is upsert_chunks(texts, vectors, metadatas, ...).
+        # Passing the chunk dicts raised TypeError against the real service while
+        # loose test stubs hid it; no embedder is a config error, so fail loudly.
+        if self.embedder is None:
+            raise RuntimeError("Federated ingestion has no embedder configured")
+        try:
+            texts = [c["content"] for c in chunks]
+            vectors = self.embedder.encode(texts)
+            written_qdrant = self.qdrant_service.upsert_chunks(
+                texts, vectors, [c["metadata"] for c in chunks]
+            )
+        except Exception as e:
+            logger.error("Qdrant dual-write failed: %s", e)
+            raise RuntimeError(f"Atomic dual-write Qdrant failed: {e}")
 
         # Memgraph write (Zero Neo4j!)
         if self.memgraph_driver:
@@ -260,8 +279,10 @@ class FederatedDataSourceIngestionEngine:
                 logger.error("Memgraph dual-write failed: %s", e)
                 raise RuntimeError(f"Atomic dual-write Memgraph failed: {e}")
 
+        # A short write (store accepted fewer points than chunks) is partial, not success.
+        short_write = isinstance(written_qdrant, int) and written_qdrant < len(chunks)
         return {
-            "status": "success",
+            "status": "partial" if short_write else "success",
             "source_type": source_type,
             "chunks_ingested": len(chunks),
             "written_qdrant": written_qdrant,

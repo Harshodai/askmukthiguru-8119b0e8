@@ -774,8 +774,14 @@ async def process_video_worker(
                 logger.info(f"[Tags] {tags_list}")
                 res = await pipeline.ingest_url(url, max_accuracy=True, tags=tags_list)
 
-                if res.get("status") == "error":
-                    raise ValueError(res.get("message", "Ingestion pipeline returned error status"))
+                # §26.4.5: only a fully successful result may mark the video processed.
+                # "partial"/"rejected"/"failed"/unknown previously fell through and the
+                # video was checkpointed as done; raising routes them into the retry/DLQ path.
+                if res.get("status") not in ("success", "ok", "indexed"):
+                    raise ValueError(
+                        res.get("message")
+                        or f"Ingestion pipeline returned non-success status: {res.get('status')!r}"
+                    )
 
                 chunks = res.get("chunks_indexed", 0)
                 title = res.get("title") or res.get("metadata", {}).get("title") or "Unknown"
