@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
@@ -50,14 +50,50 @@ from services.evidence_governance import (
     EvidenceGovernanceUnavailable,
     resolve_active_candidates,
 )
+from services.organization_access import require_organization_permission
 from services.tenant_context import TenantContext, get_tenant_collection, get_tenant_id_from_user
 from services.unified_evidence_harness import UnifiedEvidenceHarness
 
 logger = logging.getLogger(__name__)
 
 
-async def _editorial_admin(admin: dict = Depends(_require_admin)) -> AsyncIterator[dict]:
-    with TenantContext.scope(get_tenant_id_from_user(admin)):
+def _legacy_editorial_tenant(admin: dict) -> str:
+    tenant = get_tenant_id_from_user(admin)
+    # Organization tenants require a fresh membership check, even for admins.
+    if tenant.startswith("org_"):
+        raise HTTPException(status_code=403, detail="Organization selection required")
+    return tenant
+
+
+async def _editorial_admin(
+    request: Request, admin: dict = Depends(_require_admin)
+) -> AsyncIterator[dict]:
+    # Selected-organization support is deliberately limited to project reads.
+    if "x-organization-id" in request.headers:
+        raise HTTPException(
+            status_code=400, detail="Organization selection is unavailable for this operation"
+        )
+    with TenantContext.scope(_legacy_editorial_tenant(admin)):
+        yield admin
+
+
+_require_org_editorial_read = require_organization_permission("editorial.read")
+
+
+async def _editorial_project_reader(
+    request: Request, admin: dict = Depends(_require_admin)
+) -> AsyncIterator[dict]:
+    selected = request.headers.get("x-organization-id")
+    if selected is None:
+        tenant = _legacy_editorial_tenant(admin)
+    else:
+        try:
+            organization_id = UUID(selected)
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid organization selection") from exc
+        access = await _require_org_editorial_read(user=admin, organization_id=organization_id)
+        tenant = access.tenant_id
+    with TenantContext.scope(tenant):
         yield admin
 
 
@@ -344,7 +380,7 @@ async def _project_view(
 @router.get("/projects")
 async def list_editorial_projects(
     response: Response,
-    _admin: dict = Depends(_editorial_admin),
+    _admin: dict = Depends(_editorial_project_reader),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -375,7 +411,7 @@ async def create_editorial_project(
 async def get_editorial_project(
     project_id: str,
     response: Response,
-    _admin: dict = Depends(_editorial_admin),
+    _admin: dict = Depends(_editorial_project_reader),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
