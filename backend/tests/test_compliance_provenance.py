@@ -407,6 +407,16 @@ async def test_compliance_provenance_search_and_manifest_endpoints(
                 "/api/compliance/provenance/manifest/urn:uuid:does-not-exist"
             )
             assert not_found_resp.status_code == 404
+
+            # Search by non-existent content_id must return empty results, never fabricate a manifest
+            missing_search_resp = await client.get(
+                "/api/compliance/provenance/search",
+                params={"content_id": "urn:uuid:does-not-exist"},
+            )
+            assert missing_search_resp.status_code == 200
+            missing_search_data = missing_search_resp.json()
+            assert missing_search_data["count"] == 0
+            assert missing_search_data["results"] == []
     finally:
         test_app.dependency_overrides.pop(get_container, None)
         test_app.dependency_overrides.pop(_get_container_safely, None)

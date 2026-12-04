@@ -17,17 +17,19 @@ from __future__ import annotations
 
 import asyncio
 import datetime as _dt
+import inspect
 import logging
 from typing import Any, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from postgrest.exceptions import APIError
 
 from app.config import settings
 from app.core.limiter import limiter
 from app.dependencies import ServiceContainer, get_container
 from app.sanitization import sanitize_log_input
 from app.schemas.compliance_provenance import (
-    AIProvenanceManifest,
     ArtifactModality,
     ComplianceStandard,
     EUComplianceRiskTier,
@@ -145,27 +147,7 @@ async def search_provenance(
             records = matching
         else:
             direct_ld = prov_service.get_provenance_manifest(content_id)
-            if direct_ld:
-                records = [direct_ld]
-            else:
-                target_origin = OriginType.AI_GENERATED
-                if origin_type:
-                    try:
-                        target_origin = OriginType(origin_type.lower())
-                    except ValueError:
-                        pass
-
-                manifest = AIProvenanceManifest(
-                    artifact_id=content_id,
-                    content_id=content_id,
-                    origin_type=target_origin,
-                    model_name=model or "meta-llama/llama-3.1-8b-instruct",
-                    model_provider="OpenRouter",
-                    confidence_score=0.92,
-                    watermark_signature="MUKTHIGURU_ZW_V1",
-                    compliance_standard=ComplianceStandard.EU_AI_ACT_ARTICLE_50,
-                )
-                records = [manifest.to_json_ld()]
+            records = [direct_ld] if direct_ld else []
 
     return {
         "query": {
@@ -437,6 +419,8 @@ async def request_data_deletion(
     all_errors: list[Any] = []
     failed_tenants: dict[str, str] = {}
     exception_tenants: set[str] = set()
+    from services.seeker.consent import erase_seeker_signals
+
     for target_tenant in target_tenants:
         try:
             with TenantContext.scope(target_tenant, user_id=user_id):
@@ -445,6 +429,8 @@ async def request_data_deletion(
                 if isinstance(result, dict) and result.get("errors"):
                     failed_tenants[target_tenant] = "result_errors"
                     all_errors.extend(result["errors"])
+                if getattr(container, "supabase_client", None) is not None:
+                    await erase_seeker_signals(container, user_id, target_tenant)
         except Exception as exc:
             # Tenant scope and purge failures are equal citizens: one tenant's
             # failure is recorded for that tenant, audited, and the loop moves on
@@ -472,6 +458,7 @@ async def request_data_deletion(
             qdrant_client=getattr(container, "qdrant_client", None),
             memgraph_driver=getattr(container, "neo4j_driver", None),
             redis_client=getattr(container, "redis_client", None),
+            second_brain=getattr(container, "second_brain", None),
         )
         combined_results["dpdp_cascade_receipt"] = {
             "receipt_id": cascade_receipt.receipt_id,
@@ -479,6 +466,7 @@ async def request_data_deletion(
             "audit_verified": cascade_receipt.audit_verified,
             "primary_tables_covered": cascade_receipt.primary_tables_covered,
             "tables_wiped": len(cascade_receipt.tables_wiped),
+            "second_brain_shredded": cascade_receipt.vault_shredded,
             "audit_hash": cascade_receipt.audit_hash,
         }
         if cascade_receipt.failures:
@@ -494,6 +482,51 @@ async def request_data_deletion(
     final_result = (
         combined_results[target_tenants[0]] if len(target_tenants) == 1 else combined_results
     )
+    erasure_status = "completed" if not (failed_tenants or all_errors) else "partial_failure"
+    outbox = getattr(container, "memory_outbox", None)
+    if outbox is not None and callable(getattr(outbox, "write_deletion_receipt", None)):
+        try:
+            receipt_counts: dict[str, Any] = {}
+            dpdp_receipt = combined_results.get("dpdp_cascade_receipt")
+            if isinstance(dpdp_receipt, dict):
+                receipt_counts["dpdp_tables_wiped"] = int(dpdp_receipt.get("tables_wiped", 0))
+                receipt_counts["second_brain_shredded"] = int(
+                    bool(dpdp_receipt.get("second_brain_shredded"))
+                )
+            receipt_res = outbox.write_deletion_receipt(
+                user_id=user_id,
+                tenant_id="*",
+                store_counts=receipt_counts,
+                status=erasure_status,
+                error="; ".join(str(err) for err in all_errors) if all_errors else None,
+            )
+            if inspect.isawaitable(receipt_res):
+                receipt_res = await receipt_res
+            if isinstance(receipt_res, dict) and receipt_res.get("deleted_at"):
+                from services.personalization.restore_fence import record_ledger_high_water
+
+                deleted_at = _dt.datetime.fromisoformat(
+                    str(receipt_res["deleted_at"]).replace("Z", "+00:00")
+                )
+                await asyncio.to_thread(
+                    record_ledger_high_water,
+                    getattr(settings, "redis_url", None),
+                    deleted_at,
+                )
+        except (
+            APIError,
+            httpx.HTTPError,
+            RuntimeError,
+            ValueError,
+            OSError,
+            KeyError,
+            TypeError,
+        ) as outbox_exc:
+            logger.error(
+                "Failed to mirror admin deletion receipt (%s)",
+                type(outbox_exc).__name__,
+            )
+
     if failed_tenants or all_errors:
         audit_status = (
             "purge_failed"
@@ -517,4 +550,13 @@ async def request_data_deletion(
     container.compliance_logger.write_record(
         {**base, "status": "completed", "result": final_result}
     )
+    pseudonymizer = getattr(container.compliance_logger, "pseudonymize_user", None)
+    if callable(pseudonymizer):
+        try:
+            pseudonymizer(user_id)
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError) as pseudo_exc:
+            logger.warning(
+                "Compliance audit pseudonymization failed (%s)",
+                type(pseudo_exc).__name__,
+            )
     return {"status": "deletion_completed", "user_id": user_id, "result": final_result}

@@ -2,6 +2,13 @@ import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supa
 import { resolveAllowOrigin } from '../_shared/cors.ts';
 
 type DeleteTable =
+  | 'seeker_comprehension_signals'
+  | 'learning_path_progress'
+  | 'whatsapp_account_links'
+  | 'user_healing_progress'
+  | 'notes'
+  | 'pending_extractions'
+  | 'feedback_events'
   | 'user_course_progress'
   | 'user_brain_edges'
   | 'user_brain_nodes'
@@ -13,14 +20,19 @@ type DeleteTable =
   | 'user_retention_cards'
   | 'user_streaks'
   | 'retention_events'
-  | 'study_notebooks'
   | 'user_episodes'
   | 'user_personas'
   | 'user_scene_blocks'
   | 'user_skills'
-  | 'memory_consent_receipts'
+  | 'canonical_memory_events'
+  | 'canonical_memory_compaction_snapshots'
+  | 'memory_audit_events'
+  | 'memory_compaction_snapshots'
+  | 'guru_core_memory'
+  | 'guru_session_summaries'
   | 'memory_outbox'
   | 'memory_deletion_receipts'
+  | 'memory_consent_receipts'
   | 'exit_surveys'
   | 'save_offers'
   | 'cancellations'
@@ -29,13 +41,35 @@ type DeleteTable =
   | 'canonical_memories'
   | 'guru_memories';
 
+const CASCADE_LEDGER_TABLES: ReadonlySet<DeleteTable> = new Set<DeleteTable>([
+  'canonical_memory_events',
+  'memory_audit_events',
+  'memory_consent_receipts',
+  'memory_deletion_receipts',
+]);
+
 async function deleteUserRows(
   admin: SupabaseClient,
   table: DeleteTable,
   userId: string,
 ): Promise<void> {
   const { error } = await admin.from(table).delete().eq('user_id', userId);
-  if (error) throw new Error(`failed to delete ${table}: ${error.message}`);
+  if (!error) return;
+
+  const errCode = String((error as { code?: unknown }).code ?? '');
+  const errMsg = String(error.message ?? '');
+  // On pre-migration schemas where service_role only holds SELECT/INSERT on
+  // auth.users(id) ON DELETE CASCADE ledger tables, admin.auth.admin.deleteUser(userId)
+  // removes these rows via PostgreSQL FK cascade once child cleanup succeeds.
+  if (
+    CASCADE_LEDGER_TABLES.has(table) &&
+    (errCode === '42501' || /permission denied/i.test(errMsg))
+  ) {
+    console.warn(`[delete-my-account] Deferring cascade-owned ledger table ${table} to deleteUser()`);
+    return;
+  }
+
+  throw new Error(`failed to delete ${table}: ${errMsg}`);
 }
 
 // The Postgres table list below is not the whole story: the FastAPI backend
@@ -78,11 +112,12 @@ async function deleteConversations(
   }
 
   const conversationIds = (conversations ?? []).map((conversation) => conversation.id);
-  if (conversationIds.length > 0) {
+  for (let i = 0; i < conversationIds.length; i += 200) {
+    const batch = conversationIds.slice(i, i + 200);
     const { error: messageError } = await admin
       .from('chat_messages')
       .delete()
-      .in('conversation_id', conversationIds);
+      .in('conversation_id', batch);
     if (messageError) throw new Error(`failed to delete chat_messages: ${messageError.message}`);
   }
 
@@ -91,6 +126,35 @@ async function deleteConversations(
     .delete()
     .eq('user_id', userId);
   if (conversationError) throw new Error(`failed to delete conversations: ${conversationError.message}`);
+}
+
+async function deleteStudyNotebooks(
+  admin: SupabaseClient,
+  userId: string,
+): Promise<void> {
+  const { data: notebooks, error: notebookLookupError } = await admin
+    .from('study_notebooks')
+    .select('id')
+    .eq('user_id', userId);
+  if (notebookLookupError) {
+    throw new Error(`failed to list study_notebooks: ${notebookLookupError.message}`);
+  }
+
+  const notebookIds = (notebooks ?? []).map((notebook) => notebook.id);
+  for (let i = 0; i < notebookIds.length; i += 200) {
+    const batch = notebookIds.slice(i, i + 200);
+    const { error: itemError } = await admin
+      .from('study_notebook_items')
+      .delete()
+      .in('notebook_id', batch);
+    if (itemError) throw new Error(`failed to delete study_notebook_items: ${itemError.message}`);
+  }
+
+  const { error: notebookError } = await admin
+    .from('study_notebooks')
+    .delete()
+    .eq('user_id', userId);
+  if (notebookError) throw new Error(`failed to delete study_notebooks: ${notebookError.message}`);
 }
 
 Deno.serve(async (req) => {
@@ -135,7 +199,15 @@ Deno.serve(async (req) => {
     // a partial purge must never be reported as a successful account deletion.
     await purgeBackendMemory(authHeader);
     await deleteConversations(admin, userId);
+    await deleteStudyNotebooks(admin, userId);
     for (const table of [
+      'seeker_comprehension_signals',
+      'learning_path_progress',
+      'whatsapp_account_links',
+      'user_healing_progress',
+      'notes',
+      'pending_extractions',
+      'feedback_events',
       'user_course_progress',
       'user_brain_edges',
       'user_brain_nodes',
@@ -147,14 +219,18 @@ Deno.serve(async (req) => {
       'user_retention_cards',
       'user_streaks',
       'retention_events',
-      'study_notebooks',
       'user_episodes',
       'user_personas',
       'user_scene_blocks',
       'user_skills',
-      'memory_consent_receipts',
+      'canonical_memory_events',
+      'canonical_memory_compaction_snapshots',
+      'memory_audit_events',
+      'memory_compaction_snapshots',
+      'guru_core_memory',
+      'guru_session_summaries',
       'memory_outbox',
-      'memory_deletion_receipts',
+      'memory_consent_receipts',
       'exit_surveys',
       'save_offers',
       'cancellations',
@@ -162,6 +238,7 @@ Deno.serve(async (req) => {
       'conversation_memories',
       'canonical_memories',
       'guru_memories',
+      'memory_deletion_receipts',
     ] as DeleteTable[]) {
       await deleteUserRows(admin, table, userId);
     }
