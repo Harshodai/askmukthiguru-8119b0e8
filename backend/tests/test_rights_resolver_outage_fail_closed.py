@@ -23,3 +23,25 @@ def test_resolver_exception_fails_closed(monkeypatch):
         )
         is False
     )
+
+
+def test_resolver_outage_is_counted_and_logged_without_message(monkeypatch, caplog):
+    # Why: fail-closed alone makes an outage indistinguishable from "not licensed";
+    # the counter lets operators alert on it, and the log must carry the type only.
+    from app.metrics import CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL as counter
+
+    def boom(url, video_id):
+        raise ConnectionError("postgrest://secret-host down")
+
+    monkeypatch.setattr(indexer, "resolve_source_rights_status", boom)
+    before = counter.labels(site="rights_resolver")._value.get()
+    with caplog.at_level("WARNING"):
+        ok = first_person_rights.source_is_authoritatively_licensed(
+            source_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            video_id="dQw4w9WgXcQ",
+            domain_rights_status="licensed",
+        )
+    assert ok is False
+    assert counter.labels(site="rights_resolver")._value.get() == before + 1
+    assert "ConnectionError" in caplog.text
+    assert "secret-host" not in caplog.text

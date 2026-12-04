@@ -106,3 +106,36 @@ def test_rights_gate_raises_not_asserts():
     engine.adapters["okf_staging"] = Bad()
     with pytest.raises(ValueError, match="X40"):
         engine.ingest_source("okf_staging", "x")
+
+
+def test_route_builds_engine_with_container_embedder(monkeypatch, tmp_path):
+    # Why: without the container's embedding service the engine raises "no embedder
+    # configured", so flipping the flag on could never ingest. A spec'd fake (not a
+    # bare SimpleNamespace) means a renamed container attribute fails this test.
+    from unittest.mock import MagicMock
+
+    from app.dependencies import ServiceContainer
+
+    f = tmp_path / "a.md"
+    f.write_text("hello")
+    monkeypatch.setattr(settings, "federated_ingest_enabled", True)
+    monkeypatch.setattr(settings, "federated_ingest_allowed_dir", str(tmp_path))
+    fake = MagicMock(spec=ServiceContainer)
+    fake.embedding = MagicMock()
+    seen: dict = {}
+
+    def capture(self, **k):
+        seen["embedder"] = self.embedder
+        return {"status": "success", "chunks_ingested": 1}
+
+    monkeypatch.setattr(FederatedDataSourceIngestionEngine, "ingest_source", capture)
+    app = FastAPI()
+    app.include_router(ingest_api.router, prefix="/api")
+    app.dependency_overrides[require_aal2] = lambda: {"id": "a", "is_superuser": True}
+    app.dependency_overrides[get_container_async] = lambda: fake
+    app.dependency_overrides[set_tenant_from_request] = lambda: None
+    resp = TestClient(app, raise_server_exceptions=False).post(
+        "/api/ingest/federated", json={"source_type": "okf_staging", "source_ref": str(f)}
+    )
+    assert resp.status_code == 200
+    assert seen["embedder"] is fake.embedding

@@ -1059,6 +1059,12 @@ async def ingest_federated_endpoint(
     engine = FederatedDataSourceIngestionEngine(
         qdrant_service=qdrant_svc,
         memgraph_driver=memgraph_drv,
+        # Why: the engine raises "no embedder configured" without one, so enabling the
+        # flag could never ingest. container.embedding is the same EmbeddingService the
+        # normal pipeline uses (dense encode(texts), dimension pinned to
+        # settings.embedding_dimension inside the service), so no second model or
+        # fallback dimension can sneak in.
+        embedder=getattr(container, "embedding", None),
     )
 
     try:
