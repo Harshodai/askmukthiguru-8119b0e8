@@ -316,3 +316,8 @@ def test_vector_vs_graph_ablation_does_not_count_failed_arm_as_empty_retrieval(m
     assert result["per_item"][0]["comparison_status"] == "incomplete"
     assert result["per_item"][0]["top1_changed"] is False
     assert result["per_item"][0]["added_evidence_ids"] == []
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts" / "ops"))
+    cli = importlib.import_module("run_governed_retrieval_eval")
+    assert cli._ablation_report(result)["mechanical_failures"] == [
+        {"reason": "incomplete_ablation"}
+    ]

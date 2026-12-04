@@ -2,6 +2,8 @@
 
 ### Retrieval evaluation reproducibility
 
+- **26.8.2 report gate:** The runner now records `incomplete_ablation` when either comparison arm fails. It still writes diagnostics but exits unsuccessfully and withholds the review packet. Per-case and summary deltas exclude incomplete pairs. The focused suite passed **8 tests**, and the real offline encoder lifecycle run on the preceding evaluator revision passed **1 test in 11.59s**.
+
 - **26.8.2 comparison accounting (Luna and Sol):** An ablation case is comparable only when both arms finish without mechanical failures. Incomplete cases no longer count as graph-added evidence or a changed top result. Reports include the comparable case count. The focused evaluator suite passed **8 tests**.
 
 - **26.2.7 / 26.8.2 real encoder verification (Sol):** On the `445d21c24` checkout, the one-case governed vector versus graph evaluation and source lifecycle test passed **1 test in 11.59s** and returned exit 0 through disposable Compose cleanup. Used cached offline ONNX BGE-M3 with PostgreSQL/PostgREST, Qdrant, Memgraph and Redis. Ran `compose.evidence.yml` under a unique project with `docker compose run --rm --pull never`, `CORPUS_REAL_EMBEDDINGS=1`, `HF_HOME=/app/model_cache/huggingface`, `EMBEDDING_BACKEND=onnx_int8`, `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`, selecting `tests/integration/test_governed_corpus_projection_journey.py`. This resolves the earlier teardown failure for this local synthetic run. Release corpus and human-reviewed answer quality remain open.

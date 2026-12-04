@@ -175,11 +175,7 @@ def run(args: argparse.Namespace) -> dict:
             ablation = evaluate_vector_vs_graph_ablation(
                 items, encode_fn, harness, research_mode=True
             )
-            report = ablation["combined_report"]
-            report["graph_ablation"] = {
-                "summary": ablation["summary"],
-                "per_item": ablation["per_item"],
-            }
+            report = _ablation_report(ablation)
         else:
             report = evaluate_candidates(items, encode_fn, harness, research_mode=True)
         final_fingerprint = collection_fingerprint(
@@ -214,6 +210,15 @@ def run(args: argparse.Namespace) -> dict:
         implementation_sha256=digest,
         scope=scope,
     )
+    return report
+
+
+def _ablation_report(ablation: dict) -> dict:
+    report = ablation["combined_report"]
+    summary = ablation["summary"]
+    report["graph_ablation"] = {"summary": summary, "per_item": ablation["per_item"]}
+    if summary["comparable_cases"] != summary["total_cases"]:
+        report["mechanical_failures"].append({"reason": "incomplete_ablation"})
     return report
 
 
