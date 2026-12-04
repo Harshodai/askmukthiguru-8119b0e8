@@ -112,15 +112,16 @@ def ingest_url_task(self, url: str, mode: str = "auto", tenant_id: str | None = 
             logger.info(
                 "ingest_url_task: %d chunks indexed into doctrine for %s", len(chunks), safe_url
             )
+        status = "ok" if chunks else "partial"
         _record_web_ingestion_run(
             run_id=run_id,
             source=safe_url,
             chunks_added=len(chunks),
             duration_ms=int((_time.time() - start_ts) * 1000),
-            status="ok" if chunks else "partial",
+            status=status,
             error_log=None if chunks else "No chunks extracted from URL",
         )
-        return {"url": url, "chunks": len(chunks), "status": "ok"}
+        return {"url": url, "chunks": len(chunks), "status": status}
     except Exception as exc:
         logger.warning("ingest_url_task failed for %s: %s", safe_url, type(exc).__name__)
         _record_web_ingestion_run(

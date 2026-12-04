@@ -126,11 +126,14 @@ def test_worker_refuses_canonical_flag_and_queued_tenant_mismatch(
     fetch.assert_not_awaited()
 
 
-def test_worker_keeps_legacy_chunked_path_when_governed_intake_is_disabled(monkeypatch):
+@pytest.mark.parametrize("has_chunks, expected_status", [(True, "ok"), (False, "partial")])
+def test_worker_keeps_legacy_chunked_path_when_governed_intake_is_disabled(
+    monkeypatch, has_chunks, expected_status
+):
     from ingestion import web_ingest_pipeline
     from tasks import web_ingest_tasks
 
-    chunks = [{"text": "legacy chunk", "source": "https://example.org/page"}]
+    chunks = [{"text": "legacy chunk", "source": "https://example.org/page"}] if has_chunks else []
     monkeypatch.setattr(
         web_ingest_tasks.settings, "canonical_evidence_document_intake_enabled", False
     )
@@ -139,13 +142,22 @@ def test_worker_keeps_legacy_chunked_path_when_governed_intake_is_disabled(monke
     monkeypatch.setattr(web_ingest_tasks, "run_in_worker_loop", _run)
     index_chunks = Mock()
     monkeypatch.setattr(web_ingest_tasks, "_index_chunks", index_chunks)
-    monkeypatch.setattr(web_ingest_tasks, "_record_web_ingestion_run", Mock())
+    record_run = Mock()
+    monkeypatch.setattr(web_ingest_tasks, "_record_web_ingestion_run", record_run)
 
     result = web_ingest_tasks.ingest_url_task.run("https://example.org/page", mode="static")
 
     ingest_url.assert_awaited_once_with("https://example.org/page", mode="static")
-    index_chunks.assert_called_once_with(chunks)
-    assert result == {"url": "https://example.org/page", "chunks": 1, "status": "ok"}
+    if has_chunks:
+        index_chunks.assert_called_once_with(chunks)
+    else:
+        index_chunks.assert_not_called()
+    assert record_run.call_args.kwargs["status"] == expected_status
+    assert result == {
+        "url": "https://example.org/page",
+        "chunks": len(chunks),
+        "status": expected_status,
+    }
 
 
 def test_document_indexing_passes_exact_text_and_document_contract(monkeypatch):
