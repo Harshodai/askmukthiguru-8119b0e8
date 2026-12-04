@@ -337,6 +337,7 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
 
     await expect(authorPage.getByPlaceholder('Evidence ID')).toHaveValue(seed.evidence_a.evidence_id);
     await expect(authorPage.getByPlaceholder('Attributed teacher id (required for quotes)')).toHaveValue('preethaji');
+    await expect(authorPage.getByPlaceholder('Paste script segment or quotation to verify against the dossier...')).toHaveValue(seed.evidence_a.text);
     await authorPage.getByRole('button', { name: /create project, brief & outline/i }).click();
     await expect(authorPage.getByRole('button', { name: /attach script for review/i })).toBeEnabled({ timeout: 10_000 });
 
@@ -353,6 +354,7 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
       .getByRole('button', { name: /^use in script$/i })
       .click();
     await expect(authorPage.getByPlaceholder('Evidence ID')).toHaveValue(seed.evidence_b.evidence_id);
+    await expect(authorPage.getByPlaceholder('Paste script segment or quotation to verify against the dossier...')).toHaveValue(seed.evidence_b.text);
     await expect(authorPage.getByPlaceholder('Attributed teacher id (required for quotes)')).toHaveValue('krishnaji');
     await authorPage.getByRole('button', { name: /append block for review/i }).click();
     await expect(authorPage.getByTestId('active-script-revision')).not.toContainText(firstRev, { timeout: 10_000 });

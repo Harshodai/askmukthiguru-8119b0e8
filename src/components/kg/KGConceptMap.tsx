@@ -616,16 +616,45 @@ export const KGConceptMap = ({
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
 
   const fetchSubgraph = useCallback(
-    async (q: string) => {
+    async (q: string, lifecycleSignal: AbortSignal) => {
       setLoading(true);
       setError(null);
       setNeedsAuth(false);
-      let personal = false;
+      let personal = scope === 'personal' || embedded;
+      let timedOut = false;
+      const controller = new AbortController();
+      const abortForLifecycle = () => controller.abort();
+      lifecycleSignal.addEventListener('abort', abortForLifecycle, { once: true });
+      const wasCancelled = () => {
+        if (lifecycleSignal.aborted) return true;
+        if (timedOut) throw new Error('Knowledge graph request timed out');
+        return controller.signal.aborted;
+      };
+      const timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 8000);
 
       try {
         const { endpoint } = getAIConfig();
         const baseUrl = (endpoint ?? '').replace(/\/api\/chat\/?$/, '');
-        const token = await getAccessToken();
+        const token = await new Promise<string | undefined>((resolve, reject) => {
+          const onAbort = () => reject(
+            timedOut ? new Error('Knowledge graph request timed out') : new DOMException('Aborted', 'AbortError'),
+          );
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          getAccessToken().then(
+            (value) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve(value);
+            },
+            (reason) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              reject(reason);
+            },
+          );
+        });
+        if (wasCancelled()) return;
         const isPersonalScope = scope === 'personal' || embedded || (scope !== 'general' && Boolean(token));
         personal = isPersonalScope;
         setIsPersonal(personal);
@@ -634,14 +663,11 @@ export const KGConceptMap = ({
         const url = personal
           ? `${baseUrl}/api/kg/personal-subgraph?limit=50&query=${encodeURIComponent(effectiveQuery)}`
           : `${baseUrl}/api/kg/subgraph?query=${encodeURIComponent(effectiveQuery || 'beautiful state')}&limit=24`;
-
-        const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), 8000);
         const res = await fetch(url, {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           signal: controller.signal,
         });
-        window.clearTimeout(timeoutId);
+        if (wasCancelled()) return;
 
         if (res.status === 401 || res.status === 403) {
           setData(null);
@@ -652,6 +678,7 @@ export const KGConceptMap = ({
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as Subgraph;
+        if (wasCancelled()) return;
 
         if (!json.nodes || json.nodes.length === 0) {
           setData(null);
@@ -667,6 +694,9 @@ export const KGConceptMap = ({
         setData({ ...json, ...dedupeSubgraph(json) });
         setSelectedNodeId(null);
       } catch (err) {
+        // A superseded query or unmounted map must not overwrite the state from
+        // the current request. Timeout aborts remain visible as an ordinary error.
+        if (lifecycleSignal.aborted) return;
         const message = err instanceof Error ? err.message : String(err);
         console.warn('[Wisdom Map] live graph unavailable', message);
         setData(null);
@@ -680,14 +710,18 @@ export const KGConceptMap = ({
           setError(t('kg.errorLoading', "Couldn't load teachings right now."));
         }
       } finally {
-        setLoading(false);
+        window.clearTimeout(timeoutId);
+        lifecycleSignal.removeEventListener('abort', abortForLifecycle);
+        if (!lifecycleSignal.aborted) setLoading(false);
       }
     },
     [t, scope, embedded],
   );
 
   useEffect(() => {
-    void fetchSubgraph(submitted);
+    const lifecycleController = new AbortController();
+    void fetchSubgraph(submitted, lifecycleController.signal);
+    return () => lifecycleController.abort();
   }, [submitted, fetchSubgraph]);
 
   const flowNodes = useMemo(() => (data ? layoutGraph(data) : []), [data]);

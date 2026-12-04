@@ -30,6 +30,7 @@ from domain.evidence_contract import (
     make_evidence_id,
     make_source_id,
 )
+from domain.speaker_provenance import speaker_write_violations
 from services.guru_registry import founder_ids
 
 logger = logging.getLogger(__name__)
@@ -200,7 +201,19 @@ class IngestionQualityValidator:
 
             speaker_role = str(seg.get("speaker_role") or "").strip().lower()
             teacher_id = seg.get("teacher_id") or source.default_teacher_id
-            speaker_verified = bool(seg.get("speaker_verified", False))
+            raw_speaker_verified = seg.get("speaker_verified", False)
+            if type(raw_speaker_verified) is not bool:
+                rejections.append(
+                    QualityRejection(
+                        rejection_id=str(uuid.uuid4()),
+                        source_id=source.source_id,
+                        reason_code="invalid_speaker_verification_type",
+                        detail="speaker_verified must be a JSON boolean",
+                        segment_locator=locator,
+                    )
+                )
+                continue
+            speaker_verified = raw_speaker_verified
             founders = founder_ids()
             # Fail closed: if the registry is unavailable (no founders), a non-teacher
             # role must still be rejected rather than attributed to any teacher id.
@@ -231,11 +244,11 @@ class IngestionQualityValidator:
                     )
                 )
                 continue
-            seen_hashes.add(dedup_key)
 
-            rights_status = str(seg.get("rights_status") or source.rights_status or "unverified")
-            if rights_status not in {"licensed", "unverified", "quarantined", "revoked"}:
-                rights_status = "unverified"
+            # Per-segment input is untrusted content metadata. Rights are decided
+            # once for the registered source and cannot be upgraded or downgraded
+            # by a segment payload.
+            rights_status = source.rights_status
 
             eid = make_evidence_id(
                 source_id=source.source_id,
@@ -244,6 +257,54 @@ class IngestionQualityValidator:
                 locator=locator,
                 text_hash=thash,
             )
+            speaker_verification = None
+            if speaker_verified:
+                verification = seg.get("speaker_verification")
+                expected_binding = {
+                    "evidence_id": eid,
+                    "source_id": source.source_id,
+                    "source_version": source.active_version,
+                    "content_hash": thash,
+                    "locator": locator,
+                }
+                if not isinstance(verification, dict) or any(
+                    verification.get(key) != value for key, value in expected_binding.items()
+                ):
+                    rejections.append(
+                        QualityRejection(
+                            rejection_id=str(uuid.uuid4()),
+                            source_id=source.source_id,
+                            reason_code="speaker_verification_provenance_missing",
+                            detail="Verified speaker claim is not bound to this canonical source span",
+                            segment_locator=locator,
+                        )
+                    )
+                    continue
+                artifact = verification.get("artifact")
+                if (
+                    not isinstance(artifact, dict)
+                    or artifact.get("speaker_verified") is not True
+                    or artifact.get("speaker_verification_status") != "verified"
+                    or artifact.get("speaker_id") != str(teacher_id or "")
+                    or start_ms is None
+                    or end_ms is None
+                    or speaker_write_violations(artifact)
+                ):
+                    rejections.append(
+                        QualityRejection(
+                            rejection_id=str(uuid.uuid4()),
+                            source_id=source.source_id,
+                            reason_code="speaker_verification_provenance_invalid",
+                            detail="Speaker verification artifact is incomplete or inconsistent",
+                            segment_locator=locator,
+                        )
+                    )
+                    continue
+                speaker_verification = {
+                    **expected_binding,
+                    "speaker_id": str(teacher_id),
+                    "artifact": artifact,
+                }
             accepted.append(
                 CanonicalEvidenceRecord(
                     evidence_id=eid,
@@ -278,9 +339,15 @@ class IngestionQualityValidator:
                         "locator": locator,
                         "source_uri": source.canonical_uri,
                         "rights_basis_ref": source.rights_basis_ref,
+                        **(
+                            {"speaker_verification": speaker_verification}
+                            if speaker_verification is not None
+                            else {}
+                        ),
                     },
                 )
             )
+            seen_hashes.add(dedup_key)
 
         if total == 0 or (accepted == [] and rejections):
             cov = "failed"
@@ -329,6 +396,11 @@ class CanonicalEvidenceRegistry:
         combined_hash = content_sha256(
             "|".join(str(s.get("original_text") or s.get("text") or "") for s in segments)
         )
+        effective_rights_status = rights_status
+        if rights_status == "licensed" and not rights_basis_ref.strip():
+            # A license bit without a reference to the controlling rights
+            # decision is not sufficient authority for public eligibility.
+            effective_rights_status = "unverified"
         source = CorpusSourceRecord(
             source_id=sid,
             source_type=source_type,
@@ -336,7 +408,7 @@ class CanonicalEvidenceRegistry:
             title=title,
             description=description,
             default_teacher_id=teacher_id,
-            rights_status=rights_status,
+            rights_status=effective_rights_status,
             rights_basis_ref=rights_basis_ref,
             content_hash=combined_hash,
             active_version=source_version,

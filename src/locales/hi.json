@@ -2793,7 +2793,15 @@
     "empty": "अभी कोई समीक्षित सीखने का पथ उपलब्ध नहीं है।",
     "explore": "{{count}} शिक्षाएँ · पथ देखें →",
     "previous": "पिछला",
-    "next": "अगला"
+    "next": "अगला",
+    "progressSummary": "{{total}} में से {{completed}} शिक्षाएँ पूरी हुईं",
+    "progressConsent": "सीखने की प्रगति सहेजने के लिए स्मृति सहमति चालू करें।",
+    "progressUnavailable": "सीखने की प्रगति अभी उपलब्ध नहीं है।",
+    "progressSaving": "सहेजा जा रहा है…",
+    "progressCompleted": "पूरा हुआ · अधूरा चिह्नित करें",
+    "progressComplete": "शिक्षा को पूरा चिह्नित करें",
+    "progressSaveError": "प्रगति सहेजी नहीं जा सकी। कृपया फिर से प्रयास करें।",
+    "manageConsent": "स्मृति सहमति प्रबंधित करें"
   },
   "editorial": {
     "retreat": {

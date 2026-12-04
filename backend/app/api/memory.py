@@ -1044,6 +1044,7 @@ async def set_memory_consent_endpoint(
     )
     pending_deleted = 0
     pending_extractions_deleted = 0
+    learning_path_progress_deleted = 0
     cache_entries_invalidated = 0
     graph_cache_entries_invalidated = 0
     if not body.granted:
@@ -1072,6 +1073,12 @@ async def set_memory_consent_endpoint(
             from services.seeker.consent import erase_seeker_signals
 
             await erase_seeker_signals(container, user["id"], tenant_id)
+            learning_path_progress_deleted = await _delete_supabase_memory_rows(
+                client,
+                "learning_path_progress",
+                user["id"],
+                tenant_id=tenant_id,
+            )
         except Exception as exc:
             # The exception trace is useful for operations; the user ID is not.
             logger.error(
@@ -1091,6 +1098,7 @@ async def set_memory_consent_endpoint(
         "consent_version": body.consent_version,
         "pending_outbox_rows_deleted": pending_deleted,
         "pending_extractions_deleted": pending_extractions_deleted,
+        "learning_path_progress_deleted": learning_path_progress_deleted,
         "personalized_cache_entries_invalidated": cache_entries_invalidated,
         "personal_graph_cache_entries_invalidated": graph_cache_entries_invalidated,
     }

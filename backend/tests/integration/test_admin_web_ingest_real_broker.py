@@ -128,6 +128,73 @@ def test_admin_website_url_retries_registers_correction_and_withdraws(monkeypatc
         assert spans_v1[0]["source_title"] == "Synthetic teaching page v1"
         assert spans_v1[0]["tenant_id"] == tenant
 
+        # Replaying an unchanged source must return the same release and span,
+        # not create duplicate canonical rows or advance the release version.
+        replay = enqueue()
+        replay_result = celery_app.AsyncResult(replay["task_id"])
+        try:
+            result_replay = replay_result.get(timeout=45, propagate=True)
+        except Exception as exc:
+            raise AssertionError(
+                f"idempotent website URL replay failed: {replay_result.info!r}"
+            ) from exc
+        assert result_replay["release_id"] == result_v1["release_id"]
+        assert result_replay["spans_registered"] == 1
+        releases_after_replay = (
+            db.table("source_releases")
+            .select("id,release_version,rights_status,status")
+            .eq("corpus_id", corpus)
+            .eq("source_url", url)
+            .execute()
+            .data
+        )
+        assert len(releases_after_replay) == 1
+        assert releases_after_replay[0]["id"] == release_v1["id"]
+        assert releases_after_replay[0]["release_version"] == 1
+        assert releases_after_replay[0]["rights_status"] == "unverified"
+        assert releases_after_replay[0]["status"] == "pending"
+        assert (
+            db.rpc(
+                "resolve_active_evidence",
+                {
+                    "p_ids": [spans_v1[0]["evidence_id"]],
+                    "p_corpus_id": corpus,
+                    "p_tenant_id": tenant,
+                },
+            )
+            .execute()
+            .data
+            == []
+        ), "pending, unlicensed evidence must not become active retrieval evidence"
+        assert (
+            db.rpc(
+                "resolve_active_evidence",
+                {
+                    "p_ids": [spans_v1[0]["evidence_id"]],
+                    "p_corpus_id": corpus,
+                    "p_tenant_id": f"foreign-{tenant}",
+                },
+            )
+            .execute()
+            .data
+            == []
+        ), "canonical evidence must not resolve across tenants"
+        v1_events = (
+            db.table("corpus_sync_outbox")
+            .select("event_type,target_store,evidence_id")
+            .eq("release_id", release_v1["id"])
+            .execute()
+            .data
+        )
+        assert len(v1_events) == 3, "idempotent retry must not duplicate durable projection events"
+        assert {
+            (event["event_type"], event["target_store"], event["evidence_id"])
+            for event in v1_events
+        } == {
+            ("upsert_evidence", store, spans_v1[0]["evidence_id"])
+            for store in ("qdrant", "memgraph", "okf")
+        }
+
         # A changed page at the same URL creates a new pending release version.
         redis.set(version_key, "v2")
         second = enqueue()
@@ -159,7 +226,7 @@ def test_admin_website_url_retries_registers_correction_and_withdraws(monkeypatc
 
         spans_v2 = (
             db.table("canonical_evidence")
-            .select("original_text,source_title,tenant_id,release_id")
+            .select("evidence_id,original_text,source_title,tenant_id,release_id")
             .eq("release_id", release_v2["id"])
             .execute()
             .data
@@ -170,6 +237,7 @@ def test_admin_website_url_retries_registers_correction_and_withdraws(monkeypatc
         )
         assert spans_v2[0]["source_title"] == "Synthetic teaching page v2"
         assert spans_v2[0]["tenant_id"] == tenant
+        assert release_v2["rights_status"] == "unverified"
 
         db.rpc(
             "withdraw_evidence_release",
@@ -186,3 +254,31 @@ def test_admin_website_url_retries_registers_correction_and_withdraws(monkeypatc
         assert withdrawn["withdrawn_at"]
         assert withdrawn["withdrawal_reason"] == "synthetic fixture withdrawal"
         assert withdrawn["rights_status"] == "revoked"
+        assert (
+            db.rpc(
+                "resolve_active_evidence",
+                {
+                    "p_ids": [spans_v2[0]["evidence_id"]],
+                    "p_corpus_id": corpus,
+                    "p_tenant_id": tenant,
+                },
+            )
+            .execute()
+            .data
+            == []
+        ), "withdrawn canonical evidence must be excluded from active retrieval"
+        v2_events = (
+            db.table("corpus_sync_outbox")
+            .select("event_type,target_store,evidence_id")
+            .eq("release_id", release_v2["id"])
+            .execute()
+            .data
+        )
+        assert {
+            (event["event_type"], event["target_store"], event["evidence_id"])
+            for event in v2_events
+        } == {
+            (event_type, store, spans_v2[0]["evidence_id"])
+            for event_type in ("upsert_evidence", "revoke_source")
+            for store in ("qdrant", "memgraph", "okf")
+        }

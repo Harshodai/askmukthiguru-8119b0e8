@@ -2870,7 +2870,15 @@
     "empty": "No reviewed learning paths are available yet.",
     "explore": "{{count}} teachings · Explore path →",
     "previous": "Previous",
-    "next": "Next"
+    "next": "Next",
+    "progressSummary": "{{completed}} of {{total}} teachings complete",
+    "progressConsent": "Turn on memory consent to save learning progress.",
+    "progressUnavailable": "Learning progress is temporarily unavailable.",
+    "progressSaving": "Saving…",
+    "progressCompleted": "Completed · mark as not complete",
+    "progressComplete": "Mark teaching complete",
+    "progressSaveError": "Progress could not be saved. Please try again.",
+    "manageConsent": "Manage memory consent"
   },
   "editorial": {
     "retreat": {

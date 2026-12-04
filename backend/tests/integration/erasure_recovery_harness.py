@@ -35,6 +35,7 @@ def read_completed_receipt(db: Any, receipt_id: str, expected_user_id: str) -> d
         or receipt.get("tenant_id") != "*"
         or receipt.get("status") != "completed"
         or not isinstance(counts, dict)
+        or not counts
         or any(
             not isinstance(key, str)
             or not key

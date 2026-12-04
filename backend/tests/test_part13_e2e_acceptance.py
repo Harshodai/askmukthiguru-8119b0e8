@@ -207,13 +207,14 @@ def test_part13_evidence_integrity_checks():
         title="Truth of Observation",
         teacher_id="krishnaji",
         rights_status="licensed",
+        rights_basis_ref="fixture/rights/video-truth-of-observation",
         source_version="2",
         segments=[
             {
                 "original_text": "Suffering ends when you observe division without judgment.",
                 "start_time_ms": 42000,
                 "end_time_ms": 58000,
-                "speaker_verified": True,
+                "speaker_verified": False,
             }
         ],
     )
@@ -251,13 +252,14 @@ def test_part13_evidence_integrity_checks():
         title="Second Teaching",
         teacher_id="krishnaji",
         rights_status="licensed",
+        rights_basis_ref="fixture/rights/video-second-teaching",
         source_version="2",
         segments=[
             {
                 "original_text": "Awareness is clarity.",
                 "start_time_ms": 1000,
                 "end_time_ms": 9000,
-                "speaker_verified": True,
+                "speaker_verified": False,
             }
         ],
     )
@@ -496,16 +498,17 @@ def test_part13_operational_ingestion_dlq_takedown_and_degradation():
         title="The Four Sacred Secrets",
         teacher_id="preethaji",
         rights_status="licensed",
+        rights_basis_ref="fixture/rights/synthetic-book",
         segments=[
             {
                 "original_text": "Awareness frees you from the warring self.",
                 "page_number": 12,
-                "speaker_verified": True,
+                "speaker_verified": False,
             },
             {
                 "original_text": "Awareness frees you from the warring self.",
                 "page_number": 13,
-                "speaker_verified": True,
+                "speaker_verified": False,
             },  # duplicate
             {
                 "original_text": "Audience question transcript leaked here.",

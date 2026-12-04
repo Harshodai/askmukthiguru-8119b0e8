@@ -140,8 +140,109 @@ describe('KGConceptMap', () => {
     fireEvent.change(input, { target: { value: 'meditation' } });
     fireEvent.click(screen.getByRole('button', { name: /explore/i }));
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(fetchMock.mock.calls[1][0]).toContain('query=meditation');
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('query=meditation'))).toBe(true),
+    );
+  });
+
+  it('does not let an earlier search replace the newest graph when it resolves late', async () => {
+    let resolveFirst!: (response: {
+      ok: boolean;
+      status: number;
+      json: () => Promise<{ nodes: Array<{ id: string; label: string; type: string }>; edges: [] }>;
+    }) => void;
+    const firstResponse = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const responseFor = (label: string) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ nodes: [{ id: label, label, type: 'Memory' }], edges: [] as [] }),
+    });
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => firstResponse)
+      .mockImplementationOnce(() => Promise.resolve(responseFor('Latest teaching')));
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithI18n(<KGConceptMap />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const firstSignal = fetchMock.mock.calls[0][1].signal as AbortSignal;
+
+    const input = screen.getByRole('textbox', { name: /knowledge graph query/i });
+    fireEvent.change(input, { target: { value: 'latest question' } });
+    fireEvent.click(screen.getByRole('button', { name: /explore/i }));
+    expect(await screen.findByLabelText('Latest teaching')).toBeInTheDocument();
+    expect(firstSignal.aborted).toBe(true);
+
+    await act(async () => {
+      resolveFirst(responseFor('Stale teaching'));
+      await firstResponse;
+    });
+
+    expect(screen.getByLabelText('Latest teaching')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Stale teaching')).not.toBeInTheDocument();
+  });
+
+  it('keeps the request timeout active while the response body is being read', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn((_url: string, init?: RequestInit) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+            }),
+        }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      renderWithI18n(<KGConceptMap scope="personal" />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText(/personal wisdom map is unavailable/i)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds a stalled auth-token lookup before starting graph retrieval', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(getAccessToken).mockImplementationOnce(() => new Promise(() => {}));
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      renderWithI18n(<KGConceptMap scope="personal" />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText(/personal wisdom map is unavailable/i)).toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows a personal empty state without error banner or demo nodes when personal subgraph is empty', async () => {

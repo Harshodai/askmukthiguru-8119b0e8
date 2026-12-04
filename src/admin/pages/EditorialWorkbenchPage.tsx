@@ -149,6 +149,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   const [blockType, setBlockType] = useState<ScriptBlock["block_type"]>("exact_quote");
   const [attributedTeacher, setAttributedTeacher] = useState("");
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
+  const evidenceSelectionGeneration = useRef(0);
   const [factCheck, setFactCheck] = useState<FactCheckResponse | null>(null);
   const [activeProject, setActiveProject] = useState<EditorialProject | null>(null);
   const dossierDownloadGeneration = useRef(0);
@@ -164,6 +165,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   const [error, setError] = useState<string | null>(null);
 
   const runResearch = async () => {
+    const selectionGeneration = ++evidenceSelectionGeneration.current;
     setLoading(true);
     setError(null);
     try {
@@ -181,7 +183,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       if (res.lane_errors && res.lane_errors.length > 0) {
         setError(`Some evidence lanes failed: ${res.lane_errors.join("; ")}`);
       }
-      if (res.evidence_items.length > 0) {
+      if (res.evidence_items.length > 0 && evidenceSelectionGeneration.current === selectionGeneration) {
         setSelectedEvidenceId(res.evidence_items[0].evidence_id);
       }
     } catch (e) {
@@ -237,6 +239,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   };
 
   const createAndBuildProjectBrief = async (context?: { topic: string; objective: string; targetFormat: string }) => {
+    const selectionGeneration = ++evidenceSelectionGeneration.current;
     setLoading(true);
     setError(null);
     try {
@@ -270,9 +273,11 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
         const projectDossier = researched.dossier;
         setDossier(projectDossier);
         setSavedDossier(true);
-        setSelectedEvidenceId((current) => projectDossier.evidence_items.some(
-          (item) => item.evidence_id === current,
-        ) ? current : (projectDossier.evidence_items[0]?.evidence_id ?? ""));
+        if (evidenceSelectionGeneration.current === selectionGeneration) {
+          setSelectedEvidenceId((current) => projectDossier.evidence_items.some(
+            (item) => item.evidence_id === current,
+          ) ? current : (projectDossier.evidence_items[0]?.evidence_id ?? ""));
+        }
       }
       const briefed = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/brief`, {
         method: "POST",
@@ -714,6 +719,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
                           variant="outline"
                           size="sm"
                           onClick={() => {
+                            evidenceSelectionGeneration.current += 1;
                             setSelectedEvidenceId(ev.evidence_id);
                             if (ev.teacher_id) setAttributedTeacher(ev.teacher_id);
                             setScriptText(ev.text);
@@ -780,7 +786,10 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
                   <option value="proposed_connection">Proposed Connection</option>
                 </select>
                 <Input value={attributedTeacher} onChange={(e) => setAttributedTeacher(e.target.value)} placeholder="Attributed teacher id (required for quotes)" />
-                <Input value={selectedEvidenceId} onChange={(e) => setSelectedEvidenceId(e.target.value)} placeholder="Evidence ID" />
+                <Input value={selectedEvidenceId} onChange={(e) => {
+                  evidenceSelectionGeneration.current += 1;
+                  setSelectedEvidenceId(e.target.value);
+                }} placeholder="Evidence ID" />
               </div>
               <Textarea
                 rows={4}
@@ -812,6 +821,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
                     aria-label="Choose an editorial project"
                     value={activeProject?.project_id ?? ""}
                     onChange={(event) => {
+                      evidenceSelectionGeneration.current += 1;
                       dossierDownloadGeneration.current += 1;
                       setLoading(false);
                       const project = projects.find((candidate) => candidate.project_id === event.target.value) ?? null;

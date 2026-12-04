@@ -150,6 +150,7 @@ class GDPRExportResponse(BaseModel):
     audit_events: list[dict[str, Any]]
     total_memories: int
     comprehension_signals: list[dict[str, Any]] = Field(default_factory=list)
+    learning_path_progress: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SeekerDashboardResponse(BaseModel):
@@ -1083,10 +1084,16 @@ async def export_canonical_memories(
                 "created_at": str(e.get("created_at", "")),
             }
 
+        from services.learning_path_store import LearningPathStore
         from services.seeker.consent import export_comprehension_signals
+
+        learning_path_progress = await asyncio.to_thread(
+            LearningPathStore(db).export_progress, tenant_id, user_id
+        )
 
         return GDPRExportResponse(
             comprehension_signals=await export_comprehension_signals(db, user_id, tenant_id),
+            learning_path_progress=learning_path_progress,
             user_id=user_id,
             exported_at=now,
             memories=[_sanitize_mem(m) for m in memories],
