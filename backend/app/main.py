@@ -108,9 +108,9 @@ from app.api.compliance import router as compliance_router
 from app.api.endpoints.auth import router as auth_router
 from app.api.feedback import router as feedback_router
 from app.api.healing_course import router as healing_course_router
-from app.api.learning_paths import router as learning_paths_router
 from app.api.health import router as health_router
 from app.api.ingest import router as ingest_router
+from app.api.learning_paths import router as learning_paths_router
 from app.api.memory import router as memory_router
 from app.api.metrics import router as metrics_router
 from app.api.profile import router as profile_router
