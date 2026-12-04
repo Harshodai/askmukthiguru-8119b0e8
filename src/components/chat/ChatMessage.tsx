@@ -1962,9 +1962,12 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
               <div className="w-full mt-2">
                 <p className="text-xs font-medium text-muted-foreground mb-2 pl-0.5">{t('chat.suggestedFollowUps')}</p>
                 <div className="flex flex-wrap gap-2">
+                  {/* Keys live under chat.nextStepChips, not chat.nextStep.*: chat.nextStep is
+                      already a plain string ("Next step", ErrorCodePanel), so nested keys under it
+                      could never exist in en.json and the i18n key test failed on main. */}
                   {(message.followUpSuggestions && message.followUpSuggestions.length > 0
                     ? message.followUpSuggestions
-                    : [t('chat.nextStep.deeper', 'Help me understand this more deeply'), t('chat.nextStep.practice', 'How can I practise this today?')]
+                    : [t('chat.nextStepChips.deeper', 'Help me understand this more deeply'), t('chat.nextStepChips.practice', 'How can I practise this today?')]
                   ).map((suggestion, i) => (
                     <button
                       type="button"
