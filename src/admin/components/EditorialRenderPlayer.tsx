@@ -81,6 +81,7 @@ function formatSeconds(ms: number): string {
 export function EditorialRenderPlayer({ projectId, renderId, onClose }: EditorialRenderPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackRef = useRef<HTMLTrackElement | null>(null);
+  const downloadGeneration = useRef(0);
 
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [vttUrl, setVttUrl] = useState<string | null>(null);
@@ -137,6 +138,7 @@ export function EditorialRenderPlayer({ projectId, renderId, onClose }: Editoria
     void loadPreview();
     return () => {
       active = false;
+      downloadGeneration.current += 1;
       for (const url of objectUrls) {
         URL.revokeObjectURL(url);
       }
@@ -250,12 +252,27 @@ export function EditorialRenderPlayer({ projectId, renderId, onClose }: Editoria
     }
   };
 
-  const downloadVtt = () => {
-    if (!vttUrl) return;
-    const link = document.createElement("a");
-    link.href = vttUrl;
-    link.download = `editorial-${renderId}.vtt`;
-    link.click();
+  const downloadVtt = async () => {
+    const generation = ++downloadGeneration.current;
+    try {
+      const response = await fetchWithAuthResponse(`/api/editorial/projects/${projectId}/renders/${renderId}/captions`);
+      const blob = await response.blob();
+      if (generation !== downloadGeneration.current) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `editorial-${renderId}.vtt`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      if (generation !== downloadGeneration.current) return;
+      if (videoUrl) URL.revokeObjectURL(videoUrl);
+      if (vttUrl) URL.revokeObjectURL(vttUrl);
+      setVideoUrl(null);
+      setVttUrl(null);
+      setManifest(null);
+      setError(e instanceof Error ? e.message : "Failed to download captions.");
+    }
   };
 
   const primaryLanguage = manifest?.segments[0]?.language || "en";
@@ -289,7 +306,7 @@ export function EditorialRenderPlayer({ projectId, renderId, onClose }: Editoria
             variant="ghost"
             size="sm"
             aria-label="Close preview player"
-            onClick={onClose}
+            onClick={() => { downloadGeneration.current += 1; onClose(); }}
           >
             <X className="h-3.5 w-3.5" />
           </Button>
@@ -395,7 +412,7 @@ export function EditorialRenderPlayer({ projectId, renderId, onClose }: Editoria
                 variant="outline"
                 size="sm"
                 aria-label="Download captions WebVTT"
-                onClick={downloadVtt}
+                onClick={() => void downloadVtt()}
               >
                 <Download className="h-3.5 w-3.5 mr-1" />
                 Download VTT

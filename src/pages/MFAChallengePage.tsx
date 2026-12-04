@@ -163,7 +163,7 @@ const MFAChallengePage = () => {
               required
             />
           </div>
-          <Button type="submit" className="w-full h-10 bg-ojas hover:bg-ojas-light text-primary-foreground" disabled={loading || code.length !== 6} aria-live="polite">
+          <Button type="submit" className="w-full h-10 bg-ojas hover:bg-ojas-light text-primary-foreground" disabled={loading || !factorId || code.length !== 6} aria-live="polite">
             {loading ? (
               <span className="inline-flex items-center gap-2">
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />

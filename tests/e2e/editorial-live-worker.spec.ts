@@ -530,8 +530,21 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
     const freshRenderCard = reviewerPage.locator('div.rounded-md.border.p-2', { hasText: `rev ${bumpedRev}` }).first();
     await expect(freshRenderCard).toContainText('completed', { timeout: 40_000 });
 
-    // 5. Source withdrawal denial: withdraw release_a -> real export + captions + preview all deny (422).
+    await freshRenderCard.getByRole('button', { name: /preview & captions/i }).click();
+    const openPreview = reviewerPage.getByRole('region', { name: /editorial render preview player/i });
+    const previewDownload = openPreview.getByRole('button', { name: /download captions webvtt/i });
+    await expect(previewDownload).toBeVisible({ timeout: 10_000 });
+
+    // An open preview must recheck authorization before exporting its captions.
     withdrawSeededRelease(seed.evidence_a.release_id, 'Live E2E withdrawal verification');
+    const captionResponse = reviewerPage.waitForResponse((response) =>
+      response.request().method() === 'GET' && new URL(response.url()).pathname.endsWith('/captions'),
+    );
+    await previewDownload.click();
+    expect((await captionResponse).status()).toBe(422);
+    await expect(openPreview.getByRole('alert')).toContainText(/422|withdrawn|authorized|grant/i);
+    await expect(openPreview.locator('video')).toHaveCount(0);
+    await freshRenderCard.getByRole('button', { name: /hide preview/i }).click();
 
     await freshRenderCard.getByRole('button', { name: /^download mp4$/i }).click();
     await expect(reviewerPage.getByRole('alert')).toContainText(/422|withdrawn|authorized|grant/i, { timeout: 10_000 });
