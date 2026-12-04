@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BookOpen, CheckCircle2, FileSearch, FileText, Lightbulb, ShieldAlert, Sparkles } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -118,6 +118,13 @@ interface EditorialProject {
   outline?: { outline_id: string; sections: OutlineSectionSummary[] } | null;
 }
 
+function safeResearchSource(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password ? parsed.href : null;
+  } catch { return null; }
+}
+
 function withUnavailableScriptEvidence(project: EditorialProject): EditorialProject {
   return project.script ? { ...project, script_evidence_status: "unavailable" } : project;
 }
@@ -136,6 +143,9 @@ export default function EditorialWorkbenchPage() {
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
   const [factCheck, setFactCheck] = useState<FactCheckResponse | null>(null);
   const [activeProject, setActiveProject] = useState<EditorialProject | null>(null);
+  const dossierDownloadGeneration = useRef(0);
+  useEffect(() => { dossierDownloadGeneration.current += 1; }, [activeProject?.project_id]);
+  useEffect(() => () => { dossierDownloadGeneration.current += 1; }, []);
   const [approvalNotes, setApprovalNotes] = useState("");
   const [projects, setProjects] = useState<EditorialProject[]>([]);
   const [renders, setRenders] = useState<EditorialRender[]>([]);
@@ -439,6 +449,28 @@ export default function EditorialWorkbenchPage() {
     }
   };
 
+  const downloadDossier = async () => {
+    if (!activeProject || !savedDossier) return;
+    const projectId = activeProject.project_id;
+    const generation = ++dossierDownloadGeneration.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetchWithAuthResponse(`/api/editorial/projects/${projectId}/dossier/export`);
+      const blob = await response.blob();
+      if (generation !== dossierDownloadGeneration.current) return;
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = "research-dossier.json";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
+    } catch (e) {
+      if (generation !== dossierDownloadGeneration.current) return;
+      setError(e instanceof Error ? e.message : "The dossier could not be exported.");
+    } finally { if (generation === dossierDownloadGeneration.current) setLoading(false); }
+  };
+
   const downloadCaptions = async (renderId: string, format: "vtt" | "srt" | "json" = "vtt") => {
     if (!activeProject) return;
     setLoading(true);
@@ -592,6 +624,7 @@ export default function EditorialWorkbenchPage() {
                 </CardHeader>
                 <CardContent className="space-y-3 max-h-[420px] overflow-y-auto">
                   {savedDossier && <p className="text-sm text-muted-foreground">Saved research snapshot. Source eligibility may have changed.</p>}
+                  {savedDossier && activeProject && <Button type="button" variant="outline" disabled={loading} onClick={() => void downloadDossier()}>Download checked dossier</Button>}
                   {Boolean(dossier.potential_conflicts?.length) && (
                     <div className="rounded-md border p-3 text-sm" role="note">
                       <p className="font-medium">Sources may disagree. Review both excerpts before making a claim.</p>
@@ -617,6 +650,7 @@ export default function EditorialWorkbenchPage() {
                         </div>
                       </div>
                       <p className="text-muted-foreground text-xs leading-relaxed">{ev.text}</p>
+                      {safeResearchSource(ev.source_url) && <a href={safeResearchSource(ev.source_url)!} target="_blank" rel="noopener noreferrer" className="inline-block text-ojas-ink underline break-all">Open original source <span className="sr-only">(opens in a new tab)</span></a>}
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <span className="font-mono text-[11px] text-muted-foreground truncate">{ev.evidence_id}</span>
                         <Button
@@ -721,8 +755,9 @@ export default function EditorialWorkbenchPage() {
                     className="rounded-md border bg-background p-2 text-sm"
                     aria-label="Choose an editorial project"
                     value={activeProject?.project_id ?? ""}
-                    disabled={loading}
                     onChange={(event) => {
+                      dossierDownloadGeneration.current += 1;
+                      setLoading(false);
                       const project = projects.find((candidate) => candidate.project_id === event.target.value) ?? null;
                       setActiveProject(project);
                       setDossier(project?.dossier ?? null);

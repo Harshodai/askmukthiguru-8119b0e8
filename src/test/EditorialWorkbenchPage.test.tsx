@@ -104,6 +104,7 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
     fireEvent.click(screen.getByRole("button", { name: /build research dossier/i }));
 
     await screen.findByText("Talk B");
+    expect(screen.getAllByRole("link", { name: /open original source/i })[1]).toHaveAttribute("href", "https://example.invalid/b");
     const useButtons = screen.getAllByRole("button", { name: /use in script/i });
     expect(useButtons).toHaveLength(2);
     fireEvent.click(useButtons[1]);

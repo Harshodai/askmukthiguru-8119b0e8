@@ -371,6 +371,17 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
     expect(projectId).toBeTruthy();
     await projectSelect.selectOption(projectId!);
 
+    await reviewerPage.getByRole('tab', { name: /research dossier/i }).click();
+    const [dossierDownload] = await Promise.all([
+      reviewerPage.waitForEvent('download'),
+      reviewerPage.getByRole('button', { name: /download checked dossier/i }).click(),
+    ]);
+    const dossierReport = JSON.parse(readFileSync((await dossierDownload.path())!, 'utf8'));
+    expect(dossierReport.evidence.map((item: { evidence_id: string }) => item.evidence_id)).toContain(seed.evidence_a.evidence_id);
+    expect(dossierReport.evidence[0]).not.toHaveProperty('text');
+    expect(dossierReport.evidence[0]).not.toHaveProperty('provenance');
+    await reviewerPage.getByRole('tab', { name: /script & fact-check/i }).click();
+
     await expect(reviewerPage.getByTestId('active-script-revision')).toContainText(initialRev, { timeout: 10_000 });
     await reviewerPage.getByPlaceholder('Reviewer notes').fill('Live worker verification approved');
     await reviewerPage.getByRole('button', { name: /approve attached script/i }).click();
@@ -557,6 +568,13 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
       /422|withdrawn|authorized|grant/i,
       { timeout: 10_000 },
     );
+
+    await reviewerPage.getByRole('tab', { name: /research dossier/i }).click();
+    const dossierDenied = reviewerPage.waitForResponse((response) =>
+      response.request().method() === 'GET' && new URL(response.url()).pathname.endsWith('/dossier/export'),
+    );
+    await reviewerPage.getByRole('button', { name: /download checked dossier/i }).click();
+    expect((await dossierDenied).status()).toBe(409);
 
     await authorCtx.close();
     await reviewerCtx.close();

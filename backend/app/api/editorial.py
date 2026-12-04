@@ -37,6 +37,7 @@ from services.editorial.media_render import (
     MediaRenderUnavailable,
     editorial_media_root,
 )
+from services.editorial.research_export import export_research_dossier
 from services.evidence_adapters import (
     MemgraphEvidenceAdapter,
     OKFEvidenceAdapter,
@@ -383,6 +384,33 @@ async def get_editorial_project(
         raise HTTPException(status_code=404, detail="Editorial project not found")
     response.headers["Cache-Control"] = "no-store"
     return await _project_view(svc, proj)
+
+
+@router.get("/projects/{project_id}/dossier/export")
+async def export_project_dossier(
+    project_id: str,
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> Response:
+    svc = get_editorial_service(container)
+    project = await asyncio.to_thread(svc.get_project, project_id)
+    if project is None or project.dossier is None:
+        raise HTTPException(status_code=404, detail="Saved research dossier not found")
+    if svc._evidence_resolver is None:
+        raise HTTPException(status_code=503, detail="Evidence verification unavailable")
+    try:
+        report = await asyncio.to_thread(
+            export_research_dossier, project.dossier, svc._evidence_resolver
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse(
+        report,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": 'attachment; filename="research-dossier.json"',
+        },
+    )
 
 
 @router.post("/projects/{project_id}/script")
