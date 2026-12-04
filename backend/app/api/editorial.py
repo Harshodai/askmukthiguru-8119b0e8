@@ -392,22 +392,31 @@ async def export_project_dossier(
     _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> Response:
+    cache_headers = {"Cache-Control": "private, no-store"}
     svc = get_editorial_service(container)
     project = await asyncio.to_thread(svc.get_project, project_id)
     if project is None or project.dossier is None:
-        raise HTTPException(status_code=404, detail="Saved research dossier not found")
+        raise HTTPException(
+            status_code=404, detail="Saved research dossier not found", headers=cache_headers
+        )
     if svc._evidence_resolver is None:
-        raise HTTPException(status_code=503, detail="Evidence verification unavailable")
+        raise HTTPException(
+            status_code=503, detail="Evidence verification unavailable", headers=cache_headers
+        )
     try:
         report = await asyncio.to_thread(
             export_research_dossier, project.dossier, svc._evidence_resolver
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=str(exc), headers=cache_headers) from exc
+    except EvidenceGovernanceUnavailable as exc:
+        raise HTTPException(
+            status_code=503, detail="Evidence verification unavailable", headers=cache_headers
+        ) from exc
     return JSONResponse(
         report,
         headers={
-            "Cache-Control": "private, no-store",
+            **cache_headers,
             "Content-Disposition": 'attachment; filename="research-dossier.json"',
         },
     )
