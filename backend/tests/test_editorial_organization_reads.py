@@ -34,14 +34,38 @@ class Store:
 
 
 class Projects:
+    status = "unavailable"
+
+    def _project(self):
+        return SimpleNamespace(
+            project_id=TenantContext.get(),
+            title="Title",
+            topic="Topic",
+            status="review",
+            dossier={"secret": "withdrawn dossier excerpt"},
+            script=SimpleNamespace(
+                script_id="script-1",
+                blocks=[SimpleNamespace(block_id="b1", text="script text", secret="hidden")],
+            ),
+        )
+
     def list_projects(self):
-        return [SimpleNamespace(project_id=TenantContext.get())]
+        return [self._project()]
 
     def get_project(self, project_id):
-        return SimpleNamespace(project_id=project_id) if project_id == TenantContext.get() else None
+        return self._project() if project_id == TenantContext.get() else None
 
     def project_read_views(self, projects):
-        return [{"id": p.project_id, "tenant": TenantContext.get()} for p in projects]
+        return [
+            {
+                "id": p.project_id,
+                "tenant": TenantContext.get(),
+                "script_evidence_status": self.status,
+                "dossier": {"text": "withdrawn dossier excerpt"},
+                "script": {"text": "script text"},
+            }
+            for p in projects
+        ]
 
 
 @pytest.fixture
@@ -61,7 +85,7 @@ def test_selected_and_legacy_reads_are_isolated(setup):
     client, store, _ = setup
     h = {"X-Organization-ID": ORG_A}
     assert client.get("/api/editorial/projects", headers=h).json()["projects"] == [
-        {"id": f"org_{ORG_A}", "tenant": f"org_{ORG_A}"}
+        {"project_id": f"org_{ORG_A}", "title": "Title", "topic": "Topic", "status": "review"}
     ]
     assert client.get(f"/api/editorial/projects/org_{ORG_A}", headers=h).status_code == 200
     assert client.get(f"/api/editorial/projects/org_{ORG_A}").status_code == 404
@@ -113,3 +137,34 @@ def test_legacy_claim_cannot_enter_org_or_use_selected_write(setup):
         ).status_code
         == 400
     )
+
+
+def test_org_payload_minimizes_snapshots_and_blocks_unavailable_scripts(setup):
+    client, _, _ = setup
+    h = {"X-Organization-ID": ORG_A}
+    project_id = f"org_{ORG_A}"
+    listing = client.get("/api/editorial/projects", headers=h).json()["projects"][0]
+    assert set(listing) == {"project_id", "title", "topic", "status"}
+    detail = client.get(f"/api/editorial/projects/{project_id}", headers=h).json()
+    assert set(detail) == {
+        "project_id",
+        "title",
+        "topic",
+        "status",
+        "has_dossier",
+        "script_evidence_status",
+    }
+    assert detail["has_dossier"] is True and detail["script_evidence_status"] == "unavailable"
+    assert "withdrawn dossier excerpt" not in str(detail) and "script text" not in str(detail)
+    Projects.status = "eligible"
+    try:
+        detail = client.get(f"/api/editorial/projects/{project_id}", headers=h).json()
+        assert detail["script"] == {
+            "script_id": "script-1",
+            "blocks": [{"block_id": "b1", "text": "script text"}],
+        }
+        assert "withdrawn dossier excerpt" not in str(detail) and "hidden" not in str(detail)
+    finally:
+        Projects.status = "unavailable"
+    legacy = client.get("/api/editorial/projects/legacy").json()
+    assert legacy["dossier"]["text"] == "withdrawn dossier excerpt"

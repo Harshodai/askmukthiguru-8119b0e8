@@ -2401,6 +2401,23 @@
   "editorial.retreat.notice": "e51da20894ce",
   "editorial.retreat.invalid": "23167d087e1b",
   "editorial.retreat.tooLong": "fd0c44699fe7",
-  "editorial.retreat.uncertain": "9ad790aecf6f"
+  "editorial.retreat.uncertain": "9ad790aecf6f",
+  "editorial.organizations.scriptRevision": "3011e8d8f513",
+  "editorial.organizations.scriptUnavailable": "85724a32dab8",
+  "editorial.organizations.readOnly": "071fb0cb106f",
+  "editorial.organizations.loadProjects": "28359c43f02c",
+  "editorial.organizations.noPermission": "ebec99e2393f",
+  "editorial.organizations.chooseProject": "9247ad691f2a",
+  "editorial.organizations.chooseProjectShort": "8ba607b13cd0",
+  "editorial.organizations.savedResearch": "1c4770baa1a8",
+  "editorial.organizations.emptyProject": "f3a7f6febe97",
+  "editorial.organizations.find": "62104acc4aef",
+  "editorial.organizations.workspace": "87bb59ba2f92",
+  "editorial.organizations.defaultWorkspace": "768b9cc42f3a",
+  "editorial.organizations.none": "af1e6174a6c9",
+  "editorial.organizations.projectsError": "23cd23c59529",
+  "editorial.organizations.projectError": "c56afd13044d",
+  "editorial.organizations.discoveryError": "7361d5688b1b",
+  "editorial.organizations.projectsReadOnly": "64cccec6bf6e"
  }
 }

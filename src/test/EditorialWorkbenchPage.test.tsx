@@ -5,6 +5,13 @@ import EditorialWorkbenchPage from "@/admin/pages/EditorialWorkbenchPage";
 const mockFetchWithAuth = vi.fn();
 const mockFetchWithAuthResponse = vi.fn();
 
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: { auth: {
+    getSession: async () => ({ data: { session: { user: { id: "user-a" } } } }),
+    onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }),
+  } },
+}));
+
 vi.mock("@/admin/lib/api", () => ({
   fetchWithAuth: (...args: unknown[]) => mockFetchWithAuth(...args),
   fetchWithAuthResponse: (...args: unknown[]) => mockFetchWithAuthResponse(...args),
@@ -25,6 +32,7 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
       throw new Error(`Unexpected ${path}`);
     });
     render(<EditorialWorkbenchPage />);
+    await screen.findByRole("button", { name: /find organizations/i });
     fireEvent.change(screen.getByLabelText(/session theme/i), { target: { value: "Presence" } });
     fireEvent.change(screen.getByLabelText(/audience/i), { target: { value: "New participants" } });
     fireEvent.change(screen.getByLabelText(/session goal/i), { target: { value: "Explore attention" } });
@@ -41,8 +49,9 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
     expect(calls.some(([url]) => /approve|publish/.test(url))).toBe(false);
   });
 
-  it("requires complete session details before creating a project", () => {
+  it("requires complete session details before creating a project", async () => {
     render(<EditorialWorkbenchPage />);
+    await screen.findByRole("button", { name: /find organizations/i });
     fireEvent.click(screen.getByRole("button", { name: /prepare draft session/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(/enter a theme/i);
     expect(mockFetchWithAuth).not.toHaveBeenCalled();
@@ -58,6 +67,7 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
       return project;
     });
     render(<EditorialWorkbenchPage />);
+    await screen.findByRole("button", { name: /find organizations/i });
     for (const [name, value] of [[/session theme/i, "Presence"], [/audience/i, "Group"], [/session goal/i, "Reflection"], [/duration in minutes/i, "45"]] as const) {
       fireEvent.change(screen.getByLabelText(name), { target: { value } });
     }
@@ -71,6 +81,7 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
   it("does not repeat a project create when its outcome is unknown", async () => {
     mockFetchWithAuth.mockRejectedValue(new Error("connection lost"));
     render(<EditorialWorkbenchPage />);
+    await screen.findByRole("button", { name: /find organizations/i });
     for (const [name, value] of [[/session theme/i, "Presence"], [/audience/i, "Group"], [/session goal/i, "Reflection"], [/duration in minutes/i, "45"]] as const) {
       fireEvent.change(screen.getByLabelText(name), { target: { value } });
     }
@@ -167,6 +178,7 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
     });
 
     render(<EditorialWorkbenchPage />);
+    await screen.findByRole("button", { name: /find organizations/i });
     fireEvent.click(screen.getByRole("button", { name: /build research dossier/i }));
 
     await screen.findByText("Talk B");

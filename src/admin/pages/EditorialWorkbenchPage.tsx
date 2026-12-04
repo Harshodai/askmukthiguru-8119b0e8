@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchWithAuth, fetchWithAuthResponse } from "@/admin/lib/api";
 import { EditorialRenderPlayer } from "@/admin/components/EditorialRenderPlayer";
+import { supabase } from "@/integrations/supabase/client";
 
 interface EvidenceItem {
   evidence_id: string;
@@ -130,7 +131,7 @@ function withUnavailableScriptEvidence(project: EditorialProject): EditorialProj
   return project.script ? { ...project, script_evidence_status: "unavailable" } : project;
 }
 
-export default function EditorialWorkbenchPage() {
+function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState("research");
   const [topic, setTopic] = useState("Dissolving suffering and emotional hurt");
@@ -159,6 +160,7 @@ export default function EditorialWorkbenchPage() {
   const [previewRenderId, setPreviewRenderId] = useState<string | null>(null);
   const [sequenceDraft, setSequenceDraft] = useState<SequenceDraftItem[]>([]);
   const [loading, setLoading] = useState(false);
+  useEffect(() => { onBusyChange(loading); }, [loading, onBusyChange]);
   const [error, setError] = useState<string | null>(null);
 
   const runResearch = async () => {
@@ -1047,4 +1049,145 @@ export default function EditorialWorkbenchPage() {
       </Tabs>
     </div>
   );
+}
+
+
+interface OrganizationOption {
+  id: string;
+  name: string;
+  permissions: string[];
+}
+
+interface OrganizationProjectSummary {
+  project_id: string;
+  title: string;
+  topic: string;
+  status: string;
+}
+
+interface OrganizationProjectDetail extends OrganizationProjectSummary {
+  has_dossier: boolean;
+  script_evidence_status: "no_script" | "eligible" | "ineligible" | "unavailable";
+  script?: { script_id: string; blocks: Array<{ block_id: string; text: string }> };
+}
+
+function OrganizationProjects({ organization }: { organization: OrganizationOption }) {
+  const { t } = useTranslation();
+  const [projects, setProjects] = useState<OrganizationProjectSummary[]>([]);
+  const [project, setProject] = useState<OrganizationProjectDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, []);
+  const headers = { "X-Organization-ID": organization.id };
+
+  const loadProjects = async () => {
+    const current = ++generation.current;
+    setProject(null);
+    setProjects([]);
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await fetchWithAuth<{ projects: OrganizationProjectSummary[] }>("/api/editorial/projects", { headers });
+      if (current === generation.current) setProjects(result.projects);
+    } catch (e) {
+      if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.organizations.projectsError", "Projects could not be loaded."));
+    } finally {
+      if (current === generation.current) setLoading(false);
+    }
+  };
+
+  const selectProject = async (id: string) => {
+    const current = ++generation.current;
+    setProject(null);
+    setError(null);
+    if (!id) { setLoading(false); return; }
+    setLoading(true);
+    try {
+      const result = await fetchWithAuth<OrganizationProjectDetail>(`/api/editorial/projects/${encodeURIComponent(id)}`, { headers });
+      if (current === generation.current) setProject(result);
+    } catch (e) {
+      if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.organizations.projectError", "Project could not be loaded."));
+    } finally {
+      if (current === generation.current) setLoading(false);
+    }
+  };
+
+  return <section className="space-y-4" aria-label="Organization projects">
+    <h1 className="text-2xl font-semibold">Editorial Intelligence Workbench</h1>
+    <p className="text-sm text-muted-foreground">{organization.name}: {t("editorial.organizations.projectsReadOnly", "Projects are read-only.")} {t("editorial.organizations.readOnly", "Editing, research, exports and media are unavailable in organization workspaces.")}</p>
+    {error && <p role="alert">{error}</p>}
+    <Button onClick={() => void loadProjects()} disabled={loading || !organization.permissions.includes("editorial.read")}>{t("editorial.organizations.loadProjects", "Load Projects")}</Button>
+    {!organization.permissions.includes("editorial.read") && <p>{t("editorial.organizations.noPermission", "You do not have permission to view projects in this organization.")}</p>}
+    {projects.length > 0 && <label className="block text-sm">{t("editorial.organizations.chooseProject", "Choose an editorial project")}
+      <select className="ml-2 rounded-md border bg-background p-2" defaultValue="" onChange={(event) => void selectProject(event.target.value)}>
+        <option value="">{t("editorial.organizations.chooseProjectShort", "Choose a project")}</option>
+        {projects.map((item) => <option key={item.project_id} value={item.project_id}>{item.title} · {item.status}</option>)}
+      </select>
+    </label>}
+    {project && <Card><CardHeader><CardTitle>{project.title}</CardTitle><CardDescription>{project.topic} · {project.status}</CardDescription></CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {project.has_dossier && <p className="font-medium">{t("editorial.organizations.savedResearch", "Saved research")}</p>}
+        {project.script && project.script_evidence_status === "eligible" && <><p className="font-medium">{t("editorial.organizations.scriptRevision", "Script revision")}: {project.script.script_id}</p>{project.script.blocks.map((block) => <p key={block.block_id}>{block.text}</p>)}</>}
+        {project.script_evidence_status !== "no_script" && project.script_evidence_status !== "eligible" && <p>{t("editorial.organizations.scriptUnavailable", "Script text is unavailable until its evidence is verified.")}</p>}
+        {!project.has_dossier && project.script_evidence_status === "no_script" && <p>{t("editorial.organizations.emptyProject", "No saved research or script.")}</p>}
+      </CardContent></Card>}
+  </section>;
+}
+
+function EditorialWorkspace() {
+  const { t } = useTranslation();
+  const [organizations, setOrganizations] = useState<OrganizationOption[] | null>(null);
+  const [organizationId, setOrganizationId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [discoveryLoading, setDiscoveryLoading] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const discoveryGeneration = useRef(0);
+  useEffect(() => () => { discoveryGeneration.current += 1; }, []);
+  const discover = async () => {
+    const current = ++discoveryGeneration.current;
+    setDiscoveryLoading(true);
+    setDiscoveryError(null);
+    try {
+      const result = await fetchWithAuth<{ organizations: OrganizationOption[] }>("/api/organizations");
+      if (current === discoveryGeneration.current) setOrganizations(result.organizations);
+    } catch (e) {
+      if (current === discoveryGeneration.current) setDiscoveryError(e instanceof Error ? e.message : t("editorial.organizations.discoveryError", "Organizations could not be loaded."));
+    } finally {
+      if (current === discoveryGeneration.current) setDiscoveryLoading(false);
+    }
+  };
+  const selected = organizations?.find((organization) => organization.id === organizationId);
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center gap-3">
+      <Button variant="outline" onClick={() => void discover()} disabled={busy || discoveryLoading || Boolean(organizationId)}>{t("editorial.organizations.find", "Find organizations")}</Button>
+      {organizations && <label className="text-sm">{t("editorial.organizations.workspace", "Workspace")}
+        <select aria-label={t("editorial.organizations.workspace", "Workspace")} className="ml-2 rounded-md border bg-background p-2" value={organizationId} disabled={busy} onChange={(event) => setOrganizationId(event.target.value)}>
+          <option value="">{t("editorial.organizations.defaultWorkspace", "Default editorial workspace")}</option>
+          {organizations.map((organization) => <option value={organization.id} key={organization.id}>{organization.name}</option>)}
+        </select>
+      </label>}
+      {organizations?.length === 0 && <span className="text-sm">{t("editorial.organizations.none", "No active organizations available.")}</span>}
+    </div>
+    {discoveryError && <p role="alert">{discoveryError}</p>}
+    {selected ? <OrganizationProjects key={selected.id} organization={selected} /> : <LegacyEditorialWorkbench onBusyChange={setBusy} />}
+  </div>;
+}
+
+export default function EditorialWorkbenchPage() {
+  const [userId, setUserId] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    let generation = 0;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      generation += 1;
+      if (active) setUserId(session?.user?.id ?? null);
+    });
+    const initial = generation;
+    void supabase.auth.getSession().then(({ data: { session } }) => {
+      if (active && generation === initial) setUserId(session?.user?.id ?? null);
+    }).catch(() => { if (active && generation === initial) setUserId(null); });
+    return () => { active = false; subscription.unsubscribe(); };
+  }, []);
+  return userId ? <EditorialWorkspace key={userId} /> : null;
 }

@@ -82,7 +82,7 @@ _require_org_editorial_read = require_organization_permission("editorial.read")
 
 async def _editorial_project_reader(
     request: Request, admin: dict = Depends(_require_admin)
-) -> AsyncIterator[dict]:
+) -> AsyncIterator[bool]:
     selected = request.headers.get("x-organization-id")
     if selected is None:
         tenant = _legacy_editorial_tenant(admin)
@@ -94,7 +94,7 @@ async def _editorial_project_reader(
         access = await _require_org_editorial_read(user=admin, organization_id=organization_id)
         tenant = access.tenant_id
     with TenantContext.scope(tenant):
-        yield admin
+        yield selected is not None
 
 
 async def _store_errors_as_503() -> AsyncIterator[None]:
@@ -377,15 +377,26 @@ async def _project_view(
     return (await asyncio.to_thread(svc.project_read_views, [project]))[0]
 
 
+def _organization_project_summary(project: EditorialProject) -> dict[str, Any]:
+    return {
+        "project_id": project.project_id,
+        "title": project.title,
+        "topic": project.topic,
+        "status": project.status,
+    }
+
+
 @router.get("/projects")
 async def list_editorial_projects(
     response: Response,
-    _admin: dict = Depends(_editorial_project_reader),
+    _organization: bool = Depends(_editorial_project_reader),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
     projects = await asyncio.to_thread(svc.list_projects)
     response.headers["Cache-Control"] = "no-store"
+    if _organization:
+        return {"projects": [_organization_project_summary(project) for project in projects]}
     return {"projects": await asyncio.to_thread(svc.project_read_views, projects)}
 
 
@@ -411,7 +422,7 @@ async def create_editorial_project(
 async def get_editorial_project(
     project_id: str,
     response: Response,
-    _admin: dict = Depends(_editorial_project_reader),
+    _organization: bool = Depends(_editorial_project_reader),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -419,6 +430,21 @@ async def get_editorial_project(
     if proj is None:
         raise HTTPException(status_code=404, detail="Editorial project not found")
     response.headers["Cache-Control"] = "no-store"
+    if _organization:
+        view = await _project_view(svc, proj)
+        result = {
+            **_organization_project_summary(proj),
+            "has_dossier": proj.dossier is not None,
+            "script_evidence_status": view["script_evidence_status"],
+        }
+        if proj.script is not None and view["script_evidence_status"] == "eligible":
+            result["script"] = {
+                "script_id": proj.script.script_id,
+                "blocks": [
+                    {"block_id": block.block_id, "text": block.text} for block in proj.script.blocks
+                ],
+            }
+        return result
     return await _project_view(svc, proj)
 
 

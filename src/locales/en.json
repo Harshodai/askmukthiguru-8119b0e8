@@ -2885,6 +2885,25 @@
       "invalid": "Enter a theme, audience, goal and duration between 1 and 1440 minutes.",
       "tooLong": "Please shorten the session details.",
       "uncertain": "Project creation could not be confirmed. Load projects and check before trying again."
+    },
+    "organizations": {
+      "scriptRevision": "Script revision",
+      "scriptUnavailable": "Script text is unavailable until its evidence is verified.",
+      "readOnly": "Editing, research, exports and media are unavailable in organization workspaces.",
+      "loadProjects": "Load Projects",
+      "noPermission": "You do not have permission to view projects in this organization.",
+      "chooseProject": "Choose an editorial project",
+      "chooseProjectShort": "Choose a project",
+      "savedResearch": "Saved research",
+      "emptyProject": "No saved research or script.",
+      "find": "Find organizations",
+      "workspace": "Workspace",
+      "defaultWorkspace": "Default editorial workspace",
+      "none": "No active organizations available.",
+      "projectsError": "Projects could not be loaded.",
+      "projectError": "Project could not be loaded.",
+      "discoveryError": "Organizations could not be loaded.",
+      "projectsReadOnly": "Projects are read-only."
     }
   }
 }
