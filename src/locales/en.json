@@ -2871,5 +2871,20 @@
     "explore": "{{count}} teachings · Explore path →",
     "previous": "Previous",
     "next": "Next"
+  },
+  "editorial": {
+    "retreat": {
+      "title": "Retreat session preparation",
+      "description": "Create a research dossier and a starting outline for a session. The outline is a template, not a timed agenda; review and edit the script before use.",
+      "theme": "Session theme",
+      "audience": "Audience",
+      "goal": "Session goal",
+      "duration": "Duration in minutes",
+      "create": "Prepare draft session",
+      "notice": "This creates a draft. Sources and content require review; nothing is approved or published automatically.",
+      "invalid": "Enter a theme, audience, goal and duration between 1 and 1440 minutes.",
+      "tooLong": "Please shorten the session details.",
+      "uncertain": "Project creation could not be confirmed. Load projects and check before trying again."
+    }
   }
 }

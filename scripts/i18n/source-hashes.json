@@ -2390,6 +2390,17 @@
   "learningPaths.empty": "60e2dc15ec52",
   "learningPaths.explore": "2c589ab3d2d4",
   "learningPaths.previous": "a57b08a480b8",
-  "learningPaths.next": "1ff57a29d7c9"
+  "learningPaths.next": "1ff57a29d7c9",
+  "editorial.retreat.title": "5bd8f1983658",
+  "editorial.retreat.description": "29ba3878856a",
+  "editorial.retreat.theme": "c82adc4456a8",
+  "editorial.retreat.audience": "545c02357695",
+  "editorial.retreat.goal": "b6c1676dea71",
+  "editorial.retreat.duration": "91d752886859",
+  "editorial.retreat.create": "f0db5f59c56b",
+  "editorial.retreat.notice": "e51da20894ce",
+  "editorial.retreat.invalid": "23167d087e1b",
+  "editorial.retreat.tooLong": "fd0c44699fe7",
+  "editorial.retreat.uncertain": "9ad790aecf6f"
  }
 }

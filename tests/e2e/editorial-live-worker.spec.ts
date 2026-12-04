@@ -311,6 +311,15 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
     await signInAdminWithTotp(authorPage, liveFixtures.author);
     await expect(authorPage.getByRole('heading', { name: /editorial intelligence workbench/i })).toBeVisible();
 
+    // Session preparation uses the real authorized project/dossier/brief/outline endpoints.
+    await authorPage.getByLabel('Session theme').fill('Fixture retreat session');
+    await authorPage.getByLabel('Audience').fill('Fixture participants');
+    await authorPage.getByLabel('Session goal').fill('Explore quiet attention');
+    await authorPage.getByLabel('Duration in minutes').fill('45');
+    await authorPage.getByRole('button', { name: /prepare draft session/i }).click();
+    await expect(authorPage.getByText(/opening framing \(editorial narration\)/i)).toBeVisible({ timeout: 20_000 });
+    await authorPage.getByRole('tab', { name: /research dossier/i }).click();
+
     await authorPage.getByPlaceholder('Editorial topic').fill(projectTopic);
     await authorPage.getByPlaceholder('Editorial objective').fill('Verify claim-grounded render and captions');
     await authorPage.getByRole('button', { name: /build research dossier/i }).click();

@@ -15,6 +15,72 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
     vi.clearAllMocks();
   });
 
+  it("prepares a retreat draft using the existing governed project workflow", async () => {
+    const project = { project_id: "retreat-1", title: "Presence", topic: "Presence", status: "idea", script_evidence_status: "no_script" };
+    mockFetchWithAuth.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/projects") return project;
+      if (path.endsWith("/dossier")) return { ...project, dossier: { dossier_id: "d", topic: "Presence", evidence_items: [], existing_coverage_count: 0, teacher_coverage: {}, source_type_coverage: {}, underexplored_angles: [] } };
+      if (path.endsWith("/brief")) return project;
+      if (path.endsWith("/outline")) return { ...project, outline: { outline_id: "o", sections: [{ order: 1, heading: "Opening", epistemic_role: "editorial_narration", notes: "Draft" }] } };
+      throw new Error(`Unexpected ${path}`);
+    });
+    render(<EditorialWorkbenchPage />);
+    fireEvent.change(screen.getByLabelText(/session theme/i), { target: { value: "Presence" } });
+    fireEvent.change(screen.getByLabelText(/audience/i), { target: { value: "New participants" } });
+    fireEvent.change(screen.getByLabelText(/session goal/i), { target: { value: "Explore attention" } });
+    fireEvent.change(screen.getByLabelText(/duration in minutes/i), { target: { value: "45" } });
+    fireEvent.click(screen.getByRole("button", { name: /prepare draft session/i }));
+    await screen.findByText(/\[editorial_narration\] opening/i);
+    const calls = mockFetchWithAuth.mock.calls;
+    const payload = JSON.parse(calls[0][1].body);
+    expect(payload).toMatchObject({ title: "Presence", topic: "Presence", target_format: "retreat_session" });
+    expect(payload.objective).toContain("Audience: New participants");
+    expect(payload.objective).toContain("Session goal: Explore attention");
+    expect(payload.objective).toContain("Duration: 45 minutes");
+    expect(calls.map(([url]) => url)).toEqual(["/api/editorial/projects", "/api/editorial/projects/retreat-1/dossier", "/api/editorial/projects/retreat-1/brief", "/api/editorial/projects/retreat-1/outline"]);
+    expect(calls.some(([url]) => /approve|publish/.test(url))).toBe(false);
+  });
+
+  it("requires complete session details before creating a project", () => {
+    render(<EditorialWorkbenchPage />);
+    fireEvent.click(screen.getByRole("button", { name: /prepare draft session/i }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/enter a theme/i);
+    expect(mockFetchWithAuth).not.toHaveBeenCalled();
+  });
+
+  it("reuses the created project after a later preparation step fails", async () => {
+    const project = { project_id: "retry-1", title: "Presence", topic: "Presence", status: "idea", script_evidence_status: "no_script" };
+    let briefAttempts = 0;
+    mockFetchWithAuth.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/projects") return project;
+      if (path.endsWith("/dossier")) return project;
+      if (path.endsWith("/brief") && briefAttempts++ === 0) throw new Error("temporary failure");
+      return project;
+    });
+    render(<EditorialWorkbenchPage />);
+    for (const [name, value] of [[/session theme/i, "Presence"], [/audience/i, "Group"], [/session goal/i, "Reflection"], [/duration in minutes/i, "45"]] as const) {
+      fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: /prepare draft session/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("temporary failure");
+    fireEvent.click(screen.getByRole("button", { name: /prepare draft session/i }));
+    await waitFor(() => expect(mockFetchWithAuth.mock.calls.some(([url]) => url.endsWith("/outline"))).toBe(true));
+    expect(mockFetchWithAuth.mock.calls.filter(([url]) => url === "/api/editorial/projects")).toHaveLength(1);
+  });
+
+  it("does not repeat a project create when its outcome is unknown", async () => {
+    mockFetchWithAuth.mockRejectedValue(new Error("connection lost"));
+    render(<EditorialWorkbenchPage />);
+    for (const [name, value] of [[/session theme/i, "Presence"], [/audience/i, "Group"], [/session goal/i, "Reflection"], [/duration in minutes/i, "45"]] as const) {
+      fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: /prepare draft session/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("connection lost");
+    fireEvent.click(screen.getByRole("button", { name: /prepare draft session/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not be confirmed/i);
+    expect(mockFetchWithAuth).toHaveBeenCalledTimes(1);
+  });
+
   it("populates script fields from research dossier selection and displays project/render revisions", async () => {
     let evidenceStatus = "eligible";
     mockFetchWithAuth.mockImplementation(async (path: string) => {

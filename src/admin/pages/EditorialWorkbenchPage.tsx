@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { BookOpen, CheckCircle2, FileSearch, FileText, Lightbulb, ShieldAlert, Sparkles } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -130,10 +131,16 @@ function withUnavailableScriptEvidence(project: EditorialProject): EditorialProj
 }
 
 export default function EditorialWorkbenchPage() {
+  const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState("research");
   const [topic, setTopic] = useState("Dissolving suffering and emotional hurt");
   const [objective, setObjective] = useState("Create a deeply sourced 10-minute teaching exploration");
   const [teacherScope, setTeacherScope] = useState("");
+  const [retreatTheme, setRetreatTheme] = useState("");
+  const [retreatAudience, setRetreatAudience] = useState("");
+  const [retreatGoal, setRetreatGoal] = useState("");
+  const [retreatMinutes, setRetreatMinutes] = useState("");
+  const retreatAttempt = useRef<{ key: string; project?: EditorialProject; uncertain: boolean } | null>(null);
   const [dossier, setDossier] = useState<DossierResponse | null>(null);
   const [savedDossier, setSavedDossier] = useState(false);
   const [opportunities, setOpportunities] = useState<OpportunityItem[]>([]);
@@ -227,22 +234,34 @@ export default function EditorialWorkbenchPage() {
     }
   };
 
-  const createAndBuildProjectBrief = async () => {
+  const createAndBuildProjectBrief = async (context?: { topic: string; objective: string; targetFormat: string }) => {
     setLoading(true);
     setError(null);
     try {
-      const created = await fetchWithAuth<EditorialProject>("/api/editorial/projects", {
-        method: "POST",
-        body: JSON.stringify({ title: topic, topic, objective }),
-      });
+      const projectTopic = context?.topic ?? topic;
+      const projectObjective = context?.objective ?? objective;
+      const key = JSON.stringify([projectTopic, projectObjective, context?.targetFormat, teacherScope]);
+      if (context && retreatAttempt.current && retreatAttempt.current.key !== key) retreatAttempt.current = null;
+      if (context && retreatAttempt.current?.uncertain) {
+        throw new Error(t('editorial.retreat.uncertain', 'Project creation could not be confirmed. Load projects and check before trying again.'));
+      }
+      if (context && !retreatAttempt.current) retreatAttempt.current = { key, uncertain: true };
+      const created = retreatAttempt.current?.key === key && retreatAttempt.current.project
+        ? retreatAttempt.current.project
+        : await fetchWithAuth<EditorialProject>("/api/editorial/projects", {
+          method: "POST",
+          body: JSON.stringify({ title: projectTopic, topic: projectTopic, objective: projectObjective,
+            ...(context ? { target_format: context.targetFormat } : {}) }),
+        });
+      if (context && retreatAttempt.current) { retreatAttempt.current.project = created; retreatAttempt.current.uncertain = false; }
       setActiveProject(created);
       setRenders([]);
       setPreviewRenderId(null);
       setSequenceDraft([]);
-      setProjects((current) => [created, ...current]);
+      setProjects((current) => [created, ...current.filter((project) => project.project_id !== created.project_id)]);
       const researched = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/dossier`, {
         method: "POST",
-        body: JSON.stringify({ topic, objective, teacher_scope: teacherScope || null, max_evidence: 15 }),
+        body: JSON.stringify({ topic: projectTopic, objective: projectObjective, teacher_scope: teacherScope || null, max_evidence: 15 }),
       });
       setActiveProject(researched);
       if (researched.dossier) {
@@ -264,11 +283,29 @@ export default function EditorialWorkbenchPage() {
       setProjects((current) => current.map((project) =>
         project.project_id === outlined.project_id ? outlined : project
       ));
+      if (context) setActiveTab("script");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create editorial brief & outline");
     } finally {
       setLoading(false);
     }
+  };
+
+  const prepareRetreat = () => {
+    const theme = retreatTheme.trim();
+    const audience = retreatAudience.trim();
+    const goal = retreatGoal.trim();
+    const minutes = Number(retreatMinutes);
+    if (theme.length < 2 || !audience || !goal || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      setError(t('editorial.retreat.invalid', 'Enter a theme, audience, goal and duration between 1 and 1440 minutes.'));
+      return;
+    }
+    const context = `Audience: ${audience}\nSession goal: ${goal}\nDuration: ${minutes} minutes`;
+    if (theme.length > 200 || context.length > 1000) {
+      setError(t('editorial.retreat.tooLong', 'Please shorten the session details.'));
+      return;
+    }
+    void createAndBuildProjectBrief({ topic: theme, objective: context, targetFormat: 'retreat_session' });
   };
 
   const attachProjectScript = async (append = false) => {
@@ -552,6 +589,23 @@ export default function EditorialWorkbenchPage() {
         </div>
       )}
 
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('editorial.retreat.title', 'Retreat session preparation')}</CardTitle>
+          <CardDescription>{t('editorial.retreat.description', 'Create a research dossier and a starting outline for a session. The outline is a template, not a timed agenda; review and edit the script before use.')}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-sm"><span>{t('editorial.retreat.theme', 'Session theme')}</span><Input value={retreatTheme} onChange={(event) => setRetreatTheme(event.target.value)} maxLength={200} /></label>
+            <label className="space-y-1 text-sm"><span>{t('editorial.retreat.audience', 'Audience')}</span><Input value={retreatAudience} onChange={(event) => setRetreatAudience(event.target.value)} maxLength={300} /></label>
+            <label className="space-y-1 text-sm"><span>{t('editorial.retreat.goal', 'Session goal')}</span><Input value={retreatGoal} onChange={(event) => setRetreatGoal(event.target.value)} maxLength={600} /></label>
+            <label className="space-y-1 text-sm"><span>{t('editorial.retreat.duration', 'Duration in minutes')}</span><Input type="number" min={1} max={1440} value={retreatMinutes} onChange={(event) => setRetreatMinutes(event.target.value)} /></label>
+          </div>
+          <Button type="button" disabled={loading} onClick={prepareRetreat}>{t('editorial.retreat.create', 'Prepare draft session')}</Button>
+          <p className="text-xs text-muted-foreground">{t('editorial.retreat.notice', 'This creates a draft. Sources and content require review; nothing is approved or published automatically.')}</p>
+        </CardContent>
+      </Card>
+
       <Tabs
         value={activeTab}
         onValueChange={(nextTab) => {
@@ -736,7 +790,7 @@ export default function EditorialWorkbenchPage() {
                 <Button onClick={runFactCheck} disabled={loading || !dossier}>
                   Verify Claim & Attribution
                 </Button>
-                <Button variant="outline" onClick={createAndBuildProjectBrief} disabled={loading}>
+                <Button variant="outline" onClick={() => void createAndBuildProjectBrief()} disabled={loading}>
                   Create Project, Brief & Outline
                 </Button>
                 <Button variant="secondary" onClick={() => attachProjectScript()} disabled={loading || !activeProject || (!dossier && !activeProject?.dossier)}>
