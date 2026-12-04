@@ -113,6 +113,7 @@ from app.api.ingest import router as ingest_router
 from app.api.learning_paths import router as learning_paths_router
 from app.api.memory import router as memory_router
 from app.api.metrics import router as metrics_router
+from app.api.organizations import router as organizations_router
 from app.api.profile import router as profile_router
 from app.api.push import router as push_router
 from app.api.retention import router as retention_router
@@ -1287,6 +1288,7 @@ if settings.is_production:
         "Content-Type",
         "X-Session-Id",
         "X-Correlation-Id",
+        "X-Organization-ID",
         "Idempotency-Key",
         # Sent by the SPA (src/lib/secondBrainApi.ts, src/admin/lib/api.ts). A header
         # missing here fails the browser preflight, which the UI reports as "failed (—)".
@@ -1301,6 +1303,7 @@ else:
         "Content-Type",
         "X-Session-Id",
         "X-Correlation-Id",
+        "X-Organization-ID",
         "Idempotency-Key",
         "X-Test-Key",
         "X-Brain-Unlock",
@@ -1800,6 +1803,7 @@ app.include_router(cancel_flow_router, prefix="/api")
 app.include_router(compliance_router)
 app.include_router(retention_router)
 app.include_router(learning_paths_router)
+app.include_router(organizations_router)
 app.include_router(ritual_router)
 app.include_router(metrics_router)
 app.include_router(healing_course_router)

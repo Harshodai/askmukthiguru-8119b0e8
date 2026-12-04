@@ -61,3 +61,29 @@ DO $$ BEGIN
    RAISE EXCEPTION 'Account deletion removed another user membership';
  END IF;
 END $$;
+\ir ../../../supabase/migrations/20261204040000_organization_discovery.sql
+INSERT INTO auth.users VALUES ('33333333-3333-4333-8333-333333333333');
+INSERT INTO public.organization_memberships(organization_id,user_id,permissions,active) VALUES
+ ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','22222222-2222-4222-8222-222222222222',ARRAY['editorial.read'],false),
+ ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','33333333-3333-4333-8333-333333333333',ARRAY['editorial.read'],true);
+DO $$ BEGIN
+ IF has_function_privilege('authenticated','public.list_user_organizations(uuid)','EXECUTE')
+ OR has_function_privilege('anon','public.list_user_organizations(uuid)','EXECUTE')
+ OR NOT has_function_privilege('service_role','public.list_user_organizations(uuid)','EXECUTE') THEN
+   RAISE EXCEPTION 'Discovery function grants incorrect';
+ END IF;
+END $$;
+SET ROLE service_role;
+DO $$ DECLARE orgs jsonb; BEGIN
+ SELECT organizations INTO STRICT orgs FROM public.list_user_organizations('22222222-2222-4222-8222-222222222222');
+ IF jsonb_array_length(orgs) <> 1 OR orgs->0->>'id' <> 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+ OR orgs->0->'permissions' <> '["editorial.write"]'::jsonb OR orgs->0 ? 'tenant_id' THEN
+   RAISE EXCEPTION 'Discovery exposed wrong memberships or fields: %', orgs;
+ END IF;
+END $$;
+RESET ROLE;
+UPDATE public.organizations SET active=false WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+DO $$ DECLARE orgs jsonb; BEGIN
+ SELECT organizations INTO STRICT orgs FROM public.list_user_organizations('22222222-2222-4222-8222-222222222222');
+ IF orgs <> '[]'::jsonb THEN RAISE EXCEPTION 'Inactive organization visible'; END IF;
+END $$;
