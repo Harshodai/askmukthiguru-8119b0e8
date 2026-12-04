@@ -450,6 +450,104 @@ def _apply_export_size_defaults() -> None:
         os.environ.setdefault(key, value)
 
 
+def _install_tracer_provider() -> tuple[str, str]:
+    """Build the TracerProvider (privacy redaction first, then OTLP batch export) and
+    register it globally, reusing an already-registered provider.
+
+    Why shared: the API and the Celery worker must be configured identically
+    (same env, same redaction-before-export ordering). Two copies would drift and
+    a worker could then export unredacted attributes. Raises on failure; each
+    caller decides how to degrade. Returns (service_name, endpoint).
+    """
+    from opentelemetry import trace
+    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    service_name = os.getenv("OTEL_SERVICE_NAME", "mukthiguru-backend")
+    endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://jaeger:4317")
+
+    _apply_export_size_defaults()
+    resource = Resource.create({"service.name": service_name})
+    provider = TracerProvider(resource=resource)
+    otlp_exporter = OTLPSpanExporter(endpoint=endpoint, insecure=True)
+    provider.add_span_processor(PrivacyRedactionSpanProcessor())
+    provider.add_span_processor(BatchSpanProcessor(otlp_exporter))
+
+    current_provider = trace.get_tracer_provider()
+    if isinstance(current_provider, TracerProvider):
+        existing_processors = getattr(
+            getattr(current_provider, "_active_span_processor", None), "_span_processors", ()
+        )
+        if not any(isinstance(p, PrivacyRedactionSpanProcessor) for p in existing_processors):
+            active_proc = getattr(current_provider, "_active_span_processor", None)
+            if active_proc is not None and isinstance(existing_processors, tuple):
+                # Prepend so PrivacyRedactionSpanProcessor.on_end() scrubs BEFORE exporters run
+                active_proc._span_processors = (
+                    PrivacyRedactionSpanProcessor(),
+                ) + existing_processors
+            else:
+                current_provider.add_span_processor(PrivacyRedactionSpanProcessor())
+        logger.info(
+            "OpenTelemetry TracerProvider already registered globally; reusing existing provider."
+        )
+    else:
+        trace.set_tracer_provider(provider)
+    return service_name, endpoint
+
+
+def _warn_if_collector_unreachable(endpoint: str) -> None:
+    # Say so out loud when the spans have nowhere to go. Tracing that
+    # silently discards everything is worse than tracing that is off,
+    # because it reads as covered.
+    if _collector_reachable(endpoint) is False:
+        logger.warning(
+            "OpenTelemetry is ENABLED but no OTLP collector is listening at %s — "
+            "every span produced by this process will be discarded. "
+            "Start one with `docker compose --profile observability up -d jaeger` "
+            "(UI on :16686), point OTEL_EXPORTER_OTLP_ENDPOINT at an existing "
+            "collector, or set OTEL_ENABLED=false to stop paying for spans "
+            "nobody receives.",
+            endpoint,
+        )
+
+
+_WORKER_INITIALIZED = False
+
+
+def init_worker_observability(**_kw: Any) -> bool:
+    """Give a Celery worker process the same tracing setup as the API (26.9.3).
+
+    Why: init_observability is FastAPI-only, so in a deployed worker the spans from
+    workflow_telemetry (outbox, media render, celery.run) hit the no-op default
+    provider and vanished. Connected to Celery's worker_process_init, which fires in
+    each prefork child (a provider created in the parent would not survive the fork:
+    the batch exporter thread does not). Never raises: a tracing fault must not stop
+    a worker from consuming tasks. No FastAPI/LangChain instrumentation here; the
+    worker has no app and workflow_telemetry creates its own spans.
+    """
+    global _WORKER_INITIALIZED
+
+    if not _is_enabled():
+        logger.info("OpenTelemetry tracing disabled by OTEL_ENABLED=false (worker).")
+        return False
+    if _WORKER_INITIALIZED:
+        return True
+    try:
+        _service_name, endpoint = _install_tracer_provider()
+    except ImportError as exc:
+        logger.info("OpenTelemetry packages not installed; worker tracing skipped. (%s)", exc)
+        return False
+    except Exception as exc:
+        logger.warning("Failed to initialize OpenTelemetry tracing in worker: %s", exc)
+        return False
+    _WORKER_INITIALIZED = True
+    logger.info("OpenTelemetry tracing initialized in worker: endpoint=%s", endpoint)
+    _warn_if_collector_unreachable(endpoint)
+    return True
+
+
 def init_observability(app: FastAPI) -> bool:
     """
     Initialize OpenTelemetry tracing.
@@ -469,50 +567,18 @@ def init_observability(app: FastAPI) -> bool:
 
     try:
         from openinference.instrumentation.langchain import LangChainInstrumentor
-        from opentelemetry import trace
-        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
         from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-        from opentelemetry.sdk.resources import Resource
-        from opentelemetry.sdk.trace import TracerProvider
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
     except ImportError as exc:
         logger.info("OpenTelemetry packages not installed; skipping tracing. (%s)", exc)
         return False
 
     try:
-        service_name = os.getenv("OTEL_SERVICE_NAME", "mukthiguru-backend")
-        endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://jaeger:4317")
         excluded_urls = os.getenv(
             "OTEL_PYTHON_FASTAPI_EXCLUDED_URLS",
             DEFAULT_FASTAPI_EXCLUDED_URLS,
         )
 
-        _apply_export_size_defaults()
-        resource = Resource.create({"service.name": service_name})
-        provider = TracerProvider(resource=resource)
-        otlp_exporter = OTLPSpanExporter(endpoint=endpoint, insecure=True)
-        provider.add_span_processor(PrivacyRedactionSpanProcessor())
-        provider.add_span_processor(BatchSpanProcessor(otlp_exporter))
-
-        current_provider = trace.get_tracer_provider()
-        if isinstance(current_provider, TracerProvider):
-            existing_processors = getattr(
-                getattr(current_provider, "_active_span_processor", None), "_span_processors", ()
-            )
-            if not any(isinstance(p, PrivacyRedactionSpanProcessor) for p in existing_processors):
-                active_proc = getattr(current_provider, "_active_span_processor", None)
-                if active_proc is not None and isinstance(existing_processors, tuple):
-                    # Prepend so PrivacyRedactionSpanProcessor.on_end() scrubs BEFORE exporters run
-                    active_proc._span_processors = (
-                        PrivacyRedactionSpanProcessor(),
-                    ) + existing_processors
-                else:
-                    current_provider.add_span_processor(PrivacyRedactionSpanProcessor())
-            logger.info(
-                "OpenTelemetry TracerProvider already registered globally; reusing existing provider."
-            )
-        else:
-            trace.set_tracer_provider(provider)
+        service_name, endpoint = _install_tracer_provider()
 
         FastAPIInstrumentor.instrument_app(app, excluded_urls=excluded_urls)
         LangChainInstrumentor().instrument()
@@ -525,19 +591,7 @@ def init_observability(app: FastAPI) -> bool:
             excluded_urls,
         )
 
-        # Say so out loud when the spans have nowhere to go. Tracing that
-        # silently discards everything is worse than tracing that is off,
-        # because it reads as covered.
-        if _collector_reachable(endpoint) is False:
-            logger.warning(
-                "OpenTelemetry is ENABLED but no OTLP collector is listening at %s — "
-                "every span produced by this process will be discarded. "
-                "Start one with `docker compose --profile observability up -d jaeger` "
-                "(UI on :16686), point OTEL_EXPORTER_OTLP_ENDPOINT at an existing "
-                "collector, or set OTEL_ENABLED=false to stop paying for spans "
-                "nobody receives.",
-                endpoint,
-            )
+        _warn_if_collector_unreachable(endpoint)
         return True
     except Exception as exc:
         logger.warning("Failed to initialize OpenTelemetry tracing: %s", exc)
