@@ -4,6 +4,8 @@
 
 - **26.8.2 (Luna and Sol):** Paired vector and graph retrieval evaluations now reuse each query embedding and record the same encoder failure in both arms. This makes the retrieval configuration the variable being compared. The focused evaluator suite passed **7 tests**. Real encoder resource limits and approved answer-quality labels remain open.
 
+- **26.9.6 (Sol):** The disposable live outage matrix passed **5 tests in 71.28s** with real chat, ONNX and data services. FastAPI returned governed evidence after a process restart without reseeding. Redis degraded safely, and Qdrant and PostgREST outages returned the expected abstention before recovering. Provider and hosted failure drills remain open.
+
 Feature branch `codex/evidence-platform-integration` started at `c667beec2`, verified against GitHub main. [The prior remediation register](COMPREHENSIVE_REMEDIATION_PR_REGISTER.md) contains the original 25 workstreams. [The November 26 audit](../architecture/2026-11-26-verified-audit-findings.md) records earlier repairs. PRs 110–120 were merged before this work started.
 
 ## Architecture decisions and acceptance evidence

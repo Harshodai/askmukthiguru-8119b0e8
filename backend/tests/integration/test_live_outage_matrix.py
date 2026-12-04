@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from http.client import RemoteDisconnected
 from urllib.parse import urlparse
 
 import pytest
@@ -115,6 +116,31 @@ def test_redis_down_degrades_but_keeps_serving_then_recovers():
     finally:
         _compose("start", "seeker-redis")
     _assert_recovers()
+
+
+def test_api_restart_recovers_governed_serving_without_reseeding():
+    status, before = _chat()
+    assert status == 200
+    _assert_serving(before)
+
+    # Restart only the serving process. The canonical registry and indexes must
+    # remain usable without retaining the previous process's caches.
+    _compose("restart", "seeker-api")
+    deadline = time.monotonic() + REQUEST_TIMEOUT_S
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(BACKEND + "/health", timeout=2) as response:
+                if response.status == 200:
+                    break
+        except (urllib.error.URLError, RemoteDisconnected, TimeoutError):
+            pass
+        time.sleep(1)
+    else:
+        pytest.fail("seeker API did not become healthy after restart")
+
+    status, after = _chat()
+    assert status == 200
+    _assert_serving(after)
 
 
 @pytest.mark.parametrize("service", ["qdrant", "editorial-integration-rest"])
