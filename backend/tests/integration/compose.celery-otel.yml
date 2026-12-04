@@ -41,6 +41,36 @@ services:
       jaeger-test:
         condition: service_started
 
+  celery-otel-api:
+    image: backend-backend:latest
+    entrypoint: [python, -m, tests.integration.celery_otel_fixture_api]
+    working_dir: /workspace/backend
+    environment:
+      <<: *otel-test-env
+      OTEL_SERVICE_NAME: mukthiguru-celery-otel-api-fixture
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/fixture/ready', timeout=2)"
+      interval: 1s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      redis-test:
+        condition: service_healthy
+      jaeger-test:
+        condition: service_started
+      celery-otel-worker:
+        condition: service_started
+
   celery-otel-tests:
     image: backend-backend:latest
     entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
@@ -56,8 +86,8 @@ services:
     read_only: true
     tmpfs: [/tmp, /workspace/backend/data]
     depends_on:
-      celery-otel-worker:
-        condition: service_started
+      celery-otel-api:
+        condition: service_healthy
 
 networks:
   default:

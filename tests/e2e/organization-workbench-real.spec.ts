@@ -171,6 +171,12 @@ async function deleteUser(cfg: SupabaseConfig, userId: string): Promise<void> {
   if (!response.ok) throw new Error(`Fixture user cleanup failed (${response.status})`);
 }
 
+async function cleanFixtureResources(tasks: Array<Promise<unknown>>): Promise<void> {
+  const results = await Promise.allSettled(tasks);
+  const failed = results.filter((result) => result.status === 'rejected').length;
+  if (failed > 0) throw new Error(`Failed to clean up ${failed} local organization fixture resource(s)`);
+}
+
 async function signInAdminWithTotp(page: Page, account: AdminAccount): Promise<void> {
   await page.goto('/admin/login?redirect=%2Fadmin%2Feditorial');
   await dismissSafetyDisclaimer(page);
@@ -197,7 +203,7 @@ test('organization selection enforces membership, foreign isolation and revocati
     supabaseUrl: process.env.SUPABASE_URL || '', anonKey: process.env.SUPABASE_ANON_KEY || '',
     serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
   };
-  if (cfg.supabaseUrl !== 'http://127.0.0.1:55321' || !cfg.anonKey || !cfg.serviceRoleKey) throw new Error('Only the isolated local Auth project on port 55321 is allowed');
+  if (!/^http:\/\/127\.0\.0\.1:(54321|55321)$/.test(cfg.supabaseUrl) || !cfg.anonKey || !cfg.serviceRoleKey) throw new Error('Only local Auth on loopback port 54321 or 55321 is allowed');
   const api = 'http://127.0.0.1:55326';
   const users: string[] = [];
   try {
@@ -237,6 +243,81 @@ test('organization selection enforces membership, foreign isolation and revocati
     await expect(page.getByRole('alert')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Synthetic Team A Project' })).toHaveCount(0);
   } finally {
-    for (const id of users) await deleteUser(cfg, id);
+    await cleanFixtureResources(users.map((id) => deleteUser(cfg, id)));
+  }
+});
+
+test('organization editor persists a project while read-only and revoked members cannot write', async ({ browser }) => {
+  const cfg: SupabaseConfig = {
+    supabaseUrl: process.env.SUPABASE_URL || '', anonKey: process.env.SUPABASE_ANON_KEY || '',
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
+  };
+  if (!/^http:\/\/127\.0\.0\.1:(54321|55321)$/.test(cfg.supabaseUrl) || !cfg.anonKey || !cfg.serviceRoleKey) throw new Error('Only local Auth on loopback port 54321 or 55321 is allowed');
+  const api = 'http://127.0.0.1:55326';
+  const organization = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const users: string[] = [];
+  const contexts = [];
+  try {
+    const editor = await createUser(cfg, 'org-editor', users);
+    const reader = await createUser(cfg, 'org-reader', users);
+    for (const [user, canWrite] of [[editor, true], [reader, false]] as const) {
+      await grantAdminRole(cfg, user.id);
+      const response = await fetch(`${api}/__fixture/seed/${user.id}?can_write=${canWrite}`, {
+        method: 'POST', headers: { 'X-Fixture-Key': 'disposable-org-browser-only' },
+      });
+      expect(response.ok, `Fixture seed failed (${response.status}): ${await response.text()}`).toBeTruthy();
+    }
+    const editorTotp = await enrollVerifiedTotp(cfg, editor.token);
+    const readerTotp = await enrollVerifiedTotp(cfg, reader.token);
+    const editorContext = await browser.newContext();
+    const readerContext = await browser.newContext();
+    contexts.push(editorContext, readerContext);
+    const editorPage = await editorContext.newPage();
+    const readerPage = await readerContext.newPage();
+    await signInAdminWithTotp(editorPage, { ...editor, password: PASSWORD, totpSecret: editorTotp });
+    await editorPage.getByRole('button', { name: /find organizations/i }).click();
+    await editorPage.getByLabel('Workspace').selectOption(organization);
+    const title = `Synthetic persisted project ${Date.now()}`;
+    await editorPage.getByLabel('Project title').fill(title);
+    const creation = editorPage.waitForResponse((response) => response.url() === `${api}/api/editorial/projects` && response.request().method() === 'POST');
+    await editorPage.getByRole('button', { name: /^create project$/i }).click();
+    const created = await creation;
+    expect(created.status(), await created.text()).toBe(201);
+    const editorBearer = (await created.request().allHeaders()).authorization;
+    expect(editorBearer).toMatch(/^Bearer /);
+    await expect(editorPage.getByRole('option', { name: new RegExp(title) })).toBeAttached();
+    await editorPage.reload();
+    await editorPage.getByRole('button', { name: /find organizations/i }).click();
+    await editorPage.getByLabel('Workspace').selectOption(organization);
+    await editorPage.getByRole('button', { name: /load projects/i }).click();
+    await expect(editorPage.getByRole('option', { name: new RegExp(title) })).toBeAttached();
+
+    await signInAdminWithTotp(readerPage, { ...reader, password: PASSWORD, totpSecret: readerTotp });
+    const discovery = readerPage.waitForRequest((request) => request.url() === `${api}/api/organizations`);
+    await readerPage.getByRole('button', { name: /find organizations/i }).click();
+    const readerBearer = (await (await discovery).allHeaders()).authorization;
+    expect(readerBearer).toMatch(/^Bearer /);
+    await readerPage.getByLabel('Workspace').selectOption(organization);
+    await expect(readerPage.getByLabel('Project title')).toHaveCount(0);
+    await readerPage.getByRole('button', { name: /load projects/i }).click();
+    await expect(readerPage.getByRole('option', { name: new RegExp(title) })).toBeAttached();
+    const body = { title: 'Forbidden project', topic: 'Forbidden project' };
+    const forbidden = await readerPage.request.post(`${api}/api/editorial/projects`, {
+      headers: { Authorization: readerBearer!, 'X-Organization-ID': organization }, data: body,
+    });
+    expect(forbidden.status()).toBe(403);
+    const revoke = await editorPage.request.post(`${api}/__fixture/revoke/${editor.id}`, { headers: { 'X-Fixture-Key': 'disposable-org-browser-only' } });
+    expect(revoke.ok()).toBeTruthy();
+    const revokedWrite = await editorPage.request.post(`${api}/api/editorial/projects`, {
+      headers: { Authorization: editorBearer!, 'X-Organization-ID': organization }, data: body,
+    });
+    expect(revokedWrite.status()).toBe(403);
+    await readerPage.getByRole('button', { name: /load projects/i }).click();
+    await expect(readerPage.getByRole('option', { name: /Forbidden project/ })).toHaveCount(0);
+  } finally {
+    await cleanFixtureResources([
+      ...contexts.map((context) => context.close()),
+      ...users.map((id) => deleteUser(cfg, id)),
+    ]);
   }
 });

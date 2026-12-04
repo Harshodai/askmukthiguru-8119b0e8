@@ -85,13 +85,13 @@ def health():
 
 
 @app.post("/__fixture/seed/{user_id}")
-def seed(user_id: str, x_fixture_key: str = Header(default="")):
+def seed(user_id: str, can_write: bool = False, x_fixture_key: str = Header(default="")):
     from uuid import UUID
 
     if x_fixture_key != "disposable-org-browser-only":
         raise HTTPException(404)
     user = str(UUID(user_id))
-    db.rpc("fixture_seed_organization", {"p_user": user}).execute()
+    db.rpc("fixture_seed_organization", {"p_user": user, "p_can_write": can_write}).execute()
     return {"user_id": user}
 
 

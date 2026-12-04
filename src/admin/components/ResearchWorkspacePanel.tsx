@@ -6,7 +6,7 @@
  * the collection or comparison is refreshed. The organization header is the only scope
  * selector; the server re-checks membership and permission on every request.
  */
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,15 +42,33 @@ export function ResearchWorkspacePanel({ organizationId, canWrite }: { organizat
   const [error, setError] = useState<string | null>(null);
   // A response that arrives after the scope changed must be dropped, never shown under the new scope.
   const generation = useRef(0);
-  useEffect(() => { generation.current += 1; setCollections([]); setOpen(null); setResult(null); setSelected([]); }, [organizationId]);
-  useEffect(() => () => { generation.current += 1; }, []);
+  useLayoutEffect(() => {
+    setCollections([]);
+    setOpen(null);
+    setResult(null);
+    setSelected([]);
+    setName("");
+    setEvidenceId("");
+    setError(null);
+    return () => { generation.current += 1; };
+  }, [organizationId]);
   const headers: Record<string, string> = organizationId ? { "X-Organization-ID": organizationId } : {};
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : t("editorial.workspace.error", "The request could not be completed."));
 
   const run = async (action: (current: number) => Promise<void>) => {
     const current = ++generation.current;
     setError(null);
-    try { await action(current); } catch (e) { if (current === generation.current) fail(e); }
+    try {
+      await action(current);
+    } catch (e) {
+      if (current !== generation.current) return;
+      // A failed request can mean current membership or evidence access was lost.
+      setCollections([]);
+      setOpen(null);
+      setResult(null);
+      setSelected([]);
+      fail(e);
+    }
   };
 
   const load = () => run(async (current) => {
@@ -67,26 +85,30 @@ export function ResearchWorkspacePanel({ organizationId, canWrite }: { organizat
   });
   const create = () => run(async (current) => {
     await fetchWithAuth("/api/editorial/collections", { method: "POST", headers, body: JSON.stringify({ name }) });
-    if (current === generation.current) setName("");
+    if (current !== generation.current) return;
+    setName("");
     await load();
   });
-  const addEvidence = () => run(async () => {
+  const addEvidence = () => run(async (current) => {
     if (!open) return;
     await fetchWithAuth(`/api/editorial/collections/${encodeURIComponent(open.id)}/items`, {
       method: "POST", headers, body: JSON.stringify({ kind: "evidence", evidence_id: evidenceId.trim() }),
     });
+    if (current !== generation.current) return;
     setEvidenceId("");
     await show(open.id);
   });
-  const removeItem = (itemId: string) => run(async () => {
+  const removeItem = (itemId: string) => run(async (current) => {
     if (!open) return;
     // 204 has no body, so use the raw-response helper instead of the JSON one.
     await fetchWithAuthResponse(`/api/editorial/collections/${encodeURIComponent(open.id)}/items/${encodeURIComponent(itemId)}`, { method: "DELETE", headers });
+    if (current !== generation.current) return;
     await show(open.id);
   });
-  const removeCollection = () => run(async () => {
+  const removeCollection = () => run(async (current) => {
     if (!open) return;
     await fetchWithAuthResponse(`/api/editorial/collections/${encodeURIComponent(open.id)}`, { method: "DELETE", headers });
+    if (current !== generation.current) return;
     setOpen(null);
     await load();
   });

@@ -28,8 +28,8 @@ services:
     environment:
       ORGANIZATION_BROWSER_DISPOSABLE: "1"
       ORG_REST_URL: http://rest:3000
-      SUPABASE_URL: http://127.0.0.1:55321
-      SUPABASE_JWT_ISSUER: http://127.0.0.1:55321/auth/v1
+      SUPABASE_URL: http://127.0.0.1:${ORG_BROWSER_AUTH_PORT:?required}
+      SUPABASE_JWT_ISSUER: http://127.0.0.1:${ORG_BROWSER_AUTH_PORT:?required}/auth/v1
       SUPABASE_JWKS_URL: http://127.0.0.1:8000/__test/jwks
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"

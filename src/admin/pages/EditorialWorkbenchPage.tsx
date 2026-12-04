@@ -1137,7 +1137,8 @@ function OrganizationProjects({ organization }: { organization: OrganizationOpti
       await fetchWithAuth("/api/editorial/projects", {
         method: "POST", headers, body: JSON.stringify({ title: newTitle.trim(), topic: newTitle.trim() }),
       });
-      if (current === generation.current) setNewTitle("");
+      if (current !== generation.current) return;
+      setNewTitle("");
       await loadProjects();
     } catch (e) {
       if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.workspace.error", "The request could not be completed."));

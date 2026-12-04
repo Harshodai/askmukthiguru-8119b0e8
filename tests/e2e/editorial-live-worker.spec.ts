@@ -391,6 +391,47 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
     await authorPage.getByRole('button', { name: /create project, brief & outline/i }).click();
     await expect(authorPage.getByRole('button', { name: /attach script for review/i })).toBeEnabled({ timeout: 10_000 });
 
+    const programCard = authorPage.getByText('Program plan', { exact: true }).locator('../..');
+    const saveProgram = async () => {
+      const response = authorPage.waitForResponse((res) =>
+        /\/api\/editorial\/projects\/[^/]+\/program$/.test(new URL(res.url()).pathname) &&
+        res.request().method() === 'PUT',
+      );
+      await programCard.getByRole('button', { name: /save program/i }).click();
+      const saved = await response;
+      expect(saved.status()).toBe(200);
+      return saved;
+    };
+    const addSession = programCard.getByRole('button', { name: /add session/i });
+    await expect(addSession).toBeDisabled();
+    await programCard.getByRole('button', { name: /load program/i }).click();
+    await addSession.click();
+    await programCard.getByLabel('Session title').fill('Synthetic opening session');
+    await programCard.getByLabel('Evidence IDs (comma separated)').fill(seed.evidence_a.evidence_id);
+    const firstProgram = await saveProgram();
+    const storedSession = (await firstProgram.json()).program.sessions[0];
+    const seededNotes = 'Synthetic facilitator instructions.';
+    const notesSeed = await authorPage.request.put(firstProgram.url(), {
+      headers: { Authorization: (await firstProgram.request().allHeaders()).authorization! },
+      data: { sessions: [{
+        session_id: storedSession.session_id,
+        title: storedSession.title,
+        evidence_ids: [seed.evidence_a.evidence_id],
+        notes: seededNotes,
+      }] },
+    });
+    expect(notesSeed.ok()).toBe(true);
+    await programCard.getByRole('button', { name: /load program/i }).click();
+    await expect(programCard.getByText(evidenceLine(seed.evidence_a), { exact: true })).toBeVisible();
+    const titleInput = programCard.getByLabel('Session title');
+    await expect(titleInput).toHaveValue('Synthetic opening session');
+    await titleInput.fill('Synthetic revised session');
+    const editedProgram = await saveProgram();
+    expect((await editedProgram.json()).program.sessions[0]).toMatchObject({
+      title: 'Synthetic revised session',
+      notes: seededNotes,
+    });
+
     await authorPage.getByRole('button', { name: /attach script for review/i }).click();
     await expect(authorPage.getByTestId('active-script-revision')).toBeVisible({ timeout: 10_000 });
     const firstRev = (await authorPage.getByTestId('active-script-revision').innerText()).match(
@@ -609,6 +650,9 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
 
     // An open preview must recheck authorization before exporting its captions.
     withdrawSeededRelease(seed.evidence_a.release_id, 'Live E2E withdrawal verification');
+    await programCard.getByRole('button', { name: /load program/i }).click();
+    await expect(programCard.getByText(/unavailable: withdrawn or no longer eligible/i)).toBeVisible();
+    await expect(programCard.getByText(evidenceLine(seed.evidence_a), { exact: true })).toHaveCount(0);
     await authorPage.getByRole('button', { name: collectionBeta }).click();
     await expect(authorPage.getByText('Unavailable: withdrawn or no longer eligible', { exact: true })).toBeVisible();
     await expect(authorPage.getByText(evidenceLine(seed.evidence_a), { exact: true })).toHaveCount(0);

@@ -5,7 +5,7 @@
  * Fixture-backed: every network response (fetchWithAuth is mocked); nothing here proves the
  * server's isolation or withdrawal behavior (backend tests and the disposable-DB runs do).
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ResearchWorkspacePanel } from "@/admin/components/ResearchWorkspacePanel";
 import { ProgramPlanPanel } from "@/admin/components/ProgramPlanPanel";
@@ -69,14 +69,88 @@ describe("ResearchWorkspacePanel", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections/c1/items",
       { method: "POST", headers: H, body: JSON.stringify({ kind: "evidence", evidence_id: "e9" }) }));
   });
+
+  it("ignores a completed write after the user switches organizations", async () => {
+    const secondOrg = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let finishWrite!: () => void;
+    const pendingWrite = new Promise<void>((resolve) => { finishWrite = resolve; });
+    fetchMock.mockImplementation(async (_path: string, init?: { method?: string; headers?: Record<string, string> }) => {
+      if (init?.method === "POST") return pendingWrite;
+      const first = init?.headers?.["X-Organization-ID"] === ORG;
+      return { collections: [{
+        id: first ? "old" : "new",
+        name: first ? "First organization collection" : "Second organization collection",
+        description: "",
+        item_count: 0,
+      }] };
+    });
+    const { rerender } = render(<ResearchWorkspacePanel organizationId={ORG} canWrite />);
+    fireEvent.change(screen.getByLabelText("Collection name"), { target: { value: "First organization draft" } });
+    fireEvent.click(screen.getByRole("button", { name: /create collection/i }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ name: "First organization draft" }),
+    });
+
+    rerender(<ResearchWorkspacePanel organizationId={secondOrg} canWrite />);
+    expect(screen.getByLabelText("Collection name")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Collection name"), { target: { value: "Second organization draft" } });
+    fireEvent.click(screen.getByRole("button", { name: /load collections/i }));
+    await screen.findByRole("button", { name: "Second organization collection" });
+    await act(async () => { finishWrite(); });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Second organization collection" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "First organization collection" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Collection name")).toHaveValue("Second organization draft");
+  });
+
+  it("clears previously opened evidence when the server refuses a write", async () => {
+    const collection = { id: "one", name: "Private collection", description: "", item_count: 1 };
+    fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") throw new Error("Admin access denied");
+      if (path.endsWith("/one")) return { ...collection, items: [{
+        id: "item", kind: "evidence", status: "available",
+        evidence: { source_title: "Source", text: "Private excerpt" },
+      }] };
+      return { collections: [collection] };
+    });
+    render(<ResearchWorkspacePanel organizationId={ORG} canWrite />);
+    fireEvent.click(screen.getByRole("button", { name: /load collections/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Private collection" }));
+    await screen.findByText("Source: Private excerpt");
+    fireEvent.change(screen.getByLabelText("Evidence ID"), { target: { value: "another" } });
+    fireEvent.click(screen.getByRole("button", { name: /add evidence/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Admin access denied");
+    expect(screen.queryByText("Source: Private excerpt")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Private collection" })).not.toBeInTheDocument();
+  });
 });
 
 describe("ProgramPlanPanel", () => {
   beforeEach(() => { fetchMock.mockReset(); });
 
+  it("cannot replace an existing plan until a load succeeds", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("Temporary failure"))
+      .mockResolvedValueOnce({ program: null });
+    render(<ProgramPlanPanel projectId="p1" organizationId={ORG} canWrite />);
+    const add = screen.getByRole("button", { name: /add session/i });
+    const save = screen.getByRole("button", { name: /save program/i });
+    expect(add).toBeDisabled();
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /load program/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Temporary failure");
+    expect(add).toBeDisabled();
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /load program/i }));
+    await waitFor(() => expect(add).toBeEnabled());
+    expect(save).toBeDisabled();
+  });
+
   it("saves ordered sessions with evidence IDs and renders withdrawn teachings as unavailable", async () => {
     fetchMock.mockImplementation(async (_path: string, init?: RequestInit) => ({ program: { sessions: [
-      { session_id: "s1", title: "Opening", notes: "", teachings: [
+      { session_id: "s1", title: "Opening", notes: "Keep the facilitator notes.", teachings: [
         { evidence_id: "e1", status: "available", source_title: "S", text: "live text" },
         { evidence_id: "e2", status: "unavailable" }] }] }, method: init?.method }));
     render(<ProgramPlanPanel projectId="p1" organizationId={ORG} canWrite />);
@@ -86,7 +160,7 @@ describe("ProgramPlanPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /save program/i }));
     await waitFor(() => expect(fetchMock).toHaveBeenLastCalledWith("/api/editorial/projects/p1/program", {
       headers: H, method: "PUT",
-      body: JSON.stringify({ sessions: [{ session_id: "s1", title: "Opening", evidence_ids: ["e1", "e2"] }] }) }));
+      body: JSON.stringify({ sessions: [{ session_id: "s1", title: "Opening", notes: "Keep the facilitator notes.", evidence_ids: ["e1", "e2"] }] }) }));
   });
 });
 
