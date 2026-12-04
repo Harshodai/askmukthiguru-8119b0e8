@@ -16,24 +16,41 @@ services:
       JWT_SECRET: disposable-learning-path-only-secret
       OPENROUTER_API_KEY: disposable-fixture-no-provider-calls
       SUPABASE_URL: http://127.0.0.1:${LEARNING_PATH_AUTH_PORT:-55321}
+      SUPABASE_JWKS_URL: http://127.0.0.1:8000/__test/jwks
       SUPABASE_JWT_AUDIENCE: authenticated
       DEFAULT_CORPUS_ID: learning-fixture
       DEFAULT_TENANT_ID: fixture-a
       CORS_ORIGINS: http://127.0.0.1:4174,http://localhost:4174
       PYTHONPATH: /workspace/backend
+      LEARNING_PATH_JWKS_FILE: /run/learning-path-jwks.json
     volumes:
       - ../../..:/workspace:ro
+      - ${LEARNING_PATH_JWKS_FILE:?Set LEARNING_PATH_JWKS_FILE to the local Auth public JWKS file}:/run/learning-path-jwks.json:ro
       - /dev/null:/workspace/backend/.env:ro
       - /dev/null:/workspace/.env:ro
+    networks:
+      - default
+    command: [learning_path_browser_api:app, --app-dir, tests/integration, --host, 0.0.0.0, --port, "8000"]
+    depends_on:
+      rest:
+        condition: service_started
+  browser-gateway:
+    image: nginx:alpine
+    depends_on:
+      api:
+        condition: service_started
+    volumes:
+      - ./learning_path_browser_gateway.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
       - "127.0.0.1:${LEARNING_PATH_API_PORT:-55472}:8000"
     networks:
       - default
       - browser
-    command: [learning_path_browser_api:app, --app-dir, tests/integration, --host, 0.0.0.0, --port, "8000"]
-    depends_on:
-      rest:
-        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8000/api/health"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
 
 networks:
   browser: {}

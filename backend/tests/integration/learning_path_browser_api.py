@@ -9,16 +9,17 @@ can exercise the same governance RPC used by the service.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import time
 from urllib.parse import urlparse
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import httpx
-import jwt
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from postgrest import SyncPostgrestClient
+from starlette.responses import JSONResponse
 
 from app import telemetry_db
 from app.api import learning_paths
@@ -49,7 +50,18 @@ if (
     raise RuntimeError("Browser fixture accepts only the approved loopback Supabase Auth ports")
 settings.jwt_secret = os.environ.get("JWT_SECRET", "")
 if settings.jwt_secret != "disposable-learning-path-only-secret":
-    raise RuntimeError("Browser fixture requires its isolated signing secret")
+    raise RuntimeError("Browser fixture requires its isolated HS256 fallback secret")
+
+jwks_path = os.environ.get("LEARNING_PATH_JWKS_FILE", "/run/learning-path-jwks.json")
+with open(jwks_path, encoding="utf-8") as jwks_file:
+    jwks_document = json.load(jwks_file)
+keys = jwks_document.get("keys") if isinstance(jwks_document, dict) else None
+if not isinstance(keys, list) or not keys:
+    raise RuntimeError("Mounted local Auth JWKS document has no public keys")
+private_jwk_members = {"d", "p", "q", "dp", "dq", "qi", "k"}
+if any(not isinstance(key, dict) or private_jwk_members.intersection(key) for key in keys):
+    raise RuntimeError("Only public JWKS keys may be mounted into the browser fixture")
+settings.supabase_jwks_url = "http://127.0.0.1:8000/__test/jwks"
 
 db = SyncPostgrestClient(postgrest_url)
 telemetry_db._get_client = lambda: db  # type: ignore[assignment]
@@ -185,25 +197,10 @@ def read_fixture(x_learning_fixture_key: str | None = Header(default=None)) -> d
     return fixture
 
 
-@app.post("/__test/session/{user_id}")
-def signed_browser_session(
-    user_id: UUID, x_learning_fixture_key: str | None = Header(default=None)
-) -> dict:
-    if x_learning_fixture_key != fixture_secret:
-        raise HTTPException(404, "Not found")
-    token = jwt.encode(
-        {
-            "sub": str(user_id),
-            "tenant_id": "fixture-a",
-            "role": "authenticated",
-            "aud": "authenticated",
-            "iss": f"{settings.supabase_url.rstrip('/')}/auth/v1",
-            "exp": int(time.time()) + 300,
-        },
-        settings.jwt_secret,
-        algorithm="HS256",
-    )
-    return {"access_token": token}
+@app.get("/__test/jwks")
+def read_local_auth_jwks() -> JSONResponse:
+    """Serve only the public local Auth keys mounted read-only at startup."""
+    return JSONResponse(jwks_document, headers={"Cache-Control": "public, max-age=60"})
 
 
 @app.post("/__test/withdraw")

@@ -66,16 +66,8 @@ test('signed mobile learner opens a reviewed path and loses its sources after wi
     });
     expect(signedIn.ok()).toBe(true);
     const session = await signedIn.json();
-    // Keep the real local Auth user/session shape while replacing only its
-    // bearer with a short-lived JWT signed by the disposable backend fixture.
-    // The backend has no route to hosted Auth or a hosted database.
-    const fixtureTokenResponse = await page.request.post(`${backendUrl}/__test/session/${user.id}`, {
-      headers: { 'X-Learning-Fixture-Key': fixtureKey },
-    });
-    expect(fixtureTokenResponse.ok()).toBe(true);
-    session.access_token = (await fixtureTokenResponse.json()).access_token;
-    session.expires_in = 300;
-    session.expires_at = Math.floor(Date.now() / 1000) + 300;
+    const tokenHeader = JSON.parse(Buffer.from(session.access_token.split('.')[0], 'base64url').toString());
+    expect(['ES256', 'RS256']).toContain(tokenHeader.alg);
     const storageKey = `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
     await page.addInitScript(({ key, authSession }) => {
       localStorage.setItem(key, JSON.stringify(authSession));
