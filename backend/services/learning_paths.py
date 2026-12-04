@@ -80,6 +80,13 @@ def compile_reviewed_path(
         steps.append(
             {
                 "evidence_id": evidence_id,
+                # Identity, version and speaker state ride with every step so a
+                # reader can tell which exact source revision was resolved now.
+                "source_id": candidate.source_id,
+                "source_version": candidate.source_version,
+                "teacher_id": candidate.teacher_id,
+                "speaker_verified": candidate.speaker_verified,
+                "content_hash": candidate.content_hash,
                 "source_title": candidate.source_title,
                 "source_url": candidate.source_url,
                 "prerequisites": [

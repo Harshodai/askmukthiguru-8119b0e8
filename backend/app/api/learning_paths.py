@@ -1,4 +1,4 @@
-"""Reviewed learning paths. No learner progress is persisted by this API."""
+"""Reviewed learning paths with consent-bound, tenant-scoped learner progress."""
 
 from uuid import UUID, uuid4
 
@@ -17,6 +17,8 @@ from services.auth_service import get_current_user_from_supabase
 from services.evidence_governance import EvidenceGovernanceStore, EvidenceGovernanceUnavailable
 from services.learning_path_store import LearningPathStore
 from services.learning_paths import ReviewedPath, ReviewedPrerequisite, compile_reviewed_path
+from services.memory_outbox import MemoryOutbox
+from services.personalization.restore_fence import require_restore_replay_complete
 from services.tenant_context import get_tenant_id_from_user
 
 
@@ -67,6 +69,11 @@ class DraftInput(BaseModel):
     prerequisites: list[PrerequisiteInput] = Field(default_factory=list, max_length=500)
 
 
+class ProgressInput(BaseModel):
+    evidence_id: str = Field(min_length=1, max_length=256)
+    completed: bool
+
+
 def _identity(user: dict) -> str:
     try:
         return str(UUID(str(user.get("sub") or user.get("id"))))
@@ -106,6 +113,18 @@ def _compile(row: dict, decision: dict, client, tenant: str):
         raise HTTPException(404, "Path evidence unavailable") from None
     except EvidenceGovernanceUnavailable:
         raise HTTPException(503, "Evidence verification unavailable") from None
+
+
+async def _active_progress_receipt(client, user_id: str, tenant: str) -> str:
+    try:
+        receipt = await MemoryOutbox(supabase_client=client).active_consent(
+            user_id=user_id, tenant_id=tenant
+        )
+    except Exception as exc:
+        raise HTTPException(503, "Learning consent could not be verified") from exc
+    if not receipt or not receipt.get("id"):
+        raise HTTPException(403, "Active learning consent is required")
+    return str(receipt["id"])
 
 
 @router.post("/drafts", status_code=201)
@@ -183,3 +202,73 @@ def read_path(
     if not row or not decision:
         raise HTTPException(404, "Path unavailable")
     return _compile(row, decision, client, tenant)
+
+
+# Fenced: per-learner progress is personal data and must not be served after a
+# restore until erasure receipts are replayed. Reviewed-path reads stay open.
+@router.get("/{revision_id}/progress", dependencies=[Depends(require_restore_replay_complete)])
+async def read_progress(
+    revision_id: UUID, response: Response, user: dict = Depends(get_current_user_from_supabase)
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    user_id = _identity(user)
+    tenant, client = get_tenant_id_from_user(user), _client()
+    store = LearningPathStore(client)
+    row, decision = (
+        store.revision(tenant, str(revision_id)),
+        store.decision(tenant, str(revision_id)),
+    )
+    if not row or not decision:
+        raise HTTPException(404, "Path unavailable")
+    path = _compile(row, decision, client, tenant)
+    receipt_id = await _active_progress_receipt(client, user_id, tenant)
+    events = store.progress_events(tenant, user_id, str(revision_id), receipt_id)
+    allowed = {step["evidence_id"] for step in path["steps"]}
+    completed = sorted(
+        evidence_id
+        for evidence_id, event in ((event["evidence_id"], event) for event in events)
+        if evidence_id in allowed and event["event_type"] == "completed"
+    )
+    return {"revision_id": str(revision_id), "completed_evidence_ids": completed}
+
+
+# Fenced for the same reason: writing progress would resurrect erased learner data.
+@router.post(
+    "/{revision_id}/progress",
+    status_code=201,
+    dependencies=[Depends(require_restore_replay_complete)],
+)
+async def record_progress(
+    revision_id: UUID,
+    body: ProgressInput,
+    response: Response,
+    user: dict = Depends(get_current_user_from_supabase),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    user_id = _identity(user)
+    tenant, client = get_tenant_id_from_user(user), _client()
+    store = LearningPathStore(client)
+    row, decision = (
+        store.revision(tenant, str(revision_id)),
+        store.decision(tenant, str(revision_id)),
+    )
+    if not row or not decision:
+        raise HTTPException(404, "Path unavailable")
+    path = _compile(row, decision, client, tenant)
+    if body.evidence_id not in {step["evidence_id"] for step in path["steps"]}:
+        raise HTTPException(404, "Teaching is not part of this path")
+    receipt_id = await _active_progress_receipt(client, user_id, tenant)
+    try:
+        event = store.record_progress(
+            {
+                "tenant_id": tenant,
+                "user_id": user_id,
+                "revision_id": str(revision_id),
+                "evidence_id": body.evidence_id,
+                "event_type": "completed" if body.completed else "reopened",
+                "consent_receipt_id": receipt_id,
+            }
+        )
+    except (APIError, RequestError) as exc:
+        raise HTTPException(503, "Learning progress could not be saved") from exc
+    return {"recorded": True, "event_type": event["event_type"], "evidence_id": body.evidence_id}

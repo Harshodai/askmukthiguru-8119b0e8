@@ -63,3 +63,50 @@ class LearningPathStore:
         return [
             (by_id[row["revision_id"]], row) for row in decisions if row["revision_id"] in by_id
         ]
+
+    def progress_events(
+        self, tenant: str, user_id: str, revision_id: str, consent_receipt_id: str
+    ) -> list[dict]:
+        rows = []
+        while True:
+            page = (
+                self.client.table("learning_path_progress")
+                .select("event_sequence,evidence_id,event_type,created_at")
+                .eq("tenant_id", tenant)
+                .eq("user_id", user_id)
+                .eq("revision_id", revision_id)
+                .eq("consent_receipt_id", consent_receipt_id)
+                .order("event_sequence")
+                .range(len(rows), len(rows) + 499)
+                .execute()
+                .data
+                or []
+            )
+            rows.extend(page)
+            if len(page) < 500:
+                break
+        latest: dict[str, dict] = {}
+        for row in rows or []:
+            latest[row["evidence_id"]] = row
+        return list(latest.values())
+
+    def record_progress(self, row: dict) -> dict:
+        return self.client.table("learning_path_progress").insert(row).execute().data[0]
+
+    def export_progress(self, tenant: str, user_id: str) -> list[dict]:
+        rows = []
+        while True:
+            page = (
+                self.client.table("learning_path_progress")
+                .select("revision_id,evidence_id,event_type,created_at")
+                .eq("tenant_id", tenant)
+                .eq("user_id", user_id)
+                .order("event_sequence")
+                .range(len(rows), len(rows) + 499)
+                .execute()
+                .data
+                or []
+            )
+            rows.extend(page)
+            if len(page) < 500:
+                return rows

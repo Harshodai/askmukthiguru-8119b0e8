@@ -17,7 +17,9 @@ describe('reviewed learning paths', () => {
   beforeEach(() => { session.mockReset(); session.mockResolvedValue({ data: { session: { access_token: 'token' } } }); });
   it('loads the list then rechecks and shows ordered sources and prerequisites', async () => {
     const fetcher = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ paths: [sample], next_offset: null }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => sample });
+      .mockResolvedValueOnce({ ok: true, json: async () => sample })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ revision_id: 'one', completed_evidence_ids: ['a'] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ recorded: true, event_type: 'completed', evidence_id: 'b' }) });
     vi.stubGlobal('fetch', fetcher);
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /attention/i }));
@@ -25,6 +27,10 @@ describe('reviewed learning paths', () => {
     const links = screen.getAllByRole('link', { name: /open source teaching/i });
     expect(links.map((link) => link.getAttribute('href'))).toEqual(['https://example.com/a', 'https://example.com/b']);
     expect(fetcher.mock.calls[1][1]).toMatchObject({ cache: 'no-store', headers: { Authorization: 'Bearer token' } });
+    expect(screen.getByRole('button', { name: /completed/i })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: /mark teaching complete/i }));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(4));
+    expect(fetcher.mock.calls[3][1]).toMatchObject({ method: 'POST', cache: 'no-store', body: JSON.stringify({ evidence_id: 'b', completed: true }) });
   });
   it('does not show stale sources when detail is withdrawn', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ paths: [sample], next_offset: null }) }).mockResolvedValueOnce({ ok: false, status: 404 }));
@@ -32,6 +38,17 @@ describe('reviewed learning paths', () => {
     fireEvent.click(await screen.findByRole('button', { name: /attention/i }));
     expect(await screen.findByText(/no longer available/i)).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /open source teaching/i })).not.toBeInTheDocument();
+  });
+  it('does not track progress without consent and links to consent settings', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ paths: [sample], next_offset: null }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => sample })
+      .mockResolvedValueOnce({ ok: false, status: 403 }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /attention/i }));
+    expect(await screen.findByText(/turn on memory consent/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /manage memory consent/i })).toHaveAttribute('href', '/profile?tab=memory');
+    expect(screen.getAllByRole('button', { name: /mark teaching complete/i })[0]).toBeDisabled();
   });
   it('shows sign-in, empty and error states', async () => {
     session.mockResolvedValueOnce({ data: { session: null } });

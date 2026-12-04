@@ -1,5 +1,6 @@
 """Signed fixture JWTs through FastAPI and disposable governed Postgres/PostgREST."""
 
+import asyncio
 import hashlib
 import os
 import time
@@ -10,9 +11,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from postgrest import SyncPostgrestClient
+from postgrest.exceptions import APIError
 
 from app import telemetry_db
 from app.api import learning_paths
+from app.api.memory import _delete_supabase_memory_rows
 from app.config import settings
 from services.auth_service import SupabaseAuthStrategy
 from services.evidence_governance import EvidenceGovernanceStore
@@ -28,7 +31,12 @@ def test_signed_tenant_path_review_and_withdrawal(monkeypatch):
     monkeypatch.setattr(settings, "jwt_secret", "disposable-learning-path-only-secret")
     monkeypatch.setattr(settings, "supabase_url", "http://127.0.0.1:54321")
     monkeypatch.setattr(settings, "supabase_jwt_audience", "authenticated")
-    author, reviewer, learner, foreign = (str(uuid4()) for _ in range(4))
+    author, reviewer, learner, foreign = (
+        "aa000000-0000-4000-8000-000000000001",
+        "aa000000-0000-4000-8000-000000000002",
+        "aa000000-0000-4000-8000-000000000003",
+        "aa000000-0000-4000-8000-000000000004",
+    )
 
     async def admin_lookup(self, user_id, jwt_token=None):
         return user_id in {author, reviewer}
@@ -130,6 +138,113 @@ def test_signed_tenant_path_review_and_withdrawal(monkeypatch):
         assert result.status_code == 200, result.text
         assert result.headers["cache-control"] == "private, no-store"
         assert result.json()["steps"][0]["source_url"] == url
+        assert (
+            http.get(
+                f"/api/learning-paths/{revision}/progress", headers=headers(learner)
+            ).status_code
+            == 403
+        )
+        receipt = (
+            client.table("memory_consent_receipts")
+            .insert(
+                {
+                    "user_id": learner,
+                    "tenant_id": "fixture-a",
+                    "consent_version": "memory-v1",
+                    "granted": True,
+                }
+            )
+            .execute()
+            .data[0]
+        )
+        assert receipt["id"]
+        progress = http.get(f"/api/learning-paths/{revision}/progress", headers=headers(learner))
+        assert progress.status_code == 200, progress.text
+        assert progress.json()["completed_evidence_ids"] == []
+        saved = http.post(
+            f"/api/learning-paths/{revision}/progress",
+            headers=headers(learner),
+            json={"evidence_id": evidence_id, "completed": True},
+        )
+        assert saved.status_code == 201, saved.text
+        assert saved.headers["cache-control"] == "private, no-store"
+        assert http.get(
+            f"/api/learning-paths/{revision}/progress", headers=headers(learner)
+        ).json()["completed_evidence_ids"] == [evidence_id]
+        assert (
+            http.get(
+                f"/api/learning-paths/{revision}/progress",
+                headers=headers(foreign, "fixture-b"),
+            ).status_code
+            == 404
+        )
+        revoked_receipt = (
+            client.table("memory_consent_receipts")
+            .insert(
+                {
+                    "user_id": learner,
+                    "tenant_id": "fixture-a",
+                    "consent_version": "memory-v1",
+                    "granted": False,
+                }
+            )
+            .execute()
+            .data[0]
+        )
+        assert (
+            http.get(
+                f"/api/learning-paths/{revision}/progress", headers=headers(learner)
+            ).status_code
+            == 403
+        )
+        client.table("memory_consent_receipts").insert(
+            {
+                "user_id": learner,
+                "tenant_id": "fixture-a",
+                "consent_version": "memory-v1",
+                "granted": True,
+            }
+        ).execute()
+        progress_after_reconsent = http.get(
+            f"/api/learning-paths/{revision}/progress", headers=headers(learner)
+        )
+        assert progress_after_reconsent.status_code == 200
+        assert progress_after_reconsent.json()["completed_evidence_ids"] == []
+        with pytest.raises(APIError) as stale_receipt:
+            client.table("learning_path_progress").insert(
+                {
+                    "tenant_id": "fixture-a",
+                    "user_id": learner,
+                    "revision_id": revision,
+                    "evidence_id": evidence_id,
+                    "event_type": "completed",
+                    "consent_receipt_id": revoked_receipt["id"],
+                }
+            ).execute()
+        assert stale_receipt.value.code == "42501"
+        assert (
+            http.post(
+                f"/api/learning-paths/{revision}/progress",
+                headers=headers(learner),
+                json={"evidence_id": evidence_id, "completed": True},
+            ).status_code
+            == 201
+        )
+        deleted = asyncio.run(
+            _delete_supabase_memory_rows(
+                client, "learning_path_progress", learner, tenant_id="fixture-a"
+            )
+        )
+        assert deleted == 2
+        remaining = (
+            client.table("learning_path_progress")
+            .select("id")
+            .eq("tenant_id", "fixture-a")
+            .eq("user_id", learner)
+            .execute()
+            .data
+        )
+        assert remaining == []
         assert (
             http.get(
                 f"/api/learning-paths/{revision}", headers=headers(foreign, "fixture-b")

@@ -1,3 +1,4 @@
+import asyncio
 from uuid import UUID, uuid4
 
 import pytest
@@ -134,3 +135,98 @@ def test_http_admin_requires_aal2_and_learner_response_is_not_cached(monkeypatch
     created = client.post("/api/learning-paths/drafts", json=draft)
     assert created.status_code == 201
     assert created.json()["tenant_id"] == "tenant-a"
+
+
+def test_learning_progress_requires_active_consent_and_stays_tenant_scoped(monkeypatch):
+    user_id = str(uuid4())
+    revision_id = uuid4()
+    recorded = []
+    events = [
+        {"evidence_id": "evidence-a", "event_type": "completed"},
+        {"evidence_id": "evidence-b", "event_type": "completed"},
+    ]
+
+    class ProgressStore:
+        def __init__(self, _client):
+            pass
+
+        def revision(self, tenant, revision):
+            return {"tenant_id": tenant, "revision_id": revision} if tenant == "tenant-a" else None
+
+        def decision(self, tenant, revision):
+            return {"decision": "approved"} if tenant == "tenant-a" else None
+
+        def progress_events(self, tenant, user, revision, receipt):
+            assert (tenant, user, revision, receipt) == (
+                "tenant-a",
+                user_id,
+                str(revision_id),
+                "active-receipt",
+            )
+            return events
+
+        def record_progress(self, row):
+            recorded.append(row)
+            return row
+
+    class Consent:
+        active = {"id": "active-receipt"}
+
+        def __init__(self, supabase_client):
+            assert supabase_client is marker
+
+        async def active_consent(self, *, user_id, tenant_id):
+            assert user_id == str(UUID(user_id))
+            assert tenant_id == "tenant-a"
+            return self.active
+
+    marker = object()
+    monkeypatch.setattr(api, "_client", lambda: marker)
+    monkeypatch.setattr(api, "LearningPathStore", ProgressStore)
+    monkeypatch.setattr(api, "MemoryOutbox", Consent)
+    monkeypatch.setattr(
+        api,
+        "_compile",
+        lambda *_args: {"steps": [{"evidence_id": "evidence-a"}]},
+    )
+    user = {"id": user_id, "tenant_id": "tenant-a"}
+    response = Response()
+    current = asyncio.run(api.read_progress(revision_id, response, user))
+    assert current == {"revision_id": str(revision_id), "completed_evidence_ids": ["evidence-a"]}
+    assert response.headers["Cache-Control"] == "private, no-store"
+
+    saved = asyncio.run(
+        api.record_progress(
+            revision_id,
+            api.ProgressInput(evidence_id="evidence-a", completed=False),
+            Response(),
+            user,
+        )
+    )
+    assert saved == {"recorded": True, "event_type": "reopened", "evidence_id": "evidence-a"}
+    assert recorded == [
+        {
+            "tenant_id": "tenant-a",
+            "user_id": user_id,
+            "revision_id": str(revision_id),
+            "evidence_id": "evidence-a",
+            "event_type": "reopened",
+            "consent_receipt_id": "active-receipt",
+        }
+    ]
+
+    Consent.active = None
+    with pytest.raises(HTTPException) as no_consent:
+        asyncio.run(api.read_progress(revision_id, Response(), user))
+    assert no_consent.value.status_code == 403
+    with pytest.raises(HTTPException) as foreign_teaching:
+        asyncio.run(
+            api.record_progress(
+                revision_id,
+                api.ProgressInput(evidence_id="evidence-b", completed=True),
+                Response(),
+                user,
+            )
+        )
+    assert foreign_teaching.value.status_code == 404
+    assert len(recorded) == 1
