@@ -54,10 +54,14 @@ export function ResearchWorkspacePanel({ organizationId, canWrite }: { organizat
   };
 
   const load = () => run(async (current) => {
+    setOpen(null);
+    setResult(null);
     const res = await fetchWithAuth<{ collections: CollectionSummary[] }>("/api/editorial/collections", { headers });
     if (current === generation.current) setCollections(res.collections);
   });
   const show = (id: string) => run(async (current) => {
+    setOpen(null);
+    setResult(null);
     const res = await fetchWithAuth<CollectionDetail>(`/api/editorial/collections/${encodeURIComponent(id)}`, { headers });
     if (current === generation.current) setOpen(res);
   });
@@ -87,6 +91,9 @@ export function ResearchWorkspacePanel({ organizationId, canWrite }: { organizat
     await load();
   });
   const compare = () => run(async (current) => {
+    // Drop cached excerpts while the server rechecks source eligibility.
+    setOpen(null);
+    setResult(null);
     const sets = collections.filter((c) => selected.includes(c.id)).map((c) => ({ label: c.name, collection_id: c.id }));
     const res = await fetchWithAuth<ComparisonResult>("/api/editorial/comparisons", { method: "POST", headers, body: JSON.stringify({ sets }) });
     if (current === generation.current) setResult(res);
