@@ -3,6 +3,7 @@
 # real FastAPI routes (zero mocked /api/* HTTP routes), real ONNX BGE-M3 embeddings,
 # and disposable PostgreSQL/PostgREST/Qdrant/Redis stores.
 set -euo pipefail
+umask 077
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 integration_dir="$repo_root/backend/tests/integration"
@@ -33,8 +34,8 @@ supa_anon_key="$(read_supa_field ANON_KEY)"
 supa_service_key="$(read_supa_field SERVICE_ROLE_KEY)"
 supa_api_url="${supa_api_url%/}"
 
-if [[ -z "$supa_api_url" || -z "$supa_anon_key" || -z "$supa_service_key" ]]; then
-    echo "ERROR: Could not discover local Supabase API_URL / ANON_KEY / SERVICE_ROLE_KEY." >&2
+if [[ ! "$supa_api_url" =~ ^http://(127\.0\.0\.1|localhost):[0-9]+$ || -z "$supa_anon_key" || -z "$supa_service_key" ]]; then
+    echo "ERROR: Expected a loopback Supabase API_URL and local Auth keys." >&2
     exit 1
 fi
 
@@ -63,6 +64,7 @@ compose=(
     -f "$compose_file"
 )
 
+fixture_dir="$(mktemp -d "${TMPDIR:-/tmp}/amg-seeker-live.XXXXXX")"
 preview_pid=""
 cleanup() {
     local rc=$?
@@ -80,7 +82,7 @@ cleanup() {
         wait "$preview_pid" >/dev/null 2>&1 || true
     fi
     "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
-    rm -f "/tmp/${project}-vite.log"
+    rm -rf -- "$fixture_dir"
 }
 trap cleanup EXIT
 
@@ -109,15 +111,17 @@ done
 
 echo "[seeker-live] Building frontend bundle against http://127.0.0.1:$api_port..."
 pushd "$repo_root" >/dev/null
+printf 'export default {}\n' > "$fixture_dir/vite-preview.config.mjs"
 VITE_BACKEND_URL="http://127.0.0.1:$api_port" \
 VITE_NATIVE_BACKEND="" \
 VITE_GOOGLE_CLIENT_ID="" \
 VITE_ENABLE_E2E_DIAGNOSTICS="true" \
 VITE_SUPABASE_URL="$supa_api_url" \
 VITE_SUPABASE_PUBLISHABLE_KEY="$supa_anon_key" \
-    npm run build
+    ./node_modules/.bin/vite build --mode learning-progress-fixture --outDir "$fixture_dir/dist" >/dev/null
 
-./node_modules/.bin/vite preview --host 127.0.0.1 --port "$vite_port" --strictPort >"/tmp/${project}-vite.log" 2>&1 &
+./node_modules/.bin/vite preview "$fixture_dir" --config "$fixture_dir/vite-preview.config.mjs" \
+    --host 127.0.0.1 --port "$vite_port" --strictPort >"$fixture_dir/vite.log" 2>&1 &
 preview_pid=$!
 for (( attempt = 0; attempt < 30; attempt++ )); do
     if curl -fsS "http://127.0.0.1:$vite_port/" >/dev/null 2>&1; then
@@ -125,7 +129,7 @@ for (( attempt = 0; attempt < 30; attempt++ )); do
     fi
     if (( attempt == 29 )); then
         echo "ERROR: vite preview failed to bind 127.0.0.1:$vite_port" >&2
-        cat "/tmp/${project}-vite.log" >&2 || true
+        cat "$fixture_dir/vite.log" >&2 || true
         exit 1
     fi
     sleep 1
@@ -142,5 +146,6 @@ SUPABASE_URL="$supa_api_url" \
 SUPABASE_ANON_KEY="$supa_anon_key" \
 SUPABASE_SERVICE_ROLE_KEY="$supa_service_key" \
     ./node_modules/.bin/playwright test tests/e2e/seeker-live-governed-chat.spec.ts \
-    --project=chromium --retries=0 --reporter=list "$@"
+    --project=chromium --workers=1 --retries=0 --reporter=list \
+    --output="$fixture_dir/results" "$@"
 popd >/dev/null

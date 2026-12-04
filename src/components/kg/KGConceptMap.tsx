@@ -1116,10 +1116,10 @@ export const KGConceptMap = ({
               </ReactFlow>
               )}
 
-              {/* Mobile Drawer on click */}
+              {/* Embedded maps have no desktop sidebar, so keep their drawer at every width. */}
               {selectedNode && (
                 <div
-                  className="absolute inset-x-3 bottom-3 z-20 max-h-[80%] overflow-y-auto rounded-3xl border border-white/15 bg-black/90 p-5 text-white shadow-2xl backdrop-blur-xl xl:hidden"
+                  className={`absolute inset-x-3 bottom-3 z-20 max-h-[80%] overflow-y-auto rounded-3xl border border-white/15 bg-black/90 p-5 text-white shadow-2xl backdrop-blur-xl ${embedded ? '' : 'xl:hidden'}`}
                   data-kg-detail
                   tabIndex={-1}
                   onKeyDown={(event) => { if (event.key === 'Escape') closeDetails(); }}
@@ -1156,7 +1156,7 @@ export const KGConceptMap = ({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      onClick={() => setSelectedNodeId(null)}
+                      onClick={closeDetails}
                       className="min-h-10 min-w-10 shrink-0 text-white/70 hover:bg-white/10 hover:text-white"
                       aria-label={t('kg.closeDetails', 'Close node details')}
                     >
@@ -1176,6 +1176,17 @@ export const KGConceptMap = ({
                         source={selectedNode.data.sourceRef}
                         className="text-white/80 hover:text-white"
                       />
+                    </div>
+                  )}
+
+                  {selectedConnections.length > 0 && (
+                    <div className="mt-3 text-xs">
+                      <h4 className="font-semibold">{t('kg.relationships')}</h4>
+                      <ul className="mt-1 space-y-1 text-white/80">
+                        {selectedConnections.map((connection) => (
+                          <li key={connection.id}>{connection.label} · {connection.relation}</li>
+                        ))}
+                      </ul>
                     </div>
                   )}
 

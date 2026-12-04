@@ -69,7 +69,7 @@ async function createUser(cfg: ReturnType<typeof discoverSupabaseConfig>) {
       email,
       password: PASSWORD,
       email_confirm: true,
-      user_metadata: { onboarding_completed: true, preferred_language: 'en' },
+      user_metadata: { onboarding_completed: true, preferred_language: 'en', age_confirmed: true },
     }),
   });
   if (!res.ok) throw new Error(`createUser failed: ${res.status}`);
@@ -211,9 +211,14 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
   await expect(memBadge).toContainText(/memory active/i, { timeout: 10_000 });
   await memModal.getByRole('button', { name: 'Close' }).click();
 
+  const sourceConversation = randomUUID();
   runFixtureSql(
-    `INSERT INTO public.guru_memories(user_id, tenant_id, content, claim)
-     VALUES ('${liveFixture.user.id}', 'oneness', 'Synthetic personal reflection.', 'Synthetic personal reflection.');`,
+    `INSERT INTO public.conversations (id, user_id, title)
+     VALUES ('${sourceConversation}', '${liveFixture.user.id}', 'Synthetic source conversation');
+     INSERT INTO public.guru_memories
+       (user_id, tenant_id, content, claim, source_conversation_id)
+     VALUES ('${liveFixture.user.id}', 'oneness', 'Synthetic personal reflection about stillness.',
+       'Synthetic personal reflection about stillness.', '${sourceConversation}');`,
   );
   const graphUrl = new URL('/api/kg/personal-subgraph', chatRequest.url());
   const graphResponse = await page.request.get(graphUrl.toString(), {
@@ -223,8 +228,48 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
   expect(graphResponse.ok()).toBe(true);
   const graph = await graphResponse.json();
   expect(graph.nodes).toEqual(expect.arrayContaining([
-    expect.objectContaining({ type: 'Memory', label: 'Synthetic personal reflection.' }),
+    expect.objectContaining({
+      type: 'Memory',
+      label: 'Synthetic personal reflection about stillness.',
+      source_ref: { kind: 'conversation', id: sourceConversation },
+    }),
   ]));
+  const reflection = graph.nodes.find((node: { source_ref?: { id?: string } }) =>
+    node.source_ref?.id === sourceConversation,
+  );
+  expect(reflection?.id).toBeTruthy();
+  expect(graph.edges).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source: `user:${liveFixture.user.id}`, target: reflection.id, label: 'HAS_MEMORY' }),
+    expect.objectContaining({ source: reflection.id, target: 'state:Stillness', label: 'MENTIONS_CONCEPT' }),
+  ]));
+
+  // Exercise the actual consent-gated map UI with the signed-in session and the
+  // same graph returned above; API/HTML assertions alone do not prove visualization.
+  const mapPage = await context.newPage();
+  await mapPage.goto('/profile?tab=memory&subtab=guru');
+  await dismissSafetyDisclaimer(mapPage);
+  await dismissCookieBanner(mapPage);
+  await mapPage.getByRole('button', { name: /living memory.*graph/i }).click();
+  const reflectionNode = mapPage.locator(
+    '[data-testid="kg-node"][aria-label="Synthetic personal reflection about stillness."]',
+  ).first();
+  await expect(reflectionNode).toBeVisible({ timeout: 20_000 });
+  await reflectionNode.locator('xpath=ancestor::*[@data-id][1]').press('Enter');
+  const details = mapPage.locator('[data-kg-detail]:visible').filter({
+    hasText: 'Synthetic personal reflection about stillness.',
+  }).last();
+  await expect(details).toBeVisible();
+  await expect(details).toContainText('Stillness');
+  await expect(details).toContainText('MENTIONS_CONCEPT');
+  const provenanceLink = details.getByTestId('memory-source-link');
+  await expect(provenanceLink).toBeVisible();
+  await expect(provenanceLink).toHaveAttribute(
+    'href',
+    new RegExp(`/chat\\?conversation=${sourceConversation}&returnTo=`),
+  );
+  await details.getByRole('button', { name: 'Close node details' }).click();
+  await expect(details).toHaveCount(0);
+  await mapPage.close();
 
   if (process.env.SEEKER_LIVE_VERIFY_HTML_EXPORT === 'true') {
     const htmlExport = await page.request.post(
@@ -238,7 +283,7 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
     expect(htmlExport.ok()).toBe(true);
     expect(htmlExport.headers()['content-type']).toContain('text/html');
     expect(htmlExport.headers()['cache-control']).toContain('no-store');
-    expect(await htmlExport.text()).toContain('Synthetic personal reflection.');
+    expect(await htmlExport.text()).toContain('Synthetic personal reflection about stillness.');
   }
 
   const needsExampleBtn = page.getByRole('button', { name: /i need another example/i }).last();

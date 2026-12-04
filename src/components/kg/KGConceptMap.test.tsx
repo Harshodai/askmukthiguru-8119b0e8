@@ -122,6 +122,27 @@ describe('KGConceptMap', () => {
     expect(screen.queryByTestId('memory-source-unavailable')).not.toBeInTheDocument();
   });
 
+  it('keeps relationship and provenance details available on an embedded map', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        nodes: [
+          { id: 'memory:m1', label: 'Linked memory', type: 'Memory', source_ref: { kind: 'conversation', id: 'conversation-1' } },
+          { id: 'state:Stillness', label: 'Stillness', type: 'State' },
+        ],
+        edges: [{ source: 'memory:m1', target: 'state:Stillness', label: 'MENTIONS_CONCEPT' }],
+      }),
+    })));
+    renderWithI18n(<KGConceptMap scope="personal" embedded />);
+    fireEvent.click(await screen.findByLabelText('Linked memory'));
+    const drawer = await screen.findByRole('region', { name: 'Linked memory details' });
+    expect(drawer).not.toHaveClass('xl:hidden');
+    expect(within(drawer).getByText('Stillness · MENTIONS_CONCEPT')).toBeVisible();
+    expect(within(drawer).getByTestId('memory-source-link')).toHaveAttribute(
+      'href', expect.stringContaining('/chat?conversation=conversation-1'),
+    );
+  });
+
   it('passes the focused search query to the personal endpoint', async () => {
     const fetchMock = vi.fn((..._args: any[]) =>
       Promise.resolve({
