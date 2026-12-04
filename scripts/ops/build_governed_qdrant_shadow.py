@@ -34,6 +34,7 @@ from plan_governed_qdrant_release import (  # noqa: E402
     _local_pg_params,
     _local_qdrant_endpoint,
     _sha256_json,
+    _valid_chunker_version,
     inspect_qdrant,
     projection_point_id,
 )
@@ -43,29 +44,35 @@ def _source_fingerprint(rows: list[dict[str, Any]]) -> str:
     return _sha256_json(
         [
             {
-                key: str(row.get(key) or "")
-                for key in (
-                    "evidence_id",
-                    "source_id",
-                    "tenant_id",
-                    "corpus_id",
-                    "release_id",
-                    "source_version",
-                    "release_checksum",
-                    "content_hash",
-                    "computed_content_hash",
-                    "qdrant_outbox_watermark",
-                    "rights_status",
-                    "rights_basis_ref",
-                    "approved_by",
-                    "approved_at",
-                    "speaker_verified",
-                    "teacher_id",
-                    "reviewer_id",
-                    "evidence_ref",
-                    "reviewed_at",
-                    "latest_delivery_id",
-                )
+                "canonical_state": {
+                    key: str(row.get(key) or "")
+                    for key in (
+                        "evidence_id",
+                        "source_id",
+                        "tenant_id",
+                        "corpus_id",
+                        "release_id",
+                        "source_version",
+                        "release_checksum",
+                        "chunker_version",
+                        "content_hash",
+                        "computed_content_hash",
+                        "qdrant_outbox_watermark",
+                        "rights_status",
+                        "rights_basis_ref",
+                        "approved_by",
+                        "approved_at",
+                        "speaker_verified",
+                        "teacher_id",
+                        "reviewer_id",
+                        "evidence_ref",
+                        "reviewed_at",
+                        "latest_delivery_id",
+                    )
+                },
+                # Include every field persisted in the candidate payload so a
+                # metadata-only source change invalidates resume and verification.
+                "projected_payload": worker_payload(row, collection=""),
             }
             for row in rows
         ]
@@ -79,6 +86,12 @@ def _validate_rows(rows: list[dict[str, Any]], tenant: str, corpus: str) -> None
     for row in rows:
         if row["tenant_id"] != tenant or row["corpus_id"] != corpus:
             raise ReleasePlanError("canonical snapshot crossed tenant/corpus scope")
+        if not _valid_chunker_version(str(row.get("chunker_version") or "")):
+            raise ReleasePlanError(
+                "canonical row has an invalid chunker version; declared algorithms or unknown_legacy are allowed"
+            )
+        if type(row.get("speaker_verified")) is not bool:
+            raise ReleasePlanError("canonical speaker verification state must be a boolean")
         if (
             row["status"] != "active"
             or row["withdrawn_at"] is not None
@@ -168,7 +181,7 @@ def worker_payload(row: dict[str, Any], collection: str) -> dict[str, Any]:
         "corpus_id": row["corpus_id"],
         "evidence_id": row["evidence_id"],
         "release_id": str(row["release_id"]),
-        "projection_delivery_id": int(row["latest_delivery_id"]),
+        "projection_delivery_id": row["latest_delivery_id"],
         "source_id": row["source_id"],
         "source_type": row["source_type"],
         "source_title": row["source_title"] or "",
@@ -177,7 +190,7 @@ def worker_payload(row: dict[str, Any], collection: str) -> dict[str, Any]:
         "source_release_checksum": row["release_checksum"],
         "source_text_hash": row["content_hash"],
         "domain_rights_status": row["rights_status"],
-        "speaker_verified": bool(row["speaker_verified"]),
+        "speaker_verified": row["speaker_verified"],
         "guru_id": row["teacher_id"],
         "verbatim_text": row["original_text"],
         "start_ms": row["start_time_ms"],
@@ -223,7 +236,12 @@ def validate_checkpoint(
             str(row["point_id"]),
             str(row["evidence_id"]),
             str(row["release_id"]),
+            str(row["source_id"]),
+            str(row["source_version"]),
+            str(row["release_checksum"]),
             str(row["content_hash"]),
+            str(row["chunker_version"]),
+            row["speaker_verified"],
             str(row["speaker_review_fingerprint"]),
             str(row["release_decision_fingerprint"]),
         )
@@ -234,7 +252,12 @@ def validate_checkpoint(
             projection_point_id(row),
             str(row["evidence_id"]),
             str(row["release_id"]),
+            str(row["source_id"]),
+            str(row["source_version"]),
+            str(row["release_checksum"]),
             str(row["content_hash"]),
+            str(row["chunker_version"]),
+            row["speaker_verified"],
             _speaker_review_fingerprint_for_build_row(row),
             _release_decision_fingerprint(row),
         )
@@ -358,8 +381,8 @@ def _claim_build_manifest(checkpoint_path: Path, identity: dict[str, str], *, re
 
 
 def _vector_params(collection_info: Any) -> dict[str, Any]:
-    config = getattr(collection_info, "config", None)
-    params = getattr(config, "params", None)
+    collection_config = getattr(collection_info, "config", None)
+    params = getattr(collection_config, "params", None)
     vectors = getattr(params, "vectors", None)
     if not isinstance(vectors, dict):
         raise ReleasePlanError("target collection has an unsupported vector schema")

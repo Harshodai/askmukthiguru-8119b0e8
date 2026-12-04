@@ -91,6 +91,23 @@ def test_checkpoint_changes_when_a_review_decision_changes(changed):
     assert baseline["canonical_snapshot_sha256"] != updated["canonical_snapshot_sha256"]
 
 
+@pytest.mark.parametrize("speaker_verified", ["false", 0, None])
+def test_planner_refuses_non_boolean_speaker_verification(speaker_verified):
+    with pytest.raises(_planner.ReleasePlanError, match="must be a boolean"):
+        _planner.build_checkpoint(
+            rows=[_row(speaker_verified=speaker_verified)],
+            tenant="tenant-1",
+            corpus="corpus-1",
+            target="governed_evidence_candidate",
+            active_collection="governed_evidence_active",
+            collections=set(),
+            aliases=set(),
+            dense_dimension=3,
+            index_contract={"model": "fixture"},
+            outbox_watermark=17,
+        )
+
+
 def test_checkpoint_excludes_resolver_ineligible_rows():
     for field, value in (
         ("canonical_uri", "https://example.test/other"),

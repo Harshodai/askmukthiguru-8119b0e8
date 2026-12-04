@@ -71,7 +71,12 @@ def _checkpoint(row):
                 "point_id": builder.projection_point_id(row),
                 "evidence_id": row["evidence_id"],
                 "release_id": row["release_id"],
+                "source_id": row["source_id"],
+                "source_version": row["source_version"],
+                "release_checksum": row["release_checksum"],
                 "content_hash": row["content_hash"],
+                "chunker_version": row["chunker_version"],
+                "speaker_verified": row["speaker_verified"],
                 "speaker_review_fingerprint": review_fingerprint,
                 "release_decision_fingerprint": release_fingerprint,
             }
@@ -175,6 +180,18 @@ def test_shadow_refuses_missing_real_delivery_fence():
         )
 
 
+@pytest.mark.parametrize("speaker_verified", ["false", 0, None])
+def test_shadow_refuses_non_boolean_speaker_verification(speaker_verified):
+    with pytest.raises(builder.ReleasePlanError, match="must be a boolean"):
+        builder._validate_rows([_row(speaker_verified=speaker_verified)], "tenant-1", "corpus-1")
+
+
+@pytest.mark.parametrize("chunker_version", ["", "legacy", "proposition_v1"])
+def test_shadow_refuses_unknown_chunker_version(chunker_version):
+    with pytest.raises(builder.ReleasePlanError, match="declared algorithms or unknown_legacy"):
+        builder._validate_rows([_row(chunker_version=chunker_version)], "tenant-1", "corpus-1")
+
+
 def test_shadow_refuses_embedding_dimension_mismatch():
     with pytest.raises(builder.ReleasePlanError, match="dimension"):
         _build_shadow(
@@ -215,6 +232,48 @@ def test_checkpoint_binds_embedding_dimension():
     row = _row()
     with pytest.raises(builder.ReleasePlanError, match="dimension"):
         builder.validate_checkpoint(_checkpoint(row), [row], "governed_evidence_disposable_test", 4)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("source_id", "source-2"),
+        ("source_version", "2"),
+        ("release_checksum", "c" * 64),
+        ("chunker_version", "semantic_v1"),
+        ("speaker_verified", False),
+    ],
+)
+def test_checkpoint_binds_source_version_and_chunker_contract(field, value):
+    row = _row()
+    with pytest.raises(builder.ReleasePlanError, match="differs from planner checkpoint"):
+        builder.validate_checkpoint(
+            _checkpoint(row),
+            [_row(**{field: value})],
+            "governed_evidence_disposable_test",
+        )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("source_title", "Changed title"),
+        ("source_url", "https://example.test/changed"),
+        ("start_time_ms", 1000),
+        ("end_time_ms", 2000),
+        ("page_number", 9),
+        ("chapter", "Changed chapter"),
+        ("language", "hi"),
+    ],
+)
+def test_source_fingerprint_binds_all_projected_payload_fields(field, value):
+    assert builder._source_fingerprint([_row()]) != builder._source_fingerprint(
+        [_row(**{field: value})]
+    )
+
+
+def test_unknown_legacy_chunker_version_is_explicitly_allowed():
+    builder._validate_rows([_row(chunker_version="unknown_legacy")], "tenant-1", "corpus-1")
 
 
 def test_cli_refuses_encoder_contract_drift_before_reading_registry(monkeypatch, tmp_path, capsys):

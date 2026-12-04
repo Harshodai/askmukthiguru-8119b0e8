@@ -421,10 +421,10 @@ def test_part13_editorial_end_to_end_workflow_and_gates():
         search_fn=lambda topic, t, limit: [ev1],
         evidence_resolver=lambda ids: {ev1.evidence_id: ev1} if ev1.evidence_id in ids else {},
         seeker_demand_fn=lambda: [{"topic": "inner peace", "query_count": 90, "abstain_rate": 0.5}],
-        ingestion_status_fn=lambda: {"books_indexed": False},
+        ingestion_status_fn=lambda: {"book_registration": "none", "book_projection": "unknown"},
     )
     opps = svc.discover_opportunities(limit=5)
-    assert opps and "books/websites not yet fully indexed" in opps[0].ingestion_completeness_note
+    assert opps and "No active licensed book evidence" in opps[0].ingestion_completeness_note
 
     proj = svc.create_project(
         title="Why Resistance Creates Suffering",

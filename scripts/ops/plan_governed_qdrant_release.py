@@ -154,6 +154,8 @@ def build_checkpoint(
         if row.get("tenant_id") != tenant or row.get("corpus_id") != corpus:
             rejected["scope_mismatch"] += 1
             continue
+        if type(row.get("speaker_verified")) is not bool:
+            raise ReleasePlanError("canonical speaker verification state must be a boolean")
         if row.get("status") != "active" or row.get("withdrawn_at") is not None:
             rejected["release_not_active"] += 1
             continue
@@ -203,7 +205,7 @@ def build_checkpoint(
                 "release_checksum": str(row["release_checksum"]),
                 "content_hash": str(row["content_hash"]),
                 "chunker_version": str(row["chunker_version"]),
-                "speaker_verified": bool(row.get("speaker_verified", False)),
+                "speaker_verified": row["speaker_verified"],
                 "speaker_review_fingerprint": _speaker_review_fingerprint(row),
                 "release_decision_fingerprint": _sha256_json(
                     {
