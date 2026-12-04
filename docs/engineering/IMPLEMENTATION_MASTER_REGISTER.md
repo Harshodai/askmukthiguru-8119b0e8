@@ -274,3 +274,75 @@ The Antigravity staging remains in the `verify/acceptance-recovery-eval` worktre
 - Guided learning-path browser acceptance passed in Chromium using a Pixel 5 profile (5.3 seconds for the test, 12.6 seconds overall). A real disposable GoTrue account was used for the browser session, with a short-lived fixture-signed bearer for the mounted FastAPI router. The test used real PostgREST/PostgreSQL and no intercepted learning-path requests, rendered reviewed sources and a prerequisite, invoked withdrawal against the same registry, and confirmed all source links disappeared on refresh. A separate signed backend regression also passed. Direct verification of the GoTrue-minted bearer and learner progress remain open.
 - The learning-path browser test passed again in 14.0 seconds through the constrained loopback gateway using the unmodified, asymmetrically signed disposable Supabase access token. The internal API used the mounted read-only public JWKS. The browser opened the reviewed path and removed its source links after withdrawal in the same PostgREST database. No API interception or token replacement was used. Learner progress and its privacy lifecycle remain open.
 - The organization Workbench browser journey passed in 13.6 seconds with disposable Supabase login and TOTP, the unmodified asymmetric Auth token, the real organization and editorial routers, and an isolated PostgREST store. The test verified no-store on a member's project list, foreign organization 403, a guessed foreign project 404, and 403 after membership revocation. The UI cleared the previously loaded project preview. Administrator-role resolution used only the fixture database. Shared writes, learner-space acceptance and hosted admin role verification remain open.
+
+### December 4 (evening) parallel-lane checkpoint
+
+Additive entry. Nothing above was removed; earlier statements that this entry supersedes keep their text with a dated note beside them. All results below are local, on branch `codex/first-person-delivery-withdrawal` (checkpoint commit `ce9ad3fe5` plus uncommitted lane work), with synthetic data. Nothing was pushed, deployed or applied to a shared database.
+
+- **Learner progress browser journey (expansion A §12 / B §13):** `bash backend/tests/integration/run_learning_path_progress_browser.sh` passed **1/1 (7.0s; 8.8s on the lead's rerun)** against real local Supabase Auth (GoTrue), the real learning-path router and disposable PostgreSQL/PostgREST. Completion persists across reload and disappears after memory-consent revocation. The fixture mirrors the GoTrue user into the disposable `auth.users` through a service-role-only `SECURITY DEFINER` function; the consent trigger, FKs and RLS are untouched. The migration was renamed from `20261204020000` to `20261204060000` because it collided with the committed export-grants migration, and `test_migration_versions_are_unique` now guards against duplicate versions.
+- **Governed scheduled playlist (§26.4.1, §26.4.5):** `run_scheduled_playlist_broker.sh` passed **33 tests in 10.09s**. The real `ingest_playlist` → `orchestrate_ingestion` → `playlist_complete` bodies now run canonical timed-caption intake into PostgREST, and `drain_evidence_outbox` projects into Qdrant. Only the playlist scrape, caption transport and vectors are synthetic. The run found that a governed playlist with a rejected member raised, which stuck the parent job. Rejected children now return a structured rejection, and the playlist reports `partial`/`failed` (the job ends `failed` with the report, since `ingest_jobs` has no `partial` state).
+- **Ingestion completeness (§26.4.2/.4/.5):** these paths now report partial or failure instead of success: the legacy playlist, book ingest (true `chunks_indexed`/`chunks_dropped`), the federated engine (raises when it has no Qdrant sink or embedder; the `upsert_chunks` signature is corrected and autospec-tested), the bulk ingest scripts, `ingest_host_whisper.py`, `ingest_book_task`, and the document/web task. A real on-disk checkpoint proves partial → retry-only-failed → no-op (legacy playlist only). **75 + 52** host tests passed. One early test run read the local dev Qdrant and created payload indexes on `test_collection`; that leak is fixed, and later test runs pin `QDRANT_URL` to an unreachable port.
+- **Website outbox projection recovery (§26.4):** `run_web_ingest_projection_recovery.sh` passed all three phases in **80.6s**. Qdrant is really stopped, then deliveries stay pending and retryable, then Qdrant restarts and they recover; correction (v2 replaces v1) and withdrawal follow. The real admin route, broker, URL worker, PostgREST outbox RPCs, `drain_evidence_outbox`, Memgraph and OKF projection ran; the page text and vectors are synthetic.
+- **Outage matrix (§26.3.8, §26.9.6):** `test_outage_matrix_20261204.py` covers 36 fault cells: Qdrant, Memgraph, Redis, registry, LLM timeout/5xx, outbox crash/lease replay. The sync rate limiter's Redis error used to allow everything unbounded; it now uses the bounded fallback. `canonical_evidence_unavailable` maps to `system_unavailable`. A failed outbox projection now fails the Celery task after the other targets run. The live Docker matrix (`run_live_outage_matrix.sh`) passed the baseline, Redis-down and Qdrant-down cells. Its PostgREST-down cell exposed that the legacy path abstained as `no_evidence`; the candidate filter now raises `CanonicalRegistryUnavailable` (opt-in), and that path abstains as `system_unavailable`. See the rerun result below.
+- **Evidence-contract parity (§26.1.2, §26.3.1, §26.3.5, §26.3.6):** 12 serving callers × {current, revised, withdrawn, speaker_revoked, source_swapped} gave **61 passed, 3 intended skips**, with a 656-test regression run. The fixes:
+  - `source_id` and the "Related, not a direct answer" label now survive the wire boundary;
+  - breath-teaching returns citations;
+  - WhatsApp rechecks evidence before sending;
+  - a source_id mismatch is now refused;
+  - learning-path steps carry identity fields.
+  Registry outage and withdrawal are distinguished (`citations_verdict`), and the graph and registry degradation counters are bounded. Still open: a first-class epistemic category for seeker chat.
+- **Observability and replay (§26.9.3, §26.3.9):**
+  - Outbox and media-render jobs now emit spans and counters with bounded labels.
+  - The W3C trace context propagates from API enqueue to the Celery worker. The custom correlation header was renamed to `mg_correlation_id` because Celery overwrites `correlation_id` (confirmed in the installed source).
+  - Answer records carry `config_fingerprint`, `span_versions` and a per-process keyed `query_fingerprint`.
+  - Still open: no worker TracerProvider is configured, and retrieval/ranking replay is not proven.
+- **Restore serving fence (§26.5.6):**
+  - **What it blocks:** while fenced, personal routes return 503: memory, canonical memory/export, second brain/export, personal subgraph, learner progress, profile and SRS. Chat stays open but skips personal-memory reads and writes.
+  - **What it allows:** DELETE, `POST /memory/forget` and consent revocation are exempt.
+  - **Clearing guard:** a DB trigger refuses fenced→clear while any receipt in the window lacks a verified marker. It also refuses a later watermark while fenced and an attested ledger older than the newest receipt. A marker CHECK requires a completed, failure-free replay.
+  - **Automatic fencing:** the erasure core mirrors receipt time into Redis, and startup fences the database when Postgres is behind that mark. Ceiling: Redis restored equally old or down at startup.
+  - **Results:** **19** fence unit tests and a **96**-test privacy batch passed. `run_erasure_restore_replay.sh` passed **1/1** with the fence. It fences the restored DB, the direct clear is refused, 503 is returned, receipt replay runs (including a marker for the replay's own receipt), then the fence clears, the erased subject stays absent and the unrelated subject survives.
+- **Editorial and organization expansions:**
+  - Research collections and comparisons (migration `20261204090000`, service-role only).
+  - Retreat resume and an idempotent client project ID.
+  - Ordered program plans bound to evidence IDs.
+  - Organization writes require `editorial.write`; approve/publish stay legacy-only.
+  - Results: **147** backend tests and **20** frontend tests passed. `run_research_collections_security.sh` **PASS**: anon, authenticated and PUBLIC get 42501 on all CRUD, service_role CRUD works, the org/tenant CHECKs hold, the cross-tenant collection FK and the new cross-tenant project FK hold. The 37 new locale strings are machine-translated and need native review.
+- **Reviews:**
+  - Independent Opus review of the evidence/serving/observability diff: **PASS**, with six minor findings, all fixed.
+  - Independent Opus privacy review of the fence and editorial diff: **BLOCK** on three findings. All three, plus the minor findings, were fixed as described above, except the 409 existence hint for a client-chosen UUIDv4, which was accepted (it only confirms an ID the caller already knows). A re-review of the fixes is pending.
+- **Other:** a code comment in `backend/start_railway.py` claimed a 5-minute worker cadence; it now carries a dated note that the live cron is daily (`0 0 * * *`). Railway was not changed. The missing `profile.danger.cloudExportIdentityMismatch` locale key (from commit `fcfa4bb58`) was added; `npm run i18n:check` reports **2,464 keys in sync**. The full frontend suite passed **1,421** tests with 1 failure before that key was added; the failing test (`i18nKeysInEnglish`) passes after it.
+
+No §26 row is promoted to Verified by this entry. Each row named above gains stronger local evidence and stays Partial, because hosted runs, approved-corpus data, signed human gates or physical devices remain in its scope.
+
+#### December 4 (late) addendum to the evening checkpoint
+
+- **Live outage matrix:** `run_live_outage_matrix.sh` now passes **4/4** (baseline, Redis down, Qdrant down, PostgREST down). Three fixture bugs were fixed:
+  - The seeker container had no `semantic_cache`.
+  - The `(turn N)` suffix routed every turn to the meditation graph.
+  - A PostgREST-backed rights resolver turned a registry outage into "unlicensed". Production reads a static register file, so it cannot hit this today.
+  Open item: if the rights resolver ever becomes database-backed, `first_person_rights.py:51` would report an outage as no evidence.
+- **Restore fence, privacy re-reviews 2 and 3:**
+  - **Monotonic ledger mark.** Account erasure cascades receipts away, so `max(receipts)` could move backwards and falsely fence a healthy database. The DB-side ledger mark is now a monotonic, trigger-maintained `restore_serving_fence.ledger_last_receipt_at`.
+  - **Replay window.** `deleted_at` is the receipt transaction's start time, so commit order can differ from timestamp order. The auto-fence window now starts 5 minutes before that mark, the safe direction (re-erase rather than resurrect).
+  - **Other hardening:**
+    - the tolerance is 1µs;
+    - `clear_fence` refuses while the imported ledger lags the Redis mark;
+    - the Redis key is namespaced per Supabase project;
+    - there is no app-clock fallback in the mirror;
+    - fence checks run after the consent and persistable-user checks;
+    - the migration creates its trigger before backfilling.
+  - **Real-Postgres proof.** The restore drill asserts the bump trigger advances the mark on a receipt insert.
+  - **Documented ceiling.** A snapshot missing only out-of-order receipts not newer than the Redis max, or Redis restored equally old, is not detectable. The runbook `set` step stays the control.
+- **Registry outage on the legacy path.** It abstains as `canonical_evidence_unavailable`, now a pinned abstain reason counted through `_log_and_count`.
+- **Full host backend suite (first run):** **16,581 passed, 26 failed.**
+  - 19 failures are `tests/e2e/test_tier1_feature_coverage.py`, which needs a live backend on :8000 (connection refused). They are environment-dependent, not code.
+  - The other 7 were fixed:
+    - Two new integration modules ran on the host without an opt-in guard; they are now guarded.
+    - `organization_workspace.py` tripped the sync-`Depends` guard through a parameter name; it was always passed `get_container_async`.
+    - A new observability test set the global tracer provider and broke `test_init_observability_registers_privacy_redaction_processor` in the full run; it now uses a private provider.
+- **Docker reruns after these fixes:**
+  - restore drill **1 passed**
+  - scheduled playlist **33 passed**
+  - web projection recovery, all 3 phases passing
+  - research RLS **PASS**

@@ -321,3 +321,28 @@ The §26 count remains **23 verified / 42 partial / 8 external**. Across §26 pl
 - Learner progress: disposable PostgREST testing reported one pass for active-consent receipt binding, tenant denial, revocation, stale-receipt rejection after re-consent and deletion; root's combined backend subset passed **93 tests**, and the Learning Paths/Wisdom Map frontend subset passed **25 tests** with `npm run typecheck` clean. `npm run i18n:check` passed **2,426 keys across six locales** after the progress strings were added; their native-speaker review is still external. An authenticated browser-to-progress runner passed syntax/Compose configuration validation, but its execution stopped before starting Docker because local Supabase Auth had no configuration and ports 54321/55321 were closed. The browser journey remains unverified, and privacy review remains open.
 - Editorial source pairing: `rtk bash backend/tests/integration/run_editorial_live_e2e.sh` passed **one Playwright browser-to-worker journey in 24.9s** on synthetic evidence with local Auth, real local API/PostgREST, Qdrant, Memgraph, Redis/Celery and FFmpeg. It verified that quote text stays paired with its evidence ID through selection and render, alongside stale-revision and withdrawal denial.
 - Rights authority review: ordinary web/document registration has no rights override and correctly creates pending/unverified releases; the resolver requires active + licensed + matching source checksum/version/URI. An additive enforcement that validates licensing against a distinct, immutable human-reviewed authority record cannot be implemented safely until the owner defines that record and its reviewer/signature semantics. A nonempty `rights_basis_ref` alone is not proof because trusted `service_role` can set it today. This is a human policy gate plus an associated engineering follow-up; no rights row was modified or approved.
+
+## December 4 (evening) parallel-lane evidence
+
+Additive entry; nothing earlier in this audit was removed. The full evidence and commands are in the [register's December 4 (evening) checkpoint](IMPLEMENTATION_MASTER_REGISTER.md). **Counts are unchanged: 23 verified / 42 partial / 8 external for §26 (23 / 46 / 8 with the four expansions).** Every row below gained stronger local evidence, but none had its whole remaining scope met.
+
+| Row | New local evidence (2026-12-04 evening) | Still open in the row |
+|---|---|---|
+| 26.1.2 | Parity contract test across 12 serving callers; `source_id` preserved and mismatch refused | First-person spans have no canonical `source_id` mapping; hosted candidate |
+| 26.3.1 / 26.3.5 | Withdrawal and revision rechecked at every response boundary, including WhatsApp and breath-teaching | Real-DB parity run; semantic entailment |
+| 26.3.6 | "Related, not a direct answer" label survives the wire | No first-class epistemic category in seeker chat |
+| 26.3.8 / 26.9.6 | 36-cell fault matrix; live Docker outage matrix; registry-down now `system_unavailable`; outbox failure fails the Celery task | Hosted outage drill; provider outage on live config |
+| 26.3.9 / 26.9.3 | Outbox and media spans and counters; API→worker trace propagation; replay fingerprints on answer records | No worker TracerProvider; ranking replay unproven; candidate load |
+| 26.4.1 / 26.4.5 | Scheduled playlist runs real governed intake through PostgREST and Qdrant; rejected member reports `partial` | Remaining adapters and CLI scopes on the release corpus |
+| 26.4.2 / 26.4.4 | Partial reporting fixed across book, document, web, federated, bulk and host scripts; on-disk retry checkpoint; document correction versioning | Durable checkpoints across the whole catalog; real-registry propagation for every adapter |
+| 26.4.6 / 26.4 projection | Website outbox projection recovers after a real Qdrant stop and restart | Sustained cross-store delivery; hosted worker |
+| 26.5.6 | Restore serving fence with DB-enforced clear guard, automatic fence from the external ledger mark, and the restore drill passing with the fence | Hosted ledger authenticity; real backup ingestion; Redis-restored-equally-old ceiling; privacy re-review of the fixes |
+| Expansions (research, retreat, organization, learning progress) | Collections and comparisons with RLS proven on disposable Postgres; retreat resume and program plans; organization writes by permission; learner-progress browser journey with consent revocation | Facilitator follow-up; organization approval; hosted roles; browser journeys for the new panels; native review of new strings |
+
+New findings recorded during this pass:
+- A duplicate migration version (`20261204020000`) was fixed and is now guarded.
+- Celery overwrote our `correlation_id` header; it was renamed to `mg_correlation_id`.
+- The sync rate limiter allowed every request when Redis errored; it now uses the bounded fallback.
+- A governed playlist with a rejected member stuck its parent job; it now reports `partial`.
+- The federated engine called `upsert_chunks` with the wrong signature.
+- A test leaked into the local dev Qdrant `test_collection`. The leak is fixed; the collection itself is left for the owner to decide on.
