@@ -21,6 +21,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     UploadFile,
 )
@@ -43,6 +44,7 @@ from services.anon_quota_port import QuotaResult
 from services.auth_service import (
     get_current_user_from_supabase,
     get_optional_user,
+    require_aal2,
     require_scoped_identity,
     resolve_anon_identity,
 )
@@ -1817,14 +1819,82 @@ async def get_breath_teaching(
     }
 
 
+_CONCEPT_GRAPH_CYPHER = """
+MATCH (n)-[r]->(m)
+WHERE NOT n:User
+  AND NOT n:GlobalMemory
+  AND NOT n:SeekerTurn
+  AND NOT m:User
+  AND NOT m:GlobalMemory
+  AND NOT m:SeekerTurn
+  AND (
+      n:Concept OR n:Practice OR n:Teacher
+      OR n:TUTeachingUnit OR n:TUTopic OR n:TUConcept OR n:TUGuru OR n:TUVideoSource
+      OR n:base
+  )
+  AND (
+      m:Concept OR m:Practice OR m:Teacher
+      OR m:TUTeachingUnit OR m:TUTopic OR m:TUConcept OR m:TUGuru OR m:TUVideoSource
+      OR m:base
+  )
+  AND n.tenant_id = $tenant_id
+  AND m.tenant_id = $tenant_id
+  AND r.tenant_id = $tenant_id
+  AND (n.rights_status IS NULL OR n.rights_status = 'licensed')
+  AND (m.rights_status IS NULL OR m.rights_status = 'licensed')
+  AND (r.rights_status IS NULL OR r.rights_status = 'licensed')
+  AND (n.review_status IS NULL OR n.review_status = 'approved')
+  AND (m.review_status IS NULL OR m.review_status = 'approved')
+  AND (r.review_status IS NULL OR r.review_status = 'approved')
+  AND (n.release_status IS NULL OR n.release_status = 'active')
+  AND (m.release_status IS NULL OR m.release_status = 'active')
+  AND (r.release_status IS NULL OR r.release_status = 'active')
+RETURN coalesce(n.entity_id, n.name, n.span_id, n.evidence_id, n.guru_id, n.video_id) AS source_name,
+       labels(n)[0] AS source_label,
+       type(r) AS rel_type,
+       coalesce(m.entity_id, m.name, m.span_id, m.evidence_id, m.guru_id, m.video_id) AS target_name,
+       labels(m)[0] AS target_label
+LIMIT 100
+"""
+
+
 @router.get("/admin/concept-graph")
 async def get_concept_graph(
+    tenant_id: Optional[str] = Query(None, min_length=1, max_length=128),
     container: ServiceContainer = Depends(get_container_async),
-    user: dict = Depends(get_current_user_from_supabase),
+    user: dict = Depends(require_aal2),
 ):
-    """Return live graph data only; never substitute fabricated mock nodes."""
+    """Return tenant-scoped governed teaching graph data; exclude personal seeker nodes."""
     if not user or not user.get("is_superuser"):
         raise HTTPException(status_code=403, detail="Admin access required")
+    if user.get("aal") != "aal2":
+        raise HTTPException(status_code=403, detail="AAL2 step-up required")
+    allowlist = getattr(settings, "admin_user_ids_list", None) or []
+    if allowlist and user.get("id") not in allowlist:
+        raise HTTPException(status_code=403, detail="Admin access required (not allowlisted)")
+
+    user_tenant_id = get_tenant_id_from_user(user)
+    explicit_user_tenant = user.get("tenant_id") or (user.get("app_metadata") or {}).get(
+        "tenant_id"
+    )
+    requested_tenant = (
+        tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+    )
+    if requested_tenant is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", requested_tenant):
+            raise HTTPException(status_code=400, detail="Invalid tenant_id")
+        if (
+            isinstance(explicit_user_tenant, str)
+            and explicit_user_tenant.strip()
+            and requested_tenant != user_tenant_id
+        ):
+            raise HTTPException(status_code=403, detail="Cross-tenant graph access denied")
+        effective_tenant_id = requested_tenant
+    elif isinstance(explicit_user_tenant, str) and explicit_user_tenant.strip():
+        effective_tenant_id = user_tenant_id
+    else:
+        effective_tenant_id = TenantContext.get() or user_tenant_id
+
     if not settings.neo4j_uri:
         raise HTTPException(
             status_code=503,
@@ -1840,15 +1910,7 @@ async def get_concept_graph(
             nodes = {}
             links = []
             with driver.session() as session:
-                result = session.run(
-                    """
-                    MATCH (n)-[r]->(m)
-                    RETURN n.entity_id AS source_name, labels(n)[0] AS source_label,
-                           type(r) AS rel_type,
-                           m.entity_id AS target_name, labels(m)[0] AS target_label
-                    LIMIT 100
-                    """
-                )
+                result = session.run(_CONCEPT_GRAPH_CYPHER, tenant_id=effective_tenant_id)
                 for record in result:
                     src = record["source_name"]
                     tgt = record["target_name"]
@@ -1860,11 +1922,13 @@ async def get_concept_graph(
             return {
                 "nodes": list(nodes.values()),
                 "links": links,
+                "tenant_id": effective_tenant_id,
                 "available": True,
                 "source": "configured_graph_store",
             }
 
-        return await asyncio.to_thread(_query_graph)
+        with TenantContext.scope(effective_tenant_id, user_id=str(user.get("id") or "")):
+            return await asyncio.to_thread(_query_graph)
     except Exception as exc:
         # Avoid leaking database connection details while making degraded
         # service status explicit to the authenticated admin client.
