@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app import telemetry_db
 from app.api.admin import _require_admin
+from app.api.organization_workspace import WorkspaceScope, build_workspace_router
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container_async
 from domain.evidence_contract import EvidenceCandidate
@@ -38,6 +39,10 @@ from services.editorial.media_render import (
     editorial_media_root,
 )
 from services.editorial.research_export import export_research_dossier
+from services.editorial.research_workspace import (
+    SupabaseWorkspaceStore,
+    WorkspaceStore,
+)
 from services.evidence_adapters import (
     MemgraphEvidenceAdapter,
     OKFEvidenceAdapter,
@@ -107,6 +112,42 @@ async def _store_errors_as_503() -> AsyncIterator[None]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (EditorialStoreError, EvidenceGovernanceUnavailable, MediaRenderUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def _editorial_scope(permission: str):
+    """Scope dependency for routes that accept an explicit organization selection.
+
+    Why: the legacy admin tenant and a selected organization must be resolved through the same
+    code for every route that supports both. Membership is checked live on each request (no
+    caching) so a revoked member loses access immediately, and the permission is the explicit
+    grant (editorial.read for reads, editorial.write for writes) rather than a role claim.
+    """
+    org_dependency = require_organization_permission(permission)  # type: ignore[arg-type]
+
+    async def dependency(
+        request: Request, admin: dict = Depends(_require_admin)
+    ) -> AsyncIterator[WorkspaceScope]:
+        selected = request.headers.get("x-organization-id")
+        organization_id: UUID | None = None
+        if selected is None:
+            tenant = _legacy_editorial_tenant(admin)
+        else:
+            try:
+                organization_id = UUID(selected)
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise HTTPException(
+                    status_code=400, detail="Invalid organization selection"
+                ) from exc
+            access = await org_dependency(user=admin, organization_id=organization_id)
+            tenant = access.tenant_id
+        with TenantContext.scope(tenant):
+            yield WorkspaceScope(actor=_actor(admin), organization_id=organization_id)
+
+    return dependency
+
+
+_editorial_read_scope = _editorial_scope("editorial.read")
+_editorial_write_scope = _editorial_scope("editorial.write")
 
 
 router = APIRouter(
@@ -311,6 +352,8 @@ class ProjectCreateRequest(BaseModel):
     topic: str = Field(min_length=2, max_length=300)
     objective: str = Field(default="", max_length=1000)
     target_format: str = Field(default="youtube_video")
+    # Client-chosen ID makes a retried create idempotent (an uncertain first attempt is safe).
+    project_id: UUID | None = None
 
 
 class FactCheckRequest(BaseModel):
@@ -400,10 +443,22 @@ async def list_editorial_projects(
     return {"projects": await asyncio.to_thread(svc.project_read_views, projects)}
 
 
+async def _write_response(
+    svc: EditorialIntelligenceService, project: EditorialProject, scope: WorkspaceScope
+) -> dict[str, Any]:
+    """Organization writers get the minimized summary: snapshot text stays out of org payloads."""
+    if scope.organization_id is not None:
+        return {
+            **_organization_project_summary(project),
+            "has_dossier": project.dossier is not None,
+        }
+    return await _project_view(svc, project)
+
+
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
 async def create_editorial_project(
     body: ProjectCreateRequest,
-    _admin: dict = Depends(_editorial_admin),
+    scope: WorkspaceScope = Depends(_editorial_write_scope),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -413,9 +468,10 @@ async def create_editorial_project(
         topic=body.topic,
         objective=body.objective,
         target_format=body.target_format,
-        author_id=_actor(_admin),
+        author_id=scope.actor,
+        project_id=str(body.project_id) if body.project_id else None,
     )
-    return await _project_view(svc, proj)
+    return await _write_response(svc, proj, scope)
 
 
 @router.get("/projects/{project_id}")
@@ -514,7 +570,7 @@ async def attach_editorial_script(
 async def build_and_attach_dossier(
     project_id: str,
     body: ResearchRequest,
-    _admin: dict = Depends(_editorial_admin),
+    scope: WorkspaceScope = Depends(_editorial_write_scope),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -527,16 +583,14 @@ async def build_and_attach_dossier(
         teacher_scope=body.teacher_scope,
         max_evidence=body.max_evidence,
     )
-    updated = await asyncio.to_thread(
-        svc.attach_dossier, project_id, dossier, actor_id=_actor(_admin)
-    )
-    return await _project_view(svc, updated)
+    updated = await asyncio.to_thread(svc.attach_dossier, project_id, dossier, actor_id=scope.actor)
+    return await _write_response(svc, updated, scope)
 
 
 @router.post("/projects/{project_id}/brief")
 async def build_and_attach_brief(
     project_id: str,
-    _admin: dict = Depends(_editorial_admin),
+    scope: WorkspaceScope = Depends(_editorial_write_scope),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -547,14 +601,14 @@ async def build_and_attach_brief(
         svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
     )
     brief = svc.generate_brief(dossier=dossier, target_format=proj.target_format)
-    updated = await asyncio.to_thread(svc.attach_brief, project_id, brief, actor_id=_actor(_admin))
-    return await _project_view(svc, updated)
+    updated = await asyncio.to_thread(svc.attach_brief, project_id, brief, actor_id=scope.actor)
+    return await _write_response(svc, updated, scope)
 
 
 @router.post("/projects/{project_id}/outline")
 async def build_and_attach_outline(
     project_id: str,
-    _admin: dict = Depends(_editorial_admin),
+    scope: WorkspaceScope = Depends(_editorial_write_scope),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -565,10 +619,8 @@ async def build_and_attach_outline(
         svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
     )
     outline = svc.generate_outline(title=proj.title, dossier=dossier, brief=proj.brief)
-    updated = await asyncio.to_thread(
-        svc.attach_outline, project_id, outline, actor_id=_actor(_admin)
-    )
-    return await _project_view(svc, updated)
+    updated = await asyncio.to_thread(svc.attach_outline, project_id, outline, actor_id=scope.actor)
+    return await _write_response(svc, updated, scope)
 
 
 @router.post("/projects/{project_id}/approve")
@@ -777,3 +829,23 @@ async def download_editorial_render_captions(
         filename=f"editorial-{job_id}.vtt",
         headers=common_headers,
     )
+
+
+def _workspace_store(container: ServiceContainer) -> WorkspaceStore:
+    sink = getattr(container, "telemetry_sink", None)
+    return SupabaseWorkspaceStore(getattr(sink, "client", None))
+
+
+# Collections, comparisons, program plans and retreat resume share this router's tenant/org
+# scope dependencies; they are injected so the new module needs no import of this one.
+router.include_router(
+    build_workspace_router(
+        read_scope=_editorial_read_scope,
+        write_scope=_editorial_write_scope,
+        # Late-bound so tests (and any future override) can replace these module attributes.
+        get_service=lambda container: get_editorial_service(container),
+        get_workspace_store=lambda container: _workspace_store(container),
+        # Named for what it is: the async container dependency (L-DOCKER-18 guard).
+        get_container_async=get_container_async,
+    )
+)

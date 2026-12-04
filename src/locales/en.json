@@ -2064,7 +2064,8 @@
       "cloudExported": "Cloud data exported",
       "deleteAccountHint": "A short retention flow runs first — immediate deletion is one of its options.",
       "deletionScheduledDesc": "Your account is scheduled for deletion. You can reactivate anytime before the deletion date.",
-      "exportFailed": "Export failed"
+      "exportFailed": "Export failed",
+      "cloudExportIdentityMismatch": "The export did not match the signed-in account. Please try again."
     },
     "support": {
       "title": "Contact Support",
@@ -2892,7 +2893,10 @@
       "notice": "This creates a draft. Sources and content require review; nothing is approved or published automatically.",
       "invalid": "Enter a theme, audience, goal and duration between 1 and 1440 minutes.",
       "tooLong": "Please shorten the session details.",
-      "uncertain": "Project creation could not be confirmed. Load projects and check before trying again."
+      "uncertain": "Project creation could not be confirmed. Load projects and check before trying again.",
+      "resumeError": "The draft could not be resumed. Try again.",
+      "unfinished": "Unfinished retreat drafts",
+      "resume": "Resume draft"
     },
     "organizations": {
       "scriptRevision": "Script revision",
@@ -2912,6 +2916,44 @@
       "projectError": "Project could not be loaded.",
       "discoveryError": "Organizations could not be loaded.",
       "projectsReadOnly": "Projects are read-only."
+    },
+    "workspace": {
+      "error": "The request could not be completed.",
+      "title": "Research collections",
+      "description": "Group saved dossiers or evidence IDs and compare them. Evidence is re-checked on every view, and withdrawn sources disappear.",
+      "load": "Load collections",
+      "readOnly": "You can view and compare collections, but not change them.",
+      "newName": "Collection name",
+      "create": "Create collection",
+      "itemCount": "Items: {{count}}",
+      "empty": "No collections loaded.",
+      "compare": "Compare selected",
+      "compareHint": "Select two or more collections to compare.",
+      "unavailable": "Unavailable: withdrawn or no longer eligible",
+      "remove": "Remove",
+      "evidenceId": "Evidence ID",
+      "addEvidence": "Add evidence",
+      "deleteCollection": "Delete collection",
+      "agreement": "Shared evidence",
+      "noAgreement": "No shared evidence.",
+      "onlyIn": "Only in {{label}}",
+      "withdrawn": "Withdrawn or changed: {{count}}",
+      "conflicts": "Potential conflicts",
+      "writeNote": "You can create projects, collections and program plans in this organization.",
+      "projectTitle": "Project title",
+      "createProject": "Create project",
+      "program": {
+        "title": "Program plan",
+        "description": "Order the sessions and bind each teaching to an evidence ID. A teaching is shown only while its evidence remains available.",
+        "load": "Load program",
+        "empty": "No program loaded.",
+        "sessionTitle": "Session title",
+        "evidenceIds": "Evidence IDs (comma separated)",
+        "moveUp": "Move up",
+        "remove": "Remove session",
+        "addSession": "Add session",
+        "save": "Save program"
+      }
     }
   }
 }

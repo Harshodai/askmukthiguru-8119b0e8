@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchWithAuth, fetchWithAuthResponse } from "@/admin/lib/api";
 import { EditorialRenderPlayer } from "@/admin/components/EditorialRenderPlayer";
+import { ResearchWorkspacePanel } from "@/admin/components/ResearchWorkspacePanel";
+import { ProgramPlanPanel } from "@/admin/components/ProgramPlanPanel";
 import { supabase } from "@/integrations/supabase/client";
 
 interface EvidenceItem {
@@ -110,6 +112,7 @@ interface EditorialProject {
   title: string;
   topic: string;
   status: string;
+  target_format?: string;
   approved_by?: string | null;
   approved_script_id?: string | null;
   script_evidence_status: "no_script" | "eligible" | "ineligible" | "unavailable";
@@ -313,6 +316,24 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       return;
     }
     void createAndBuildProjectBrief({ topic: theme, objective: context, targetFormat: 'retreat_session' });
+  };
+
+  // Unfinished retreat drafts live on the server (the project snapshot is the durable draft),
+  // so a reload or a failed run is resumed from what was already saved instead of starting over.
+  const unfinishedRetreats = projects.filter((project) => project.target_format === "retreat_session" && !project.outline);
+  const resumeRetreat = async (projectId: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      await fetchWithAuth(`/api/editorial/projects/${encodeURIComponent(projectId)}/retreat/resume`, { method: "POST" });
+      const refreshed = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${encodeURIComponent(projectId)}`);
+      setActiveProject(refreshed);
+      setProjects((current) => current.map((project) => project.project_id === refreshed.project_id ? refreshed : project));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('editorial.retreat.resumeError', 'The draft could not be resumed. Try again.'));
+    } finally {
+      setLoading(false);
+    }
   };
 
   const attachProjectScript = async (append = false) => {
@@ -610,8 +631,17 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
           </div>
           <Button type="button" disabled={loading} onClick={prepareRetreat}>{t('editorial.retreat.create', 'Prepare draft session')}</Button>
           <p className="text-xs text-muted-foreground">{t('editorial.retreat.notice', 'This creates a draft. Sources and content require review; nothing is approved or published automatically.')}</p>
+          {unfinishedRetreats.length > 0 && <div className="space-y-2 border-t pt-3 text-sm">
+            <p className="font-medium">{t('editorial.retreat.unfinished', 'Unfinished retreat drafts')}</p>
+            {unfinishedRetreats.map((project) => <div key={project.project_id} className="flex items-center justify-between gap-2">
+              <span>{project.title}</span>
+              <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => void resumeRetreat(project.project_id)}>{t('editorial.retreat.resume', 'Resume draft')}</Button>
+            </div>)}
+          </div>}
         </CardContent>
       </Card>
+      <ResearchWorkspacePanel canWrite />
+      {activeProject && <ProgramPlanPanel projectId={activeProject.project_id} canWrite />}
 
       <Tabs
         value={activeTab}
@@ -1090,6 +1120,23 @@ function OrganizationProjects({ organization }: { organization: OrganizationOpti
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; }, []);
   const headers = { "X-Organization-ID": organization.id };
+  // Explicit grant from the membership list; the server re-checks it on every write.
+  const canWrite = organization.permissions.includes("editorial.write");
+  const [newTitle, setNewTitle] = useState("");
+
+  const createProject = async () => {
+    const current = ++generation.current;
+    setError(null);
+    try {
+      await fetchWithAuth("/api/editorial/projects", {
+        method: "POST", headers, body: JSON.stringify({ title: newTitle.trim(), topic: newTitle.trim() }),
+      });
+      if (current === generation.current) setNewTitle("");
+      await loadProjects();
+    } catch (e) {
+      if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.workspace.error", "The request could not be completed."));
+    }
+  };
 
   const loadProjects = async () => {
     const current = ++generation.current;
@@ -1125,9 +1172,13 @@ function OrganizationProjects({ organization }: { organization: OrganizationOpti
 
   return <section className="space-y-4" aria-label="Organization projects">
     <h1 className="text-2xl font-semibold">Editorial Intelligence Workbench</h1>
-    <p className="text-sm text-muted-foreground">{organization.name}: {t("editorial.organizations.projectsReadOnly", "Projects are read-only.")} {t("editorial.organizations.readOnly", "Editing, research, exports and media are unavailable in organization workspaces.")}</p>
+    <p className="text-sm text-muted-foreground">{organization.name}: {canWrite ? t("editorial.workspace.writeNote", "You can create projects, collections and program plans in this organization.") : t("editorial.organizations.projectsReadOnly", "Projects are read-only.")} {t("editorial.organizations.readOnly", "Editing, research, exports and media are unavailable in organization workspaces.")}</p>
     {error && <p role="alert">{error}</p>}
     <Button onClick={() => void loadProjects()} disabled={loading || !organization.permissions.includes("editorial.read")}>{t("editorial.organizations.loadProjects", "Load Projects")}</Button>
+    {canWrite && <div className="flex gap-2">
+      <Input aria-label={t("editorial.workspace.projectTitle", "Project title")} placeholder={t("editorial.workspace.projectTitle", "Project title")} value={newTitle} maxLength={200} onChange={(e) => setNewTitle(e.target.value)} />
+      <Button type="button" disabled={newTitle.trim().length < 2} onClick={() => void createProject()}>{t("editorial.workspace.createProject", "Create project")}</Button>
+    </div>}
     {!organization.permissions.includes("editorial.read") && <p>{t("editorial.organizations.noPermission", "You do not have permission to view projects in this organization.")}</p>}
     {projects.length > 0 && <label className="block text-sm">{t("editorial.organizations.chooseProject", "Choose an editorial project")}
       <select className="ml-2 rounded-md border bg-background p-2" defaultValue="" onChange={(event) => void selectProject(event.target.value)}>
@@ -1142,6 +1193,8 @@ function OrganizationProjects({ organization }: { organization: OrganizationOpti
         {project.script_evidence_status !== "no_script" && project.script_evidence_status !== "eligible" && <p>{t("editorial.organizations.scriptUnavailable", "Script text is unavailable until its evidence is verified.")}</p>}
         {!project.has_dossier && project.script_evidence_status === "no_script" && <p>{t("editorial.organizations.emptyProject", "No saved research or script.")}</p>}
       </CardContent></Card>}
+    {project && organization.permissions.includes("editorial.read") && <ProgramPlanPanel key={project.project_id} projectId={project.project_id} organizationId={organization.id} canWrite={canWrite} />}
+    {organization.permissions.includes("editorial.read") && <ResearchWorkspacePanel organizationId={organization.id} canWrite={canWrite} />}
   </section>;
 }
 

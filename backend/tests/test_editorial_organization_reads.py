@@ -128,7 +128,9 @@ def test_legacy_claim_cannot_enter_org_or_use_selected_write(setup):
             headers={"X-Organization-ID": ORG_A},
             json={"title": "Title", "topic": "Topic"},
         ).status_code
-        == 400
+        # Changed deliberately (Lane 5): org project creation is now allowed, but only with
+        # editorial.write. This fixture member holds editorial.read only, so it is denied.
+        == 403
     )
     assert (
         client.get(

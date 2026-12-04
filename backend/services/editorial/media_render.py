@@ -17,6 +17,7 @@ from uuid import UUID
 
 from postgrest.exceptions import APIError
 
+from app.workflow_telemetry import record_event, workflow_span
 from services.editorial.media_captions import (
     build_caption_bundle,
     verify_caption_manifest,
@@ -290,6 +291,20 @@ class EditorialMediaStore:
         return self._execute(self._client.rpc("finish_editorial_render", params)) is True
 
     def _authorize_preview(self, job: dict[str, Any], root: Path) -> tuple[dict[str, Any], Path]:
+        # Span + counter at the single authorization choke point so every download path
+        # (video and captions) is traced. Only a policy denial is counted "denied"; a store or
+        # integrity failure (MediaRenderUnavailable) stays an error on the span, so denial
+        # rates are not inflated by outages. Job/user ids are deliberately not span attributes.
+        with workflow_span("editorial_render.authorize_preview"):
+            try:
+                return self._authorize_preview_checked(job, root)
+            except MediaRenderDenied:
+                record_event("editorial_render", "denied")
+                raise
+
+    def _authorize_preview_checked(
+        self, job: dict[str, Any], root: Path
+    ) -> tuple[dict[str, Any], Path]:
         if job["state"] != "completed":
             raise MediaRenderDenied("The render is not complete.")
         source = self.resolve(job, "preview")
@@ -311,7 +326,9 @@ class EditorialMediaStore:
         return source, path
 
     def authorized_artifact(self, job: dict[str, Any], root: Path) -> Path:
-        _, path = self._authorize_preview(job, root)
+        # Own span so artifact delivery is distinguishable from caption delivery in traces.
+        with workflow_span("editorial_render.authorized_artifact"):
+            _, path = self._authorize_preview(job, root)
         return path
 
     def authorized_captions(self, job: dict[str, Any], root: Path) -> tuple[Path, dict[str, Any]]:
@@ -523,7 +540,9 @@ def _render_sequence(
 
 
 def run_one_render(store: EditorialMediaStore, root: Path) -> str:
-    job = store.claim()
+    # Each step gets its own span so a slow or stuck render shows which step it was in.
+    with workflow_span("editorial_render.claim"):
+        job = store.claim()
     if job is None:
         return "idle"
     source = store.resolve(job, "render")
@@ -535,17 +554,21 @@ def run_one_render(store: EditorialMediaStore, root: Path) -> str:
     if not valid:
         store.finish(job, failure="source_changed")
         return "invalidated"
-    artifact = _artifact_path(root, job, job["delivery_token"])
-    vtt_path = _caption_vtt_path(root, job, job["delivery_token"])
-    manifest_path = _caption_manifest_path(root, job, job["delivery_token"])
+    # The delivery token names the staging files; the token itself is never a span attribute.
+    with workflow_span("editorial_render.delivery_token"):
+        artifact = _artifact_path(root, job, job["delivery_token"])
+        vtt_path = _caption_vtt_path(root, job, job["delivery_token"])
+        manifest_path = _caption_manifest_path(root, job, job["delivery_token"])
     try:
-        digest = (
-            _render_sequence(source, root, artifact, job["id"])
-            if is_sequence
-            else _render_clip(source, root, artifact, job["id"])
-        )
-        caption_bundle = build_caption_bundle(job, source)
-        caption_digest = write_caption_artifacts(caption_bundle, vtt_path, manifest_path)
+        with workflow_span("editorial_render.render", kind="sequence" if is_sequence else "clip"):
+            digest = (
+                _render_sequence(source, root, artifact, job["id"])
+                if is_sequence
+                else _render_clip(source, root, artifact, job["id"])
+            )
+        with workflow_span("editorial_render.caption"):
+            caption_bundle = build_caption_bundle(job, source)
+            caption_digest = write_caption_artifacts(caption_bundle, vtt_path, manifest_path)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         logger.warning("Editorial render %s failed: %s", job["id"], type(exc).__name__)
         artifact.unlink(missing_ok=True)
@@ -556,13 +579,15 @@ def run_one_render(store: EditorialMediaStore, root: Path) -> str:
 
     # A timeout from PostgREST may occur after the database committed. Keep the
     # file on unknown results so a successfully committed job remains readable.
-    if store.finish(
-        job,
-        digest=digest,
-        caption_digest=caption_digest,
-        caption_status=caption_bundle["caption_status"],
-        caption_cue_count=caption_bundle["cue_count"],
-    ):
+    with workflow_span("editorial_render.finish"):
+        finished = store.finish(
+            job,
+            digest=digest,
+            caption_digest=caption_digest,
+            caption_status=caption_bundle["caption_status"],
+            caption_cue_count=caption_bundle["cue_count"],
+        )
+    if finished:
         return "completed"
     artifact.unlink(missing_ok=True)
     vtt_path.unlink(missing_ok=True)
