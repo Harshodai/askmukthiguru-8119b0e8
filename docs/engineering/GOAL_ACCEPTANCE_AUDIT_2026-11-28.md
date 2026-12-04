@@ -332,7 +332,7 @@ Additive entry; nothing earlier in this audit was removed. The full evidence and
 | 26.3.1 / 26.3.5 | Withdrawal and revision rechecked at every response boundary, including WhatsApp and breath-teaching | Real-DB parity run; semantic entailment |
 | 26.3.6 | "Related, not a direct answer" label survives the wire | No first-class epistemic category in seeker chat |
 | 26.3.8 / 26.9.6 | 36-cell fault matrix; live Docker outage matrix; registry-down now `system_unavailable`; outbox failure fails the Celery task | Hosted outage drill; provider outage on live config |
-| 26.3.9 / 26.9.3 | Outbox and media spans and counters; API→worker trace propagation; replay fingerprints on answer records | No worker TracerProvider; ranking replay unproven; candidate load |
+| 26.3.9 / 26.9.3 | Outbox and media spans and counters; API→worker trace propagation; replay fingerprints on answer records. Commit `0e9ff6379` added the shared tracer provider to worker startup. | Trace received by a collector from a real API-to-worker request, ranking replay and candidate load |
 | 26.4.1 / 26.4.5 | Scheduled playlist runs real governed intake through PostgREST and Qdrant; rejected member reports `partial` | Remaining adapters and CLI scopes on the release corpus |
 | 26.4.2 / 26.4.4 | Partial reporting fixed across book, document, web, federated, bulk and host scripts; on-disk retry checkpoint; document correction versioning | Durable checkpoints across the whole catalog; real-registry propagation for every adapter |
 | 26.4.6 / 26.4 projection | Website outbox projection recovers after a real Qdrant stop and restart | Sustained cross-store delivery; hosted worker |
@@ -345,4 +345,14 @@ New findings recorded during this pass:
 - The sync rate limiter allowed every request when Redis errored; it now uses the bounded fallback.
 - A governed playlist with a rejected member stuck its parent job; it now reports `partial`.
 - The federated engine called `upsert_chunks` with the wrong signature.
+
+### December 5 branch reconciliation
+
+GitHub main `f02368f68` is an ancestor of local PR #133 checkout `512e80886`. The remote PR branch was at `eca817bb8` when checked. Local acceptance includes the working copy, with 323 pre-existing tracked changes at the start of this pass. Counts remain **23 verified / 42 partial / 8 external** across 73 §26 criteria, with four additional partial product expansions.
+
+- **26.3.9 / 26.9.3:** Worker tracing wiring is present. A local fix prevents creating a second OTLP exporter when reusing the existing provider. The worker and API observability suites passed **28 tests**. Collector receipt, ranking replay and load remain unverified.
+- **26.1.7 / 26.4.1:** The rights resolver outage and federated embedder wiring from `ec98a5c39` passed focused checks alongside the initial worker tracing suite (**15 tests combined**). This verifies route wiring and fail-closed behavior under fixtures. The full federated ingestion and release lifecycle remains partial.
+- **26.5.6 / guided learning expansion:** Terra reran **19 frontend tests** for progress, consent, sign-out, export and deletion behavior. The tests use component fixtures. Browser and database evidence from prior revisions is recorded separately in the register.
+- **26.5.6 restore fence:** **22 focused tests** and a fresh **1-test disposable four-store restore run** passed. This reproduces the personal-data serving fence and receipt replay using synthetic PostgreSQL/PostgREST, Redis, Qdrant and Memgraph. Hosted receipt authenticity, scheduled backup artifacts and retention remain open.
+- **26.4.1 / 26.4.4 / 26.4.6:** All three phases of the website ingestion and outbox drill passed. The Celery worker recovered pending delivery after a real Qdrant stop and restart, then propagated correction and withdrawal. Other adapters, sustained delivery and the hosted worker remain open.
 - A test leaked into the local dev Qdrant `test_collection`. The leak is fixed; the collection itself is left for the owner to decide on.
