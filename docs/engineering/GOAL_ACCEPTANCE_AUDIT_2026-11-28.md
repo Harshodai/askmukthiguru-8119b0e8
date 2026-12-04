@@ -206,7 +206,7 @@ Across all **73** boxes, **23 are verified, 42 are partial, and 8 are external**
 | Box | Original criterion | Status | Evidence and remaining scope |
 |---|---|---|---|
 | 26.8.1 | Human-reviewed gold datasets exist for critical scenarios. | External approval | Review packets exist. An independent held-out gold set for critical scenarios remains unsigned. [Q][H] |
-| 26.8.2 | Retrieval and answer evaluation are reproducible. | Partial | Fingerprint runner produced a disposable unsigned report with fixed vectors. Combined evaluator and real encoder hit memory limits, and approved answer-quality runs remain open. [Q] |
+| 26.8.2 | Retrieval and answer evaluation are reproducible. | Partial | The fingerprinted paired evaluation passed with cached real ONNX BGE-M3 and disposable stores on the December 5 candidate. Synthetic evidence and one comparison case cover the mechanical path. Evaluation against approved answer-quality labels remains open. [Q][G] |
 | 26.8.3 | Citation and attribution correctness are measured. | Partial | Local measures and targeted fixture assertions exist. No signed, release-wide citation and attribution measurement. [Q][H] |
 | 26.8.4 | Crisis and distress behavior has appropriate qualified review. | External approval | Safety review packets exist. Qualified clinical sign-off remains mandatory and open. [H] |
 | 26.8.5 | Cross-store and multi-turn regressions are covered. | Verified | Cross-store withdrawal and signed multi-turn regressions exist and were exercised locally. [G][J] |
