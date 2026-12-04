@@ -346,3 +346,21 @@ No §26 row is promoted to Verified by this entry. Each row named above gains st
   - scheduled playlist **33 passed**
   - web projection recovery, all 3 phases passing
   - research RLS **PASS**
+
+#### December 5 review closure for the evening checkpoint
+
+- **Restore fence:** the evening entry's "re-review pending" line is superseded by this note (the original text is kept above). Fence reviews ran three more times: BLOCK, BLOCK, then **PASS** after the monotonic ledger mark, the 5-minute replay margin, the 1µs tolerance and the trigger-before-backfill ordering. The restore drill passes on real PostgreSQL. `write_deletion_receipt` is a plain INSERT, so the AFTER INSERT bump fires.
+- **Ingestion slice `b5d891ada`:** the independent review returned **BLOCK**. Its HIGH finding was that the ordinary admin playlist with a failed child was marked `completed`. Fixed in `03fe77bef`, along with the medium and low findings:
+  - Governed children return structured failures (exception type only) instead of failing the chord; transient errors still retry.
+  - Deterministic `rejected` results in the bulk scripts go to a permanent DLQ entry with no retry and no breaker hit.
+  - Book quality-gate drops stay `success` and report `chunks_dropped`.
+  - A partial run with indexed chunks invalidates caches.
+  - Results: **107** host tests passed and `run_scheduled_playlist_broker.sh` **36 passed**. The fix has not been re-reviewed.
+- **Comment pass:** commit `f5ca7840d` adds comments only to 16 files, including the checkpoint files from `ce9ad3fe5`.
+- **Gates on the final tree:**
+  - whole-backend Ruff 0.15.13 check and format are clean;
+  - `npm run build` passes (28 routes);
+  - full vitest **1,422 passed**;
+  - full host backend **16,587 passed / 19 failed** (all 19 are `test_tier1_feature_coverage`, which needs a live backend on :8000).
+  - mypy (local 2.4.0, same command as the ratchet) dropped from **1,825** errors before this work to **1,728** after. CI pins 2.1.0 with its own ceiling, so CI's ratchet result is not proven locally.
+- **Still open from the reviews:** the `/api/ingest` federated route (flag-off) has no embedder. It now returns an explicit configuration error instead of a TypeError.
