@@ -55,17 +55,56 @@ def _record_web_ingestion_run(
     soft_time_limit=getattr(settings, "ingest_url_soft_time_limit", 120),
     time_limit=getattr(settings, "ingest_url_time_limit", 180),
 )
-def ingest_url_task(self, url: str, mode: str = "auto") -> dict:
+def ingest_url_task(self, url: str, mode: str = "auto", tenant_id: str | None = None) -> dict:
     """Fetch a URL, extract clean text, chunk it, index into doctrine, return chunk metadata."""
     import time as _time
     import uuid as _uuid
 
-    from ingestion.web_ingest_pipeline import ingest_url
-
     safe_url = _sanitize_url(url)
     run_id = str(_uuid.uuid4())
     start_ts = _time.time()
+    governed = settings.canonical_evidence_document_intake_enabled
+    has_tenant = isinstance(tenant_id, str) and bool(tenant_id.strip())
+    if governed != has_tenant:
+        raise ValueError(
+            "Canonical web intake flag and queued tenant do not match; refusing legacy fallback"
+        )
+
     try:
+        if governed:
+            from ingestion.web_ingest_pipeline import fetch_document
+
+            document = run_in_worker_loop(fetch_document(url, mode=mode))
+            result = _index_document(document, tenant_id=tenant_id.strip())
+            if (
+                not isinstance(result, dict)
+                or result.get("status") != "success"
+                or result.get("publication_state") != "pending_review"
+            ):
+                raise RuntimeError("Canonical web intake did not create a pending review release")
+            logger.info(
+                "ingest_url_task: registered %d review span(s) for %s",
+                result.get("spans_registered", 0),
+                safe_url,
+            )
+            _record_web_ingestion_run(
+                run_id=run_id,
+                source=safe_url,
+                chunks_added=0,
+                duration_ms=int((_time.time() - start_ts) * 1000),
+                status="pending_review",
+            )
+            return {
+                "url": url,
+                "chunks": 0,
+                "status": "ok",
+                "publication_state": "pending_review",
+                "release_id": result.get("release_id"),
+                "spans_registered": result.get("spans_registered", 0),
+            }
+
+        from ingestion.web_ingest_pipeline import ingest_url
+
         chunks = run_in_worker_loop(ingest_url(url, mode=mode))
         logger.info("ingest_url_task: %s → %d chunks", safe_url, len(chunks))
         if chunks:
@@ -98,20 +137,7 @@ def ingest_url_task(self, url: str, mode: str = "auto") -> dict:
 def _index_chunks(chunks: list[dict]) -> None:
     """Embed and upsert chunks into Qdrant via the pipeline's ingest_raw_text."""
 
-    from ingest.pipeline import IngestionPipeline
-    from services.embedding_service import get_embedding_service
-    from services.qdrant_service import QdrantService
-
-    embedder = get_embedding_service()
-    qdrant = QdrantService()
-    pipeline = IngestionPipeline(
-        qdrant_service=qdrant,
-        embedding_service=embedder,
-        ollama_service=None,
-        lightrag_service=None,
-        ocr_service=None,
-        semantic_cache_service=None,
-    )
+    pipeline = _build_ingestion_pipeline()
     for chunk in chunks:
         text = chunk.get("text", "")
         if not text.strip():
@@ -124,3 +150,33 @@ def _index_chunks(chunks: list[dict]) -> None:
                 content_type="web_ingestion",
             )
         )
+
+
+def _build_ingestion_pipeline():
+    from ingest.pipeline import IngestionPipeline
+    from services.embedding_service import get_embedding_service
+    from services.qdrant_service import QdrantService
+
+    return IngestionPipeline(
+        qdrant_service=QdrantService(),
+        embedding_service=get_embedding_service(),
+        ollama_service=None,
+        lightrag_service=None,
+        ocr_service=None,
+        semantic_cache_service=None,
+    )
+
+
+def _index_document(document, *, tenant_id: str) -> dict:
+    """Register one exact extracted web document for review; never publish it."""
+    pipeline = _build_ingestion_pipeline()
+    result = run_in_worker_loop(
+        pipeline.ingest_raw_text(
+            text=document.text,
+            source_url=document.url,
+            title=document.title,
+            content_type="document",
+            tenant_id=tenant_id,
+        )
+    )
+    return result if isinstance(result, dict) else {}

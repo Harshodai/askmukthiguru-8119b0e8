@@ -2322,6 +2322,22 @@ async def list_admin_logs(
 # ── Web Ingestion ─────────────────────────────────────────────────
 
 
+def _governed_web_ingest_tenant(user: dict) -> str | None:
+    """Return the authenticated tenant only when canonical web intake is on."""
+    if not settings.canonical_evidence_document_intake_enabled:
+        return None
+    app_metadata = user.get("app_metadata") if isinstance(user, dict) else None
+    tenant_id = (user.get("tenant_id") if isinstance(user, dict) else None) or (
+        app_metadata.get("tenant_id") if isinstance(app_metadata, dict) else None
+    )
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise HTTPException(
+            status_code=403,
+            detail="Canonical web ingestion requires an authenticated tenant.",
+        )
+    return tenant_id.strip()
+
+
 @admin_router.post("/ingest-url")
 @admin_router.post("/admin/ingest-url", include_in_schema=False)
 async def admin_ingest_url(
@@ -2330,6 +2346,7 @@ async def admin_ingest_url(
     user=Depends(_require_admin),
 ):
     """Admin-only: trigger web ingestion for a URL."""
+    tenant_id = _governed_web_ingest_tenant(user)
     valid_modes = {"auto", "static", "dynamic", "stealth"}
     if mode not in valid_modes:
         raise HTTPException(
@@ -2345,7 +2362,8 @@ async def admin_ingest_url(
         raise HTTPException(status_code=422, detail=f"Invalid URL: {e}")
     from tasks.web_ingest_tasks import ingest_url_task
 
-    task = ingest_url_task.delay(url, mode=mode)
+    task_kwargs = {"tenant_id": tenant_id} if tenant_id else {}
+    task = ingest_url_task.delay(url, mode=mode, **task_kwargs)
     return {"task_id": task.id, "url": url, "status": "queued"}
 
 
@@ -2398,6 +2416,7 @@ async def admin_reingest(
     """
     mode = body.mode.lower().strip()
     if mode == "url":
+        tenant_id = _governed_web_ingest_tenant(user)
         from ingestion.web_ingest_pipeline import _validate_and_normalize
 
         try:
@@ -2406,7 +2425,8 @@ async def admin_reingest(
             raise HTTPException(status_code=422, detail=f"Invalid URL: {e}")
         from tasks.web_ingest_tasks import ingest_url_task
 
-        task = ingest_url_task.delay(normalized_url, mode="auto")
+        task_kwargs = {"tenant_id": tenant_id} if tenant_id else {}
+        task = ingest_url_task.delay(normalized_url, mode="auto", **task_kwargs)
         return {"task_id": task.id, "source": normalized_url, "mode": "url", "status": "queued"}
 
     if mode == "contextual":
