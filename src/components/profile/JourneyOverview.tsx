@@ -10,6 +10,7 @@ import type { NormalizedSession } from '@/lib/meditationMetrics';
 import { ProfileStatTiles } from '@/components/profile/ProfileStatTiles';
 import { StreakMilestoneCard } from '@/components/profile/StreakMilestoneCard';
 import { FamiliarityProgressWheel, type FamiliarityLevel } from '@/components/profile/FamiliarityProgressWheel';
+import { Link } from 'react-router-dom';
 
 interface JourneyOverviewProps {
   displayName?: string;
@@ -86,6 +87,10 @@ export const JourneyOverview = ({
         totalConversations={conversations.length}
         totalReflections={sessions.length}
       />
+      <Link to="/learning-paths" className="block rounded-2xl border border-hairline/80 bg-card/80 p-5 hover:border-ojas focus-visible:ring-2 focus-visible:ring-ojas">
+        <span className="font-semibold">{t('profile.journey.learningPaths', 'Guided learning paths')}</span>
+        <span className="mt-1 block text-sm text-muted-foreground">{t('profile.journey.learningPathsDesc', 'Explore reviewed teachings in a thoughtful sequence.')}</span>
+      </Link>
 
       {/* ── Sacred Discovery & World Centre Links ── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
