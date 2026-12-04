@@ -156,14 +156,16 @@ def list_paths(
     _identity(user)
     tenant, client = get_tenant_id_from_user(user), _client()
     store = LearningPathStore(client)
+    candidates = store.approved(tenant, offset, limit + 1)
     paths = []
-    for row, decision in store.approved(tenant, offset, limit):
+    for row, decision in candidates[:limit]:
         try:
             paths.append(_compile(row, decision, client, tenant))
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
-    return {"paths": paths, "offset": offset, "limit": limit}
+    next_offset = offset + limit if len(candidates) > limit and offset + limit <= 10000 else None
+    return {"paths": paths, "offset": offset, "limit": limit, "next_offset": next_offset}
 
 
 @router.get("/{revision_id}")

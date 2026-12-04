@@ -57,7 +57,11 @@ def test_review_is_separate_tenant_scoped_and_withdrawal_refuses(monkeypatch):
 
         def resolve(self, ids, *, tenant_id, corpus_id):
             assert tenant_id == "tenant-a"
-            return available.copy()
+            return {
+                evidence_id: available[evidence_id]
+                for evidence_id in ids
+                if evidence_id in available
+            }
 
     monkeypatch.setattr(api, "EvidenceGovernanceStore", Resolver)
     author = {"id": str(uuid4()), "tenant_id": "tenant-a"}
@@ -76,15 +80,30 @@ def test_review_is_separate_tenant_scoped_and_withdrawal_refuses(monkeypatch):
         api.approve(revision, reviewer)
     assert duplicate.value.status_code == 409
     assert api.read_path(revision, Response(), author)["steps"][0]["evidence_id"] == "a"
-    assert api.list_paths(Response(), foreign, 0, 20) == {"paths": [], "offset": 0, "limit": 20}
+    assert api.list_paths(Response(), foreign, 0, 20) == {
+        "paths": [],
+        "offset": 0,
+        "limit": 20,
+        "next_offset": None,
+    }
     with pytest.raises(HTTPException) as cross_read:
         api.read_path(revision, Response(), foreign)
     assert cross_read.value.status_code == 404
-    available.clear()
+    available["b"] = available["a"].model_copy(update={"evidence_id": "b"})
+    another = api.create_draft(api.DraftInput(title="Still available", evidence_ids=["b"]), author)
+    another_revision = UUID(another["revision_id"])
+    api.approve(another_revision, reviewer)
+    del available["a"]
     with pytest.raises(HTTPException) as withdrawn:
         api.read_path(revision, Response(), author)
     assert withdrawn.value.status_code == 404
-    assert api.list_paths(Response(), author, 0, 20) == {"paths": [], "offset": 0, "limit": 20}
+    assert api.list_paths(Response(), author, 0, 1) == {
+        "paths": [],
+        "offset": 0,
+        "limit": 1,
+        "next_offset": 1,
+    }
+    assert api.list_paths(Response(), author, 1, 1)["paths"][0]["path_id"] == str(another_revision)
 
 
 def test_http_admin_requires_aal2_and_learner_response_is_not_cached(monkeypatch):
