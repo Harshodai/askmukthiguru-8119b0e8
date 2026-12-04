@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { ComprehensionRecoveryMeta } from './epistemicLabels';
+
 export type AIProvider = 'placeholder' | 'custom';
 export type GroundingState = 'grounded' | 'abstained' | 'safety_redirect' | 'system_error';
 
@@ -158,6 +160,8 @@ export interface Citation {
   personalized_for?: boolean;
   /** @deprecated legacy camelCase alias — read via `isPersonalizedCitation`. */
   personalizedFor?: boolean;
+  /** Canonical epistemic classification of this cited passage. */
+  epistemicCategory?: string;
 }
 
 const normalizeQuoteSegments = (value: unknown): string[] | undefined => {
@@ -266,6 +270,10 @@ export const normalizeCitations = (raw: unknown): Citation[] => {
         playbackUrl: playbackUrl ?? undefined,
         personalized_for: pf,
         personalizedFor: pf,
+        epistemicCategory:
+          typeof (c.epistemic_category ?? c.epistemicCategory) === 'string'
+            ? String(c.epistemic_category ?? c.epistemicCategory)
+            : undefined,
       };
     })
     .filter((c): c is Citation => c !== null);
@@ -376,6 +384,10 @@ export interface AIResponse {
   safetyNotices?: string[];
   /** Abstain only: verbatim clips that relate to the question but do not answer it. */
   relatedClips?: Citation[];
+  /** First-class epistemic category for the assistant answer. */
+  epistemicCategory?: string | null;
+  /** Active comprehension recovery metadata when a confusion follow-up triggered strategy selection. */
+  comprehensionRecovery?: ComprehensionRecoveryMeta | null;
   /** Seconds the client should wait before retrying (429 responses). */
   retryAfterSeconds?: number;
   /** Anonymous quota state from a 429 quota_exceeded response, for the "X of Y used" caption. */
@@ -461,6 +473,8 @@ export type StreamChunk =
       routeDecision?: string | null;
       safetyNotices?: string[];
       relatedClips?: Citation[];
+      epistemicCategory?: string | null;
+      comprehensionRecovery?: ComprehensionRecoveryMeta | null;
     }
   | { type: 'error'; text: string; errorCode?: AIErrorCode };
 

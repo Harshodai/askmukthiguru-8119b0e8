@@ -63,7 +63,9 @@ from services.first_person_rights import source_is_authoritatively_licensed
 from services.seeker.consent import (
     SIGNAL_ERRORS,
     active_consent_receipt_id,
+    build_recovery_metadata,
     comprehension_diversity_signals,
+    prepare_comprehension_recovery_context,
     record_comprehension_signal,
 )
 from services.user_profile_service import _is_persistable_user_id
@@ -1565,9 +1567,34 @@ class FirstPersonBridgeStage(Stage):
                     else [],
                 }
 
+        recovery_ctx = await prepare_comprehension_recovery_context(ctx, container)
+        if recovery_ctx.get("active"):
+            excluded_ids = list(recovery_ctx.get("excluded_prior_evidence_ids") or [])
+            if excluded_ids:
+                existing_deprioritize = list(
+                    (memory_signals or {}).get("deprioritize_evidence_ids") or []
+                )
+                existing_exclude = list((memory_signals or {}).get("exclude_evidence_ids") or [])
+                memory_signals = {
+                    **(memory_signals or {}),
+                    "deprioritize_evidence_ids": list(
+                        dict.fromkeys([*existing_deprioritize, *excluded_ids])
+                    ),
+                    "exclude_evidence_ids": list(dict.fromkeys([*existing_exclude, *excluded_ids])),
+                }
+            ctx.cache_bypass = True
+
         feedback_ids = await comprehension_diversity_signals(ctx, container)
         if feedback_ids:
-            memory_signals = {**(memory_signals or {}), "deprioritize_evidence_ids": feedback_ids}
+            existing_deprioritize = list(
+                (memory_signals or {}).get("deprioritize_evidence_ids") or []
+            )
+            memory_signals = {
+                **(memory_signals or {}),
+                "deprioritize_evidence_ids": list(
+                    dict.fromkeys([*existing_deprioritize, *feedback_ids])
+                ),
+            }
             ctx.cache_bypass = True
 
         pipeline = _fp_pipeline(container)
@@ -2174,7 +2201,9 @@ class FirstPersonBridgeStage(Stage):
         if _signals_consented:
             # Observational only (flag + consent gated inside); the answer is unchanged.
             try:
-                await record_comprehension_signal(ctx, container, citations)
+                await record_comprehension_signal(
+                    ctx, container, citations, recovery_context=recovery_ctx
+                )
             except SIGNAL_ERRORS as _cs_exc:
                 logger.debug(
                     "[FirstPersonBridge] comprehension signal skipped: %s", type(_cs_exc).__name__
@@ -2221,6 +2250,11 @@ class FirstPersonBridgeStage(Stage):
                     "[FirstPersonBridge] Server seen clips recording failed: %s",
                     type(_rec_exc).__name__,
                 )
+        recovery_metadata = build_recovery_metadata(
+            recovery_ctx,
+            citations=citations,
+            detected_concepts=getattr(result, "detected_concepts", None),
+        )
         return PipelineResult(
             final_answer=answer,
             intent="QUERY",
@@ -2284,6 +2318,11 @@ class FirstPersonBridgeStage(Stage):
                 # Owner decision 2026-10-19: this clip was served under the MODERATE
                 # distress compassion framing (additive, opt-in flag).
                 "distress_compassion_framing": distress_compassion,
+                **(
+                    {"comprehension_recovery": recovery_metadata}
+                    if recovery_metadata is not None
+                    else {}
+                ),
             },
         )
 

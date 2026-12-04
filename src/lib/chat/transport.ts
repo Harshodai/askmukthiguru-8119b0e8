@@ -297,6 +297,16 @@ export const sendMessage = async (
                       )
                     : [],
                   relatedClips: normalizeRelatedClips(result.related_clips),
+                  epistemicCategory:
+                    typeof (result.epistemic_category ?? result.epistemicCategory) === 'string'
+                      ? String(result.epistemic_category ?? result.epistemicCategory)
+                      : null,
+                  comprehensionRecovery:
+                    result.comprehension_recovery && typeof result.comprehension_recovery === 'object'
+                      ? result.comprehension_recovery
+                      : result.comprehensionRecovery && typeof result.comprehensionRecovery === 'object'
+                        ? result.comprehensionRecovery
+                        : null,
                 };
               }
               if (job.status === 'failed') {
@@ -397,6 +407,16 @@ export const sendMessage = async (
             )
           : [],
         relatedClips: normalizeRelatedClips(data.related_clips),
+        epistemicCategory:
+          typeof (data.epistemic_category ?? data.epistemicCategory) === 'string'
+            ? String(data.epistemic_category ?? data.epistemicCategory)
+            : null,
+        comprehensionRecovery:
+          data.comprehension_recovery && typeof data.comprehension_recovery === 'object'
+            ? data.comprehension_recovery
+            : data.comprehensionRecovery && typeof data.comprehensionRecovery === 'object'
+              ? data.comprehensionRecovery
+              : null,
       };
     } catch (err: unknown) {
       const error = err as Error;

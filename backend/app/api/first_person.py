@@ -27,6 +27,10 @@ from services.auth_service import (
     require_admin,
     resolve_anon_identity,
 )
+from services.chat_epistemic import (
+    classify_chat_epistemic_category,
+    tag_citations_epistemic_category,
+)
 from services.cost_tracker import TokenAccumulator, get_cost_tracker, token_accumulator_var
 from services.crisis_helplines import format_helplines_block
 from services.first_person_pipeline import (
@@ -96,6 +100,7 @@ class FirstPersonQueryResponse(BaseModel):
     practice_recommendation: Optional[dict[str, Any]] = None
     stage_timings: dict[str, float] = Field(default_factory=dict)
     editorial_set: Optional[dict[str, Any]] = None
+    epistemic_category: Optional[str] = None
 
 
 def _build_redis_client() -> Optional[redis.Redis]:
@@ -527,6 +532,20 @@ async def query_first_person_teaching(
     )
     if not payload["related_clips"]:
         payload["related_clips_heading"] = None
+    if payload.get("citations"):
+        payload["citations"] = tag_citations_epistemic_category(payload["citations"])
+    if payload.get("status") not in {"abstained", "crisis_redirect", "error"} and payload.get(
+        "citations"
+    ):
+        payload["epistemic_category"] = classify_chat_epistemic_category(
+            grounding_state="grounded",
+            route_decision="first_person",
+            route_metadata={"fp_served": True},
+            citations=payload["citations"],
+            citations_verified=True,
+        )
+    else:
+        payload["epistemic_category"] = None
     _schedule_context_shadow(
         dense_vec,
         req.teacher_id,
