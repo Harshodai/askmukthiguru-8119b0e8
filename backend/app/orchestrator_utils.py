@@ -959,6 +959,16 @@ async def prepare_user_memory(
         logger.debug("Skipping durable memory reads: no active consent receipt")
         return "", distress_history, None, ""
 
+    # Restore fence (section 26.5.6): while a restored store awaits erasure
+    # replay, durable memory/profile reads could resurrect erased data, so the
+    # turn proceeds with no personal memory. Fails closed inside the helper.
+    # Placed after the persistable-user and consent checks (re-review
+    # 2026-12-04) so anonymous/unconsented turns pay no extra DB read.
+    from services.personalization.restore_fence import personal_memory_allowed
+
+    if not await personal_memory_allowed(container):
+        return _scrub_memory_context(memory_context), distress_history, None, ""
+
     _total_started = time.perf_counter()
     _TOTAL_BUDGET_S = 1.5
     _PER_CALL_TIMEOUT_S = 0.5

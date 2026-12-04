@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from app.api.memory import delete_all_memory_endpoint
@@ -68,4 +69,32 @@ async def replay_completed_receipt(db: Any, receipt_id: str, container: Any) -> 
     )
     if result.get("status") != "completed" or result.get("failures") != []:
         raise RuntimeError("The shared erasure core did not complete receipt replay")
+    return result
+
+
+async def replay_receipt_and_clear_fence(
+    db: Any, receipt_id: str, container: Any
+) -> dict[str, Any]:
+    """Fixture-only fence proof: replay, record markers, then clear the fence.
+
+    Real: the production fence module, the DB trigger and the shared erasure
+    core. Fixture: the receipt ledger is the one receipt the controller copied.
+    The caller must have applied migration 20261204100000 to the restore DB and
+    called ``set_fence`` first; this asserts serving stays refused until the
+    marker exists. Returns the erasure core's result for the caller's asserts.
+    """
+    from services.personalization import restore_fence as fence
+
+    if fence.is_serving_allowed(db):
+        raise RuntimeError("Restore DB must be fenced before replay")
+    result = await replay_completed_receipt(db, receipt_id, container)
+    fence.record_verified_replay(db, receipt_id, dict(result))
+    # Why a second marker: the replay itself writes a NEW completed receipt dated
+    # after the watermark. The DB guard counts every receipt in the window, so
+    # without a marker for it the fence could never clear. It is the output of
+    # the verified replay above, so marking it is honest, not a bypass.
+    fence.record_verified_replay(db, str(result["receipt_id"]), dict(result))
+    fence.clear_fence(db, ledger_high_water=datetime.now(UTC))
+    if not fence.is_serving_allowed(db):
+        raise RuntimeError("Fence did not clear after verified replay")
     return result

@@ -35,11 +35,15 @@ from app.memory_consent import require_active_memory_consent
 from app.sanitization import sanitize_log_input
 from services.auth_service import get_current_user_from_supabase
 from services.cache.invalidation import invalidate_user_exact_cache
+from services.personalization.restore_fence import require_restore_replay_complete
 from services.tenant_context import TenantContext, get_tenant_id_from_user, set_tenant_from_request
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["CanonicalMemory"])
+# Restore fence: refuse (503) personal-data serving until post-restore erasure replay is verified.
+router = APIRouter(
+    tags=["CanonicalMemory"], dependencies=[Depends(require_restore_replay_complete)]
+)
 
 
 # ---------------------------------------------------------------------------

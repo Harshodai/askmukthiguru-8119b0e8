@@ -144,6 +144,17 @@ class MemoryStage(Stage):
                 getattr(container, "supabase_client", None), whatsapp_session, user_id
             ):
                 return None
+        # Restore fence (section 26.5.6): writing memory into a restored store
+        # before erasure replay would mix new data with possibly-resurrected
+        # erased data. Skip persistence; the answer itself is unaffected.
+        # Anonymous turns never persist, so they skip this DB read (re-review).
+        from services.personalization.restore_fence import personal_memory_allowed
+
+        if _is_persistable_user_id(ctx.user_id) and not await personal_memory_allowed(
+            ctx.container
+        ):
+            logger.info("Memory persistence skipped: restore replay pending")
+            return None
         stable_session_id = ctx.stable_session_id
         chat_body_messages = ctx.chat_body_messages
         user_msg = ctx.user_msg

@@ -980,6 +980,27 @@ async def lifespan(app: FastAPI):
         "Lifespan: release manifest validated (release_id=%s)", get_release_manifest().release_id
     )
 
+    # Restore fence (section 26.5.6, finding a): a Postgres snapshot restored
+    # while its fence row said 'clear' would serve erased data. Compare the DB
+    # receipt ledger with the external Redis mark and fence automatically when
+    # the DB is behind. Never fails startup: crisis help must stay up, and the
+    # per-request fence still enforces whatever state this leaves.
+    try:
+        from services.personalization.restore_fence import auto_fence_if_ledger_behind
+
+        _fence_outcome = await asyncio.to_thread(
+            auto_fence_if_ledger_behind,
+            getattr(container, "supabase_client", None),
+            getattr(settings, "redis_url", None),
+        )
+        log_fn = logger.warning if _fence_outcome == "fenced" else logger.info
+        log_fn("Lifespan: restore fence ledger check -> %s", _fence_outcome)
+    except Exception as exc:
+        logger.error(
+            "Lifespan: restore fence ledger check could not run (%s); rollback undetected",
+            type(exc).__name__,
+        )
+
     # Loud, immediate signal if BRAIN_KEK no longer unwraps the vault keys already stored
     # (a swapped key makes every vault call a 500). Log-only: chat must not go down for it.
     try:

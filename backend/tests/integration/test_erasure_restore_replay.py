@@ -1,4 +1,12 @@
-"""Reapply a real, persisted account-erasure receipt after a disposable PG restore."""
+"""Reapply a real, persisted account-erasure receipt after a disposable PG restore.
+
+Real: Postgres restore (pg_dump/pg_restore), PostgREST, the account-erasure route
+and core, the production serving-fence module and migration 20261204100000 with
+its DB trigger.
+Fixture: synthetic users, one receipt copied by the controller (the hosted
+receipt ledger and its authenticity are NOT proven here), Qdrant/Redis/Memgraph
+restored from a synthetic snapshot rather than real backups.
+"""
 
 from __future__ import annotations
 
@@ -9,17 +17,20 @@ import os
 import time
 import uuid
 from base64 import urlsafe_b64encode
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import jwt
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 from neo4j import GraphDatabase
 from postgrest import SyncPostgrestClient
+from postgrest.exceptions import APIError
 from qdrant_client import QdrantClient, models
 from redis import Redis
+from starlette.requests import Request
 
 from app import telemetry_db
 from app.api import memory
@@ -30,9 +41,10 @@ from services.cache.memory_adapter import InMemoryCacheAdapter
 from services.canonical_memory.vector_index import CanonicalMemoryVectorIndex
 from services.memory_outbox import MemoryOutbox
 from services.memory_service_v2 import MemoryServiceV2
+from services.personalization import restore_fence as fence
 from services.second_brain.second_brain_service import SecondBrainService
 from services.second_brain.vault_index import VaultIndex
-from tests.integration.erasure_recovery_harness import replay_completed_receipt
+from tests.integration.erasure_recovery_harness import replay_receipt_and_clear_fence
 
 pytestmark = pytest.mark.skipif(
     os.getenv("ERASURE_RESTORE_REPLAY_FIXTURE") != "1",
@@ -44,6 +56,18 @@ USER_ID = "81818181-3333-4333-8333-333333333333"
 OTHER_ID = "81818181-4444-4444-8444-444444444444"
 TENANT = "erase-recovery-a"
 OTHER_TENANT = "erase-recovery-other"
+
+
+@pytest.fixture(autouse=True)
+def _restore_fence_open_for_route_tests():
+    """Opt OUT of tests/conftest.py's autouse patch of is_serving_allowed.
+
+    Why: that patch forces the fence open for mocked-container route tests; here
+    it would make the fence assertions vacuous. A same-named fixture in the test
+    module overrides the conftest one. The test below also asserts the real
+    function is in place.
+    """
+    yield
 
 
 @pytest.mark.asyncio
@@ -120,6 +144,9 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
             )
             _write_marker("seeded")
             _wait_for_marker("snapshot_ready")
+            # Backup time as far as the fence is concerned; receipts dated at or
+            # after it must be replayed. The margin only widens the window.
+            snapshot_watermark = datetime.now(UTC) - timedelta(seconds=5)
 
             source_receipt_id, source_deleted = await _delete_through_route(
                 source_container, USER_ID, TENANT, authorization
@@ -146,6 +173,7 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
 
         _wait_for_marker("restored_receipt_ready")
         await _wait_for_restored_receipt_table(target_url)
+        await _wait_for_restored_receipt_table(target_url, "restore_serving_fence")
         with SyncPostgrestClient(target_url) as restored_db:
             monkeypatch.setattr(telemetry_db, "_get_client", lambda: restored_db)
             restored_receipt = _read_one(
@@ -190,10 +218,37 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
                 canonical_collection,
                 vault_collection,
             )
-            replay_result = await replay_completed_receipt(
+            _fence_restored_db_and_prove_it_refuses(
+                restored_db, source_receipt_id, snapshot_watermark
+            )
+            await _assert_pending_route_refuses(restored_db)
+            replay_result = await replay_receipt_and_clear_fence(
                 restored_db, source_receipt_id, restored_container
             )
+            _assert_fence_cleared_after_replay(restored_db, source_receipt_id)
             replay_receipt_id = str(replay_result["receipt_id"])
+            # Real-Postgres proof of the monotonic ledger mark (third review
+            # 2026-12-04): the replay inserted a receipt while the fence row was
+            # being guarded, and the AFTER INSERT trigger advanced the mark to
+            # it without tripping the guard.
+            fence_row = _read_one(
+                restored_db,
+                "restore_serving_fence",
+                "singleton,ledger_last_receipt_at",
+                "singleton",
+                True,
+            )
+            replay_row = _read_one(
+                restored_db, "memory_deletion_receipts", "id,deleted_at", "id", replay_receipt_id
+            )
+
+            def _ts(value: str) -> datetime:
+                return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+            if not fence_row.get("ledger_last_receipt_at") or (
+                _ts(fence_row["ledger_last_receipt_at"]) < _ts(replay_row["deleted_at"])
+            ):
+                raise AssertionError("Receipt insert did not advance the fence ledger mark")
             replay_deleted = replay_result["deleted"]
             if replay_deleted.get("user_profiles") != 1:
                 raise AssertionError("Receipt replay did not purge the restored synthetic profile")
@@ -222,6 +277,53 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
         target_qdrant.close()
         target_redis.close()
         target_graph.close()
+
+
+def _fence_restored_db_and_prove_it_refuses(db, receipt_id, snapshot_watermark):
+    """Fence the restored DB, then prove the DB itself blocks an early clear."""
+    # Not a lambda: proves conftest's autouse patch is not in effect here.
+    if fence.is_serving_allowed.__module__ != fence.__name__:
+        raise AssertionError("is_serving_allowed is patched; the fence proof would be vacuous")
+    # The controller applied the real migration; a fresh DB starts clear.
+    if not fence.is_serving_allowed(db):
+        raise AssertionError("Fence should start clear right after the migration")
+    fence.set_fence(db, snapshot_watermark=snapshot_watermark, reason="restore drill")
+    if fence.is_serving_allowed(db):
+        raise AssertionError("Fence did not close after set_fence")
+    if receipt_id not in fence.pending_receipts(db):
+        raise AssertionError("The post-snapshot receipt must be pending before replay")
+    # Direct UPDATE bypasses the Python pre-check, so only the DB trigger can refuse.
+    try:
+        db.table(fence.FENCE_TABLE).update(
+            {"state": "clear", "ledger_high_water": datetime.now(UTC).isoformat()}
+        ).eq("singleton", True).execute()
+    except APIError as exc:
+        if "not replayed" not in str(exc):
+            raise AssertionError("Trigger refused for an unexpected reason") from exc
+    else:
+        raise AssertionError("DB trigger let the fence clear without a replay marker")
+    if fence.is_serving_allowed(db):
+        raise AssertionError("Fence opened despite the refused clear")
+
+
+async def _assert_pending_route_refuses(db):
+    """The FastAPI dependency must answer 503 while the restored DB is fenced."""
+    request = Request({"type": "http", "method": "GET", "path": "/api/memory/x", "headers": []})
+    try:
+        await fence.require_restore_replay_complete(request, SimpleNamespace(supabase_client=db))
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise AssertionError("Fenced dependency must raise 503") from exc
+    else:
+        raise AssertionError("Fenced dependency let a personal-data request through")
+
+
+def _assert_fence_cleared_after_replay(db, receipt_id):
+    if not fence.is_serving_allowed(db) or fence.pending_receipts(db) != []:
+        raise AssertionError("Fence is not clear after the verified replay")
+    markers = db.table(fence.MARKER_TABLE).select("receipt_id").execute().data or []
+    if receipt_id not in {m["receipt_id"] for m in markers}:
+        raise AssertionError("No replay marker for the restored receipt")
 
 
 async def _build_container(
@@ -590,18 +692,22 @@ def _wait_for_marker(name: str) -> None:
         time.sleep(0.25)
 
 
-async def _wait_for_restored_receipt_table(base_url: str) -> None:
+async def _wait_for_restored_receipt_table(
+    base_url: str, table: str = "memory_deletion_receipts"
+) -> None:
     deadline = time.monotonic() + 30
     async with AsyncClient(timeout=2) as client:
         while time.monotonic() < deadline:
             try:
                 response = await client.get(
-                    f"{base_url}/memory_deletion_receipts",
-                    params={"select": "id", "limit": "0"},
+                    f"{base_url}/{table}",
+                    # select=* (not id): restore_serving_fence keys on `singleton`,
+                    # so select=id answered 400 and the wait never succeeded.
+                    params={"select": "*", "limit": "0"},
                 )
                 if response.status_code == 200:
                     return
             except Exception:
                 pass
             await asyncio.sleep(0.25)
-    raise TimeoutError("Restored PostgREST receipt table never entered its schema cache")
+    raise TimeoutError(f"Restored PostgREST table {table} never entered its schema cache")

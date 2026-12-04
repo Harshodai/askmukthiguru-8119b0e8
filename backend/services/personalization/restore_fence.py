@@ -1,0 +1,350 @@
+"""Restore serving fence for personal data (DPDP Art. 17, plan section 26.5.6).
+
+What is real: the fence state, replay markers and the clear-guard live in
+Postgres (migration 20261204100000) and are enforced there by a trigger; this
+module is the Python side (read, set, record, clear, FastAPI dependency).
+What is assumed: the erasure-receipt ledger that was imported into
+``memory_deletion_receipts`` after the restore. This module cannot prove that
+import was complete or authentic, so clearing requires an operator-attested
+``ledger_high_water`` (hosted ledger authenticity remains an open item).
+
+Design rule: every unexpected condition (no client, query error, missing row,
+unknown state) is "fenced". Nothing here swallows an error into "serve".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi import Depends, HTTPException, Request
+
+from app.dependencies import ServiceContainer, get_container_async
+
+logger = logging.getLogger(__name__)
+
+FENCE_TABLE = "restore_serving_fence"
+MARKER_TABLE = "restore_replay_markers"
+RECEIPT_TABLE = "memory_deletion_receipts"
+
+# Public 503 text: explicit so clients/ops can tell this from an outage.
+DETAIL_PENDING = "restore replay pending"
+DETAIL_UNREADABLE = "restore replay pending: fence state unreadable"
+
+
+class RestoreFenceError(RuntimeError):
+    """The fence cannot be read, set or cleared safely."""
+
+
+def _rows(result: Any) -> list[dict[str, Any]]:
+    """Normalise a supabase result to a list of rows."""
+    rows = getattr(result, "data", None)
+    if rows is None:
+        raise RestoreFenceError("Supabase result carried no data attribute")
+    return [rows] if isinstance(rows, dict) else list(rows)
+
+
+def _parse_ts(value: Any, field: str) -> datetime:
+    """Parse an ISO timestamp strictly; a bad value must not silently compare."""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise RestoreFenceError(f"{field} is not an ISO timestamp") from exc
+    if parsed.tzinfo is None:
+        raise RestoreFenceError(f"{field} must carry a timezone")
+    return parsed
+
+
+def read_fence(client: Any) -> dict[str, Any]:
+    """Return the single fence row, or raise (callers treat raise as fenced)."""
+    if client is None:
+        raise RestoreFenceError("No database client for fence state")
+    try:
+        rows = _rows(client.table(FENCE_TABLE).select("*").limit(2).execute())
+    except RestoreFenceError:
+        raise
+    except Exception as exc:
+        # Re-raised with context, not swallowed: the caller fails closed.
+        raise RestoreFenceError(f"Fence state unreadable: {type(exc).__name__}") from exc
+    if len(rows) != 1 or rows[0].get("state") not in {"fenced", "clear"}:
+        raise RestoreFenceError("Fence table must hold exactly one row with a valid state")
+    return rows[0]
+
+
+def is_serving_allowed(client: Any) -> bool:
+    """True only when the fence row is readable and says 'clear'."""
+    return read_fence(client)["state"] == "clear"
+
+
+# --- Automatic fence on restore (privacy review 2026-12-04, finding a) -------
+# Why: the fence row lives in Postgres, so a snapshot taken while 'clear'
+# restores as 'clear' and would serve erased data until an operator remembered
+# `restore_fence.py set`. To detect that automatically we mirror the newest
+# erasure-receipt time into Redis, which is backed up/restored independently.
+# At startup, Redis ahead of Postgres means Postgres was rolled back: fence.
+# ponytail: Redis is the external ledger. Ceiling: if Redis is restored from
+# an equally old snapshot (or is down at startup) this cannot detect the
+# rollback and the runbook `set` step remains the control.
+# Also undetectable: a snapshot missing ONLY receipts that are not newer than
+# the Redis max (out-of-order commits); the runbook `set` step covers that. A durable
+# off-site ledger (object storage) is the upgrade path.
+LEDGER_REDIS_KEY = "restore_fence:erasure_ledger_high_water"
+# Replay margin before the DB ledger mark; see auto_fence_if_ledger_behind.
+_REPLAY_MARGIN = timedelta(minutes=5)
+
+
+def _ledger_key() -> str:
+    """Per-environment Redis key (re-review 2026-12-04).
+
+    Why: environments sharing one Redis must not fence each other, so the key
+    carries the Supabase project host. An unset URL still gets a stable key.
+    """
+    from urllib.parse import urlsplit
+
+    from app.config import settings
+
+    host = urlsplit(str(getattr(settings, "supabase_url", "") or "")).hostname or "unset"
+    return f"{LEDGER_REDIS_KEY}:{host}"
+
+
+# Atomic "set if greater" so concurrent erasures never move the mark backwards.
+_SET_IF_GREATER = (
+    "local cur = redis.call('GET', KEYS[1]) "
+    "if (not cur) or tonumber(cur) < tonumber(ARGV[1]) then "
+    "redis.call('SET', KEYS[1], ARGV[1]) end return 1"
+)
+
+
+def _redis(redis_url: str | None) -> Any:
+    """Sync Redis client for the ledger mirror; raises when unconfigured."""
+    if not redis_url:
+        raise RestoreFenceError("No Redis URL for the erasure ledger mirror")
+    import redis
+
+    return redis.Redis.from_url(redis_url, socket_timeout=2, socket_connect_timeout=2)
+
+
+def record_ledger_high_water(redis_url: str | None, deleted_at: datetime) -> None:
+    """Advance the external ledger mark to ``deleted_at`` (never backwards)."""
+    _redis(redis_url).eval(_SET_IF_GREATER, 1, _ledger_key(), repr(deleted_at.timestamp()))
+
+
+def _external_ledger_mark(redis_url: str | None) -> float | None:
+    raw = _redis(redis_url).get(_ledger_key())
+    return None if raw is None else float(raw)
+
+
+def _db_ledger_mark(client: Any) -> datetime | None:
+    """The DB's monotonic ledger mark (fence row column, trigger-maintained).
+
+    Why not max(receipts.deleted_at): receipts are deleted by account erasure
+    (ON DELETE CASCADE), so that max can move backwards on a healthy database
+    and would falsely look like a restore (re-review 2026-12-04, blocker).
+    """
+    value = read_fence(client).get("ledger_last_receipt_at")
+    return _parse_ts(value, "ledger_last_receipt_at") if value else None
+
+
+def _db_behind_external(client: Any, redis_url: str | None) -> tuple[bool, datetime | None]:
+    """(behind?, db_mark). 1 µs tolerance: both sides hold the same stored value,
+    so anything larger could hide a receipt missing just after the DB mark."""
+    external = _external_ledger_mark(redis_url)
+    db_mark = _db_ledger_mark(client)
+    if external is None:
+        return False, db_mark
+    return (db_mark is None or db_mark.timestamp() < external - 0.000001), db_mark
+
+
+def auto_fence_if_ledger_behind(client: Any, redis_url: str | None) -> str:
+    """Startup check. Returns 'fenced', 'consistent', 'no_external_ledger'.
+
+    Raises RestoreFenceError when either side is unreadable; the caller logs
+    that loudly (it cannot be proven safe, but failing startup would also take
+    down crisis help, so the per-request fence stays the enforcement point).
+    """
+    if _external_ledger_mark(redis_url) is None:
+        return "no_external_ledger"
+    behind, db_mark = _db_behind_external(client, redis_url)
+    if not behind:
+        return "consistent"
+    # Window starts BEFORE the DB's own mark (third review 2026-12-04, HIGH):
+    # deleted_at is the receipt transaction's START time, so commit order can
+    # differ from timestamp order and a receipt older than the mark may still
+    # be missing from the snapshot. Replaying a margin of already-applied
+    # receipts is the safe direction: it re-erases (possibly wiping memory a
+    # user built inside the margin) rather than resurrect erased data.
+    # ponytail: fixed 5-minute margin, must exceed the longest receipt
+    # transaction; per-receipt-id reconciliation is the upgrade path.
+    base = db_mark or datetime.fromtimestamp(0, tz=UTC)
+    set_fence(
+        client,
+        snapshot_watermark=base - _REPLAY_MARGIN,
+        reason="auto: restored erasure ledger is behind the external high-water mark",
+    )
+    return "fenced"
+
+
+async def personal_memory_allowed(container: Any) -> bool:
+    """Chat-path gate: may this turn read or write durable personal memory?
+
+    Why: chat itself stays open during a restore (teacher evidence and crisis
+    help must keep working), but recalling or persisting a seeker's memory or
+    profile could resurrect data erased after the snapshot (privacy review
+    2026-12-04). Fails closed: an unreadable fence means "no personal memory"
+    for this turn, which degrades personalisation, never safety.
+    """
+    try:
+        return await asyncio.to_thread(
+            is_serving_allowed, getattr(container, "supabase_client", None)
+        )
+    except Exception as exc:
+        logger.warning(
+            "Restore fence unreadable; skipping personal memory (%s)", type(exc).__name__
+        )
+        return False
+
+
+def set_fence(client: Any, *, snapshot_watermark: datetime, reason: str) -> None:
+    """Close the fence. Ops runs this as part of the restore, before the API starts.
+
+    Re-fencing an already-fenced DB keeps the EARLIER watermark: moving it
+    later would silently drop receipts from the must-replay window.
+    """
+    if not reason.strip():
+        raise RestoreFenceError("A fence reason is required")
+    _parse_ts(snapshot_watermark.isoformat(), "snapshot_watermark")
+    current = read_fence(client)
+    watermark = snapshot_watermark
+    if current["state"] == "fenced" and current.get("snapshot_watermark"):
+        existing = _parse_ts(current["snapshot_watermark"], "snapshot_watermark")
+        watermark = min(existing, snapshot_watermark)
+    client.table(FENCE_TABLE).update(
+        {
+            "state": "fenced",
+            "snapshot_watermark": watermark.isoformat(),
+            "ledger_high_water": None,
+            "reason": reason,
+            "fenced_at": datetime.now(watermark.tzinfo).isoformat(),
+            "cleared_at": None,
+        }
+    ).eq("singleton", True).execute()
+    if read_fence(client)["state"] != "fenced":
+        raise RestoreFenceError("Fence did not close after set_fence")
+
+
+def pending_receipts(client: Any) -> list[str]:
+    """Receipt ids at/after the watermark with no verified replay marker."""
+    fence = read_fence(client)
+    if fence["state"] != "fenced":
+        return []
+    watermark = _parse_ts(fence["snapshot_watermark"], "snapshot_watermark")
+    receipts = _rows(
+        client.table(RECEIPT_TABLE)
+        .select("id,deleted_at,status")
+        .gte("deleted_at", watermark.isoformat())
+        .execute()
+    )
+    marked = {
+        str(m["receipt_id"])
+        for m in _rows(client.table(MARKER_TABLE).select("receipt_id").execute())
+    }
+    return sorted(str(r["id"]) for r in receipts if str(r["id"]) not in marked)
+
+
+def record_verified_replay(client: Any, receipt_id: str, verification: dict[str, Any]) -> None:
+    """Record a marker, but only for a replay that the erasure core completed cleanly.
+
+    ``verification`` is the erasure core's own result; anything but
+    status=='completed' with no failures is refused so a half-replay can never
+    count toward clearing the fence.
+    """
+    if verification.get("status") != "completed" or verification.get("failures") != []:
+        raise RestoreFenceError("Replay is not verified: erasure core reported failures")
+    client.table(MARKER_TABLE).insert(
+        {"receipt_id": receipt_id, "verification": verification}
+    ).execute()
+
+
+def clear_fence(client: Any, *, ledger_high_water: datetime, redis_url: str | None = None) -> None:
+    """Open the fence once every receipt in the window has a verified marker.
+
+    The Python pre-check gives a precise error; the DB trigger is the actual
+    enforcement and also rejects a racing receipt appended after this check.
+    """
+    # Re-review 2026-12-04: never clear while the imported ledger is still
+    # behind the external mark (the import has not caught up). Ops passes the
+    # Redis URL; callers without Redis (disposable fixtures) skip this check.
+    if redis_url and _db_behind_external(client, redis_url)[0]:
+        raise RestoreFenceError("Imported erasure ledger is behind the external high-water mark")
+    missing = pending_receipts(client)
+    if missing:
+        raise RestoreFenceError(f"{len(missing)} erasure receipt(s) not replayed and verified")
+    client.table(FENCE_TABLE).update(
+        {"state": "clear", "ledger_high_water": ledger_high_water.isoformat()}
+    ).eq("singleton", True).execute()
+    if read_fence(client)["state"] != "clear":
+        raise RestoreFenceError("Fence did not clear")
+
+
+# Why a route-suffix + body check and not a method rule: withdrawing consent
+# (DPDP) must always be possible and only reduces processing, but the same
+# route with granted=true widens processing and must stay fenced.
+_CONSENT_ROUTE_SUFFIX = "/memory/consent"
+# POST routes whose only effect is deleting the caller's own data (see the
+# erasure exemption in require_restore_replay_complete). Keep this list exact.
+_ERASURE_POST_ROUTE_SUFFIXES = ("/memory/forget",)
+
+
+async def _is_consent_revocation(request: Request) -> bool:
+    """True only for POST /memory/consent whose JSON body says granted is exactly false."""
+    if request.method != "POST":
+        return False
+    route = request.scope.get("route")
+    if not str(getattr(route, "path", "")).endswith(_CONSENT_ROUTE_SUFFIX):
+        return False
+    try:
+        # Starlette caches the body, so FastAPI can still parse it afterwards.
+        body = await request.json()
+    except Exception:
+        # Unparseable body is not provably a revocation: stay fenced (the
+        # route itself will answer 422 once the fence is open).
+        return False
+    return isinstance(body, dict) and body.get("granted") is False
+
+
+async def require_restore_replay_complete(
+    request: Request, container: ServiceContainer = Depends(get_container_async)
+) -> None:
+    """FastAPI dependency for personal-data routes: 503 until replay is verified.
+
+    DELETE and consent revocation are exempt on purpose: both only reduce
+    processing and never serve personal data, and the replay itself must not be
+    blockable by the fence. Teacher
+    evidence and crisis routes simply do not use this dependency.
+    """
+    if request.method == "DELETE":
+        return
+    # Erasure must never be blocked (DPDP Art. 17; privacy review 2026-12-04):
+    # POST /memory/forget only deletes one memory and returns a bare status, so
+    # it is exempt exactly like DELETE. Matched on the route path suffix.
+    if request.method == "POST" and str(getattr(request.scope.get("route"), "path", "")).endswith(
+        _ERASURE_POST_ROUTE_SUFFIXES
+    ):
+        return
+    # Consent withdrawal is exempt (see _is_consent_revocation); grants and reads are not.
+    if await _is_consent_revocation(request):
+        return
+    try:
+        allowed = await asyncio.to_thread(
+            is_serving_allowed, getattr(container, "supabase_client", None)
+        )
+    except Exception:
+        # Fail closed: an unreadable fence is treated exactly like a closed one.
+        logger.exception("Restore fence unreadable; refusing personal-data serving")
+        raise HTTPException(
+            status_code=503, detail=DETAIL_UNREADABLE, headers={"Retry-After": "30"}
+        ) from None
+    if not allowed:
+        raise HTTPException(status_code=503, detail=DETAIL_PENDING, headers={"Retry-After": "30"})

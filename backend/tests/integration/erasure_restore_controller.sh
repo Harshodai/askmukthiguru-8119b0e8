@@ -50,6 +50,11 @@ INSERT INTO public.memory_deletion_receipts
 VALUES (:'receipt_id'::uuid,:'user_id'::uuid,:'tenant_id',:'deleted_at'::timestamptz,:'status',:'store_counts'::jsonb);
 SQL
 
+# Why here: the fence migration needs memory_deletion_receipts (it exists only
+# after pg_restore) and PostgREST must reload its schema cache after it, so it
+# is applied between the receipt import and the NOTIFY. The source DB never
+# gets it: the fence belongs to the restore target only.
+psql "$restore_url" -X -v ON_ERROR_STOP=1 -f /fixture/restore_serving_fence.sql
 psql "$restore_url" -X -v ON_ERROR_STOP=1 -c "NOTIFY pgrst, 'reload schema'"
 copied_count="$(psql "$restore_url" -X -qAt -v receipt_id="$found_id" -f - <<'SQL'
 SELECT count(*) FROM public.memory_deletion_receipts

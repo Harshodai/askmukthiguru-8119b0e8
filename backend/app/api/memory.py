@@ -19,10 +19,12 @@ from app.memory_consent import require_active_memory_consent
 from services import kg_analytics
 from services.auth_service import auth_bridge, get_current_user_from_supabase
 from services.memory_source import memory_source_ref
+from services.personalization.restore_fence import require_restore_replay_complete
 from services.tenant_context import TenantContext, get_tenant_id_from_user, set_tenant_from_request
 from services.user_profile_service import SpiritualLevel
 
-router = APIRouter(tags=["Memory"])
+# Restore fence: refuse (503) personal-data serving until post-restore erasure replay is verified.
+router = APIRouter(tags=["Memory"], dependencies=[Depends(require_restore_replay_complete)])
 
 logger = logging.getLogger(__name__)
 
@@ -1399,6 +1401,29 @@ async def delete_all_memory_endpoint(
             status=status,
             error="; ".join(failures) if failures else None,
         )
+        # Mirror the receipt time to the external ledger mark so a later
+        # Postgres rollback is detected at startup (restore_fence finding a).
+        # Logged, not raised: the erasure has already happened, and failing the
+        # request now would tell the user it did not.
+        try:
+            from datetime import datetime
+
+            from services.personalization.restore_fence import record_ledger_high_water
+
+            raw_ts = receipt.get("deleted_at")
+            if not raw_ts:
+                # Never substitute the app clock: a skewed clock would push the
+                # external mark past the DB's own and falsely fence on restart.
+                raise ValueError("receipt row carried no deleted_at")
+            deleted_at = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+            await asyncio.to_thread(
+                record_ledger_high_water, getattr(settings, "redis_url", None), deleted_at
+            )
+        except Exception as exc:
+            logger.error(
+                "Erasure ledger mirror not updated (%s); restore rollback detection degraded",
+                type(exc).__name__,
+            )
     return {
         "status": status,
         "receipt_id": receipt.get("id"),
