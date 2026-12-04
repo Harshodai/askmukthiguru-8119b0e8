@@ -2169,7 +2169,9 @@
       "nextStepStartDesc": "Begin with one small guided practice.",
       "openChat": "Open chat",
       "recentActivity": "Recent activity",
-      "wisdomMapTitle": "Living Wisdom Map"
+      "wisdomMapTitle": "Living Wisdom Map",
+      "learningPaths": "Guided learning paths",
+      "learningPathsDesc": "Explore reviewed teachings in a thoughtful sequence."
     },
     "tone": {
       "gentle": "Gentle",
@@ -2845,5 +2847,29 @@
     "guidanceBody": "Explore what an AI spiritual guide can—and cannot—offer. Read about recorded teaching excerpts, reflection, and honest limits.",
     "practiceTitle": "Three minutes, one gentle pause",
     "practiceBody": "Read the Serene Mind guide, then choose a comfortable breathing practice. No need to force a feeling or rush a result."
+  },
+  "learningPaths": {
+    "back": "Back to your journey",
+    "eyebrow": "Learn at your own pace",
+    "title": "Guided learning paths",
+    "intro": "Explore reviewed teachings in a thoughtful sequence, with sources and the reasons for each prerequisite.",
+    "loading": "Loading learning paths…",
+    "signInPrompt": "Sign in to explore learning paths.",
+    "signIn": "Sign in",
+    "error": "Learning paths are unavailable right now.",
+    "retry": "Try again",
+    "withdrawn": "This path is no longer available. Its sources may have changed.",
+    "seePaths": "See available paths",
+    "allPaths": "All paths",
+    "teachingNumber": "Teaching {{number}}",
+    "newTab": "(opens in a new tab)",
+    "sourceUnavailable": "Source link unavailable.",
+    "whyNext": "Why this comes next",
+    "refresh": "Refresh source availability",
+    "available": "Available learning paths",
+    "empty": "No reviewed learning paths are available yet.",
+    "explore": "{{count}} teachings · Explore path →",
+    "previous": "Previous",
+    "next": "Next"
   }
 }
