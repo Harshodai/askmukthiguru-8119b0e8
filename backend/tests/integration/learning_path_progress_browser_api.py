@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import UUID
 
 from fastapi import Header, HTTPException
 from learning_path_browser_api import app, db, fixture_secret
+
+from app.dependencies import get_container_async
+
+
+async def _fixture_container():
+    # The restore fence must query the same disposable database as the route.
+    return SimpleNamespace(supabase_client=db)
+
+
+app.dependency_overrides[get_container_async] = _fixture_container
 
 
 @app.post("/__test/consent/{user_id}")

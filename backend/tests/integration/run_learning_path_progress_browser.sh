@@ -9,6 +9,8 @@
 #   minimal auth.users shell, the seeded synthetic governed evidence, and the
 #   keyed /__test/* endpoints used only to create consent receipts.
 # Nothing here reaches a hosted service; all ports bind to loopback.
+# Requires the cached Compose images, including backend-backend:latest. The
+# fixture mounts the current backend source and never rebuilds that shared tag.
 set -euo pipefail
 umask 077
 
@@ -146,7 +148,10 @@ export LEARNING_PATH_API_PORT="$api_port"
 export LEARNING_PATH_JWKS_FILE="$fixture_dir/public-jwks.json"
 
 echo "[learning-progress] Starting an isolated disposable API/database stack on loopback port $api_port..."
-"${compose[@]}" up -d --wait db rest api browser-gateway
+if ! "${compose[@]}" up -d --wait --no-build --pull never db rest api browser-gateway; then
+    "${compose[@]}" logs --no-color --tail 45 db rest api >&2 || true
+    exit 1
+fi
 for (( attempt = 0; attempt < 45; attempt++ )); do
     if curl --silent --fail "http://127.0.0.1:$api_port/api/health" >/dev/null; then
         break
@@ -160,15 +165,19 @@ done
 
 pushd "$repo_root" >/dev/null
 echo "[learning-progress] Building the frontend against local Auth and the disposable API..."
+# Use the normal Vite build with a fixture mode to skip the production bundle
+# report in the shared dist directory. Deep links need SPA fallback only.
+printf 'export default {}\n' > "$fixture_dir/vite-preview.config.mjs"
 VITE_BACKEND_URL="http://127.0.0.1:$api_port" \
 VITE_NATIVE_BACKEND="" \
 VITE_GOOGLE_CLIENT_ID="" \
 VITE_ENABLE_E2E_DIAGNOSTICS="true" \
 VITE_SUPABASE_URL="$supa_api_url" \
 VITE_SUPABASE_PUBLISHABLE_KEY="$supa_anon_key" \
-    npm run build >/dev/null
+    ./node_modules/.bin/vite build --mode learning-progress-fixture --outDir "$fixture_dir/dist" >/dev/null
 
-./node_modules/.bin/vite preview --host 127.0.0.1 --port "$vite_port" --strictPort \
+./node_modules/.bin/vite preview "$fixture_dir" --config "$fixture_dir/vite-preview.config.mjs" \
+    --host 127.0.0.1 --port "$vite_port" --strictPort \
     >"$fixture_dir/vite.log" 2>&1 &
 preview_pid=$!
 for (( attempt = 0; attempt < 30; attempt++ )); do

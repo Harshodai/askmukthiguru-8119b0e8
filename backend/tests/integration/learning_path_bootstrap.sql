@@ -1,6 +1,7 @@
 \i /workspace/backend/tests/integration/evidence_fixture_bootstrap.sql
 \i /migrations/20261204010000_learning_path_reviews.sql
 \i /migrations/20261204060000_learning_path_progress.sql
+\i /migrations/20261204100000_restore_serving_fence.sql
 
 INSERT INTO auth.users(id) VALUES
     ('aa000000-0000-4000-8000-000000000001'),

@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import os
 import time
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
 import jwt
@@ -17,8 +19,12 @@ from app import telemetry_db
 from app.api import learning_paths
 from app.api.memory import _delete_supabase_memory_rows
 from app.config import settings
+from app.dependencies import get_container_async
 from services.auth_service import SupabaseAuthStrategy
 from services.evidence_governance import EvidenceGovernanceStore
+from services.personalization import restore_fence
+
+_REAL_IS_SERVING_ALLOWED = restore_fence.is_serving_allowed
 
 
 @pytest.mark.skipif(
@@ -26,6 +32,7 @@ from services.evidence_governance import EvidenceGovernanceStore
 )
 def test_signed_tenant_path_review_and_withdrawal(monkeypatch):
     client = SyncPostgrestClient("http://rest:3000")
+    monkeypatch.setattr(restore_fence, "is_serving_allowed", _REAL_IS_SERVING_ALLOWED)
     monkeypatch.setattr(telemetry_db, "_get_client", lambda: client)
     monkeypatch.setattr(settings, "default_corpus_id", "learning-fixture")
     monkeypatch.setattr(settings, "jwt_secret", "disposable-learning-path-only-secret")
@@ -108,6 +115,11 @@ def test_signed_tenant_path_review_and_withdrawal(monkeypatch):
 
     app = FastAPI()
     app.include_router(learning_paths.router)
+
+    async def fixture_container():
+        return SimpleNamespace(supabase_client=client)
+
+    app.dependency_overrides[get_container_async] = fixture_container
     with TestClient(app) as http:
         assert (
             http.post(
@@ -171,6 +183,28 @@ def test_signed_tenant_path_review_and_withdrawal(monkeypatch):
         assert http.get(
             f"/api/learning-paths/{revision}/progress", headers=headers(learner)
         ).json()["completed_evidence_ids"] == [evidence_id]
+        watermark = datetime.now(UTC)
+        restore_fence.set_fence(
+            client, snapshot_watermark=watermark, reason="disposable restore fixture"
+        )
+        progress_url = f"/api/learning-paths/{revision}/progress"
+        for response in (
+            http.get(progress_url, headers=headers(learner)),
+            http.post(
+                progress_url,
+                headers=headers(learner),
+                json={"evidence_id": evidence_id, "completed": False},
+            ),
+        ):
+            assert response.status_code == 503, response.text
+            assert response.json()["detail"] == "restore replay pending"
+        assert (
+            http.get(f"/api/learning-paths/{revision}", headers=headers(learner)).status_code == 200
+        )
+        restore_fence.clear_fence(client, ledger_high_water=watermark)
+        assert http.get(progress_url, headers=headers(learner)).json()[
+            "completed_evidence_ids"
+        ] == [evidence_id]
         assert (
             http.get(
                 f"/api/learning-paths/{revision}/progress",

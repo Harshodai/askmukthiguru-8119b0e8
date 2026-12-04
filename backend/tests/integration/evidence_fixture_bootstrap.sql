@@ -74,6 +74,9 @@ VALUES ('00000000-0000-4000-8000-000000000003', 'Pre-scope fixture', 'fixture');
 \i /migrations/20261127040000_editorial_media_captions_retention.sql
 \i /migrations/20261128000000_scope_conversation_history.sql
 \i /migrations/20261128010000_timed_caption_batch_intake.sql
+\i /migrations/20261204030000_organization_membership_foundation.sql
+\i /migrations/20261204040000_organization_discovery.sql
+\i /migrations/20261204090000_research_collections.sql
 \i /migrations/20261028000001_corpus_gate_rejections.sql
 \i /migrations/20261030000000_corpus_gate_rejections_verdict.sql
 -- Minimal disposable rows for the account-erasure HTTP journey. These shells

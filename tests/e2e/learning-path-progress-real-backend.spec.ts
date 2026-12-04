@@ -81,10 +81,17 @@ test('learner progress persists after reload and disappears when memory consent 
     await page.getByRole('button', { name: fixture.title }).tap();
     await expect(page.getByRole('heading', { name: fixture.title })).toBeVisible();
     await expect(page.getByText('0 of 2 teachings complete')).toBeVisible();
+    const progressUrl = `${backendUrl}/api/learning-paths/${fixture.path_id}/progress`;
+    const recorded = page.waitForResponse((response) =>
+      response.url() === progressUrl && response.request().method() === 'POST',
+    );
     await page.getByRole('button', { name: /mark teaching complete/i }).first().tap();
+    const accepted = await recorded;
+    expect(accepted.status()).toBe(201);
     await expect(page.getByText('1 of 2 teachings complete')).toBeVisible();
 
-    await page.getByRole('button', { name: /refresh source availability/i }).tap();
+    await page.reload();
+    await page.getByRole('button', { name: fixture.title }).tap();
     await expect(page.getByText('1 of 2 teachings complete')).toBeVisible();
     await expect(page.getByRole('button', { name: /completed · mark as not complete/i }).first()).toHaveAttribute('aria-pressed', 'true');
 
@@ -98,6 +105,12 @@ test('learner progress persists after reload and disappears when memory consent 
     await expect(page.getByText('0 of 2 teachings complete')).toBeVisible();
     await expect(page.getByText(/turn on memory consent to save learning progress/i)).toBeVisible();
     await expect(page.getByRole('button', { name: /mark teaching complete/i }).first()).toBeDisabled();
+    const replay = await page.request.post(progressUrl, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      data: accepted.request().postDataJSON(),
+    });
+    expect(replay.status()).toBe(403);
+    expect(await replay.json()).toEqual({ detail: 'Active learning consent is required' });
     expect(requested.length).toBeGreaterThanOrEqual(5);
     expect(requested.every((url) => new URL(url).origin === backendUrl)).toBe(true);
   } finally {
