@@ -159,6 +159,16 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   const [factCheck, setFactCheck] = useState<FactCheckResponse | null>(null);
   const [activeProject, setActiveProject] = useState<EditorialProject | null>(null);
   const dossierDownloadGeneration = useRef(0);
+  const renderDownloadGeneration = useRef(0);
+  const renderDownloadPending = useRef(false);
+  useEffect(() => {
+    renderDownloadGeneration.current += 1;
+    if (renderDownloadPending.current) {
+      renderDownloadPending.current = false;
+      setLoading(false);
+    }
+  }, [activeProject?.project_id]);
+  useEffect(() => () => { renderDownloadGeneration.current += 1; }, []);
   useEffect(() => { dossierDownloadGeneration.current += 1; }, [activeProject?.project_id]);
   useEffect(() => () => { dossierDownloadGeneration.current += 1; }, []);
   const [approvalNotes, setApprovalNotes] = useState("");
@@ -499,21 +509,29 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
 
   const downloadRender = async (renderId: string) => {
     if (!activeProject) return;
+    const generation = ++renderDownloadGeneration.current;
+    renderDownloadPending.current = true;
     setLoading(true);
     setError(null);
     try {
       const path = `/api/editorial/projects/${activeProject.project_id}/renders/${renderId}/artifact`;
       const response = await fetchWithAuthResponse(path);
-      const href = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (generation !== renderDownloadGeneration.current) return;
+      const href = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = href;
       link.download = `editorial-${renderId}.mp4`;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
     } catch (e) {
+      if (generation !== renderDownloadGeneration.current) return;
       setError(e instanceof Error ? e.message : "The editorial artifact could not be downloaded");
     } finally {
-      setLoading(false);
+      if (generation === renderDownloadGeneration.current) {
+        renderDownloadPending.current = false;
+        setLoading(false);
+      }
     }
   };
 
@@ -541,22 +559,30 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
 
   const downloadCaptions = async (renderId: string, format: "vtt" | "srt" | "json" = "vtt") => {
     if (!activeProject) return;
+    const generation = ++renderDownloadGeneration.current;
+    renderDownloadPending.current = true;
     setLoading(true);
     setError(null);
     try {
       const suffix = format === "vtt" ? "" : `?format=${format}`;
       const path = `/api/editorial/projects/${activeProject.project_id}/renders/${renderId}/captions${suffix}`;
       const response = await fetchWithAuthResponse(path);
-      const href = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (generation !== renderDownloadGeneration.current) return;
+      const href = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = href;
       link.download = `editorial-${renderId}.${format === "json" ? "captions.json" : format}`;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
     } catch (e) {
+      if (generation !== renderDownloadGeneration.current) return;
       setError(e instanceof Error ? e.message : "The editorial captions could not be downloaded");
     } finally {
-      setLoading(false);
+      if (generation === renderDownloadGeneration.current) {
+        renderDownloadPending.current = false;
+        setLoading(false);
+      }
     }
   };
 
