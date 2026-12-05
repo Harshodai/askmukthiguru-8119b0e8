@@ -51,6 +51,14 @@ export function initSentry() {
   Sentry.init({
     dsn: DSN,
     environment: import.meta.env.MODE,
+    // BrowserSession emits session envelopes that do not pass through
+    // beforeSend. Keep it disabled so sessions are not reported before
+    // optional analytics consent or after it is withdrawn.
+    defaultIntegrations: Sentry.getDefaultIntegrations({}).filter(
+      (integration) => integration.name !== "BrowserSession",
+    ),
+    // Avoid sending transport-level discarded-event summaries without consent.
+    sendClientReports: false,
     tracesSampleRate: analyticsAllowed ? 0.1 : 0,
     replaysSessionSampleRate: 0,
     replaysOnErrorSampleRate: analyticsAllowed ? 0.5 : 0,

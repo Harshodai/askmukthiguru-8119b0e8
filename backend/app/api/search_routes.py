@@ -23,7 +23,12 @@ from app.config import settings
 from app.core.limiter import limiter
 from app.dependencies import ServiceContainer, get_container_async
 from app.sanitization import sanitize_log_input
-from domain.evidence_contract import EpistemicCategory, EvidenceCandidate, make_source_id
+from domain.evidence_contract import (
+    EpistemicCategory,
+    EvidenceCandidate,
+    content_sha256,
+    make_source_id,
+)
 from services.auth_service import get_optional_user, resolve_anon_identity
 from services.canonical_evidence_registry import CanonicalEvidenceRegistry
 from services.chat_evidence import citations_current
@@ -362,6 +367,7 @@ async def inspect_source(
                     or ""
                 )
                 chunk_evidence_id = str(payload.get("evidence_id") or "").strip() or None
+                served_text_hash = content_sha256(chunk_text) if chunk_text else ""
                 speaker_verified = payload.get("speaker_verified") is True
                 is_verbatim = payload.get("is_verbatim") is True
 
@@ -374,6 +380,7 @@ async def inspect_source(
                         teacher_id=(payload.get("teacher_id") or payload.get("guru_id")) or None,
                         speaker_verified=speaker_verified,
                         text=chunk_text,
+                        content_hash=served_text_hash,
                         retrieval_source="qdrant",
                         source_version=str(
                             payload.get("source_release_version")
@@ -391,11 +398,17 @@ async def inspect_source(
                 if isinstance(teacher_id, str) and teacher_id.strip().lower() == "unknown":
                     teacher_id = None
                 chunk_content_hash = (
-                    payload.get("source_text_hash")
-                    or payload.get("content_hash")
-                    or payload.get("content_checksum")
-                    or (
-                        hashlib.sha256(chunk_text.encode("utf-8")).hexdigest() if chunk_text else ""
+                    served_text_hash
+                    if chunk_evidence_id
+                    else (
+                        payload.get("source_text_hash")
+                        or payload.get("content_hash")
+                        or payload.get("content_checksum")
+                        or (
+                            hashlib.sha256(chunk_text.encode("utf-8")).hexdigest()
+                            if chunk_text
+                            else ""
+                        )
                     )
                 )
                 citation_check: dict[str, Any] = {
@@ -460,11 +473,12 @@ async def inspect_source(
             detail="Source evidence is withdrawn or no longer current",
         )
 
-    # Fallback to local projected transcript cache only when Qdrant succeeded cleanly with no points
+    # The legacy transcript cache has no governed span identities.
     if (
         not chunks
         and not qdrant_had_points
         and not qdrant_failed
+        and not settings.canonical_evidence_collection
         and video_id
         and re.match(r"^[A-Za-z0-9_-]{1,64}$", video_id)
     ):

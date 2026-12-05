@@ -18,6 +18,10 @@ const { mockSentry, mockWebVitals } = vi.hoisted(() => ({
     ),
     browserTracingIntegration: vi.fn(() => ({ name: 'browserTracing' })),
     replayIntegration: vi.fn(() => ({ name: 'replay' })),
+    getDefaultIntegrations: vi.fn(() => [
+      { name: 'BrowserSession' },
+      { name: 'GlobalHandlers' },
+    ]),
   },
   mockWebVitals: {
     onLCP: vi.fn(),
@@ -80,7 +84,11 @@ describe('initSentry', () => {
     const { initSentry } = await loadSentry();
     initSentry();
     expect(mockSentry.init).toHaveBeenCalledTimes(1);
-    expect(mockSentry.init).toHaveBeenCalledWith(expect.objectContaining({ dsn: DSN }));
+    expect(mockSentry.init).toHaveBeenCalledWith(expect.objectContaining({
+      dsn: DSN,
+      defaultIntegrations: [{ name: 'GlobalHandlers' }],
+      sendClientReports: false,
+    }));
   });
 
   it('does not call Sentry.init when disabled', async () => {

@@ -13,6 +13,10 @@ const { mockSentry, mockWebVitals } = vi.hoisted(() => ({
     withScope: vi.fn((cb: (scope: unknown) => void) => cb({ setTag: vi.fn(), setContext: vi.fn() })),
     browserTracingIntegration: vi.fn(() => ({ name: 'browserTracing' })),
     replayIntegration: vi.fn(() => ({ name: 'replay' })),
+    getDefaultIntegrations: vi.fn(() => [
+      { name: 'BrowserSession' },
+      { name: 'GlobalHandlers' },
+    ]),
     getClient: vi.fn(),
     addIntegration: vi.fn(),
   },
@@ -333,6 +337,8 @@ describe('webVitals and Sentry consent gating', () => {
     sentryDenied.initSentry();
     expect(mockSentry.init).toHaveBeenCalledWith(
       expect.objectContaining({
+        defaultIntegrations: [{ name: 'GlobalHandlers' }],
+        sendClientReports: false,
         replaysOnErrorSampleRate: 0,
         tracesSampleRate: 0,
         integrations: [],
@@ -357,6 +363,8 @@ describe('webVitals and Sentry consent gating', () => {
     sentryAllowed.initSentry();
     expect(mockSentry.init).toHaveBeenCalledWith(
       expect.objectContaining({
+        defaultIntegrations: [{ name: 'GlobalHandlers' }],
+        sendClientReports: false,
         replaysOnErrorSampleRate: 0.5,
         tracesSampleRate: 0.1,
       }),

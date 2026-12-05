@@ -171,7 +171,13 @@ def test_inspect_source_refuses_withdrawn_in_canonical_registry(monkeypatch):
     assert "Peace begins" not in resp.text
 
 
-def test_inspect_source_rejects_unverified_canonical_record(monkeypatch):
+@pytest.mark.parametrize(
+    ("verification_status", "stale_text", "expected_status"),
+    [("unverified", False, 403), ("human_verified", True, 403), ("human_verified", False, 200)],
+)
+def test_inspect_source_checks_canonical_record_and_served_text(
+    monkeypatch, verification_status, stale_text, expected_status
+):
     url = "https://www.youtube.com/watch?v=unverif1234"
     text = "A calm mind sees clearly without force or division."
     reg = CanonicalEvidenceRegistry()
@@ -182,15 +188,21 @@ def test_inspect_source_rejects_unverified_canonical_record(monkeypatch):
         teacher_id="preethaji",
         rights_status="licensed",
         rights_basis_ref="fixture/rights/unverified1234",
-        segments=[{"original_text": text, "verification_status": "unverified"}],
+        segments=[{"original_text": text, "verification_status": verification_status}],
     )
     record = report.accepted_records[0]
 
+    async def check_citation(citations, **_kwargs):
+        [citation] = citations
+        return citation["content_hash"] == record.content_hash
+
+    monkeypatch.setattr(search_routes, "citations_current", check_citation)
+    projected_text = f"{text} Stale projection." if stale_text else text
     client = _build_search_client(
         monkeypatch,
         payloads=[
             {
-                "text": text,
+                "text": projected_text,
                 "source_type": "video",
                 "source_url": url,
                 "source_id": src.source_id,
@@ -205,8 +217,11 @@ def test_inspect_source_rejects_unverified_canonical_record(monkeypatch):
         registry=reg,
     )
     resp = client.get("/api/search/inspect-source", params={"url": url})
-    assert resp.status_code == 403
-    assert text not in resp.text
+    assert resp.status_code == expected_status
+    if expected_status == 403:
+        assert projected_text not in resp.text
+    else:
+        assert resp.json()["chunks"][0]["text"] == projected_text
 
 
 def test_inspect_source_filters_chunks_by_rights_and_citations_current_and_sets_epistemic_category(
