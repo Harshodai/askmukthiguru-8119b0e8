@@ -123,7 +123,7 @@ function makeFakeDeps(config: FakeAdminConfig = {}) {
     return userClient as unknown as SupabaseClient;
   }) as unknown as NonNullable<Parameters<typeof deleteMyAccount>[1]>['createClient'];
 
-  const makeFetch = (status = 200, body: unknown = { status: 'ok' }): typeof fetch =>
+  const makeFetch = (status = 200, body: unknown = { status: 'ok', restore_protection: 'confirmed' }): typeof fetch =>
     ((input: string | URL | Request, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
       fetchCalls.push({
@@ -230,6 +230,8 @@ Deno.test('deleteMyAccount fails closed (500) when backend purge-memory fails or
   for (const scenario of [
     { status: 503, body: { detail: 'redis down' } },
     { status: 200, body: { status: 'partial' } },
+    { status: 200, body: { status: 'ok', restore_protection: 'pending' } },
+    { status: 200, body: { status: 'ok' } },
   ]) {
     const deps = makeFakeDeps();
     const res = await deleteMyAccount(
@@ -274,7 +276,7 @@ Deno.test('deleteMyAccount deletes children before parents across >200 ID batche
     }),
     {
       createClient: deps.createClient,
-      fetch: deps.makeFetch(200, { status: 'ok' }),
+      fetch: deps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
       backendUrl: 'https://backend.test',
       supabaseUrl: 'https://supabase.test',
       supabaseAnonKey: 'anon-key',
@@ -374,7 +376,7 @@ Deno.test('deleteMyAccount fails closed if assistant grants or owned assistant c
       }),
       {
         createClient: deps.createClient,
-        fetch: deps.makeFetch(200, { status: 'ok' }),
+        fetch: deps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
         backendUrl: 'https://backend.test',
         supabaseUrl: 'https://supabase.test',
         supabaseAnonKey: 'anon-key',
@@ -408,7 +410,7 @@ Deno.test('deleteMyAccount tolerates 42501/permission denied ONLY on CASCADE_LED
     }),
     {
       createClient: deps.createClient,
-      fetch: deps.makeFetch(200, { status: 'ok' }),
+      fetch: deps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
       backendUrl: 'https://backend.test',
       supabaseUrl: 'https://supabase.test',
       supabaseAnonKey: 'anon-key',
@@ -448,7 +450,7 @@ Deno.test('deleteMyAccount fails closed (500) on 42501 for non-cascade tables or
       }),
       {
         createClient: deps.createClient,
-        fetch: deps.makeFetch(200, { status: 'ok' }),
+        fetch: deps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
         backendUrl: 'https://backend.test',
         supabaseUrl: 'https://supabase.test',
         supabaseAnonKey: 'anon-key',
@@ -477,7 +479,7 @@ Deno.test('deleteMyAccount fails closed (500) if auth.admin.deleteUser returns a
     }),
     {
       createClient: deps.createClient,
-      fetch: deps.makeFetch(200, { status: 'ok' }),
+      fetch: deps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
       backendUrl: 'https://backend.test',
       supabaseUrl: 'https://supabase.test',
       supabaseAnonKey: 'anon-key',

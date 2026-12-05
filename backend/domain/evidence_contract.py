@@ -55,6 +55,26 @@ class RetrievalSource(str, Enum):
     CANONICAL_REGISTRY = "canonical_registry"
 
 
+class PDFExtractionProvenance(BaseModel):
+    """Extraction tool metadata for one page of an immutable registered PDF."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    extractor: str = Field(min_length=1, max_length=128)
+    extractor_version: str = Field(min_length=1, max_length=128)
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class PDFPageLocator(BaseModel):
+    """One-based page locator bound to the exact extracted page text."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    page_number: int = Field(ge=1)
+    text_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    extraction: PDFExtractionProvenance
+
+
 def content_sha256(text: str) -> str:
     """Deterministic SHA-256 hash of whitespace-normalized UTF-8 text."""
     normalized = " ".join((text or "").split())
@@ -95,6 +115,7 @@ class CanonicalEvidenceRecord(BaseModel):
     start_time_ms: int | None = None
     end_time_ms: int | None = None
     page_number: int | None = None
+    pdf_page_locator: PDFPageLocator | None = None
     chapter: str | None = None
     language: str = "en"
     concepts: list[str] = Field(default_factory=list)

@@ -12,6 +12,7 @@ services:
       - ../../../supabase/migrations/20261204100000_restore_serving_fence.sql:/docker-entrypoint-initdb.d/04-restore-fence.sql:ro
       - ../../../supabase/migrations/20261205110000_restore_fence_personal_data_reads.sql:/docker-entrypoint-initdb.d/05-restore-browser-reads.sql:ro
       - ../../../supabase/migrations/20261205113000_restore_fence_activity_reads.sql:/docker-entrypoint-initdb.d/06-restore-activity-reads.sql:ro
+      - ../../../supabase/migrations/20261205210000_restore_fence_mirror_receipts.sql:/docker-entrypoint-initdb.d/07-restore-mirror-receipts.sql:ro
     tmpfs: [/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
@@ -57,6 +58,10 @@ services:
       CONVERSATION_HISTORY_FIXTURE_SECRET: disposable-conversation-history-fixture-secret
       CORPUS_DISPOSABLE_EVIDENCE: "1"
       SEEKER_POSTGREST_FIXTURE: "editorial-integration"
+      RESTORE_MIRROR_DISPOSABLE: "1"
+      ALLOW_REMOTE_TEST_REDIS_DB15: "true"
+      REDIS_URL: redis://chat-redis:6379/15
+      SUPABASE_URL: http://editorial-integration-rest:3000
       IS_PRODUCTION: "false"
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:

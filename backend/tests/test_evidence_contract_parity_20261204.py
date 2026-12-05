@@ -430,6 +430,29 @@ def _counter_value(counter, **labels) -> float:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("url", ["https://[invalid", {"url": YT}])
+def test_malformed_citation_url_is_rejected_without_reporting_registry_outage(monkeypatch, url):
+    from app.metrics import CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL as counter
+
+    _install_registry(monkeypatch, "current")
+    before = _counter_value(counter, site="citations")
+    verdict = asyncio.run(chat_evidence.citations_verdict([_citation(source_url=url)]))
+
+    assert verdict == chat_evidence.STALE_OR_WITHDRAWN
+    assert _counter_value(counter, site="citations") == before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("url", ["https://[invalid", {"url": YT}])
+def test_malformed_clip_url_does_not_discard_current_clips(monkeypatch, url):
+    _install_registry(monkeypatch, "current")
+    bad = _citation(source_url=url)
+    current = _citation(source_url=f"{YT}&t=12s")
+
+    assert asyncio.run(chat_evidence.filter_current_verbatim_clips([bad, current])) == [current]
+
+
+@pytest.mark.unit
 def test_registry_outage_is_counted_and_labelled_apart_from_withdrawal(monkeypatch):
     """Registry down and source withdrawn both refuse delivery, but only the outage is counted."""
     from app.metrics import CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL as counter

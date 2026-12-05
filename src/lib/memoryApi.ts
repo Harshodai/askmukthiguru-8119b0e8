@@ -476,8 +476,17 @@ export const memoryApi = {
       headers: { Authorization: `Bearer ${session.access_token}` },
     });
     const result = await res.json().catch(() => null) as
-      | { status?: string; failures?: unknown[] }
+      | { status?: string; store_erasure?: string; failures?: unknown[] }
       | null;
+    if (result?.status === "restore_protection_pending") {
+      throw new MemoryApiError(
+        "server_error",
+        result.store_erasure === "confirmed"
+          ? "Memory erasure was completed, but restore protection is still pending. Please retry."
+          : "Restore protection is still pending. Please retry to confirm memory erasure.",
+        503,
+      );
+    }
     // The server reports per-store failures in a 200 body so the caller must
     // inspect the deletion receipt, not just HTTP status. Never toast success
     // when any memory plane (including Q/A notebook payloads) remains unconfirmed.

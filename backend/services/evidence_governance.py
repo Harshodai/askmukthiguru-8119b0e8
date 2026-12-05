@@ -56,6 +56,7 @@ class EvidenceGovernanceStore:
                     "start_time_ms",
                     "end_time_ms",
                     "page_number",
+                    "pdf_page_locator",
                     "chapter",
                     "language",
                     "source_version",
@@ -64,6 +65,8 @@ class EvidenceGovernanceStore:
                     "chunker_version",
                 },
             )
+            if row.get("pdf_page_locator") is None:
+                row.pop("pdf_page_locator", None)
             # Character positions have no dedicated canonical_evidence columns;
             # register_evidence_spans stores the serialized span as provenance.
             # Preserve only this explicitly supported source-coordinate pair,
@@ -99,6 +102,20 @@ class EvidenceGovernanceStore:
                 if type(span.page_number) is not int or span.page_number < 1:
                     raise ValueError("Page source coordinate must be a positive integer")
                 row["locator"] = f"p:{span.page_number}"
+            if span.pdf_page_locator is not None:
+                locator = span.pdf_page_locator
+                if (
+                    span.source_type.value != "document"
+                    or span.page_number is None
+                    or locator.page_number != span.page_number
+                    or locator.text_sha256
+                    != hashlib.sha256(span.original_text.encode("utf-8")).hexdigest()
+                    or locator.extraction.source_sha256 != source_checksum
+                ):
+                    raise ValueError(
+                        "PDF page locator must match the registered document, page text, and source checksum"
+                    )
+                row["pdf_page_locator"] = locator.model_dump(mode="json")
             if "tags" in span.provenance:
                 row["tags"] = span.provenance["tags"]
             if "caption_cues" in span.provenance:

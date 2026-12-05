@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 FENCE_TABLE = "restore_serving_fence"
 MARKER_TABLE = "restore_replay_markers"
 RECEIPT_TABLE = "memory_deletion_receipts"
+MIRROR_TABLE = "restore_fence_mirror_receipts"
 
 # Public 503 text: explicit so clients/ops can tell this from an outage.
 DETAIL_PENDING = "restore replay pending"
@@ -130,6 +131,63 @@ def _redis(redis_url: str | None) -> Any:
 def record_ledger_high_water(redis_url: str | None, deleted_at: datetime) -> None:
     """Advance the external ledger mark to ``deleted_at`` (never backwards)."""
     _redis(redis_url).eval(_SET_IF_GREATER, 1, _ledger_key(), repr(deleted_at.timestamp()))
+
+
+def mirror_receipt(client: Any, redis_url: str | None, receipt_id: str) -> None:
+    """Mirror the persisted receipt timestamp and durably acknowledge that exact row."""
+    rows = _rows(
+        client.table(MIRROR_TABLE)
+        .select("receipt_id,deleted_at,mirrored_at")
+        .eq("receipt_id", receipt_id)
+        .limit(2)
+        .execute()
+    )
+    if len(rows) != 1:
+        raise RestoreFenceError("Receipt mirror state missing or ambiguous")
+    row = rows[0]
+    if row.get("mirrored_at") is not None:
+        return
+    record_ledger_high_water(redis_url, _parse_ts(row.get("deleted_at"), "deleted_at"))
+    updated = _rows(
+        client.table(MIRROR_TABLE)
+        .update({"mirrored_at": datetime.now(UTC).isoformat()})
+        .eq("receipt_id", receipt_id)
+        .is_("mirrored_at", "null")
+        .execute()
+    )
+    if not updated:
+        # Concurrent retries may have acknowledged the same immutable row.
+        checked = _rows(
+            client.table(MIRROR_TABLE)
+            .select("mirrored_at")
+            .eq("receipt_id", receipt_id)
+            .limit(2)
+            .execute()
+        )
+        if len(checked) != 1 or checked[0].get("mirrored_at") is None:
+            raise RestoreFenceError("Receipt mirror acknowledgement not confirmed")
+
+
+def retry_user_mirrors(client: Any, redis_url: str | None, user_id: str) -> None:
+    """Retry pending receipts before starting another purge; fail closed on errors."""
+    if client is None:
+        raise RestoreFenceError("No database client for receipt mirror")
+    # PostgREST caps response sizes. A fixed first page could otherwise leave
+    # older pending rows behind; successful acknowledgements remove each row
+    # from the pending filter, so repeatedly draining the first page is stable.
+    while True:
+        rows = _rows(
+            client.table(MIRROR_TABLE)
+            .select("receipt_id")
+            .eq("user_id", user_id)
+            .is_("mirrored_at", "null")
+            .limit(1000)
+            .execute()
+        )
+        if not rows:
+            return
+        for row in rows:
+            mirror_receipt(client, redis_url, str(row["receipt_id"]))
 
 
 def _external_ledger_mark(redis_url: str | None) -> float | None:

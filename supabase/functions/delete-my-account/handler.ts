@@ -136,7 +136,7 @@ export async function purgeBackendMemory(
     throw new Error(`backend memory purge failed: ${res.status} ${await res.text()}`);
   }
   const result = await res.json().catch(() => null);
-  if (!result || result.status !== 'ok') {
+  if (!result || result.status !== 'ok' || result.restore_protection !== 'confirmed') {
     throw new Error('backend memory purge did not confirm complete erasure');
   }
 }

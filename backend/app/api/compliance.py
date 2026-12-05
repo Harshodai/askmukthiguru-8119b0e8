@@ -403,6 +403,22 @@ async def request_data_deletion(
 
     base["tenant_id"] = target_tenants[0] if len(target_tenants) == 1 else ", ".join(target_tenants)
     base["tenant_ids"] = target_tenants
+    try:
+        from services.personalization.restore_fence import retry_user_mirrors
+
+        await asyncio.to_thread(
+            retry_user_mirrors,
+            getattr(container, "supabase_client", None),
+            getattr(settings, "redis_url", None),
+            user_id,
+        )
+    except Exception as exc:
+        logger.error("Admin receipt mirror retry pending (%s)", type(exc).__name__)
+        await asyncio.to_thread(
+            write_audit_record,
+            {**base, "status": "purge_incomplete", "note": "restore_protection_pending"},
+        )
+        raise HTTPException(status_code=503, detail="restore_protection_pending") from exc
     memory_service = getattr(container, "memory_service", None)
     if memory_service is None:
         await asyncio.to_thread(
@@ -525,18 +541,26 @@ async def request_data_deletion(
             ):
                 raise RuntimeError("deletion receipt persistence was not confirmed")
             if receipt_res.get("deleted_at"):
-                from services.personalization.restore_fence import record_ledger_high_water
+                from services.personalization.restore_fence import mirror_receipt
 
                 deleted_at = _dt.datetime.fromisoformat(
                     str(receipt_res["deleted_at"]).replace("Z", "+00:00")
                 )
                 if deleted_at.tzinfo is None or deleted_at.utcoffset() is None:
                     raise ValueError("deletion receipt timestamp is not timezone-aware")
-                await asyncio.to_thread(
-                    record_ledger_high_water,
-                    getattr(settings, "redis_url", None),
-                    deleted_at,
-                )
+                try:
+                    await asyncio.to_thread(
+                        mirror_receipt,
+                        getattr(container, "supabase_client", None),
+                        getattr(settings, "redis_url", None),
+                        str(receipt_res["id"]),
+                    )
+                except Exception as mirror_exc:
+                    logger.error("Admin receipt mirror pending (%s)", type(mirror_exc).__name__)
+                    all_errors.append("restore_protection: Mirror pending")
+                    failed_tenants.update(
+                        {tenant: "restore_protection_pending" for tenant in target_tenants}
+                    )
         except Exception as outbox_exc:
             logger.error(
                 "Failed to mirror admin deletion receipt (%s)",

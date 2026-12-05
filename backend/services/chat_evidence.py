@@ -16,13 +16,16 @@ from services.guru_registry import label_for
 logger = logging.getLogger(__name__)
 
 
-def _same_source(left: str, right: str) -> bool:
-    if not left or not right:
+def _same_source(left: object, right: str) -> bool:
+    if not isinstance(left, str) or not left or not right:
+        return False
+    try:
+        a, b = urlsplit(left), urlsplit(right)
+    except ValueError:
         return False
     if left == right:
         return True
     # First-person cards add a playback time to the canonical watch URL.
-    a, b = urlsplit(left), urlsplit(right)
     if {a.hostname, b.hostname} <= {"youtube.com", "www.youtube.com"}:
         if a.scheme == b.scheme == "https" and a.path == b.path == "/watch":
             a_ids, b_ids = parse_qs(a.query).get("v"), parse_qs(b.query).get("v")

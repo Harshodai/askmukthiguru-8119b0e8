@@ -503,12 +503,12 @@ async def purge_account_memory_endpoint(
         raise HTTPException(
             status_code=503,
             detail={
-                "status": "partial_failure",
+                "status": result.get("status", "partial_failure"),
                 "receipt_id": result.get("receipt_id"),
                 "failures": result.get("failures", []),
             },
         )
-    return {**result, "status": "ok"}
+    return {**result, "status": "ok", "restore_protection": "confirmed"}
 
 
 @router.post("/memory/regenerate-summary")
@@ -1035,6 +1035,7 @@ async def set_memory_consent_endpoint(
 ) -> dict:
     """Record a revocable, versioned consent receipt for future memory writes."""
     outbox = getattr(container, "memory_outbox", None)
+
     if outbox is None:
         raise HTTPException(status_code=503, detail="Durable memory storage is unavailable")
     tenant_id = get_tenant_id_from_user(user)
@@ -1295,6 +1296,28 @@ async def erase_all_memory(
     counts: dict[str, int] = {}
     failures: list[str] = []
     outbox = getattr(container, "memory_outbox", None)
+
+    if record_receipt:
+        # Writes may have occurred while a previous attempt was pending, so
+        # first resolve its mirror, then run a fresh full-store erasure.
+        try:
+            from services.personalization.restore_fence import retry_user_mirrors
+
+            await asyncio.to_thread(
+                retry_user_mirrors,
+                getattr(container, "supabase_client", None),
+                getattr(settings, "redis_url", None),
+                user_id,
+            )
+        except Exception as exc:
+            logger.error("Pending erasure mirror retry failed (%s)", type(exc).__name__)
+            return {
+                "status": "restore_protection_pending",
+                "receipt_id": None,
+                "store_erasure": "unverified",
+                "deleted": {},
+                "failures": [],
+            }
 
     def _unavailable(name: str) -> None:
         """Refuse to certify erasure when a known memory plane cannot be inspected."""
@@ -1581,20 +1604,24 @@ async def erase_all_memory(
         # A failed mirror is degraded restore detection, but the database row
         # itself is confirmed and remains the source of the high-water mark.
         try:
-            from services.personalization.restore_fence import record_ledger_high_water
+            from services.personalization.restore_fence import mirror_receipt
 
             await asyncio.to_thread(
-                record_ledger_high_water,
+                mirror_receipt,
+                getattr(container, "supabase_client", None),
                 getattr(settings, "redis_url", None),
-                receipt_timestamp,
+                str(receipt["id"]),
             )
         except Exception as exc:
             logger.error(
                 "Erasure ledger mirror not updated (%s); restore rollback detection degraded",
                 type(exc).__name__,
             )
+            if status == "completed":
+                status = "restore_protection_pending"
     return {
         "status": status,
+        "store_erasure": "confirmed" if not failures else "unverified",
         "receipt_id": receipt.get("id"),
         "deleted": counts,
         "failures": failures,

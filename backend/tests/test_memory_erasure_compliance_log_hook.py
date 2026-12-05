@@ -22,6 +22,10 @@ USER_ID = "00000000-0000-0000-0000-00000000abcd"
 
 @pytest.fixture
 def complete_container(monkeypatch):
+    from services.personalization import restore_fence
+
+    monkeypatch.setattr(restore_fence, "retry_user_mirrors", lambda *_: None)
+    monkeypatch.setattr(restore_fence, "mirror_receipt", lambda *_: None)
     supabase = MagicMock()
     supabase.table.return_value.delete.return_value.eq.return_value.select.return_value.execute.return_value.data = []
     supabase.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
@@ -58,6 +62,47 @@ def complete_container(monkeypatch):
         ),
         second_brain=SimpleNamespace(crypto_shred=AsyncMock(return_value={"deleted": 1})),
     )
+
+
+@pytest.mark.asyncio
+async def test_mirror_outage_keeps_confirmed_receipt_and_blocks_account(
+    complete_container, monkeypatch
+):
+    from services.personalization import restore_fence
+
+    complete_container.compliance_logger = SimpleNamespace(pseudonymize_user=lambda _: 0)
+
+    def unavailable(*_):
+        raise RuntimeError("redis unavailable")
+
+    monkeypatch.setattr(restore_fence, "mirror_receipt", unavailable)
+    result = await memory.erase_all_memory(user_id=USER_ID, container=complete_container)
+    assert result["status"] == "restore_protection_pending"
+    assert result["store_erasure"] == "confirmed"
+    assert (
+        complete_container.memory_outbox.write_deletion_receipt.await_args.kwargs["status"]
+        == "completed"
+    )
+    with pytest.raises(HTTPException) as exc:
+        await memory.purge_account_memory_endpoint(
+            user={"id": USER_ID}, _tenant=None, container=complete_container
+        )
+    assert exc.value.status_code == 503
+    assert exc.value.detail["status"] == "restore_protection_pending"
+
+
+@pytest.mark.asyncio
+async def test_pending_mirror_retry_blocks_a_second_purge(complete_container, monkeypatch):
+    from services.personalization import restore_fence
+
+    def unavailable(*_):
+        raise RuntimeError("redis unavailable")
+
+    monkeypatch.setattr(restore_fence, "retry_user_mirrors", unavailable)
+    result = await memory.erase_all_memory(user_id=USER_ID, container=complete_container)
+    assert result["status"] == "restore_protection_pending"
+    assert result["store_erasure"] == "unverified"
+    complete_container.memory_outbox.delete_user_rows.assert_not_awaited()
 
 
 @pytest.mark.asyncio

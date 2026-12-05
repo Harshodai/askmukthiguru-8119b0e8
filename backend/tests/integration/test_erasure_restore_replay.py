@@ -39,6 +39,7 @@ from app.dependencies import get_container_async
 from services.auth_service import SupabaseAuthStrategy
 from services.cache.memory_adapter import InMemoryCacheAdapter
 from services.canonical_memory.vector_index import CanonicalMemoryVectorIndex
+from services.compliance_logger import ComplianceLogger
 from services.memory_outbox import MemoryOutbox
 from services.memory_service_v2 import MemoryServiceV2
 from services.personalization import restore_fence as fence
@@ -116,6 +117,10 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
     )
     try:
         with SyncPostgrestClient(source_url) as source_db:
+            # The account route now must mirror the persisted deletion receipt
+            # before it reports completion. Keep this pointed at the isolated
+            # source Redis in the same disposable Compose project.
+            monkeypatch.setattr(settings, "redis_url", redis_url)
             monkeypatch.setattr(telemetry_db, "_get_client", lambda: source_db)
             source_container, source_helpers = await _build_container(
                 source_db,
@@ -355,6 +360,9 @@ async def _build_container(
             memory_retriever=SimpleNamespace(_vector_index=canonical_index)
         ),
         second_brain=second_brain,
+        # The live app container always owns this scrubber; keep its integration
+        # proof inside the disposable recovery scratch volume.
+        compliance_logger=ComplianceLogger(audit_dir=SCRATCH / "compliance-audit"),
         exact_cache=cache,
         redis_client=None,
     )
@@ -438,10 +446,12 @@ async def _delete_through_route(container, user_id, tenant, authorization):
         response = await http.delete("/api/memory/all", headers=authorization(user_id, tenant))
     app.dependency_overrides.clear()
     if response.status_code != 200:
-        raise AssertionError("Actual account-erasure route did not complete")
+        raise AssertionError(
+            f"Actual account-erasure route did not complete: {response.status_code} {response.text}"
+        )
     body = response.json()
     if body.get("status") != "completed" or body.get("failures") != []:
-        raise AssertionError("Actual account-erasure route returned an incomplete result")
+        raise AssertionError(f"Actual account-erasure route returned an incomplete result: {body}")
     return str(body["receipt_id"]), body["deleted"]
 
 

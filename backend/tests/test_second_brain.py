@@ -444,6 +444,26 @@ def test_supersede_rejects_self_and_foreign_ids():
     asyncio.run(go())
 
 
+def test_add_edge_rejects_foreign_endpoint():
+    """A user-scoped edge must not reference another user's node."""
+    svc = make_svc()
+    a, b = "user-edge-a", "user-edge-b"
+    asyncio.run(svc.provision_vault(a))
+    asyncio.run(svc.provision_vault(b))
+
+    async def go():
+        with await svc.unlock(a) as va:
+            a1 = await svc.add_item(a, "reflection", "a node", vault=va)
+        with await svc.unlock(b) as vb:
+            b1 = await svc.add_item(b, "reflection", "b node", vault=vb)
+        with await svc.unlock(a) as va:
+            with pytest.raises(KeyError, match="not found for this user"):
+                await svc.add_edge(a, a1, b1, "RELATES_TO", vault=va)
+        assert not svc._db.store.get("user_brain_edges")
+
+    asyncio.run(go())
+
+
 def test_superseded_rows_do_not_crowd_out_active_ones():
     """Filtering happens in the query, so a run of recent superseded facts
     can't fill the LIMIT window and hide the active memories."""

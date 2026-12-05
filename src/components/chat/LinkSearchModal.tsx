@@ -52,6 +52,7 @@ const INSPECT_ERROR_TEXT: Record<number, string> = {
   404: 'This source is not available.',
   429: 'Too many requests. Please try again shortly.',
 };
+const INSPECT_UNAVAILABLE = 'Unable to retrieve this source right now. Please try again.';
 
 interface LinkSearchModalProps {
   isOpen: boolean;
@@ -123,10 +124,11 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
             setSourceData(data);
           }
         } else if (isMounted) {
-          setInspectError(INSPECT_ERROR_TEXT[res.status] ?? null);
+          setInspectError(INSPECT_ERROR_TEXT[res.status] ?? INSPECT_UNAVAILABLE);
         }
       } catch (err) {
         console.error('Failed to inspect source', err);
+        if (isMounted) setInspectError(INSPECT_UNAVAILABLE);
       } finally {
         if (isMounted) setLoading(false);
       }

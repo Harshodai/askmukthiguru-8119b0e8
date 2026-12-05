@@ -17,6 +17,7 @@ services:
     volumes:
       - ../../../supabase/migrations:/migrations:ro
       - ./evidence_fixture_bootstrap.sql:/docker-entrypoint-initdb.d/01-evidence.sql:ro
+      - ../../../supabase/migrations/20261205210000_restore_fence_mirror_receipts.sql:/docker-entrypoint-initdb.d/02-restore-fence-mirror.sql:ro
 
   restore-db:
     <<: *postgres
@@ -116,6 +117,9 @@ services:
       - ../../..:/workspace:ro
       - /dev/null:/workspace/backend/.env:ro
       - erasure-recovery-scratch:/scratch
+    # ComplianceLogger's configured audit directory and its relative fallback
+    # must both be writable in this isolated account-erasure exercise.
+    tmpfs: [/tmp, /workspace/backend/logs]
     depends_on:
       source-rest:
         condition: service_started

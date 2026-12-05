@@ -30,6 +30,12 @@ def container(monkeypatch):
     c.memory_service.purge_all_user_data = AsyncMock(return_value={"qdrant": 3})
     c.compliance_logger.pseudonymize_user.return_value = 0
     c.compliance_logger.list_recent_failed_tenants_for_user.return_value = set()
+    monkeypatch.setattr(
+        "services.personalization.restore_fence.retry_user_mirrors", lambda *_args: None
+    )
+    monkeypatch.setattr(
+        "services.personalization.restore_fence.mirror_receipt", lambda *_args: None
+    )
     c.memory_outbox.write_deletion_receipt.side_effect = lambda **kwargs: {
         **kwargs,
         "id": "receipt",
@@ -121,9 +127,7 @@ def test_restore_fence_connection_failure_is_recorded_as_incomplete(container, m
     def fail_mirror(*_args):
         raise RedisConnectionError("private Redis endpoint")
 
-    monkeypatch.setattr(
-        "services.personalization.restore_fence.record_ledger_high_water", fail_mirror
-    )
+    monkeypatch.setattr("services.personalization.restore_fence.mirror_receipt", fail_mirror)
 
     with pytest.raises(HTTPException) as exc:
         _call(container)
@@ -132,7 +136,7 @@ def test_restore_fence_connection_failure_is_recorded_as_incomplete(container, m
     assert "private Redis endpoint" not in str(exc.value.detail)
     record = container.compliance_logger.write_record.call_args.args[0]
     assert record["status"] == "purge_incomplete"
-    assert record["failed_tenants"] == {"test-tenant": "deletion_receipt_failed"}
+    assert record["failed_tenants"] == {"test-tenant": "restore_protection_pending"}
 
 
 def test_purge_failure_is_recorded_and_not_reported_as_done(container):

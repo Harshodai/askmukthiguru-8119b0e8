@@ -4,7 +4,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from domain.evidence_contract import CanonicalEvidenceRecord, SourceType
+from domain.evidence_contract import (
+    CanonicalEvidenceRecord,
+    PDFPageLocator,
+    SourceType,
+)
 from domain.first_person_context import (
     BoundaryStatus,
     CompletenessStatus,
@@ -135,6 +139,81 @@ def test_register_source_preserves_supported_canonical_locators():
     assert spans[1]["locator"] == "t:1250-2200"
     assert spans[2]["page_number"] == 7
     assert spans[2]["locator"] == "p:7"
+
+
+def test_register_source_binds_pdf_page_locator_to_registered_source_and_exact_text():
+    client = Mock()
+    text = "Exact extracted page text.\n"
+    source_checksum = hashlib.sha256(b"synthetic pdf bytes").hexdigest()
+    record = _span(
+        evidence_id="pdf-page-v1",
+        source_type=SourceType.DOCUMENT,
+        text=text,
+        page_number=3,
+        pdf_page_locator=PDFPageLocator(
+            page_number=3,
+            text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            extraction={
+                "extractor": "pypdf",
+                "extractor_version": "6.4.1",
+                "source_sha256": source_checksum,
+            },
+        ),
+    )
+
+    EvidenceGovernanceStore(client).register_source(
+        corpus_id="fixture-corpus",
+        source_identity="fixture-source",
+        tenant_id="fixture-tenant",
+        source_checksum=source_checksum,
+        spans=[record],
+    )
+
+    [registered] = client.rpc.call_args.args[1]["p_spans"]
+    assert registered["page_number"] == 3
+    assert registered["locator"] == "p:3"
+    assert (
+        registered["pdf_page_locator"]["text_sha256"]
+        == hashlib.sha256(text.encode("utf-8")).hexdigest()
+    )
+    assert registered["pdf_page_locator"]["extraction"]["source_sha256"] == source_checksum
+
+
+@pytest.mark.parametrize("change", ["text", "source_checksum", "page_number"])
+def test_register_source_rejects_mismatched_pdf_page_locator(change):
+    client = Mock()
+    text = "Exact extracted page text."
+    source_checksum = hashlib.sha256(b"synthetic pdf bytes").hexdigest()
+    values = {
+        "evidence_id": "pdf-page-v1",
+        "source_type": SourceType.DOCUMENT,
+        "text": text,
+        "page_number": 3,
+        "pdf_page_locator": PDFPageLocator(
+            page_number=3,
+            text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            extraction={
+                "extractor": "pypdf",
+                "extractor_version": "6.4.1",
+                "source_sha256": source_checksum,
+            },
+        ),
+    }
+    if change == "text":
+        values["text"] = "Altered extracted page text."
+    elif change == "page_number":
+        values["page_number"] = 4
+    record = _span(**values)
+
+    with pytest.raises(ValueError, match="PDF page locator"):
+        EvidenceGovernanceStore(client).register_source(
+            corpus_id="fixture-corpus",
+            source_identity="fixture-source",
+            tenant_id="fixture-tenant",
+            source_checksum=("0" * 64 if change == "source_checksum" else source_checksum),
+            spans=[record],
+        )
+    client.rpc.assert_not_called()
 
 
 def _registered_fp_span(**overrides):
