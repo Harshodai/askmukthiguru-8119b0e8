@@ -155,9 +155,27 @@ export async function exportMyData(
         ? safeDeps.serviceRoleKey
         : readOptionalEnv("SUPABASE_SERVICE_ROLE_KEY");
     const hasServiceRoleKey = Boolean(serviceRoleKey);
+    const unavailable = () => new Response(
+      JSON.stringify({ error: "Personal data export is temporarily unavailable." }),
+      { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
     const ownerScopedClient = serviceRoleKey
       ? makeClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } })
       : supabase;
+    const fenceClear = async (): Promise<boolean> => {
+      try {
+        if (!hasServiceRoleKey) {
+          const { data, error } = await supabase.rpc("personal_data_serving_allowed");
+          return !error && data === true;
+        }
+        const { data, error } = await ownerScopedClient
+          .from("restore_serving_fence").select("state").eq("singleton", true).maybeSingle();
+        return !error && data?.state === "clear";
+      } catch {
+        return false;
+      }
+    };
+    if (!await fenceClear()) return unavailable();
     const omittedServiceRoleSections: string[] = [];
 
     const [
@@ -322,6 +340,7 @@ export async function exportMyData(
         : {}),
     };
 
+    if (!await fenceClear()) return unavailable();
     return new Response(JSON.stringify(payload, null, 2), {
       headers: {
         ...corsHeaders,

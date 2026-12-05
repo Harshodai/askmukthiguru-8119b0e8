@@ -28,6 +28,8 @@ interface FakeExportStore {
   studyNotebookItemsByNotebookId?: Record<string, Array<Record<string, unknown>>>;
   anonErrors?: Record<string, TableError>;
   serviceErrors?: Record<string, TableError>;
+  fenceState?: string | null;
+  fenceStates?: Array<string | null>;
 }
 
 function makeFakeCreateClient(store: FakeExportStore) {
@@ -35,6 +37,8 @@ function makeFakeCreateClient(store: FakeExportStore) {
   const clientCreations: Array<{ url: string; key: string }> = [];
   const serviceQueriedTables: string[] = [];
   const anonQueriedTables: string[] = [];
+  let fenceReads = 0;
+  const nextFenceState = () => store.fenceStates?.[fenceReads++] ?? store.fenceState ?? 'clear';
 
   const makeClient = (isServiceRole: boolean) => ({
     auth: {
@@ -55,6 +59,10 @@ function makeFakeCreateClient(store: FakeExportStore) {
     rpc(fnName: string) {
       if (isServiceRole) serviceQueriedTables.push(`rpc:${fnName}`);
       else anonQueriedTables.push(`rpc:${fnName}`);
+      if (fnName === 'personal_data_serving_allowed') {
+        const err = store.anonErrors?.[fnName];
+        return Promise.resolve({ data: err ? null : nextFenceState() === 'clear', error: err ?? null });
+      }
       return {
         order(_col: string) {
           return this;
@@ -91,6 +99,10 @@ function makeFakeCreateClient(store: FakeExportStore) {
         maybeSingle() {
           const err = isServiceRole ? store.serviceErrors?.[table] : store.anonErrors?.[table];
           if (err) return Promise.resolve({ data: null, error: err });
+          if (table === 'restore_serving_fence') {
+            const state = store.fenceState === null ? null : nextFenceState();
+            return Promise.resolve({ data: state === null ? null : { state }, error: null });
+          }
           return Promise.resolve({ data: store.profile ?? null, error: null });
         },
         range(start: number, end: number) {
@@ -197,90 +209,36 @@ Deno.test('exportMyData returns 401 for missing header or invalid session with n
   assertEquals(await badSessionRes.json(), { error: 'Invalid session' }, 'Invalid session body');
 });
 
-Deno.test('exportMyData reports deduplicated omitted_service_role_sections when service role key is unavailable', async () => {
-  const notebooks = Array.from({ length: 205 }, (_, i) => ({ id: `nb-${i}`, user_id: 'u-anon' }));
-  // First test: all service-scoped tables deny anon access (42501 / 42P01 / PGRST205)
-  const fakeDeniedAll = makeFakeCreateClient({
-    userId: 'u-anon',
-    email: 'anon@example.test',
-    tables: {
-      user_profiles: [{ user_id: 'u-anon', spiritual_level: 'beginner' }],
-    },
-    anonErrors: {
-      memory_consent_receipts: { code: '42501', message: 'permission denied' },
-      seeker_comprehension_signals: { code: '42501', message: 'permission denied' },
-      learning_path_progress: { code: '42P01', message: 'relation missing' },
-      study_notebooks: { code: '42501', message: 'permission denied' },
-      user_episodes: { code: 'PGRST205', message: 'schema cache miss' },
-    },
+Deno.test('exportMyData fails closed when the fence cannot be verified', async () => {
+  for (const scenario of [
+    { serviceRoleKey: '', store: { userId: 'user', fenceState: 'fenced' } },
+    { serviceRoleKey: 'test-service-role-key', store: { userId: 'user', fenceState: 'fenced' } },
+    { serviceRoleKey: 'test-service-role-key', store: { userId: 'user', fenceState: null } },
+    { serviceRoleKey: 'test-service-role-key', store: { userId: 'user', fenceState: 'unknown' } },
+    { serviceRoleKey: 'test-service-role-key', store: { userId: 'user', serviceErrors: { restore_serving_fence: { message: 'unreadable' } } } },
+  ]) {
+    const fake = makeFakeCreateClient(scenario.store);
+    const res = await exportMyData(new Request('https://edge.test/export-my-data', {
+      method: 'GET', headers: { Authorization: 'Bearer valid-jwt' },
+    }), { createClient: fake.createClient, serviceRoleKey: scenario.serviceRoleKey,
+      supabaseUrl: 'https://supabase.test', supabaseAnonKey: 'anon-key' });
+    assertEquals(res.status, 503, 'Fence must deny export');
+    assertEquals(res.headers.get('Cache-Control'), 'private, no-store', '503 Cache-Control');
+    assertEquals(fake.anonQueriedTables, scenario.serviceRoleKey ? [] : ['rpc:personal_data_serving_allowed'], 'No personal reads under the user client');
+    assert(fake.serviceQueriedTables.every((table) => table === 'restore_serving_fence'), 'No privileged personal reads');
+  }
+});
+
+Deno.test('exportMyData discards collected data when the fence closes during export', async () => {
+  const fake = makeFakeCreateClient({ userId: 'user', fenceStates: ['clear', 'fenced'] });
+  const res = await exportMyData(new Request('https://edge.test/export-my-data', {
+    headers: { Authorization: 'Bearer valid-jwt' },
+  }), {
+    createClient: fake.createClient, serviceRoleKey: '',
+    supabaseUrl: 'https://supabase.test', supabaseAnonKey: 'anon-key',
   });
-
-  const resAll = await exportMyData(
-    new Request('https://edge.test/export-my-data', {
-      method: 'GET',
-      headers: { Authorization: 'Bearer user-jwt' },
-    }),
-    {
-      createClient: fakeDeniedAll.createClient,
-      serviceRoleKey: '',
-      supabaseUrl: 'https://supabase.test',
-      supabaseAnonKey: 'anon-key',
-    },
-  );
-
-  assertEquals(resAll.status, 200, 'Graceful omission status');
-  assertEquals(resAll.headers.get('Cache-Control'), 'private, no-store', '200 Cache-Control');
-  const bodyAll = await resAll.json();
-  assertEquals(bodyAll.memory_consent_receipts, null, 'Omitted receipts must be null');
-  assertEquals(bodyAll.seeker_comprehension_signals, null, 'Omitted signals must be null');
-  assertEquals(bodyAll.learning_path_progress, null, 'Omitted progress must be null');
-  assertEquals(bodyAll.study_notebooks, null, 'Omitted notebooks must be null');
-  assertEquals(bodyAll.study_notebook_items, null, 'Omitted notebook items must be null');
-  assertEquals(bodyAll.user_episodes, null, 'Omitted episodes must be null');
-  assertEquals(
-    bodyAll.omitted_service_role_sections,
-    [
-      'learning_path_progress',
-      'memory_consent_receipts',
-      'seeker_comprehension_signals',
-      'study_notebook_items',
-      'study_notebooks',
-      'user_episodes',
-    ],
-    'omitted_service_role_sections must list unique sorted omitted tables',
-  );
-
-  // Second test: study_notebooks readable (>200 notebooks), study_notebook_items denied across chunks
-  const fakeDeniedItems = makeFakeCreateClient({
-    userId: 'u-anon-2',
-    tables: {
-      study_notebooks: notebooks,
-    },
-    anonErrors: {
-      study_notebook_items: { code: '42501', message: 'permission denied' },
-    },
-  });
-
-  const resItems = await exportMyData(
-    new Request('https://edge.test/export-my-data', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer user-jwt' },
-    }),
-    {
-      createClient: fakeDeniedItems.createClient,
-      serviceRoleKey: '',
-      supabaseUrl: 'https://supabase.test',
-      supabaseAnonKey: 'anon-key',
-    },
-  );
-  assertEquals(resItems.status, 200, 'Partial omission when only items denied');
-  const bodyItems = await resItems.json();
-  assertEquals(bodyItems.study_notebook_items, null, 'Denied items must be null');
-  assertEquals(
-    bodyItems.omitted_service_role_sections,
-    ['study_notebook_items'],
-    'omitted_service_role_sections deduplicated',
-  );
+  assertEquals(res.status, 503, 'Fence must deny the completed export');
+  assertEquals(res.headers.get('Cache-Control'), 'private, no-store', '503 Cache-Control');
 });
 
 Deno.test('exportMyData populates all service-role sections and chunks >200 notebooks when serviceRoleKey is supplied', async () => {

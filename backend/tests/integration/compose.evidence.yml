@@ -10,6 +10,7 @@ services:
       - ../../../supabase/migrations/20261204010000_learning_path_reviews.sql:/docker-entrypoint-initdb.d/02-learning-path-reviews.sql:ro
       - ../../../supabase/migrations/20261204060000_learning_path_progress.sql:/docker-entrypoint-initdb.d/03-learning-path-progress.sql:ro
       - ../../../supabase/migrations/20261204100000_restore_serving_fence.sql:/docker-entrypoint-initdb.d/04-restore-fence.sql:ro
+      - ../../../supabase/migrations/20261205110000_restore_fence_personal_data_reads.sql:/docker-entrypoint-initdb.d/05-restore-browser-reads.sql:ro
     tmpfs: [/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]

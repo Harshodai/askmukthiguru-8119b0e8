@@ -15,6 +15,11 @@ INSERT INTO auth.users(id) VALUES
     ('81818181-1111-4111-8111-111111111111'), ('81818181-2222-4222-8222-222222222222'),
     ('81818181-3333-4333-8333-333333333333'), ('81818181-4444-4444-8444-444444444444');
 CREATE TABLE public.profiles (id uuid PRIMARY KEY REFERENCES auth.users(id));
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+GRANT SELECT ON public.profiles TO authenticated;
+GRANT SELECT, INSERT, DELETE ON public.profiles TO service_role;
+CREATE POLICY own_profile_select ON public.profiles
+    FOR SELECT TO authenticated USING (id = auth.uid());
 -- Legacy memory read shape used by the disposable seeker graph journey.
 CREATE TABLE public.guru_memories (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -97,6 +102,11 @@ BEGIN
         );
     END LOOP;
 END $$;
+
+ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
+GRANT SELECT ON public.user_profiles TO authenticated;
+CREATE POLICY own_user_profile_select ON public.user_profiles
+    FOR SELECT TO authenticated USING (user_id = auth.uid());
 
 CREATE TABLE IF NOT EXISTS public.study_notebooks (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, title text NOT NULL,
