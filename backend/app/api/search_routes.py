@@ -382,7 +382,7 @@ async def inspect_source(
                         ),
                         rights_status=str(payload.get("domain_rights_status") or "licensed"),
                     )
-                    active_ok, _reason = registry.is_candidate_active(cand)
+                    active_ok, _reason = registry.verify_authoritative_eligibility(cand)
                     if not active_ok:
                         canonical_rejected = True
                         continue

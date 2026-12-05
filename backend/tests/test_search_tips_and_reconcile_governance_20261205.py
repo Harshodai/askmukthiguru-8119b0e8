@@ -171,6 +171,44 @@ def test_inspect_source_refuses_withdrawn_in_canonical_registry(monkeypatch):
     assert "Peace begins" not in resp.text
 
 
+def test_inspect_source_rejects_unverified_canonical_record(monkeypatch):
+    url = "https://www.youtube.com/watch?v=unverif1234"
+    text = "A calm mind sees clearly without force or division."
+    reg = CanonicalEvidenceRegistry()
+    src, report = reg.register_and_ingest(
+        canonical_uri=url,
+        source_type=SourceType.VIDEO,
+        title="Unverified fixture",
+        teacher_id="preethaji",
+        rights_status="licensed",
+        rights_basis_ref="fixture/rights/unverified1234",
+        segments=[{"original_text": text, "verification_status": "unverified"}],
+    )
+    record = report.accepted_records[0]
+
+    client = _build_search_client(
+        monkeypatch,
+        payloads=[
+            {
+                "text": text,
+                "source_type": "video",
+                "source_url": url,
+                "source_id": src.source_id,
+                "evidence_id": record.evidence_id,
+                "source_version": record.source_version,
+                "content_hash": record.content_hash,
+                "domain_rights_status": "licensed",
+                "speaker_verified": False,
+                "is_verbatim": False,
+            }
+        ],
+        registry=reg,
+    )
+    resp = client.get("/api/search/inspect-source", params={"url": url})
+    assert resp.status_code == 403
+    assert text not in resp.text
+
+
 def test_inspect_source_filters_chunks_by_rights_and_citations_current_and_sets_epistemic_category(
     monkeypatch,
 ):
