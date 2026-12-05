@@ -55,6 +55,7 @@ SQL
 # is applied between the receipt import and the NOTIFY. The source DB never
 # gets it: the fence belongs to the restore target only.
 psql "$restore_url" -X -v ON_ERROR_STOP=1 -f /fixture/restore_serving_fence.sql
+psql "$restore_url" -X -v ON_ERROR_STOP=1 -f /fixture/restore_replay_marker_integrity.sql
 psql "$restore_url" -X -v ON_ERROR_STOP=1 -c "NOTIFY pgrst, 'reload schema'"
 copied_count="$(psql "$restore_url" -X -qAt -v receipt_id="$found_id" -f - <<'SQL'
 SELECT count(*) FROM public.memory_deletion_receipts

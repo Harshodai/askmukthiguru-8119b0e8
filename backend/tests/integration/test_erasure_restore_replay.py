@@ -245,6 +245,19 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
                 canonical_collection,
                 vault_collection,
             )
+            # A second restore must not inherit the first restore's marker.
+            fence.set_fence(
+                restored_db, snapshot_watermark=snapshot_watermark, reason="second restore"
+            )
+            assert fence.pending_receipts(restored_db) == [source_receipt_id]
+            for invalid in ({"failures": []}, {"status": "completed"}):
+                with pytest.raises(APIError) as rejected:
+                    restored_db.table(fence.MARKER_TABLE).insert(
+                        {"receipt_id": source_receipt_id, "verification": invalid}
+                    ).execute()
+                assert rejected.value.code == "23514"
+            await replay_receipt_and_clear_fence(restored_db, source_receipt_id, restored_container)
+            _assert_fence_cleared_after_replay(restored_db, source_receipt_id)
             _write_marker("replay_done")
     finally:
         qdrant.close()
