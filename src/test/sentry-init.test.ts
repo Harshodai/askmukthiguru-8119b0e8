@@ -117,7 +117,8 @@ describe('trackPageview', () => {
 });
 
 describe('captureFeatureError', () => {
-  it('reports to Sentry with a feature tag when enabled', async () => {
+  it('reports to Sentry with a feature tag only when analytics consent is granted', async () => {
+    localStorage.setItem('askmukthiguru_consent_v1', 'accepted');
     vi.stubEnv('VITE_SENTRY_DSN', DSN);
     vi.stubEnv('PROD', true);
     const { captureFeatureError } = await loadSentry();
@@ -126,6 +127,19 @@ describe('captureFeatureError', () => {
     expect(mockSentry.withScope).toHaveBeenCalledTimes(1);
     expect(mockSentry.captureException).toHaveBeenCalledWith(err);
   });
+
+  it.each([undefined, 'rejected'] as const)(
+    'does not report errors when consent is %s',
+    async (choice) => {
+      if (choice) localStorage.setItem('askmukthiguru_consent_v1', choice);
+      vi.stubEnv('VITE_SENTRY_DSN', DSN);
+      vi.stubEnv('PROD', true);
+      const { captureFeatureError } = await loadSentry();
+      captureFeatureError(new Error('private error'), 'chat', { query: 'private text' });
+      expect(mockSentry.withScope).not.toHaveBeenCalled();
+      expect(mockSentry.captureException).not.toHaveBeenCalled();
+    },
+  );
 
   it('falls back to console.error when disabled', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

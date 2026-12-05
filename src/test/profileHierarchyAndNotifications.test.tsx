@@ -998,4 +998,32 @@ describe('PushNotificationsManager Non-Prompting Mount & Explicit Native Opt-In/
     expect(mocks.register.mock.calls.length).toBe(registerCallsBeforeOptOut);
     expect(fetchMock.mock.calls.length).toBe(postCallsBeforeOptOut + 1); // only DELETE unregister, no POST re-register
   });
+
+  it('keeps native push opted out for this session when saving the preference fails', async () => {
+    mocks.checkPermissions.mockResolvedValue({ receive: 'granted' });
+    let regCallback: ((token: { value: string }) => void) | null = null;
+    mocks.addListener.mockImplementation(async (eventName: string, cb: (payload: unknown) => void) => {
+      if (eventName === 'registration') regCallback = cb as (token: { value: string }) => void;
+      return { remove: vi.fn() };
+    });
+    mocks.register.mockImplementation(async () => regCallback?.({ value: 'storage-failure-token' }));
+    mocks.unregister.mockResolvedValue(undefined);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })));
+
+    const view = render(<MemoryRouter><PushNotificationsManager /></MemoryRouter>);
+    await waitFor(() => expect(mocks.register).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(localStorage.getItem(PUSH_DEVICE_STORAGE_KEY)).not.toBeNull());
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage unavailable');
+    });
+    await act(async () => expect(await unregisterNativePush()).toEqual({ ok: true }));
+    view.unmount();
+    render(<MemoryRouter><PushNotificationsManager /></MemoryRouter>);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
+    expect(mocks.register).toHaveBeenCalledTimes(1);
+
+    setItem.mockRestore();
+    await act(async () => expect((await requestNativePushOptIn()).ok).toBe(true));
+    expect(mocks.register.mock.calls.length).toBeGreaterThan(1);
+  });
 });

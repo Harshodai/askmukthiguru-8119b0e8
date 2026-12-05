@@ -74,6 +74,12 @@ export function initSentry() {
     beforeSendTransaction(event) {
       return isAnalyticsConsentGranted() ? event : null;
     },
+    // Exception events can contain URLs, error messages, and feature context.
+    // Recheck consent at send time so queued errors are also dropped after
+    // analytics consent is withdrawn or GPC becomes active.
+    beforeSend(event) {
+      return isAnalyticsConsentGranted() ? event : null;
+    },
     // Filter noisy/expected errors
     ignoreErrors: [
       "ResizeObserver loop limit exceeded",
@@ -115,6 +121,9 @@ export function captureFeatureError(
     console.error(`[${feature}]`, err, extra);
     return;
   }
+  // Avoid collecting or queueing personal/error context before optional
+  // diagnostics consent. beforeSend is a second check at transport time.
+  if (!isAnalyticsConsentGranted()) return;
   Sentry.withScope((scope) => {
     scope.setTag("feature", feature);
     if (extra) scope.setContext("extra", extra);

@@ -40,6 +40,7 @@ import {
   isAnalyticsConsentGranted,
   openCookieSettings,
   saveConsentChoice,
+  saveConsentChoice,
 } from '@/lib/cookieConsent';
 import PrivacyPage from '@/pages/PrivacyPage';
 import TrustPage from '@/pages/TrustPage';
@@ -339,9 +340,11 @@ describe('webVitals and Sentry consent gating', () => {
     );
     const config = mockSentry.init.mock.calls[0][0] as {
       beforeBreadcrumb: (b: { category?: string }) => unknown;
+      beforeSend: (event: { message?: string }) => unknown;
     };
     expect(config.beforeBreadcrumb({ category: 'navigation' })).toBeNull();
     expect(config.beforeBreadcrumb({ category: 'web-vital' })).toBeNull();
+    expect(config.beforeSend({ message: 'private error' })).toBeNull();
     sentryDenied.trackPageview('/chat');
     expect(mockSentry.addBreadcrumb).not.toHaveBeenCalled();
 
@@ -359,9 +362,35 @@ describe('webVitals and Sentry consent gating', () => {
       }),
     );
     expect(mockSentry.replayIntegration).toHaveBeenCalledTimes(1);
+    const allowedConfig = mockSentry.init.mock.calls[0][0] as {
+      beforeSend: (event: { message?: string }) => unknown;
+    };
+    const event = { message: 'reported error' };
+    expect(allowedConfig.beforeSend(event)).toBe(event);
     sentryAllowed.trackPageview('/chat');
     expect(mockSentry.addBreadcrumb).toHaveBeenCalledWith(
       expect.objectContaining({ category: 'navigation', message: '/chat' }),
     );
+
+    // Recheck occurs at send time, so an error queued before withdrawal cannot
+    // leave after the user's choice changes.
+    saveConsentChoice('rejected');
+    expect(allowedConfig.beforeSend(event)).toBeNull();
+  });
+
+  it('keeps Sentry error events disabled while Global Privacy Control is active', async () => {
+    vi.stubEnv('VITE_SENTRY_DSN', 'https://abc@sentry.io/123');
+    vi.stubEnv('PROD', true);
+    localStorage.setItem(COOKIE_CONSENT_STORAGE_KEY, 'accepted');
+    setGlobalPrivacyControl(true);
+
+    const sentry = await import('@/lib/sentry');
+    sentry.initSentry();
+    const config = mockSentry.init.mock.calls[0][0] as {
+      beforeSend: (event: { message?: string }) => unknown;
+    };
+    expect(config.beforeSend({ message: 'private error' })).toBeNull();
+    sentry.captureFeatureError(new Error('private error'), 'chat');
+    expect(mockSentry.captureException).not.toHaveBeenCalled();
   });
 });

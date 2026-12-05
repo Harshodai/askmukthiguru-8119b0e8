@@ -59,7 +59,11 @@ const clearStoredNativeDevice = (): void => {
   }
 };
 
+// Preserve an explicit opt-out for this app session even if storage is blocked.
+let runtimeNativePushOptedOut = false;
+
 const isNativePushOptedOut = (): boolean => {
+  if (runtimeNativePushOptedOut) return true;
   try {
     return localStorage.getItem(PUSH_NATIVE_OPT_OUT_KEY) === '1';
   } catch {
@@ -74,8 +78,9 @@ const setNativePushOptOut = (optedOut: boolean): void => {
     } else {
       localStorage.removeItem(PUSH_NATIVE_OPT_OUT_KEY);
     }
+    runtimeNativePushOptedOut = false;
   } catch {
-    /* storage may be unavailable */
+    runtimeNativePushOptedOut = optedOut;
   }
 };
 
