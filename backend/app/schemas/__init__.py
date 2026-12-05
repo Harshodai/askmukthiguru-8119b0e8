@@ -353,6 +353,10 @@ class Citation(BaseModel):
         None,
         description="First-person clips only: words the ASR decoder restarted on.",
     )
+    epistemic_category: Optional[str] = Field(
+        None,
+        description="Canonical EpistemicCategory tag for this cited passage.",
+    )
 
 
 class ChatResponse(BaseModel):
@@ -490,6 +494,14 @@ class ChatResponse(BaseModel):
     route_metadata: Optional[dict[str, Any]] = Field(
         default=None,
         description="Diagnostic routing and abstain metadata for non-production harnesses and eval callers",
+    )
+    epistemic_category: Optional[str] = Field(
+        default=None,
+        description="First-class EpistemicCategory classifying how this answer relates to source evidence",
+    )
+    comprehension_recovery: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Structured multi-turn comprehension recovery metadata when confusion-turn recovery activates",
     )
 
 

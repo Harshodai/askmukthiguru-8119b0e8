@@ -1359,30 +1359,116 @@ def _load_approved_okf_review_titles() -> dict[str, dict[str, Any]]:
     return verified
 
 
+_OKF_LIFECYCLE_STATES = frozenset(
+    {"draft", "extracted", "reviewed", "approved", "compiled", "published", "revoked"}
+)
+
+
+def _load_compiled_okf_titles(okf_dir: Path) -> set[str]:
+    """Return normalized titles currently present in ``okf_dir / 'compiled.json'``."""
+    import json
+
+    compiled_path = okf_dir / "compiled.json"
+    if not compiled_path.is_file():
+        return set()
+    try:
+        raw = json.loads(compiled_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return set()
+    entries = raw.get("entries") if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+    if not isinstance(entries, list):
+        return set()
+    return {
+        str(item.get("title") or "").strip()
+        for item in entries
+        if isinstance(item, dict) and str(item.get("title") or "").strip()
+    }
+
+
+def _resolve_okf_lifecycle_state(
+    meta: dict[str, Any],
+    *,
+    is_verified: bool,
+    is_compiled: bool,
+    queue_status: Optional[str] = None,
+) -> str:
+    """Resolve canonical OKF lifecycle_state from metadata, review status, and compile index."""
+    explicit = str(meta.get("lifecycle_state") or "").strip().lower()
+    raw_status = str(meta.get("status") or "").strip().lower()
+    if (
+        queue_status == "revoked"
+        or explicit == "revoked"
+        or raw_status == "revoked"
+        or meta.get("revoked_by")
+    ):
+        return "revoked"
+    if queue_status == "rejected":
+        return "reviewed"
+    if queue_status == "pending":
+        if explicit in {"draft", "extracted", "reviewed"}:
+            return explicit
+        if meta.get("generated") or meta.get("extracted_at"):
+            return "extracted"
+        return "draft"
+    if is_compiled and is_verified:
+        return "published"
+    if is_compiled:
+        return "compiled"
+    if is_verified:
+        return "approved"
+    if explicit in _OKF_LIFECYCLE_STATES:
+        return explicit
+    if meta.get("generated") or meta.get("extracted_at"):
+        return "extracted"
+    return "draft"
+
+
 @admin_router.get("/okf")
 async def list_okf_entries(
     type_filter: Optional[str] = Query(None),
+    lifecycle_state: Optional[str] = Query(None),
     user: dict = Depends(_require_admin),
 ):
-    """List OKF knowledge entries (optionally filtered by type). Admin only."""
+    """List OKF knowledge entries (optionally filtered by type/lifecycle_state). Admin only."""
     from services.memory.okf_store import OKFStore
 
     store = OKFStore()
     entries = store.by_type(type_filter) if type_filter else store.list_entries()
     verified_by_title = _load_approved_okf_review_titles()
-    return {
-        "entries": [
+    compiled_titles = _load_compiled_okf_titles(store.dir)
+    requested_state = (
+        lifecycle_state.strip().lower()
+        if isinstance(lifecycle_state, str) and lifecycle_state.strip()
+        else None
+    )
+
+    items: list[dict[str, Any]] = []
+    for e in entries:
+        title_key = e.title.strip()
+        verified = verified_by_title.get(title_key)
+        is_verified = bool(verified or e.verified)
+        state = _resolve_okf_lifecycle_state(
+            e.meta,
+            is_verified=is_verified,
+            is_compiled=title_key in compiled_titles,
+        )
+        if requested_state and state != requested_state:
+            continue
+        items.append(
             {
+                "review_id": e.path.name,
                 "title": e.title,
                 "type": e.type,
                 "source": e.source,
                 "tags": e.tags,
                 "body_preview": e.body[:200],
-                "verified": verified_by_title.get(e.title.strip()),
+                "verified": verified,
+                "lifecycle_state": state,
             }
-            for e in entries
-        ],
-        "total": len(entries),
+        )
+    return {
+        "entries": items,
+        "total": len(items),
     }
 
 
@@ -1809,20 +1895,18 @@ async def list_okf_review_queue(
 ) -> list[dict[str, Any]]:
     """List items in the OKF review queue (Admin only)."""
     from services.memory.okf_store import (
+        NON_CONCEPT_FILENAMES,
+        OKF_DIR,
         RESERVED_FILENAMES,
         STAGING_DIR,
         _parse_frontmatter,
         _video_id_from_source,
     )
 
-    base = STAGING_DIR / "_rejected" if status == "rejected" else STAGING_DIR
-    if not base.exists():
-        return []
+    normalized_status = (status or "pending").strip().lower()
+    compiled_titles = _load_compiled_okf_titles(OKF_DIR)
 
-    items: list[dict[str, Any]] = []
-    for p in sorted(base.glob("*.md")):
-        if p.name in RESERVED_FILENAMES:
-            continue
+    def _read_review_file(p: Path, item_status: str) -> Optional[dict[str, Any]]:
         try:
             text = p.read_text(encoding="utf-8")
             meta, body = _parse_frontmatter(text)
@@ -1836,28 +1920,84 @@ async def list_okf_review_queue(
             )
             guru_slug = str(meta.get("guru_slug") or meta.get("teacher") or "default")
             created_at = datetime.fromtimestamp(p.stat().st_mtime, tz=UTC).isoformat()
-            items.append(
-                {
-                    "id": p.name,
-                    "status": status,
-                    "source_video_id": source_video_id,
-                    "source_video_title": source_video_title,
-                    "guru_slug": guru_slug,
-                    "created_at": created_at,
-                    "entry_json": {
-                        "type": meta.get("type", ""),
-                        "title": meta.get("title", p.stem),
-                        "description": meta.get("description", ""),
-                        "source": source,
-                        "tags": meta.get("tags", []),
-                        "teacher": meta.get("teacher", "both"),
-                        "body": body,
-                    },
-                    "reviewer_notes": meta.get("reviewer_notes"),
-                }
+            title = str(meta.get("title") or p.stem).strip()
+            is_compiled = title in compiled_titles
+            lifecycle_state = _resolve_okf_lifecycle_state(
+                meta,
+                is_verified=item_status in {"approved", "compiled", "published"}
+                or bool(meta.get("verified")),
+                is_compiled=is_compiled,
+                queue_status=item_status,
             )
+            return {
+                "id": p.name,
+                "status": item_status,
+                "lifecycle_state": lifecycle_state,
+                "source_video_id": source_video_id,
+                "source_video_title": source_video_title,
+                "guru_slug": guru_slug,
+                "created_at": created_at,
+                "entry_json": {
+                    "type": meta.get("type", ""),
+                    "title": meta.get("title", p.stem),
+                    "description": meta.get("description", ""),
+                    "source": source,
+                    "tags": meta.get("tags", []),
+                    "teacher": meta.get("teacher", "both"),
+                    "body": body,
+                },
+                "reviewer_notes": meta.get("reviewer_notes"),
+            }
         except Exception as e:
             logger.warning("Failed to read staged OKF entry %s: %s", p, e)
+            return None
+
+    items: list[dict[str, Any]] = []
+    if normalized_status in {"pending", "all"} and STAGING_DIR.exists():
+        for p in sorted(STAGING_DIR.glob("*.md")):
+            if p.name in RESERVED_FILENAMES:
+                continue
+            item = _read_review_file(p, "pending")
+            if item is not None:
+                items.append(item)
+
+    if normalized_status in {"rejected", "all"}:
+        rejected_dir = STAGING_DIR / "_rejected"
+        if rejected_dir.exists():
+            for p in sorted(rejected_dir.glob("*.md")):
+                if p.name in RESERVED_FILENAMES:
+                    continue
+                item = _read_review_file(p, "rejected")
+                if item is not None:
+                    items.append(item)
+
+    if normalized_status in {"revoked", "all"}:
+        revoked_dir = STAGING_DIR / "_revoked"
+        if revoked_dir.exists():
+            for p in sorted(revoked_dir.glob("*.md")):
+                if p.name in RESERVED_FILENAMES:
+                    continue
+                item = _read_review_file(p, "revoked")
+                if item is not None:
+                    items.append(item)
+
+    if normalized_status in {"approved", "compiled", "published", "all"} and OKF_DIR.exists():
+        excluded = frozenset({"staging", "_scripts"})
+        for p in sorted(OKF_DIR.rglob("*.md")):
+            if any(part in p.parts for part in excluded):
+                continue
+            if p.name in RESERVED_FILENAMES or p.name in NON_CONCEPT_FILENAMES:
+                continue
+            item = _read_review_file(p, "approved")
+            if item is None:
+                continue
+            if normalized_status in {"compiled", "published"} and item["lifecycle_state"] not in {
+                "compiled",
+                "published",
+            }:
+                continue
+            items.append(item)
+
     return items
 
 
@@ -1906,7 +2046,7 @@ async def approve_okf_entry(
             sanitize_log_input(source_path.name),
             sanitize_log_input(str(target_file)),
         )
-        return {"status": "success", "file": str(target_file)}
+        return {"status": "success", "lifecycle_state": "published", "file": str(target_file)}
     except HTTPException:
         raise
     except Exception as e:
@@ -1940,6 +2080,7 @@ async def reject_okf_entry(
         meta, body = _parse_frontmatter(text)
         meta["reviewer_notes"] = reviewer_notes or ""
         meta["rejected_by"] = user.get("id")
+        meta["lifecycle_state"] = "reviewed"
         import yaml
 
         content = "---\n" + yaml.safe_dump(meta, default_flow_style=False) + "---\n\n" + body + "\n"
@@ -1960,12 +2101,102 @@ async def reject_okf_entry(
             sanitize_log_input(str(user.get("id"))),
             sanitize_log_input(source_path.name),
         )
-        return {"status": "success"}
+        return {"status": "success", "lifecycle_state": "reviewed"}
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to reject OKF entry: {e}")
         raise HTTPException(status_code=500, detail="Failed to reject entry. Please try again.")
+
+
+@admin_router.post("/okf/review/{review_id}/revoke")
+async def revoke_okf_entry(
+    review_id: str,
+    reviewer_notes: Optional[str] = Body(None, embed=True),
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Revoke an approved/live OKF entry: quarantine it into staging/_revoked,
+    record the revocation in okf_review_queue, and recompile compiled.json (Admin only)."""
+    import yaml
+
+    from services.memory.compiler import compile_okf
+    from services.memory.okf_store import (
+        NON_CONCEPT_FILENAMES,
+        OKF_DIR,
+        RESERVED_FILENAMES,
+        STAGING_DIR,
+        _parse_frontmatter,
+    )
+
+    filename = _safe_staging_filename(review_id)
+    excluded = frozenset({"staging", "_scripts"})
+    direct_candidate = OKF_DIR / filename
+    if direct_candidate.is_file() and filename not in (RESERVED_FILENAMES | NON_CONCEPT_FILENAMES):
+        matched_entry: Optional[Path] = direct_candidate
+    else:
+        matched_entry = next(
+            (
+                p
+                for p in sorted(OKF_DIR.rglob("*.md"))
+                if p.name == filename
+                and not any(part in p.parts for part in excluded)
+                and p.name not in RESERVED_FILENAMES
+                and p.name not in NON_CONCEPT_FILENAMES
+            ),
+            None,
+        )
+    if matched_entry is None or not matched_entry.is_file():
+        raise HTTPException(status_code=404, detail="Live OKF entry not found")
+
+    try:
+        revoked_dir = STAGING_DIR / "_revoked"
+        revoked_dir.mkdir(parents=True, exist_ok=True)
+        target_path = revoked_dir / matched_entry.name
+
+        text = matched_entry.read_text(encoding="utf-8")
+        meta, body = _parse_frontmatter(text)
+        meta["lifecycle_state"] = "revoked"
+        meta["status"] = "revoked"
+        meta["reviewer_notes"] = reviewer_notes or ""
+        meta["revoked_by"] = user.get("id")
+        meta["revoked_at"] = datetime.now(UTC).isoformat()
+        meta["original_relative_path"] = str(matched_entry.relative_to(OKF_DIR))
+
+        content = "---\n" + yaml.safe_dump(meta, default_flow_style=False) + "---\n\n" + body + "\n"
+        target_path.write_text(content, encoding="utf-8")
+        matched_entry.unlink()
+
+        _record_okf_review_audit(
+            filename=matched_entry.name,
+            meta=meta,
+            body=body,
+            status="revoked",
+            user=user,
+            reviewer_notes=reviewer_notes or "",
+        )
+
+        compiled_path = await asyncio.to_thread(compile_okf)
+
+        logger.info(
+            "OKF entry revoked by %s: %s -> %s",
+            sanitize_log_input(str(user.get("id"))),
+            sanitize_log_input(matched_entry.name),
+            sanitize_log_input(str(target_path)),
+        )
+        return {
+            "status": "revoked",
+            "lifecycle_state": "revoked",
+            "review_id": matched_entry.name,
+            "quarantined_path": str(target_path),
+            "compiled_path": str(compiled_path),
+        }
+    except HTTPException:
+        raise
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        logger.error("Failed to revoke OKF entry %s: %s", sanitize_log_input(filename), exc)
+        raise HTTPException(
+            status_code=500, detail="Failed to revoke entry. Please try again."
+        ) from exc
 
 
 # ── Governed OKF Reviews & Projection Outbox ─────────────────────────────────

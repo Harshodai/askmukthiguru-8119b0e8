@@ -1114,6 +1114,8 @@ async def _delete_supabase_memory_rows(
     table: str,
     user_id: str,
     tenant_id: str | None = None,
+    *,
+    ignore_missing_table: bool = False,
 ) -> int:
     def _delete() -> Any:
         query = client.table(table).delete().eq("user_id", user_id)
@@ -1124,9 +1126,115 @@ async def _delete_supabase_memory_rows(
         # this guaranteed, non-content field to count confirmed deletions.
         return query.select("user_id").execute()
 
-    result = await asyncio.to_thread(_delete)
+    if ignore_missing_table:
+        from postgrest.exceptions import APIError
+
+        try:
+            result = await asyncio.to_thread(_delete)
+        except APIError as exc:
+            if str(getattr(exc, "code", "")) in {"42P01", "PGRST205"}:
+                return 0
+            raise
+    else:
+        result = await asyncio.to_thread(_delete)
     rows = getattr(result, "data", None) or []
     return len(rows)
+
+
+async def _clear_user_seen_clips(container: Any, user_id: str) -> int:
+    """Clear server-side seen-clip tracking in Redis and local fallback across tenants."""
+    import inspect
+
+    from services import first_person_seen_store as seen_store
+
+    if not seen_store._is_safe_id(user_id):
+        return 0
+
+    cleared = 0
+    local_tenants = {"default", "oneness"}
+    current_tenant = TenantContext.get()
+    if current_tenant and seen_store._is_safe_id(current_tenant):
+        local_tenants.add(current_tenant)
+
+    user_marker = f":{user_id}:"
+    for key in list(seen_store._LOCAL_STORE):
+        if key.startswith("fp_seen:") and user_marker in key:
+            parts = key.split(":", 3)
+            if len(parts) >= 3 and parts[2] == user_id and seen_store._is_safe_id(parts[1]):
+                local_tenants.add(parts[1])
+
+    for tid in sorted(local_tenants):
+        c_key = seen_store._clip_key(tid, user_id)
+        v_key = seen_store._video_key(tid, user_id)
+        had_local = c_key in seen_store._LOCAL_STORE or v_key in seen_store._LOCAL_STORE
+        await asyncio.to_thread(seen_store.clear_seen_clips, user_id, tid, None)
+        if had_local:
+            cleared += 1
+
+    redis_client = getattr(container, "redis_client", None)
+    if redis_client is not None:
+        pattern = f"fp_seen:*:{user_id}:*"
+        scan_iter = getattr(redis_client, "scan_iter", None)
+        keys: list[Any] = []
+        if callable(scan_iter):
+            iterator = scan_iter(match=pattern)
+            if hasattr(iterator, "__aiter__"):
+                keys = [k async for k in iterator]
+            else:
+                keys = await asyncio.to_thread(lambda: list(iterator))
+        elif callable(getattr(redis_client, "keys", None)):
+            res = await asyncio.to_thread(redis_client.keys, pattern)
+            if inspect.isawaitable(res):
+                res = await res
+            keys = list(res or [])
+
+        discovered = set(local_tenants)
+        for raw_key in keys:
+            key_str = (
+                raw_key.decode("utf-8", errors="ignore")
+                if isinstance(raw_key, bytes)
+                else str(raw_key)
+            )
+            parts = key_str.split(":")
+            if (
+                len(parts) >= 3
+                and parts[0] == "fp_seen"
+                and parts[2] == user_id
+                and seen_store._is_safe_id(parts[1])
+            ):
+                discovered.add(parts[1])
+
+        if keys:
+            delete_fn = redis_client.delete
+            for offset in range(0, len(keys), 500):
+                batch = keys[offset : offset + 500]
+                if inspect.iscoroutinefunction(delete_fn):
+                    await delete_fn(*batch)
+                else:
+                    del_res = await asyncio.to_thread(delete_fn, *batch)
+                    if inspect.isawaitable(del_res):
+                        await del_res
+            cleared += len(keys)
+
+        if not inspect.iscoroutinefunction(getattr(redis_client, "delete", None)):
+            for tid in sorted(discovered):
+                if not await asyncio.to_thread(
+                    seen_store.clear_seen_clips, user_id, tid, redis_client
+                ):
+                    raise RuntimeError("seen-clip cleanup failed")
+        return cleared
+
+    memory_service = getattr(container, "memory_service", None)
+    get_redis = getattr(memory_service, "_get_redis", None)
+    if callable(get_redis):
+        async_redis = await get_redis()
+        if async_redis is not None:
+            pattern = f"fp_seen:*:{user_id}:*"
+            keys = [k async for k in async_redis.scan_iter(match=pattern, count=500)]
+            for offset in range(0, len(keys), 500):
+                await async_redis.delete(*keys[offset : offset + 500])
+            cleared += len(keys)
+    return cleared
 
 
 async def _delete_user_study_notebook_items(client: Any, user_id: str) -> int:
@@ -1259,6 +1367,16 @@ async def delete_all_memory_endpoint(
                 table,
                 lambda table=table: _delete_supabase_memory_rows(client, table, user_id),
             )
+        for optional_table in ("seeker_comprehension_signals", "learning_path_progress"):
+            await _attempt(
+                optional_table,
+                lambda optional_table=optional_table: _delete_supabase_memory_rows(
+                    client,
+                    optional_table,
+                    user_id,
+                    ignore_missing_table=True,
+                ),
+            )
         # Saved notebook answers may contain full personal Q/A text and are
         # projected into the personal Knowledge Graph. Erase children first.
         await _attempt(
@@ -1372,6 +1490,8 @@ async def delete_all_memory_endpoint(
         _unavailable("ephemeral_memory")
         _unavailable("qdrant_global_memory")
         _unavailable("neo4j_global_memory")
+
+    await _attempt("seen_clips", lambda: _clear_user_seen_clips(container, user_id))
 
     integration = getattr(container, "canonical_memory_integration", None)
     canonical_index = getattr(getattr(integration, "memory_retriever", None), "_vector_index", None)

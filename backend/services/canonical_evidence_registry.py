@@ -36,6 +36,10 @@ from services.guru_registry import founder_ids
 logger = logging.getLogger(__name__)
 
 
+class CanonicalEligibilityError(ValueError):
+    """Raised when an evidence candidate fails authoritative canonical registry verification."""
+
+
 class CorpusSourceRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -547,13 +551,94 @@ class CanonicalEvidenceRegistry:
         rec = self._records.get(cand.evidence_id)
         if rec is None:
             return False, "unregistered_evidence"
-        if rec.rights_status == "revoked" or rec.verification_status == VerificationStatus.REVOKED:
+        src = self._sources.get(rec.source_id)
+        if src is None:
+            return False, "unregistered_source"
+        if (
+            src.rights_status == "revoked"
+            or src.processing_status == "withdrawn"
+            or rec.rights_status == "revoked"
+            or rec.verification_status == VerificationStatus.REVOKED
+        ):
             return False, "source_revoked"
-        if rec.rights_status != "licensed":
+        if rec.rights_status != "licensed" or src.rights_status != "licensed":
             return False, f"rights_{rec.rights_status}"
+        if not src.rights_basis_ref.strip():
+            return False, "missing_rights_basis_ref"
+        if cand.source_id and cand.source_id != rec.source_id:
+            return False, f"source_id_mismatch:{cand.source_id}!={rec.source_id}"
         if str(cand.source_version) != str(rec.source_version):
             return False, f"stale_source_version:{cand.source_version}!={rec.source_version}"
         return True, "ok"
+
+    def verify_authoritative_eligibility(
+        self,
+        cand: EvidenceCandidate,
+        *,
+        expected_source_hash: str | None = None,
+    ) -> tuple[bool, str]:
+        """Strictly verify candidate eligibility against authoritative registry & source records.
+
+        Refuses any unregistered or payload-only ``licensed`` claim, requires a non-empty
+        ``rights_basis_ref`` on the controlling source record, validates ``content_hash`` /
+        ``expected_source_hash`` parity when provided, and enforces ``rec.speaker_verified``
+        when ``cand.speaker_verified`` is True.
+        """
+        ok, reason = self.is_candidate_active(cand)
+        if not ok:
+            return False, reason
+
+        rec = self._records.get(cand.evidence_id)
+        if rec is None:
+            return False, "unregistered_evidence"
+        src = self._sources.get(rec.source_id)
+        if src is None:
+            return False, "unregistered_source"
+        if src.rights_status != "licensed":
+            return False, f"source_rights_{src.rights_status}"
+        if not src.rights_basis_ref.strip():
+            return False, "missing_rights_basis_ref"
+        if rec.verification_status in (
+            VerificationStatus.UNVERIFIED,
+            VerificationStatus.QUARANTINED,
+            VerificationStatus.REVOKED,
+        ):
+            return False, f"verification_{rec.verification_status.value}"
+        if cand.content_hash and rec.content_hash and cand.content_hash != rec.content_hash:
+            return False, "content_hash_mismatch"
+        if expected_source_hash is not None:
+            clean_expected = expected_source_hash.strip()
+            if not clean_expected or (
+                clean_expected != rec.content_hash and clean_expected != src.content_hash
+            ):
+                return False, "source_hash_mismatch"
+        if cand.speaker_verified and not rec.speaker_verified:
+            return False, "speaker_verification_mismatch"
+        if cand.teacher_id and rec.teacher_id and cand.teacher_id != rec.teacher_id:
+            return False, "teacher_id_mismatch"
+        return True, "ok"
+
+    def assert_authoritative_eligibility(
+        self,
+        cand: EvidenceCandidate,
+        *,
+        expected_source_hash: str | None = None,
+    ) -> CanonicalEvidenceRecord:
+        """Raise ``CanonicalEligibilityError`` unless ``cand`` passes strict registry checks."""
+        ok, reason = self.verify_authoritative_eligibility(
+            cand,
+            expected_source_hash=expected_source_hash,
+        )
+        if not ok:
+            raise CanonicalEligibilityError(
+                f"Candidate {cand.evidence_id!r} failed authoritative eligibility: {reason}"
+            )
+        rec = self._records.get(cand.evidence_id)
+        if rec is None:
+            raise CanonicalEligibilityError(
+                f"Candidate {cand.evidence_id!r} missing canonical record"
+            )
+        return rec
 
     def dispatch_outbox(
         self,

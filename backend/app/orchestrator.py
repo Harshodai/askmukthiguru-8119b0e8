@@ -30,6 +30,10 @@ from app.schemas.compliance_provenance import AIProvenanceManifest
 from app.security_utils import is_benchmark_request
 from app.telemetry_sink import QueryTrace
 from rag.memory import normalize_session_id
+from services.chat_epistemic import (
+    classify_chat_epistemic_category,
+    classify_citation_epistemic_category,
+)
 from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
 from services.cost_tracker import token_accumulator_var
 from services.seeker.consent import requires_current_learning_state
@@ -171,6 +175,20 @@ class ChatRequestOrchestrator:
             result.model_provider or "unknown",
         )
 
+        coerced_citations = _coerce_citations(result.citations)
+        route_meta = getattr(result, "route_metadata", None) or {}
+        epistemic_category = classify_chat_epistemic_category(
+            grounding_state=response_grounding_state,
+            route_decision=result.route_decision,
+            route_metadata=route_meta,
+            citations=coerced_citations,
+            citations_verified=result.citations_verified,
+            verification=result.verification,
+            blocked=bool(result.blocked),
+        )
+        raw_recovery = route_meta.get("comprehension_recovery")
+        comprehension_recovery = raw_recovery if isinstance(raw_recovery, dict) else None
+
         return ChatResponse(
             response=result.final_answer,
             intent=result.intent,
@@ -183,7 +201,7 @@ class ChatRequestOrchestrator:
             # fixing either one leaves production unchanged.
             evaluation_trace=result.evaluation_trace or None,
             retrieval_metadata=result.retrieval_metadata or None,
-            citations=_coerce_citations(result.citations),
+            citations=coerced_citations,
             blocked=result.blocked,
             block_reason=result.block_reason,
             trace_id=result.trace_id,
@@ -219,12 +237,10 @@ class ChatRequestOrchestrator:
             # Platform copy (support line, safety boundaries, compassion framing)
             # that no longer rides in `response`. This is the live job/sync
             # serializer, so omitting it here drops the copy for every queued chat.
-            safety_notices=list(
-                (getattr(result, "route_metadata", None) or {}).get("safety_notices") or []
-            ),
-            related_clips=list(
-                (getattr(result, "route_metadata", None) or {}).get("related_clips") or []
-            ),
+            safety_notices=list(route_meta.get("safety_notices") or []),
+            related_clips=list(route_meta.get("related_clips") or []),
+            epistemic_category=epistemic_category,
+            comprehension_recovery=comprehension_recovery,
         )
 
     async def _log_telemetry(
@@ -676,6 +692,7 @@ def _coerce_citations(citations) -> list[dict]:
             asr_artifacts = (
                 list(c["asr_artifacts"]) if isinstance(c.get("asr_artifacts"), list) else None
             )
+            epistemic_category = classify_citation_epistemic_category(c)
             valid_url: str | None = None
             for cand in (source_url, url):
                 if cand and str(cand).startswith(("http://", "https://")):
@@ -691,6 +708,7 @@ def _coerce_citations(citations) -> list[dict]:
             text_snippet = None
             transcript_status = None
             asr_artifacts = None
+            epistemic_category = classify_citation_epistemic_category({})
             support = {}
         if not valid_url:
             continue
@@ -709,6 +727,7 @@ def _coerce_citations(citations) -> list[dict]:
                 "text_snippet": text_snippet,
                 "transcript_status": transcript_status,
                 "asr_artifacts": asr_artifacts,
+                "epistemic_category": epistemic_category,
                 **canonical,
                 **support,
             }
@@ -809,17 +828,31 @@ def _strict_provenance_manifest(result) -> AIProvenanceManifest | None:
 def _stream_done_metadata(result) -> dict:
     """Return the JSON-safe completion metadata shared by direct and queued SSE."""
     fields = build_public_answer_fields(result)
+    coerced_citations = _coerce_citations(result.citations)
+    grounding_state = grounding_state_for(result)
+    route_meta = getattr(result, "route_metadata", None) or {}
+    epistemic_category = classify_chat_epistemic_category(
+        grounding_state=grounding_state,
+        route_decision=getattr(result, "route_decision", None),
+        route_metadata=route_meta,
+        citations=coerced_citations,
+        citations_verified=getattr(result, "citations_verified", None),
+        verification=getattr(result, "verification", None),
+        blocked=bool(getattr(result, "blocked", False)),
+    )
+    raw_recovery = route_meta.get("comprehension_recovery")
+    comprehension_recovery = raw_recovery if isinstance(raw_recovery, dict) else None
     fields.update(
         {
-            "citations": _coerce_citations(result.citations),
-            "grounding_state": grounding_state_for(result),
+            "citations": coerced_citations,
+            "grounding_state": grounding_state,
             "release_manifest": to_public_manifest_dict(
                 getattr(result, "release_manifest", None)
             ).model_dump(),
             "provenance_manifest": _provenance_manifest_for_result(result),
-            "related_clips": list(
-                (getattr(result, "route_metadata", None) or {}).get("related_clips") or []
-            ),
+            "related_clips": list(route_meta.get("related_clips") or []),
+            "epistemic_category": epistemic_category,
+            "comprehension_recovery": comprehension_recovery,
         }
     )
     return fields

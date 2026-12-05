@@ -22,6 +22,12 @@ import { resolveAttributionLabel, isPersonalizedCitation } from '@/lib/chat/type
 import { isAutoTranscript } from '@/lib/transcriptStatus';
 import { selectGuruTeachingCitation } from '@/lib/firstPersonCitationMapper';
 import { groupEditorialTeachingCitations, type EditorialTeachingCitationGroup } from '@/lib/chat/teachingPreview';
+import {
+  formatRecoveryStrategyLabel,
+  getEpistemicLabelMeta,
+  resolveComprehensionRecovery,
+  resolveMessageEpistemicCategory,
+} from '@/lib/chat/epistemicLabels';
 import { evidenceSupport } from '@/lib/chat/evidenceSupport';
 import { FEATURE_FLAGS } from '@/lib/featureFlags';
 import { cn } from '@/lib/utils';
@@ -923,6 +929,12 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
         ? visibleCitations.some(isPersonalizedCitation)
         : Boolean(message.content?.includes(PERSONALIZED_LABEL));
     const editorialSet = parseEditorialSetMetadata(message.verification?.editorial_set);
+    const epistemicMeta = isGuru && !isStreaming && !message.error && !message.isWelcome && !isSafetyRedirect && !isCrisisAnswer(message.content)
+      ? getEpistemicLabelMeta(resolveMessageEpistemicCategory(message))
+      : null;
+    const comprehensionRecovery = isGuru && !isStreaming && !message.error && !isSafetyRedirect && !isCrisisAnswer(message.content)
+      ? resolveComprehensionRecovery(message)
+      : null;
 
     // Attribution integrity: a quoted teacher statement with no linked source
     // must be labelled unverified rather than rendered as doctrine (QA P1).
@@ -1419,6 +1431,47 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                     </div>
                   ) : (
                     <>
+                      {epistemicMeta && (
+                        <div className="mb-2 flex flex-wrap items-center gap-2">
+                          <span
+                            data-testid="epistemic-category-badge"
+                            data-epistemic-category={epistemicMeta.category}
+                            title={epistemicMeta.description}
+                            className={cn(
+                              'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
+                              epistemicMeta.isVerbatim
+                                ? 'border-ojas/30 bg-ojas/10 text-ojas-ink dark:text-ojas'
+                                : 'border-border/60 bg-muted/50 text-muted-foreground',
+                            )}
+                          >
+                            {epistemicMeta.label}
+                          </span>
+                        </div>
+                      )}
+                      {comprehensionRecovery && (
+                        <aside
+                          data-testid="comprehension-recovery-banner"
+                          aria-label="Alternative explanation for clarity"
+                          className="mb-3 rounded-xl border border-ojas/20 bg-ojas/[0.04] px-3 py-2 text-xs text-muted-foreground"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                            <Compass className="h-3.5 w-3.5 shrink-0 text-ojas" aria-hidden="true" />
+                            <span>
+                              {formatRecoveryStrategyLabel(comprehensionRecovery.strategy_used) ?? 'Alternative explanation'}
+                            </span>
+                            {comprehensionRecovery.concept && comprehensionRecovery.concept !== 'unspecified' && (
+                              <span className="rounded-full bg-muted/60 px-2 py-0.5 text-[11px] font-normal text-muted-foreground">
+                                {comprehensionRecovery.concept}
+                              </span>
+                            )}
+                          </div>
+                          {comprehensionRecovery.feedback_prompt && (
+                            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+                              {comprehensionRecovery.feedback_prompt}
+                            </p>
+                          )}
+                        </aside>
+                      )}
                       {!guruTeachingCitation && (
                         <TeachingGroundingCard
                           citations={visibleCitations}
@@ -2122,6 +2175,8 @@ export const ChatMessage = memo(ChatMessageInner, (prev, next) => {
     prev.message.groundingState === next.message.groundingState &&
     prev.message.verification === next.message.verification &&
     prev.message.citationsVerified === next.message.citationsVerified &&
+    prev.message.epistemicCategory === next.message.epistemicCategory &&
+    prev.message.comprehensionRecovery === next.message.comprehensionRecovery &&
     // Citation-only updates (citations arriving after content) must re-render:
     // personalizeRef derives from citations, so a stale false here hides the
     // Personalize button and the citation panel. Arrays are replaced wholesale.

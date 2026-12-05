@@ -859,17 +859,25 @@ export async function getRagFlowGraph(strategy: string): Promise<RagFlowGraph> {
 
 /* ── OKF management (Phase 5) ─────────────────────────────────────────────── */
 export interface OkfEntry {
+  review_id?: string;
   title: string;
   type: string;
   source: string;
   tags: string[];
   body_preview: string;
   verified?: { by: string; at: string };
+  lifecycle_state?: string;
 }
 
-export async function listOkfEntries(typeFilter?: string): Promise<{ entries: OkfEntry[]; total: number }> {
-  const q = typeFilter ? `?type_filter=${encodeURIComponent(typeFilter)}` : '';
-  return fetchWithAuth(`/api/admin/okf${q}`);
+export async function listOkfEntries(
+  typeFilter?: string,
+  lifecycleState?: string,
+): Promise<{ entries: OkfEntry[]; total: number }> {
+  const params = new URLSearchParams();
+  if (typeFilter) params.set('type_filter', typeFilter);
+  if (lifecycleState) params.set('lifecycle_state', lifecycleState);
+  const qs = params.toString();
+  return fetchWithAuth(`/api/admin/okf${qs ? `?${qs}` : ''}`);
 }
 
 export async function compileOkfIndex(
@@ -973,6 +981,7 @@ export interface OkfReviewItem {
   source_video_title?: string;
   guru_slug?: string;
   status: string;
+  lifecycle_state?: string;
   created_at: string;
   reviewer_notes?: string;
 }
@@ -981,15 +990,32 @@ export async function listOkfReviewQueue(status = 'pending'): Promise<OkfReviewI
   return fetchWithAuth(`/api/admin/okf/review?status=${encodeURIComponent(status)}`);
 }
 
-export async function approveOkfReview(reviewId: string): Promise<{ status: string; file: string }> {
+export async function approveOkfReview(reviewId: string): Promise<{ status: string; lifecycle_state?: string; file: string }> {
   return fetchWithAuth(`/api/admin/okf/review/${encodeURIComponent(reviewId)}/approve`, { method: 'POST' });
 }
 
-export async function rejectOkfReview(reviewId: string, notes?: string): Promise<{ status: string }> {
+export async function rejectOkfReview(reviewId: string, notes?: string): Promise<{ status: string; lifecycle_state?: string }> {
   return fetchWithAuth(`/api/admin/okf/review/${encodeURIComponent(reviewId)}/reject`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ reviewer_notes: notes }),
+  });
+}
+
+export async function revokeOkfReview(
+  reviewId: string,
+  reviewerNotes?: string,
+): Promise<{
+  status: string;
+  lifecycle_state?: string;
+  review_id?: string;
+  quarantined_path?: string;
+  compiled_path?: string;
+}> {
+  return fetchWithAuth(`/api/admin/okf/review/${encodeURIComponent(reviewId)}/revoke`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reviewer_notes: reviewerNotes ?? null }),
   });
 }
 

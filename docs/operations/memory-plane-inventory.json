@@ -1,6 +1,7 @@
 {
   "schema_version": "memory-plane-inventory-v1",
   "authority": "docs/runbooks/RETENTION.md",
+  "gdpr_inventory_runbook": "docs/runbooks/GDPR_PRIVACY_DATA_INVENTORY.md",
   "scheduler": {
     "kind": "celery_beat",
     "task": "tasks.retention_tasks.cleanup_retention_data",
@@ -53,6 +54,7 @@
       "retention_days": 90,
       "condition": "file date older than retention cutoff",
       "executor": "services.compliance_logger.cleanup_compliance_audit_files",
+      "erasure_executor": "services.compliance_logger.ComplianceLogger.pseudonymize_user",
       "result_key": "audit_files_purged"
     },
     {
@@ -84,6 +86,136 @@
       "id": "core_memory_and_vault",
       "store": "supabase and qdrant",
       "reason": "protected while the account is active; user deletion follows the explicit account-erasure orchestrator"
+    }
+  ],
+  "erasure_planes": [
+    {
+      "id": "user_memory_all_endpoint",
+      "entrypoint": "DELETE /api/memory/all (and DELETE /api/account/purge-memory)",
+      "executors": [
+        "app.api.memory.delete_all_memory_endpoint",
+        "services.second_brain.second_brain_service.SecondBrainService.crypto_shred"
+      ],
+      "stores": [
+        "supabase (guru_core_memory, guru_memories, user_episodes, guru_session_summaries, memory_compaction_snapshots, user_scene_blocks, user_skills, canonical_memories, canonical_memory_events, memory_audit_events, canonical_memory_compaction_snapshots, conversation_memories, user_profiles, user_personas, pending_extractions, seeker_comprehension_signals, learning_path_progress, study_notebook_items, study_notebooks, memory_outbox)",
+        "qdrant (global_memory, *_memory, canonical_memory*, second_brain_vault)",
+        "memgraph (User, GlobalMemory)",
+        "redis (ephemeral:*, fp_seen:*, exact_cache)",
+        "in-memory (_KG_CACHE, _LOCAL_STORE)"
+      ],
+      "receipt_table": "memory_deletion_receipts",
+      "restore_fence_mirror": "services.personalization.restore_fence.record_ledger_high_water"
+    },
+    {
+      "id": "admin_gdpr_erasure_endpoint",
+      "entrypoint": "DELETE /api/compliance/audit/sessions/{user_id}",
+      "executors": [
+        "app.api.compliance.request_data_deletion",
+        "services.personalization.cascade_erasure.hard_cascade_account_erasure",
+        "services.seeker.consent.erase_seeker_signals",
+        "services.compliance_logger.ComplianceLogger.pseudonymize_user"
+      ],
+      "stores": [
+        "supabase (PRIMARY_26_TABLES + EXTENDED_USER_TABLES including whatsapp_account_links, seeker_comprehension_signals, learning_path_progress)",
+        "qdrant (global_memory*, canonical_memory*, second_brain*)",
+        "memgraph (User, GlobalMemory)",
+        "redis (SCAN + delete *{user_id}*, fp_seen:*)",
+        "local filesystem (compliance_audit_*.jsonl pseudonymization)"
+      ],
+      "receipt_table": "memory_deletion_receipts"
+    },
+    {
+      "id": "supabase_account_deletion_function",
+      "entrypoint": "supabase/functions/delete-my-account/index.ts",
+      "executors": [
+        "purgeBackendMemory -> DELETE /api/account/purge-memory",
+        "deleteConversations",
+        "deleteStudyNotebooks",
+        "deleteUserRows",
+        "admin.auth.admin.deleteUser"
+      ],
+      "stores": [
+        "backend memory planes (fail-closed pre-check)",
+        "supabase verified user-owned tables + auth.users"
+      ]
+    }
+  ],
+  "export_planes": [
+    {
+      "id": "supabase_export_my_data",
+      "entrypoint": "supabase/functions/export-my-data/handler.ts",
+      "sections": [
+        "profile (profiles)",
+        "user_profiles",
+        "roles (export_own_account_roles)",
+        "conversations",
+        "chat_messages",
+        "canonical_memories",
+        "guru_memories",
+        "meditation_sessions",
+        "memory_consent_receipts",
+        "seeker_comprehension_signals",
+        "learning_path_progress",
+        "study_notebooks",
+        "study_notebook_items",
+        "user_episodes"
+      ]
+    },
+    {
+      "id": "backend_canonical_memory_export",
+      "entrypoint": "GET /api/memory/export",
+      "sections": [
+        "memories (canonical_memories)",
+        "consent_receipts (memory_consent_receipts)",
+        "audit_events (canonical_memory_events)",
+        "comprehension_signals (seeker_comprehension_signals)",
+        "learning_path_progress"
+      ]
+    },
+    {
+      "id": "backend_second_brain_export",
+      "entrypoint": "GET /api/brain/export",
+      "sections": [
+        "items (user_brain_nodes decrypted with unlocked vault)",
+        "edges (user_brain_edges decrypted with unlocked vault)"
+      ]
+    }
+  ],
+  "third_party_processors": [
+    {
+      "id": "supabase",
+      "role": "Auth, Postgres, Edge Functions, RLS storage",
+      "data_categories": "auth identities, user profiles, memories, consent/deletion receipts, study notebooks, learning progress"
+    },
+    {
+      "id": "openrouter",
+      "role": "LLM inference & safety classification (guardrails_llama_guard_openrouter_enabled)",
+      "data_categories": "system/user prompts and personalized context when personalization is enabled and consented"
+    },
+    {
+      "id": "sarvam",
+      "role": "Optional LLM inference & TTS/STT speech synthesis",
+      "data_categories": "prompt text and audio/speech synthesis inputs"
+    },
+    {
+      "id": "whatsapp_meta",
+      "role": "WhatsApp companion messaging & account linking",
+      "data_categories": "phone_number_hash, phone_number_masked, encrypted phone number, linked user messages"
+    },
+    {
+      "id": "brevo_lovable_gateway",
+      "role": "Transactional launch confirmation email delivery",
+      "data_categories": "waitlist subscriber email and unsubscribe token"
+    },
+    {
+      "id": "sentry",
+      "role": "Frontend error monitoring & masked error replay (maskAllText, blockAllMedia, maskAllInputs)",
+      "data_categories": "error stack traces, route breadcrumbs, masked DOM replay frames"
+    },
+    {
+      "id": "railway",
+      "role": "Backend, worker, Redis, Qdrant, Memgraph hosting infrastructure",
+      "data_categories": "ephemeral caches, vector embeddings, knowledge graph nodes, container logs"
     }
   ]
 }

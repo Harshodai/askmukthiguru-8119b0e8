@@ -152,7 +152,7 @@ async def test_concept_graph_does_not_return_mock_nodes_when_unconfigured(monkey
     with pytest.raises(HTTPException) as exc:
         await chat_api.get_concept_graph(
             container=SimpleNamespace(),
-            user={"id": "admin-1", "is_superuser": True},
+            user={"id": "admin-1", "is_superuser": True, "aal": "aal2"},
         )
     assert exc.value.status_code == 503
 
@@ -165,6 +165,6 @@ async def test_concept_graph_returns_unavailable_when_driver_is_down(monkeypatch
     with pytest.raises(HTTPException) as exc:
         await chat_api.get_concept_graph(
             container=SimpleNamespace(neo4j_driver=None),
-            user={"id": "admin-1", "is_superuser": True},
+            user={"id": "admin-1", "is_superuser": True, "aal": "aal2"},
         )
     assert exc.value.status_code == 503

@@ -1501,6 +1501,8 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
         let streamedRouteDecision: string | null = null;
         let streamedSafetyNotices: string[] = [];
         let streamedRelatedClips: Citation[] = [];
+        let streamedEpistemicCategory: string | null = null;
+        let streamedComprehensionRecovery: Message['comprehensionRecovery'] = null;
 
         let pacerContent = '';
         const tokenPacer = new FluidTokenPacer({
@@ -1649,6 +1651,8 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
             streamedRouteDecision = chunk.routeDecision ?? null;
             streamedSafetyNotices = chunk.safetyNotices ?? [];
             streamedRelatedClips = chunk.relatedClips ?? [];
+            streamedEpistemicCategory = chunk.epistemicCategory ?? null;
+            streamedComprehensionRecovery = chunk.comprehensionRecovery ?? null;
             continue;
           }
 
@@ -1769,6 +1773,8 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
                     blockReason: streamedBlockReason,
                     safetyNotices: streamedSafetyNotices.length > 0 ? streamedSafetyNotices : undefined,
                     relatedClips: streamedRelatedClips.length > 0 ? streamedRelatedClips : undefined,
+                    epistemicCategory: streamedEpistemicCategory,
+                    comprehensionRecovery: streamedComprehensionRecovery,
                   }
                 : m
             );
@@ -2118,6 +2124,8 @@ openSereneMind('audio', true);
               ? response.safetyNotices
               : undefined,
           relatedClips: response.relatedClips?.length ? response.relatedClips : undefined,
+          epistemicCategory: response.epistemicCategory ?? null,
+          comprehensionRecovery: response.comprehensionRecovery ?? null,
         };
         setMessages((prev) => {
           const next = [...prev, guruMessage];
