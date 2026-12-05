@@ -141,7 +141,7 @@ async def test_batch_ingestion_registers_exact_timed_captions_for_review(monkeyp
         assert malformed["status"] == "rejected"
         [malformed_row] = (
             db.table("corpus_gate_rejections")
-            .select("reason,gate_layer,chunk_index")
+            .select("reason,gate_layer,chunk_index,source_start_time_ms,source_end_time_ms")
             .eq("source_url", source_url)
             .execute()
             .data
@@ -150,6 +150,26 @@ async def test_batch_ingestion_registers_exact_timed_captions_for_review(monkeyp
             "reason": "timed_caption_intake:malformed_cue_fields",
             "gate_layer": "quality_gate_tier_1",
             "chunk_index": 1,
+            "source_start_time_ms": None,
+            "source_end_time_ms": 2315,
+        }
+
+        cues[1] = {**cues[1], "start_time_ms": 900, "end_time_ms": 2315}
+        overlapping = await pipeline.ingest_url(source_url, tenant_id=tenant)
+        assert overlapping["status"] == "rejected"
+        [overlap_row] = (
+            db.table("corpus_gate_rejections")
+            .select("reason,chunk_index,source_start_time_ms,source_end_time_ms")
+            .eq("source_url", source_url)
+            .eq("reason", "timed_caption_intake:overlapping_or_out_of_order_cue")
+            .execute()
+            .data
+        )
+        assert overlap_row == {
+            "reason": "timed_caption_intake:overlapping_or_out_of_order_cue",
+            "chunk_index": 1,
+            "source_start_time_ms": 900,
+            "source_end_time_ms": 2315,
         }
 
         def transport_timeout(*args, **kwargs):
@@ -166,7 +186,7 @@ async def test_batch_ingestion_registers_exact_timed_captions_for_review(monkeyp
                 .execute()
                 .data
             )
-            == 1
+            == 2
         )
 
 

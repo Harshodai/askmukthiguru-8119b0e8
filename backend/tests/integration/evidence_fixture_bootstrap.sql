@@ -85,6 +85,7 @@ VALUES ('00000000-0000-4000-8000-000000000003', 'Pre-scope fixture', 'fixture');
 \i /migrations/20261204090000_research_collections.sql
 \i /migrations/20261028000001_corpus_gate_rejections.sql
 \i /migrations/20261030000000_corpus_gate_rejections_verdict.sql
+\i /migrations/20261205170000_corpus_gate_rejection_source_coordinates.sql
 -- Minimal disposable rows for the account-erasure HTTP journey. These shells
 -- represent legacy memory tables that are not needed by the other fixtures.
 DO $$

@@ -445,28 +445,44 @@ def fetch_timed_youtube_captions(video_id: str, *, allow_auto: bool) -> tuple[st
 
     cues = []
     for index, snippet in enumerate(selected.fetch()):
-        if type(snippet.start) not in (int, float) or type(snippet.duration) not in (int, float):
+        # Keep any independently recoverable source coordinates on a rejection.  In
+        # particular, do not use int()/float() on arbitrary provider values (or bools).
+        start = Decimal(str(snippet.start)) if type(snippet.start) in (int, float) else None
+        duration = (
+            Decimal(str(snippet.duration)) if type(snippet.duration) in (int, float) else None
+        )
+        start_valid = start is not None and start.is_finite() and start >= 0
+        duration_valid = duration is not None and duration.is_finite() and duration > 0
+        start_ms = (
+            int((start * 1000).to_integral_value(rounding=ROUND_HALF_UP)) if start_valid else None
+        )
+        end_ms = (
+            int(((start + duration) * 1000).to_integral_value(rounding=ROUND_HALF_UP))
+            if start_valid and duration_valid
+            else None
+        )
+        if not start_valid or not duration_valid:
             raise CaptionTimingIntakeError(
-                "Invalid source caption timing", reasons=["invalid_cue_timing"], cue_index=index
-            )
-        start = Decimal(str(snippet.start))
-        duration = Decimal(str(snippet.duration))
-        if not start.is_finite() or not duration.is_finite() or start < 0 or duration <= 0:
-            raise CaptionTimingIntakeError(
-                "Invalid source caption timing", reasons=["invalid_cue_timing"], cue_index=index
+                "Invalid source caption timing",
+                reasons=["invalid_cue_timing"],
+                cue_index=index,
+                cue_start_time_ms=start_ms,
+                cue_end_time_ms=end_ms,
             )
         text = snippet.text
         if not isinstance(text, str):
             raise CaptionTimingIntakeError(
-                "Invalid source caption text", reasons=["invalid_cue_text"], cue_index=index
+                "Invalid source caption text",
+                reasons=["invalid_cue_text"],
+                cue_index=index,
+                cue_start_time_ms=start_ms,
+                cue_end_time_ms=end_ms,
             )
         if text.strip():
             cues.append(
                 {
-                    "start_time_ms": int((start * 1000).to_integral_value(rounding=ROUND_HALF_UP)),
-                    "end_time_ms": int(
-                        ((start + duration) * 1000).to_integral_value(rounding=ROUND_HALF_UP)
-                    ),
+                    "start_time_ms": start_ms,
+                    "end_time_ms": end_ms,
                     "text": text,
                 }
             )
