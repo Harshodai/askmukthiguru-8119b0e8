@@ -1308,7 +1308,10 @@ class ContextualReingestEngine:
             chunks=raw_chunks,
             tags=unit_tags,
         )
-        unit_teacher_id = first.get("teacher_id") or resolved_tid
+        from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID
+
+        # Never write an empty teacher id: unmatched sources carry the pending sentinel.
+        unit_teacher_id = first.get("teacher_id") or resolved_tid or UNATTRIBUTED_TEACHER_ID
         unit_teacher_ids = first.get("teacher_ids") or resolved_tids
         unit_tenant_id = first.get("tenant_id") or "oneness"
         unit_corpus_id = first.get("corpus_id") or getattr(

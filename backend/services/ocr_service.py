@@ -14,10 +14,8 @@ Runs on CPU to leave GPU free for the LLM.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import logging
 import os
-import socket
 import tempfile
 import threading
 import typing
@@ -27,6 +25,7 @@ import httpcore
 import httpx
 
 from app.config import settings
+from services.egress_policy import resolve_pinned
 
 logger = logging.getLogger(__name__)
 
@@ -34,34 +33,6 @@ logger = logging.getLogger(__name__)
 # to prevent disk-exhaustion DoS via an unbounded download stream.
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
 OCR_OPERATION_TIMEOUT_SECONDS = 30.0
-
-
-def _resolve_public_ip(hostname: str) -> str | None:
-    """
-    Resolve a hostname once and return the first public IP address.
-
-    Raises ValueError if any resolved address is private, loopback, reserved,
-    or link-local (e.g. 169.254.169.254 metadata endpoint). Returns None if
-    the hostname cannot be resolved.
-    """
-    try:
-        infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return None
-    public_ip = None
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if (
-            getattr(ip, "ipv4_mapped", None) is not None
-            or not ip.is_global
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
-            raise ValueError(f"URL resolves to a non-public/private/internal address: {ip}")
-        if public_ip is None:
-            public_ip = str(ip)
-    return public_ip
 
 
 class SSRFBlockingNetworkBackend(httpcore.AsyncNetworkBackend):
@@ -87,14 +58,12 @@ class SSRFBlockingNetworkBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: typing.Iterable[tuple] | None = None,
     ) -> httpcore.AsyncNetworkStream:
-        if not host:
-            raise ValueError("URL has no hostname")
-        # getaddrinfo is synchronous on some platforms. Run it off the event
-        # loop so a slow resolver cannot occupy the worker indefinitely; the
-        # caller's operation deadline can then cancel the await promptly.
-        ip = await asyncio.to_thread(_resolve_public_ip, host)
-        if ip is None:
-            raise ValueError(f"Cannot resolve hostname: {host}")
+        # The policy lives in security/egress_policy.py (shared with the future
+        # egress gateway). It parses the host strictly, resolves once, and
+        # requires EVERY answer to be public; we pin the first one. getaddrinfo
+        # is synchronous, so run it off the event loop so a slow resolver
+        # cannot hold the worker and the caller's deadline can cancel us.
+        ip = (await asyncio.to_thread(resolve_pinned, host))[0]
         return await self._parent.connect_tcp(
             ip, port, timeout=timeout, local_address=local_address, socket_options=socket_options
         )

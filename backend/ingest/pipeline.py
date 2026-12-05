@@ -515,7 +515,7 @@ async def _okf_extract_for_video(video_id: str) -> None:
 
 from services.guru_registry import canonical_guru_id
 from services.provenance import classify_chunk_provenance
-from services.teacher_attribution import resolve_teacher_attribution
+from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID, resolve_teacher_attribution
 
 
 def is_url_safe(url: str) -> bool:
@@ -3678,6 +3678,8 @@ class IngestionPipeline:
         for concept in doc_concepts:
             category_tags.append(f"category:{concept.replace(' ', '_').lower()}")
 
+        if not primary_teacher_id:
+            teacher_tags = [*teacher_tags, "attribution:pending"]
         tags = list(set(tags + teacher_tags + [source_tag] + category_tags))
 
         # Ingestion-time deduplication
@@ -3879,8 +3881,10 @@ class IngestionPipeline:
                 "source_type": source_type or content_type,
                 "language": language,
                 "tags": tags or [],
-                "teacher_id": canon_gid or primary_teacher_id,
-                "guru_id": canon_gid or primary_teacher_id,
+                # G15: no source match -> sentinel + empty list, never a
+                # defaulted P&K teacher.
+                "teacher_id": canon_gid or primary_teacher_id or UNATTRIBUTED_TEACHER_ID,
+                "guru_id": canon_gid or primary_teacher_id or UNATTRIBUTED_TEACHER_ID,
                 "teacher_ids": attributed_teacher_ids,
                 "speaker_role": determined_role,
                 "chunk_index": i,

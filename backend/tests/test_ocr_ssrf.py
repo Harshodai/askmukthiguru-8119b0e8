@@ -7,6 +7,7 @@ connection-time pinning behavior is verified against real code.
 """
 
 import asyncio
+import ipaddress
 import socket
 import time
 from unittest.mock import patch
@@ -15,6 +16,7 @@ import httpx
 import pytest
 
 from services import ocr_service
+from services.egress_policy import resolve_pinned
 from services.ocr_service import SSRFBlockingNetworkBackend
 
 
@@ -35,28 +37,26 @@ def _addrinfo(ip: str) -> list:
     ],
 )
 def test_dns_resolver_rejects_every_non_global_address(ip):
-    with patch("services.ocr_service.socket.getaddrinfo", return_value=_addrinfo(ip)):
+    with patch("services.egress_policy.socket.getaddrinfo", return_value=_addrinfo(ip)):
         with pytest.raises(ValueError, match="non-public"):
-            ocr_service._resolve_public_ip("fixture.example")
+            resolve_pinned("fixture.example")
 
 
 def test_dns_resolver_rejects_reserved_even_if_runtime_marks_it_global():
-    class ReservedGlobalAddress:
+    class LyingAddress(ipaddress.IPv4Address):
+        # A runtime whose tables call a reserved address global must still be refused.
         is_global = True
         is_reserved = True
-        is_multicast = False
-        is_unspecified = False
-        ipv4_mapped = None
-
-        def __str__(self):
-            return "2001:db8::1"
 
     with (
-        patch("services.ocr_service.socket.getaddrinfo", return_value=_addrinfo("8.8.8.8")),
-        patch("services.ocr_service.ipaddress.ip_address", return_value=ReservedGlobalAddress()),
+        patch("services.egress_policy.socket.getaddrinfo", return_value=_addrinfo("8.8.8.8")),
+        patch(
+            "services.egress_policy.ipaddress.ip_address",
+            return_value=LyingAddress("8.8.8.8"),
+        ),
         pytest.raises(ValueError, match="non-public"),
     ):
-        ocr_service._resolve_public_ip("fixture.example")
+        resolve_pinned("fixture.example")
 
 
 class _RecordingBackend:
@@ -106,7 +106,7 @@ def _image_response(url: str, headers: dict, content: bytes) -> httpx.Response:
 async def test_private_ip_rejected():
     """Loopback resolution must be rejected at connection time."""
     backend = SSRFBlockingNetworkBackend(parent=_RecordingBackend())
-    with patch("services.ocr_service.socket.getaddrinfo", return_value=_addrinfo("127.0.0.1")):
+    with patch("services.egress_policy.socket.getaddrinfo", return_value=_addrinfo("127.0.0.1")):
         with pytest.raises(ValueError, match="private/internal"):
             await backend.connect_tcp("evil.example.com", 443)
 
@@ -119,7 +119,7 @@ async def test_slow_dns_does_not_hold_event_loop():
         time.sleep(0.2)
         return _addrinfo("93.184.216.34")
 
-    with patch("services.ocr_service.socket.getaddrinfo", side_effect=slow_resolve):
+    with patch("services.egress_policy.socket.getaddrinfo", side_effect=slow_resolve):
         started = time.monotonic()
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(backend.connect_tcp("example.com", 443), timeout=0.03)
@@ -131,7 +131,8 @@ async def test_metadata_endpoint_rejected():
     """Cloud metadata endpoint (link-local) must be rejected at connection time."""
     backend = SSRFBlockingNetworkBackend(parent=_RecordingBackend())
     with patch(
-        "services.ocr_service.socket.getaddrinfo", return_value=_addrinfo("169.254.169.254")
+        "services.egress_policy.socket.getaddrinfo",
+        return_value=_addrinfo("169.254.169.254"),
     ):
         with pytest.raises(ValueError, match="private/internal"):
             await backend.connect_tcp("evil.example.com", 443)
@@ -145,7 +146,7 @@ async def test_dns_rebinding_rejected():
     parent = _RecordingBackend()
     backend = SSRFBlockingNetworkBackend(parent=parent)
     with patch(
-        "services.ocr_service.socket.getaddrinfo",
+        "services.egress_policy.socket.getaddrinfo",
         side_effect=[_addrinfo("93.184.216.34"), _addrinfo("169.254.169.254")],
     ) as getaddrinfo:
         await backend.connect_tcp("example.com", 443)

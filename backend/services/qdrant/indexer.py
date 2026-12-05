@@ -491,8 +491,16 @@ class QdrantIndexer:
                     chunks=[text],
                     tags=payload.get("tags") or [],
                 )
-                payload.setdefault("teacher_id", resolved_tid)
-                payload.setdefault("teacher_ids", resolved_tids)
+                from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID
+
+                # Unmatched sources get the explicit "unattributed" sentinel (never a real
+                # teacher, never empty) so scoped retrieval and serving gates exclude them;
+                # identity is never inferred (ADR multi-guru G15). Assign rather than
+                # setdefault: an existing empty value must not survive.
+                if not payload.get("teacher_id"):
+                    payload["teacher_id"] = resolved_tid or UNATTRIBUTED_TEACHER_ID
+                if not payload.get("teacher_ids"):
+                    payload["teacher_ids"] = resolved_tids
             # DE-1.2: Deterministic parent_id and parent_id_scheme for new writes
             source_url = payload.get("source_url") or ""
             parent_index = payload.get("parent_index", payload.get("chunk_index", i))

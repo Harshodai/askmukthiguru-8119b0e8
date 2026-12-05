@@ -15,7 +15,7 @@ from ingest.cleaner import clean_transcript
 from services.embedding_service import EmbeddingService
 from services.guru_registry import canonical_guru_id
 from services.qdrant_service import QdrantService
-from services.teacher_attribution import resolve_teacher_attribution
+from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID, resolve_teacher_attribution
 
 logger = logging.getLogger(__name__)
 
@@ -488,6 +488,11 @@ class VideoPipeline:
         )
         from services.guru_registry import is_founder_or_shared
 
+        # An unmatched source resolves to no teacher (G15). Mark it pending with
+        # the non-guru sentinel instead of inferring identity; speaker_verified
+        # stays False below, so serving excludes it until a human attributes it.
+        if not primary_teacher_id:
+            teacher_tags = [*teacher_tags, "attribution:pending"]
         canon_gid = canonical_guru_id(primary_teacher_id or speaker or "")
         is_founder = is_founder_or_shared(canon_gid)
         determined_role = "guru" if is_founder else ("teacher" if canon_gid else "unknown")
@@ -503,8 +508,8 @@ class VideoPipeline:
                 "source_url": source,
                 "title": title or "",
                 "speaker": speaker or "Unknown",
-                "guru_id": canon_gid or primary_teacher_id or "unknown",
-                "teacher_id": canon_gid or primary_teacher_id or "unknown",
+                "guru_id": canon_gid or primary_teacher_id or UNATTRIBUTED_TEACHER_ID,
+                "teacher_id": canon_gid or primary_teacher_id or UNATTRIBUTED_TEACHER_ID,
                 "teacher_ids": attributed_teacher_ids or ([canon_gid] if canon_gid else []),
                 "speaker_role": determined_role,
                 "topic": "Spiritual",
