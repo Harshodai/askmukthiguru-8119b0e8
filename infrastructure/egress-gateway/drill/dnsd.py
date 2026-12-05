@@ -7,7 +7,11 @@ Drill-only DNS server (UDP). Answers per-name scripts so rebinding is testable:
   HTTP :8053 GET /counts returns {name: queries} so the drill can prove "resolved once".
 """
 
-import json, os, socket, struct, threading
+import json
+import os
+import socket
+import struct
+import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ZONE = json.loads(os.environ["DRILL_DNS_ZONE"])
@@ -16,7 +20,7 @@ LOCK = threading.Lock()
 
 
 def answer(data: bytes) -> bytes:
-    tid, qdcount = data[:2], struct.unpack(">H", data[4:6])[0]
+    tid = data[:2]  # drill DNS answers exactly one question; qdcount is not read
     i, labels = 12, []
     while data[i]:
         labels.append(data[i + 1 : i + 1 + data[i]].decode())

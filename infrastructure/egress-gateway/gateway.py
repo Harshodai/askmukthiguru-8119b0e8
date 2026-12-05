@@ -226,7 +226,7 @@ async def _dial(ips: list[str], port: int, host: str, tls: bool, cfg: Config):
             )
         except ssl.SSLCertVerificationError as exc:
             raise Denied(f"tls_verify: {exc.verify_message}") from exc  # wrong-host / expired cert
-        except (OSError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, OSError) as exc:
             last = exc
     raise GatewayError(f"connect failed: {type(last).__name__}")
 
@@ -244,7 +244,7 @@ class _Resp:
 async def _read_head(reader: asyncio.StreamReader, timeout: float) -> bytes:
     try:
         raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise Timeout("first_byte") from exc
     except (asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
         raise GatewayError("malformed upstream response head") from exc
@@ -473,7 +473,7 @@ async def _pipe(src, dst, budget: list[int], cfg: Config) -> None:
                 break
             dst.write(data)
             await dst.drain()
-    except (asyncio.TimeoutError, ConnectionError, OSError):
+    except (TimeoutError, ConnectionError, OSError):
         pass
     finally:
         dst.close()
@@ -594,7 +594,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, cfg
             {"error": {"code": exc.code, "detail": exc.detail, "chain": exc.chain}},
         )
     except (
-        asyncio.TimeoutError,
+        TimeoutError,
         asyncio.IncompleteReadError,
         ValueError,
         ConnectionError,

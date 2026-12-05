@@ -8,7 +8,12 @@ Drill-only fixture upstreams. One file, role chosen by $FIXTURE_ROLE:
           on an `internal: true` network and nothing here reaches the real internet.
 """
 
-import json, os, ssl, tempfile, threading, time
+import json
+import os
+import ssl
+import tempfile
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROLE = os.environ["FIXTURE_ROLE"]
