@@ -234,23 +234,38 @@ def set_fence(client: Any, *, snapshot_watermark: datetime, reason: str) -> None
         raise RestoreFenceError("Fence did not close after set_fence")
 
 
+def _page_ids(query_factory: Any, column: str) -> set[str]:
+    """Read every ID even when PostgREST returns fewer rows than requested."""
+    ids: set[str] = set()
+    cursor = None
+    while True:
+        query = query_factory().order(column).limit(500)
+        if cursor is not None:
+            query = query.gt(column, cursor)
+        rows = _rows(query.execute())
+        if not rows:
+            return ids
+        page = [str(row[column]) for row in rows]
+        if (cursor is not None and page[0] <= cursor) or any(
+            left >= right for left, right in zip(page, page[1:], strict=False)
+        ):
+            raise RestoreFenceError("Restore replay ID cursor did not advance")
+        ids.update(page)
+        cursor = page[-1]
+
+
 def pending_receipts(client: Any) -> list[str]:
     """Receipt ids at/after the watermark with no verified replay marker."""
     fence = read_fence(client)
     if fence["state"] != "fenced":
         return []
     watermark = _parse_ts(fence["snapshot_watermark"], "snapshot_watermark")
-    receipts = _rows(
-        client.table(RECEIPT_TABLE)
-        .select("id,deleted_at,status")
-        .gte("deleted_at", watermark.isoformat())
-        .execute()
+    receipts = _page_ids(
+        lambda: client.table(RECEIPT_TABLE).select("id").gte("deleted_at", watermark.isoformat()),
+        "id",
     )
-    marked = {
-        str(m["receipt_id"])
-        for m in _rows(client.table(MARKER_TABLE).select("receipt_id").execute())
-    }
-    return sorted(str(r["id"]) for r in receipts if str(r["id"]) not in marked)
+    marked = _page_ids(lambda: client.table(MARKER_TABLE).select("receipt_id"), "receipt_id")
+    return sorted(receipts - marked)
 
 
 def record_verified_replay(client: Any, receipt_id: str, verification: dict[str, Any]) -> None:

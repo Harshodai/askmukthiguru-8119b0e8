@@ -12,6 +12,9 @@ MIGRATION = (
 RPC_MIGRATION = (
     REPO_ROOT / "supabase" / "migrations" / "20261205120000_restore_fence_memory_rpc.sql"
 )
+MEMORY_RELATION_MIGRATION = (
+    REPO_ROOT / "supabase" / "migrations" / "20261205130000_restore_fence_memory_relation_reads.sql"
+)
 TABLES = (
     "profiles",
     "user_profiles",
@@ -78,3 +81,26 @@ def test_browser_memory_rpc_fails_closed_without_changing_signature_or_grants() 
     assert "RAISE EXCEPTION 'restore_replay_incomplete'" in definition
     executable_sql = re.sub(r"--[^\n]*", "", sql).upper()
     assert not re.search(r"\b(?:GRANT|REVOKE)\b", executable_sql)
+
+
+def test_authenticated_owner_scoped_memory_relations_are_fenced_for_select_only() -> None:
+    sql = MEMORY_RELATION_MIGRATION.read_text(encoding="utf-8")
+    tables = (
+        "guru_memories",
+        "canonical_memories",
+        "user_streaks",
+        "guru_core_memory",
+        "guru_session_summaries",
+        "chat_sessions",
+        "memory_consent_receipts",
+    )
+    for table in tables:
+        pattern = (
+            rf"CREATE POLICY restore_fence_{table}_read ON public\.{table}\s+"
+            r"AS RESTRICTIVE FOR SELECT TO authenticated\s+"
+            r"USING \(\(SELECT public\.personal_data_serving_allowed\(\)\)\)"
+        )
+        assert re.search(pattern, sql, re.IGNORECASE), f"missing restore fence for {table}"
+    lowered = sql.lower()
+    assert not re.search(r"create policy[^;]+for\s+(?:all|insert|update|delete)", lowered, re.S)
+    assert not re.search(r"\b(?:grant|revoke)\b", re.sub(r"--[^\n]*", "", lowered))

@@ -39,7 +39,8 @@ class _Query:
     def select(self, *_a: Any) -> _Query:
         return self
 
-    def limit(self, *_a: Any) -> _Query:
+    def limit(self, size: int) -> _Query:
+        self.page_size = size
         return self
 
     def order(self, col: str, desc: bool = False) -> _Query:
@@ -53,6 +54,10 @@ class _Query:
 
     def gte(self, col: str, val: str) -> _Query:
         self.filters.append(lambda r: r.get(col) >= val)
+        return self
+
+    def gt(self, col: str, val: str) -> _Query:
+        self.filters.append(lambda r: r.get(col) > val)
         return self
 
     def update(self, payload: dict) -> _Query:
@@ -77,12 +82,14 @@ class _Query:
         if self.op == "update":
             for r in hit:
                 r.update(self.payload)
-        return SimpleNamespace(data=[dict(r) for r in hit])
+        size = min(getattr(self, "page_size", len(hit)), self.db.row_cap)
+        return SimpleNamespace(data=[dict(r) for r in hit[:size]])
 
 
 class FakeDB:
     def __init__(self, state: str = "fenced") -> None:
         self.broken = False
+        self.row_cap = 1000
         self.tables: dict[str, list[dict]] = {
             rf.FENCE_TABLE: [
                 {
@@ -101,6 +108,18 @@ class FakeDB:
 
     def table(self, name: str) -> _Query:
         return _Query(self, name)
+
+
+def test_pending_receipts_reads_all_pages_even_with_a_smaller_server_cap() -> None:
+    db = FakeDB()
+    db.row_cap = 2
+    ids = [f"00000000-0000-4000-8000-{index:012d}" for index in range(6)]
+    db.tables[rf.RECEIPT_TABLE] = [
+        {"id": receipt_id, "deleted_at": "2026-02-01T00:00:00+00:00"}
+        for receipt_id in reversed(ids)
+    ]
+    db.tables[rf.MARKER_TABLE] = [{"receipt_id": receipt_id} for receipt_id in ids[1:5]]
+    assert rf.pending_receipts(db) == [ids[0], ids[-1]]
 
 
 @pytest.fixture(autouse=True)
