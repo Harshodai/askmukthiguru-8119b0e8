@@ -21,6 +21,12 @@ import { memoryApi } from '@/lib/memoryApi';
 const SIDEBAR_PREF_KEY = 'askmukthiguru_sidebar_collapsed';
 const COLLAPSED_WIDTH = 56;
 const EXPANDED_WIDTH = 280;
+export const DESKTOP_SIDEBAR_BREAKPOINT_PX = 1024;
+
+export const readDefaultSidebarCollapsed = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  return window.innerWidth < DESKTOP_SIDEBAR_BREAKPOINT_PX;
+};
 
 interface DesktopSidebarProps {
   onNewConversation: () => void;
@@ -483,14 +489,35 @@ export const DesktopSidebar = ({
 };
 
 export const useSidebarCollapsed = () => {
+  const [hasExplicitPreference, setHasExplicitPreference] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_PREF_KEY) !== null;
+    } catch {
+      return false;
+    }
+  });
+
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(SIDEBAR_PREF_KEY);
-      return saved !== null ? JSON.parse(saved) : false;
-    } catch { return true; }
+      if (saved !== null) return JSON.parse(saved) === true;
+      return readDefaultSidebarCollapsed();
+    } catch {
+      return true;
+    }
   });
 
+  useEffect(() => {
+    if (hasExplicitPreference || typeof window === 'undefined') return;
+    const handleResize = () => {
+      setIsCollapsed(window.innerWidth < DESKTOP_SIDEBAR_BREAKPOINT_PX);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [hasExplicitPreference]);
+
   const toggle = useCallback(() => {
+    setHasExplicitPreference(true);
     setIsCollapsed(v => {
       const next = !v;
       try {

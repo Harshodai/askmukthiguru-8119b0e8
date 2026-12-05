@@ -28,6 +28,13 @@ import {
   resolveComprehensionRecovery,
   resolveMessageEpistemicCategory,
 } from '@/lib/chat/epistemicLabels';
+import {
+  getEligibleFollowUpSuggestions,
+  isCrisisAnswer,
+  isFirstPersonAbstainMessage,
+  isGreetingOrConversationalMessage,
+  isServiceUnavailableMethod,
+} from '@/lib/chat/followUpEligibility';
 import { evidenceSupport } from '@/lib/chat/evidenceSupport';
 import { FEATURE_FLAGS } from '@/lib/featureFlags';
 import { cn } from '@/lib/utils';
@@ -149,55 +156,10 @@ const parseEditorialSetMetadata = (value: unknown): EditorialSetMetadata | null 
  * crisis path (services/crisis_helplines.format_helplines_block) always emits the
  * 🆘 intro; we also match a bare helpline heading defensively.
  */
-const isCrisisAnswer = (content: string): boolean =>
-  /🆘/.test(content) || /immediate crisis|crisis, please reach out|helpline|suicide\s*&\s*crisis\s*lifeline/i.test(content);
-
-/**
- * Detects whether a guru response is a first-person abstain
- * ("I don't have a verified verbatim teaching that directly answers this...").
- */
-export const isGreetingOrConversationalMessage = (content?: string, isWelcome?: boolean): boolean => {
-  if (isWelcome) return true;
-  const trimmed = (content || '').trim();
-  if (!trimmed) return true;
-  const lower = trimmed.toLowerCase();
-  return (
-    lower.startsWith('namaste') ||
-    lower.startsWith('welcome') ||
-    lower.startsWith('a still night to you') ||
-    lower.startsWith('good morning') ||
-    lower.startsWith('good evening') ||
-    lower.startsWith('peace to you') ||
-    lower.startsWith('hello') ||
-    lower.includes('welcome back to mukthi guru') ||
-    lower.includes('what question would you like to explore') ||
-    lower.includes('what would you like to pick up today')
-  );
-};
-
-export const isServiceUnavailableMethod = (method?: unknown): boolean =>
-  method === 'first_person_check_unavailable' || method === 'first_person_store_unavailable';
-
-export const isFirstPersonAbstainMessage = (message: Message): boolean => {
-  if (message.isFirstPersonAbstain === true) return true;
-  if (message.routeDecision === 'first_person_abstain') return true;
-  const method = message.verification?.method;
-  if (
-    method === 'first_person_no_match_abstain' ||
-    method === 'first_person_store_unavailable'
-  ) {
-    return true;
-  }
-  const content = message.content || '';
-  if (
-    content.includes('rather say so than improvise one') ||
-    content.includes("I don't have a verified verbatim teaching that directly answers this") ||
-    content.includes("I don't have a recording that answers this part yet") ||
-    content.includes('No verified verbatim teaching')
-  ) {
-    return true;
-  }
-  return false;
+export {
+  isGreetingOrConversationalMessage,
+  isServiceUnavailableMethod,
+  isFirstPersonAbstainMessage,
 };
 
 interface TeachingGroundingCardProps {
@@ -1485,9 +1447,9 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                       )}
                       {personalizeRef && !isAlreadyPersonalized && (
                         <div className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border border-ojas/20 bg-ojas/[0.06] px-2.5 py-2 text-xs">
-                          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-foreground">
-                            <EkamGoldenOrb className="w-3.5 h-3.5 text-ojas" />
-                            <span className="truncate">{t('chat.personalizeTourTitle', 'Tune this wisdom to your life')}</span>
+                          <div className="flex items-center gap-1.5 text-foreground">
+                            <EkamGoldenOrb className="w-3.5 h-3.5 shrink-0 text-ojas" />
+                            <span className="font-medium leading-snug">{t('chat.personalizeTourTitle', 'Tune this wisdom to your life')}</span>
                           </div>
                           <span id={`personalize-note-${message.id}`} className="text-[11px] text-muted-foreground" data-testid="personalize-note">
                             {t('chat.personalizeNote', 'Uses only memories you chose to save.')}
@@ -1761,11 +1723,20 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
               </div>
 
               {isGuru && message.personalizationProvenance?.used && !isStreaming && !message.error && !isCrisisAnswer(message.content) && (
-                <details className="mt-2 rounded-xl border border-ojas/15 bg-ojas/[0.035] px-3 py-2 text-[11px] text-muted-foreground max-w-xl">
+                <details
+                  data-testid="personalization-provenance"
+                  className="mt-2 rounded-xl border border-ojas/15 bg-ojas/[0.035] px-3 py-2 text-[11px] text-muted-foreground max-w-xl"
+                >
                   <summary className="cursor-pointer select-none text-ojas-ink/80 font-medium">
                     {t('chat.personalization.header')}
                   </summary>
                   <div className="mt-2 space-y-1.5 leading-relaxed">
+                    <p className="text-foreground/80">
+                      {t(
+                        'chat.personalization.assistantDistinction',
+                        'Assistant-authored guidance shaped by your saved choices — separate from recorded teacher excerpts.',
+                      )}
+                    </p>
                     {message.personalizationProvenance.profile_preferences && (
                       <p>• {t('chat.personalization.profileEnabled')}</p>
                     )}
@@ -2010,30 +1981,28 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
               </details>
             )}
 
-            {/* Follow-up suggestions as clickable chips */}
-            {FEATURE_FLAGS.suggestedFollowUps && isGuru && message.content.trim().length > 0 && !isStreaming && onAction && !message.content.includes('_Stopped by you._') && (
-              <div className="w-full mt-2">
-                <p className="text-xs font-medium text-muted-foreground mb-2 pl-0.5">{t('chat.suggestedFollowUps')}</p>
-                <div className="flex flex-wrap gap-2">
-                  {/* Keys live under chat.nextStepChips, not chat.nextStep.*: chat.nextStep is
-                      already a plain string ("Next step", ErrorCodePanel), so nested keys under it
-                      could never exist in en.json and the i18n key test failed on main. */}
-                  {(message.followUpSuggestions && message.followUpSuggestions.length > 0
-                    ? message.followUpSuggestions
-                    : [t('chat.nextStepChips.deeper', 'Help me understand this more deeply'), t('chat.nextStepChips.practice', 'How can I practise this today?')]
-                  ).map((suggestion, i) => (
-                    <button
-                      type="button"
-                      key={i}
-                      onClick={() => onAction(suggestion)}
-                      className="min-h-[44px] sm:min-h-[36px] px-3.5 flex items-center text-left text-sm rounded-full border border-ojas/30 bg-ojas/10 hover:bg-ojas/10 hover:border-ojas/40 text-foreground/80 hover:text-foreground active:scale-[0.98] transition-all duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
-                    >
-                      {suggestion}
-                    </button>
-                  ))}
+            {/* Contextual follow-up suggestions only when genuinely supplied for an eligible completed answer */}
+            {FEATURE_FLAGS.suggestedFollowUps && onAction && (() => {
+              const eligibleSuggestions = getEligibleFollowUpSuggestions(message, Boolean(isStreaming));
+              if (eligibleSuggestions.length === 0) return null;
+              return (
+                <div className="w-full mt-2" data-testid="follow-up-suggestions">
+                  <p className="text-xs font-medium text-muted-foreground mb-2 pl-0.5">{t('chat.suggestedFollowUps')}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {eligibleSuggestions.map((suggestion, i) => (
+                      <button
+                        type="button"
+                        key={i}
+                        onClick={() => onAction(suggestion)}
+                        className="min-h-[44px] sm:min-h-[36px] px-3.5 flex items-center text-left text-sm rounded-full border border-ojas/30 bg-ojas/10 hover:bg-ojas/10 hover:border-ojas/40 text-foreground/80 hover:text-foreground active:scale-[0.98] transition-all duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Sources / Citations status. When there ARE citations, this merges into
                 the REFERENCES <details> summary below instead of rendering here —
