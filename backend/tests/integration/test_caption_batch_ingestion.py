@@ -224,10 +224,18 @@ async def test_playlist_worker_retries_registers_correction_and_projects_withdra
     monkeypatch.setattr("services.web_search_guardrails.check_url_safety", lambda _url: (True, ""))
     monkeypatch.setattr("services.tenant_context.get_tenant_id_from_user", lambda _user: tenant)
     queued = {}
+    single_queued = {}
     monkeypatch.setattr(
         ingest_playlist,
         "apply_async",
         lambda *, args, kwargs=None, **_options: queued.update(args=args, kwargs=kwargs or {}),
+    )
+    monkeypatch.setattr(
+        orchestrate_ingestion,
+        "apply_async",
+        lambda *, args, kwargs=None, **_options: single_queued.update(
+            args=args, kwargs=kwargs or {}
+        ),
     )
 
     with (
@@ -274,8 +282,23 @@ async def test_playlist_worker_retries_registers_correction_and_projects_withdra
             _tenant=tenant,
         )
         assert response.status == "processing"
-        assert queued["kwargs"] == {"tenant_id": tenant}
+        assert queued["kwargs"] == {"tenant_id": tenant, "require_governed": True}
         assert queued["args"] == [playlist_url, "en", ["attention"], None, False]
+
+        single_response = await ingest_api.ingest_endpoint(
+            request,
+            ingest_api.IngestRequest(url=source_url, tags=["attention"], max_accuracy=False),
+            BackgroundTasks(),
+            user={"is_superuser": True, "tenant_id": tenant},
+            container=SimpleNamespace(supabase_client=None),
+            _tenant=tenant,
+        )
+        assert single_response.status == "processing"
+        assert single_queued["kwargs"] == {
+            "max_accuracy": False,
+            "tenant_id": tenant,
+            "require_governed": True,
+        }
 
         children = []
 
@@ -292,6 +315,7 @@ async def test_playlist_worker_retries_registers_correction_and_projects_withdra
         assert playlist_result["video_count"] == 2
         assert len(children) == 2
         assert all(child.kwargs["tenant_id"] == tenant for child in children)
+        assert all(child.kwargs["require_governed"] is True for child in children)
 
         def run_worker_with_retries(task, args, kwargs):
             result = task.apply(args=args, kwargs=kwargs, throw=False)
@@ -361,8 +385,8 @@ async def test_playlist_worker_retries_registers_correction_and_projects_withdra
                             )
                         ),
                     )
-                    counts = drain_evidence_outbox.run()
-                    assert counts.get("qdrant") == 0
+                    with pytest.raises(RuntimeError, match="projection failed for qdrant"):
+                        drain_evidence_outbox.run()
                     failed_once = True
                     monkeypatch.setattr(
                         embedding_service,

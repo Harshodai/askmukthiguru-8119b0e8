@@ -232,8 +232,7 @@ async def test_governed_scheduler_registers_evidence_projects_and_is_weekly_idem
             redis.close()
 
 
-@pytest.mark.asyncio
-async def test_governed_playlist_with_rejected_member_reports_partial_completion():
+def test_admin_playlist_with_rejected_member_reports_partial_completion(monkeypatch):
     """One member has an empty caption track.
 
     The rejected child now returns a structured result instead of raising, so the
@@ -242,15 +241,35 @@ async def test_governed_playlist_with_rejected_member_reports_partial_completion
     gate rejection and no release.
     """
     _assert_disposable_endpoints()
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api import ingest
     from celery_config import celery_app
-    from tasks.ingest_tasks import ingest_playlist
+    from ingest import pipeline
 
     redis = Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
     _wait_for_worker(celery_app)
-    ingest_playlist.apply_async(
-        args=(PARTIAL_PLAYLIST_URL, "en", ["general"], None, False),
-        kwargs={"tenant_id": TENANT_ID, "require_governed": True},
+    app = FastAPI()
+    app.state.limiter = ingest.limiter
+    app.include_router(ingest.router, prefix="/api")
+    app.dependency_overrides[ingest.require_aal2] = lambda: {
+        "is_superuser": True,
+        "tenant_id": TENANT_ID,
+    }
+    app.dependency_overrides[ingest.get_container_async] = lambda: SimpleNamespace(
+        supabase_client=None
     )
+    # The disposable internal network cannot resolve YouTube. Caption and playlist
+    # transports are already supplied by the worker fixture.
+    monkeypatch.setattr(pipeline, "is_url_safe", lambda url: url == PARTIAL_PLAYLIST_URL)
+    monkeypatch.setattr(ingest.settings, "canonical_evidence_timed_caption_intake_enabled", True)
+    with TestClient(app) as http:
+        accepted = http.post("/api/ingest", json={"url": PARTIAL_PLAYLIST_URL})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "processing"
     bad_url = "https://www.youtube.com/watch?v=PartialBad1"
     with SyncPostgrestClient(POSTGREST_URL) as db:
         _wait_for(lambda: _releases(db, "PartialOk01"), "good member registration", 45)

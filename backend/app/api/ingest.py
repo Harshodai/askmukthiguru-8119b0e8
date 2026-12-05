@@ -145,15 +145,22 @@ async def ingest_endpoint(
         )
 
     from ingest.youtube_loader import is_playlist_url
-    from services.tenant_context import get_tenant_id_from_user
 
     tags = list({t.strip().lower() for t in ingest_body.tags if t and t.strip()})
     tags = tags or ["general"]
-    tenant_kwargs = (
-        {"tenant_id": get_tenant_id_from_user(user)}
-        if is_yt and settings.canonical_evidence_timed_caption_intake_enabled
-        else {}
-    )
+    governed_youtube = bool(is_yt and settings.canonical_evidence_timed_caption_intake_enabled)
+    tenant_kwargs: dict[str, str | bool] = {}
+    if governed_youtube:
+        app_metadata = user.get("app_metadata") if isinstance(user, dict) else None
+        explicit_tenant = (user.get("tenant_id") if isinstance(user, dict) else None) or (
+            app_metadata.get("tenant_id") if isinstance(app_metadata, dict) else None
+        )
+        if not isinstance(explicit_tenant, str) or not explicit_tenant.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Governed YouTube ingestion requires an explicit tenant identity.",
+            )
+        tenant_kwargs = {"tenant_id": explicit_tenant.strip(), "require_governed": True}
 
     if is_yt and is_playlist_url(url):
         job_id = None
