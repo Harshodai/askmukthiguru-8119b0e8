@@ -44,7 +44,6 @@ import {
   isAnalyticsConsentGranted,
   openCookieSettings,
   saveConsentChoice,
-  saveConsentChoice,
 } from '@/lib/cookieConsent';
 import PrivacyPage from '@/pages/PrivacyPage';
 import TrustPage from '@/pages/TrustPage';
