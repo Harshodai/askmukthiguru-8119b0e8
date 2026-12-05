@@ -342,3 +342,7 @@ def test_manifest_bound_resume_verifies_existing_normalized_point():
         resume=True,
     )
     assert resumed["point_ids_sha256"] == result["point_ids_sha256"]
+    assert resumed["collection_fingerprint"] == result["collection_fingerprint"]
+    assert result["collection_fingerprint"]["ids_sha256"] == result["point_ids_sha256"]
+    assert len(result["collection_fingerprint"]["points_sha256"]) == 64
+    assert (result["tenant_id"], result["corpus_id"]) == (row["tenant_id"], row["corpus_id"])

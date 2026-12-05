@@ -29,6 +29,7 @@ if str(BACKEND) not in sys.path:
 if str(OPS) not in sys.path:
     sys.path.insert(0, str(OPS))
 
+from collection_fingerprint import fingerprint_from_points  # noqa: E402
 from plan_governed_qdrant_release import (  # noqa: E402
     ReleasePlanError,
     _local_pg_params,
@@ -565,6 +566,9 @@ def build_shadow(
     return {
         "status": "shadow_built_and_verified",
         "collection": collection,
+        "tenant_id": rows[0]["tenant_id"],
+        "corpus_id": rows[0]["corpus_id"],
+        "collection_fingerprint": {"collection": collection, **fingerprint_from_points(actual)},
         "points": actual_count,
         "sources": len({row["source_id"] for row in rows}),
         "source_snapshot_sha256": before,

@@ -70,6 +70,27 @@ def fingerprint_from_ids(ids: Iterable[str | int]) -> dict[str, Any]:
     return {"points": len(as_strings), "ids_sha256": digest}
 
 
+def fingerprint_from_points(points: Iterable[Any]) -> dict[str, Any]:
+    """Fingerprint the stored point IDs, payloads, and vectors in any read order."""
+    digests: dict[str, str] = {}
+    for point in points:
+        point_id = str(point.id)
+        if point_id in digests or point.vector is None or point.payload is None:
+            raise ValueError("Invalid or unstable governed collection page")
+        revision = json.dumps(
+            {"vector": point.vector, "payload": point.payload},
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        digests[point_id] = hashlib.sha256(revision.encode()).hexdigest()
+    ordered = json.dumps(sorted(digests.items()), separators=(",", ":"))
+    return {
+        **fingerprint_from_ids(digests),
+        "points_sha256": hashlib.sha256(ordered.encode()).hexdigest(),
+    }
+
+
 def validate_fingerprint(fingerprint: Any) -> list[str]:
     """Return reasons why a computed fingerprint is not safe to persist."""
     if not isinstance(fingerprint, dict):

@@ -234,17 +234,30 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             runner = importlib.import_module("run_governed_retrieval_eval")
             dataset = tmp_path / "governed-cases.jsonl"
             dataset.write_text(json.dumps(baseline) + "\n", encoding="utf-8")
-            run = runner.run(
-                SimpleNamespace(
-                    dataset=dataset,
-                    collection=collection,
-                    tenant=tenant,
-                    corpus=corpus,
-                    qdrant_url="http://qdrant:6333",
-                    memgraph_url="bolt://memgraph:7687",
-                    ablation=True,
-                )
+            receipt_path = tmp_path / "shadow-build.json"
+            receipt = {
+                "status": "shadow_built_and_verified",
+                "tenant_id": tenant,
+                "corpus_id": corpus,
+                "collection_fingerprint": runner.collection_fingerprint(
+                    qdrant, collection, tenant, corpus
+                ),
+            }
+            args = SimpleNamespace(
+                dataset=dataset,
+                collection=collection,
+                tenant=tenant,
+                corpus=corpus,
+                qdrant_url="http://qdrant:6333",
+                memgraph_url="bolt://memgraph:7687",
+                ablation=True,
+                shadow_build_report=receipt_path,
             )
+            receipt_path.write_text(json.dumps({**receipt, "tenant_id": "other"}))
+            with pytest.raises(ValueError, match="differs from the verified shadow build"):
+                runner.run(args)
+            receipt_path.write_text(json.dumps(receipt))
+            run = runner.run(args)
             assert run["mechanical_passed"], run["mechanical_failures"]
             assert run["candidate_cases_for_human_review"][0]["top_evidence_id"] == first_id
             assert len(run["corpus_fingerprint"]["points_sha256"]) == 64
