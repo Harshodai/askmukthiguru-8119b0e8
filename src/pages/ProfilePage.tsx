@@ -289,7 +289,7 @@ const ProfilePage = () => {
       >
         {/* ── Profile hero: avatar, name, email, streak — calm, flat, generous ── */}
         {!isOnboarding && (
-          <section className="border-b border-hairline pb-6 sm:pb-8 flex items-center gap-5 sm:gap-6" aria-labelledby="profile-name">
+          <section className="border-b border-hairline pb-6 sm:pb-8 flex items-start sm:items-center gap-4 sm:gap-6" aria-labelledby="profile-name">
             <div className="relative shrink-0">
               <Avatar className="w-16 h-16 sm:w-20 sm:h-20 ring-1 ring-ojas/20">
                 {profile.avatarDataUrl || profile.avatarUrl ? (
@@ -320,11 +320,11 @@ const ProfilePage = () => {
               <p className="text-[11px] uppercase tracking-normal font-medium text-muted-foreground">
                 {profile.familiarityLevel ? t(`profile.personalDetails.${profile.familiarityLevel}`, profile.familiarityLevel) : t('profile.personalDetails.seeker', 'Seeker')}
               </p>
-              <h1 id="profile-name" className="text-xl sm:text-2xl font-semibold text-foreground tracking-normal leading-tight truncate">
+              <h1 id="profile-name" className="text-xl sm:text-2xl font-semibold text-foreground tracking-normal leading-tight break-words">
                 {resolveName() || t('profile.personalDetails.seeker', 'Seeker')}
               </h1>
-              <p className="text-sm text-muted-foreground/80 truncate">
-                {user?.email ?? 'Your sacred journey with Sri Preethaji & Sri Krishnaji'}
+              <p className="text-sm text-muted-foreground/80 break-words [overflow-wrap:anywhere] leading-snug">
+                {user?.email ?? t('profile.hero.subtitle', 'Your sacred journey with Sri Preethaji & Sri Krishnaji')}
               </p>
 
             </div>
@@ -344,35 +344,35 @@ const ProfilePage = () => {
             <div className="sticky top-14 z-20 py-2 sm:py-3 bg-background/90 backdrop-blur-xl">
               <TabsList
                 aria-label={t('layout.navigate', 'Navigate')}
-                className="w-full max-w-2xl mx-auto grid grid-cols-4 gap-1 sm:gap-2 p-1.5 sm:p-2 h-auto min-h-[52px] sm:min-h-[56px] items-center bg-card/85 backdrop-blur-xl border border-hairline/80 rounded-2xl shadow-xs"
+                className="w-full max-w-2xl mx-auto grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2 p-1.5 sm:p-2 h-auto min-h-[52px] sm:min-h-[56px] items-stretch bg-card/85 backdrop-blur-xl border border-hairline/80 rounded-2xl shadow-xs"
               >
                 <TabsTrigger
                   value="journey"
-                  className="group relative flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl h-10 sm:h-11 px-2 sm:px-3 text-xs sm:text-sm font-medium text-muted-foreground/80 transition-all duration-200 hover:text-foreground hover:bg-muted/40 active:scale-[0.98] border border-transparent data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:font-semibold data-[state=active]:border-ojas/30 data-[state=active]:shadow-xs"
+                  className="group relative flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl min-h-[44px] h-auto py-2 px-2.5 sm:px-3 text-xs sm:text-sm font-medium whitespace-normal text-center leading-tight text-muted-foreground/80 transition-all duration-200 hover:text-foreground hover:bg-muted/40 active:scale-[0.98] border border-transparent data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:font-semibold data-[state=active]:border-ojas/30 data-[state=active]:shadow-xs"
                 >
                   <Compass className="w-4 h-4 shrink-0 transition-colors group-data-[state=active]:text-ojas text-muted-foreground/60 group-hover:text-foreground" aria-hidden="true" />
-                  <span className="truncate">{t('profile.tabs.journey', 'Journey')}</span>
+                  <span>{t('profile.tabs.journey', 'Journey')}</span>
                 </TabsTrigger>
                 <TabsTrigger
                   value="profile"
-                  className="group relative flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl h-10 sm:h-11 px-2 sm:px-3 text-xs sm:text-sm font-medium text-muted-foreground/80 transition-all duration-200 hover:text-foreground hover:bg-muted/40 active:scale-[0.98] border border-transparent data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:font-semibold data-[state=active]:border-ojas/30 data-[state=active]:shadow-xs"
+                  className="group relative flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl min-h-[44px] h-auto py-2 px-2.5 sm:px-3 text-xs sm:text-sm font-medium whitespace-normal text-center leading-tight text-muted-foreground/80 transition-all duration-200 hover:text-foreground hover:bg-muted/40 active:scale-[0.98] border border-transparent data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:font-semibold data-[state=active]:border-ojas/30 data-[state=active]:shadow-xs"
                 >
                   <SlidersHorizontal className="w-4 h-4 shrink-0 transition-colors group-data-[state=active]:text-ojas text-muted-foreground/60 group-hover:text-foreground" aria-hidden="true" />
-                  <span className="truncate">{t('profile.tabs.personalise', 'Personalise')}</span>
+                  <span>{t('profile.tabs.personalise', 'Personalise')}</span>
                 </TabsTrigger>
                 <TabsTrigger
                   value="memory"
-                  className="group relative flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl h-10 sm:h-11 px-2 sm:px-3 text-xs sm:text-sm font-medium text-muted-foreground/80 transition-all duration-200 hover:text-foreground hover:bg-muted/40 active:scale-[0.98] border border-transparent data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:font-semibold data-[state=active]:border-ojas/30 data-[state=active]:shadow-xs"
+                  className="group relative flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl min-h-[44px] h-auto py-2 px-2.5 sm:px-3 text-xs sm:text-sm font-medium whitespace-normal text-center leading-tight text-muted-foreground/80 transition-all duration-200 hover:text-foreground hover:bg-muted/40 active:scale-[0.98] border border-transparent data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:font-semibold data-[state=active]:border-ojas/30 data-[state=active]:shadow-xs"
                 >
                   <BookOpen className="w-4 h-4 shrink-0 transition-colors group-data-[state=active]:text-ojas text-muted-foreground/60 group-hover:text-foreground" aria-hidden="true" />
-                  <span className="truncate">{t('profile.tabs.memory', 'Memory')}</span>
+                  <span>{t('profile.tabs.memory', 'Memory')}</span>
                 </TabsTrigger>
                 <TabsTrigger
                   value="settings"
-                  className="group relative flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl h-10 sm:h-11 px-2 sm:px-3 text-xs sm:text-sm font-medium text-muted-foreground/80 transition-all duration-200 hover:text-foreground hover:bg-muted/40 active:scale-[0.98] border border-transparent data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:font-semibold data-[state=active]:border-ojas/30 data-[state=active]:shadow-xs"
+                  className="group relative flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl min-h-[44px] h-auto py-2 px-2.5 sm:px-3 text-xs sm:text-sm font-medium whitespace-normal text-center leading-tight text-muted-foreground/80 transition-all duration-200 hover:text-foreground hover:bg-muted/40 active:scale-[0.98] border border-transparent data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:font-semibold data-[state=active]:border-ojas/30 data-[state=active]:shadow-xs"
                 >
                   <Settings className="w-4 h-4 shrink-0 transition-colors group-data-[state=active]:text-ojas text-muted-foreground/60 group-hover:text-foreground" aria-hidden="true" />
-                  <span className="truncate">{t('profile.tabs.settings', 'Settings')}</span>
+                  <span>{t('profile.tabs.settings', 'Settings')}</span>
                 </TabsTrigger>
               </TabsList>
             </div>
@@ -539,6 +539,12 @@ const ProfilePage = () => {
                     <p className="mt-1 text-xs text-muted-foreground">
                       {t('profile.personalDetails.verbatimUnchanged', "These settings shape the guide's own words only. The teachers' quotes always stay word for word, so they will not change.")}
                     </p>
+                    <p className="mt-2 pt-2 border-t border-hairline/70 text-xs text-muted-foreground leading-relaxed">
+                      {t(
+                        'profile.personalDetails.storageTransparency',
+                        'Local vs. cloud saving: Display name, answer tone, guidance depth, voice, and reminder settings save on this device. Preferred language and your optional Path & Intention note also sync to your cloud account when signed in. You can update, pause, export, or delete your data anytime in Settings.',
+                      )}
+                    </p>
                   </div>
                 </CardContent>
               </Card>
@@ -549,29 +555,29 @@ const ProfilePage = () => {
             <TabsContent value="memory" className="space-y-6 mt-0">
               {/* Segmented Sub-Navigation: Private Reflections vs Guru's Living Memory & Graph */}
               <div className="flex items-center justify-center pt-1 pb-2">
-                <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-card/85 backdrop-blur-md border border-hairline/80 shadow-xs">
+                <div className="flex flex-col sm:inline-flex sm:flex-row w-full sm:w-auto items-stretch sm:items-center gap-1.5 p-1 rounded-xl bg-card/85 backdrop-blur-md border border-hairline/80 shadow-xs">
                   <button
                     type="button"
                     onClick={() => setMemorySubTab('notes')}
-                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-all ${
+                    className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[44px] rounded-lg text-xs font-medium text-center whitespace-normal transition-all ${
                       memorySubTab === 'notes'
                         ? 'bg-background text-foreground font-semibold shadow-xs border border-ojas/30'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    <BookOpen className="w-3.5 h-3.5 text-ojas" />
+                    <BookOpen className="w-3.5 h-3.5 text-ojas shrink-0" />
                     <span>{t('profile.memory.personalNotes', 'Personal Reflections & Notes')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setMemorySubTab('guru')}
-                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-all ${
+                    className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[44px] rounded-lg text-xs font-medium text-center whitespace-normal transition-all ${
                       memorySubTab === 'guru'
                         ? 'bg-background text-foreground font-semibold shadow-xs border border-ojas/30'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    <Brain className="w-3.5 h-3.5 text-ojas" />
+                    <Brain className="w-3.5 h-3.5 text-ojas shrink-0" />
                     <span>{t('profile.memory.guruMemory', "Guru's Living Memory & Graph")}</span>
                   </button>
                 </div>

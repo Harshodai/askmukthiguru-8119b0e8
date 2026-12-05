@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Download, Trash2, Brain } from 'lucide-react';
+import { Download, Trash2, Brain, Cookie } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -35,6 +36,7 @@ import {
   resetProfile,
 } from '@/lib/profileStorage';
 import { downloadBlob } from '@/lib/downloadBlob';
+import { openCookieSettings } from '@/lib/cookieConsent';
 
 /**
  * Export + danger zone. Secondary destructive actions sit behind native
@@ -192,6 +194,29 @@ export const AccountDataCard = () => {
             </Button>
           </div>
         </div>
+
+        {!Capacitor.isNativePlatform() && (
+          <div className="pt-4 border-t border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h4 className="text-[10px] uppercase tracking-[0.14em] font-medium text-muted-foreground">
+                {t('profile.danger.cookiePreferencesLabel', 'Privacy & cookie choices')}
+              </h4>
+              <p className="text-xs text-muted-foreground">
+                {t('profile.danger.cookieSettingsHint', 'Review strictly necessary storage and optional analytics.')}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="gap-2 rounded-xl min-h-[40px] border-hairline shrink-0 self-start sm:self-auto"
+              onClick={() => openCookieSettings()}
+            >
+              <Cookie className="w-4 h-4" aria-hidden="true" />
+              {t('common.cookieSettings', 'Cookie settings')}
+            </Button>
+          </div>
+        )}
 
         <div className="pt-4 border-t border-hairline space-y-3">
           <h4 className="text-[10px] uppercase tracking-[0.14em] font-medium text-destructive/80">{t('profile.danger.zone', 'Danger zone')}</h4>
