@@ -285,6 +285,48 @@ def test_okf_lifecycle_states_and_revoke_quarantines_and_recompiles(tmp_path, mo
     assert revoked_queue.json()[0]["lifecycle_state"] == "revoked"
 
 
+def test_okf_revoke_compile_failure_cannot_leave_stale_compiled_entry(tmp_path, monkeypatch):
+    import services.memory.compiler as compiler
+    import services.memory.okf_store as okf_store
+
+    okf_dir = tmp_path / "okf"
+    staging_dir = okf_dir / "staging"
+    live_dir = okf_dir / "shared"
+    staging_dir.mkdir(parents=True)
+    live_dir.mkdir(parents=True)
+    live_entry = live_dir / "live_teaching.md"
+    live_entry.write_text(
+        "---\ntype: teaching\ntitle: Live Teaching\nsource: https://example.org/talk\n---\n\n"
+        "A teaching that must not survive revocation in the compiled index.\n",
+        encoding="utf-8",
+    )
+    compiled_path = okf_dir / "compiled.json"
+    compiled_path.write_text(
+        json.dumps({"version": 1, "entries": [{"title": "Live Teaching"}]}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(okf_store, "OKF_DIR", okf_dir)
+    monkeypatch.setattr(okf_store, "STAGING_DIR", staging_dir)
+    monkeypatch.setattr(compiler, "_OKF_DIR", okf_dir)
+    monkeypatch.setattr(compiler, "_COMPILED_PATH", compiled_path)
+
+    def _fail_compile():
+        raise RuntimeError("compile failed")
+
+    monkeypatch.setattr(compiler, "compile_okf", _fail_compile)
+    monkeypatch.setattr(settings, "admin_user_ids", "")
+    _set_user({"id": "admin-1", "is_superuser": True, "aal": "aal2"})
+
+    resp = client.post("/api/admin/okf/review/live_teaching.md/revoke")
+
+    assert resp.status_code == 500
+    assert not live_entry.exists()
+    assert (staging_dir / "_revoked" / "live_teaching.md").is_file()
+    assert not compiled_path.exists()
+    assert okf_store._load_compiled_matrix(compiled_path) == ([], None)
+
+
 # ---------------------------------------------------------------------------
 # 3. Canonical Evidence Registry Trust Enforcement
 # ---------------------------------------------------------------------------

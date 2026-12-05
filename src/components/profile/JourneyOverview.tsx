@@ -1,5 +1,6 @@
-import { ArrowRight, Flame, MessageCircle, Sprout, Network, ExternalLink } from 'lucide-react';
+import { ArrowRight, BookOpen, Flame, MessageCircle, Sprout, Network, ExternalLink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatRelativeTime } from '@/lib/chatStorage';
@@ -191,6 +192,22 @@ export const JourneyOverview = ({
 
       {/* ── Sacred Discovery & World Centre Links ── */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <Link
+          to="/learning-paths"
+          className="group flex items-start gap-3.5 rounded-2xl border border-hairline/80 bg-card/80 p-4 transition-colors hover:border-ojas/40 focus-visible:ring-2 focus-visible:ring-ojas sm:p-5"
+        >
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ojas/25 bg-ojas/10 text-ojas">
+            <BookOpen className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <span className="min-w-0">
+            <span className="block text-sm font-semibold text-foreground">
+              {t('profile.journey.learningPaths', 'Guided learning paths')}
+            </span>
+            <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+              {t('profile.journey.learningPathsDesc', 'Explore reviewed teachings in a thoughtful sequence.')}
+            </span>
+          </span>
+        </Link>
         {/* Living Wisdom Map */}
         <div
           onClick={handleOpenKnowledgeGraph}

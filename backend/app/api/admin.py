@@ -1478,7 +1478,7 @@ async def compile_okf_index(
     user: dict = Depends(_require_admin),
 ) -> dict[str, Any]:
     """Rebuild the OKF compiled index. Admin only."""
-    from services.memory.compiler import compile_okf
+    from services.memory import compiler
 
     eager = bool(getattr(celery_app.conf, "task_always_eager", False))
     if not sync and not eager:
@@ -1497,7 +1497,7 @@ async def compile_okf_index(
         except (OSError, RuntimeError, ValueError, TypeError, ImportError, KombuError) as exc:
             logger.warning("Celery compile dispatch unavailable, falling back to sync: %s", exc)
 
-    path = await asyncio.to_thread(compile_okf)
+    path = await asyncio.to_thread(compiler.compile_okf)
     return {"ok": True, "task_id": None, "status": "ok", "mode": "sync", "path": str(path)}
 
 
@@ -2010,6 +2010,7 @@ async def approve_okf_entry(
     record the approval in okf_review_queue, and recompile the index (Admin only)."""
     import shutil
 
+    from services.memory import compiler
     from services.memory.okf_store import OKF_DIR, STAGING_DIR, _parse_frontmatter
 
     filename = _safe_staging_filename(review_id)
@@ -2019,26 +2020,32 @@ async def approve_okf_entry(
         raise HTTPException(status_code=404, detail="Review entry not found")
 
     source_path = matched_entry
+
+    def _approve_and_compile() -> Path:
+        with compiler.lock_okf_lifecycle():
+            if not source_path.is_file():
+                raise HTTPException(status_code=404, detail="Review entry not found")
+            raw_text = source_path.read_text(encoding="utf-8")
+            meta, body = _parse_frontmatter(raw_text)
+
+            OKF_DIR.mkdir(parents=True, exist_ok=True)
+            target_file = OKF_DIR / source_path.name
+            shutil.move(str(source_path), str(target_file))
+
+            _record_okf_review_audit(
+                filename=source_path.name,
+                meta=meta,
+                body=body,
+                status="approved",
+                user=user,
+                reviewer_notes=meta.get("reviewer_notes"),
+            )
+
+            compiler.compile_okf()
+            return target_file
+
     try:
-        raw_text = source_path.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(raw_text)
-
-        OKF_DIR.mkdir(parents=True, exist_ok=True)
-        target_file = OKF_DIR / source_path.name
-        shutil.move(str(source_path), str(target_file))
-
-        _record_okf_review_audit(
-            filename=source_path.name,
-            meta=meta,
-            body=body,
-            status="approved",
-            user=user,
-            reviewer_notes=meta.get("reviewer_notes"),
-        )
-
-        from services.memory.compiler import compile_okf
-
-        compile_okf()
+        target_file = await asyncio.to_thread(_approve_and_compile)
 
         logger.info(
             "OKF entry approved by %s: %s -> %s",
@@ -2119,13 +2126,14 @@ async def revoke_okf_entry(
     record the revocation in okf_review_queue, and recompile compiled.json (Admin only)."""
     import yaml
 
-    from services.memory.compiler import compile_okf
+    from services.memory import compiler
     from services.memory.okf_store import (
         NON_CONCEPT_FILENAMES,
         OKF_DIR,
         RESERVED_FILENAMES,
         STAGING_DIR,
         _parse_frontmatter,
+        invalidate_compiled_index_cache,
     )
 
     filename = _safe_staging_filename(review_id)
@@ -2148,48 +2156,67 @@ async def revoke_okf_entry(
     if matched_entry is None or not matched_entry.is_file():
         raise HTTPException(status_code=404, detail="Live OKF entry not found")
 
+    def _revoke_and_recompile() -> dict[str, Any]:
+        with compiler.lock_okf_lifecycle():
+            if not matched_entry.is_file():
+                raise HTTPException(status_code=404, detail="Live OKF entry not found")
+
+            revoked_dir = STAGING_DIR / "_revoked"
+            revoked_dir.mkdir(parents=True, exist_ok=True)
+            target_path = revoked_dir / matched_entry.name
+            if target_path.exists():
+                raise HTTPException(status_code=409, detail="Revoked OKF entry already exists")
+
+            compiled_path = compiler._COMPILED_PATH
+            # A failed rebuild must never leave the old index serving the entry being revoked.
+            # If invalidation fails, abort before moving the recoverable source file.
+            compiled_path.unlink(missing_ok=True)
+            invalidate_compiled_index_cache()
+
+            text = matched_entry.read_text(encoding="utf-8")
+            meta, body = _parse_frontmatter(text)
+            meta["lifecycle_state"] = "revoked"
+            meta["status"] = "revoked"
+            meta["reviewer_notes"] = reviewer_notes or ""
+            meta["revoked_by"] = user.get("id")
+            meta["revoked_at"] = datetime.now(UTC).isoformat()
+            meta["original_relative_path"] = str(matched_entry.relative_to(OKF_DIR))
+
+            content = (
+                "---\n" + yaml.safe_dump(meta, default_flow_style=False) + "---\n\n" + body + "\n"
+            )
+            target_path.write_text(content, encoding="utf-8")
+            matched_entry.unlink()
+
+            _record_okf_review_audit(
+                filename=matched_entry.name,
+                meta=meta,
+                body=body,
+                status="revoked",
+                user=user,
+                reviewer_notes=reviewer_notes or "",
+            )
+
+            rebuilt_path = compiler.compile_okf()
+            invalidate_compiled_index_cache()
+            return {
+                "status": "revoked",
+                "lifecycle_state": "revoked",
+                "review_id": matched_entry.name,
+                "quarantined_path": str(target_path),
+                "compiled_path": str(rebuilt_path),
+            }
+
     try:
-        revoked_dir = STAGING_DIR / "_revoked"
-        revoked_dir.mkdir(parents=True, exist_ok=True)
-        target_path = revoked_dir / matched_entry.name
-
-        text = matched_entry.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(text)
-        meta["lifecycle_state"] = "revoked"
-        meta["status"] = "revoked"
-        meta["reviewer_notes"] = reviewer_notes or ""
-        meta["revoked_by"] = user.get("id")
-        meta["revoked_at"] = datetime.now(UTC).isoformat()
-        meta["original_relative_path"] = str(matched_entry.relative_to(OKF_DIR))
-
-        content = "---\n" + yaml.safe_dump(meta, default_flow_style=False) + "---\n\n" + body + "\n"
-        target_path.write_text(content, encoding="utf-8")
-        matched_entry.unlink()
-
-        _record_okf_review_audit(
-            filename=matched_entry.name,
-            meta=meta,
-            body=body,
-            status="revoked",
-            user=user,
-            reviewer_notes=reviewer_notes or "",
-        )
-
-        compiled_path = await asyncio.to_thread(compile_okf)
+        result = await asyncio.to_thread(_revoke_and_recompile)
 
         logger.info(
             "OKF entry revoked by %s: %s -> %s",
             sanitize_log_input(str(user.get("id"))),
             sanitize_log_input(matched_entry.name),
-            sanitize_log_input(str(target_path)),
+            sanitize_log_input(str(result["quarantined_path"])),
         )
-        return {
-            "status": "revoked",
-            "lifecycle_state": "revoked",
-            "review_id": matched_entry.name,
-            "quarantined_path": str(target_path),
-            "compiled_path": str(compiled_path),
-        }
+        return result
     except HTTPException:
         raise
     except (OSError, RuntimeError, ValueError, TypeError) as exc:

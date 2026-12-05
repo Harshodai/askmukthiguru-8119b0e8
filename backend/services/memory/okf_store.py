@@ -322,6 +322,18 @@ _COMPILED_INDEX_CACHE: dict[str, Any] = {
 }
 
 
+def invalidate_compiled_index_cache() -> None:
+    """Forget the process-local compiled index after its on-disk artifact changes."""
+    _COMPILED_INDEX_CACHE.update(
+        {
+            "mtime": None,
+            "path": None,
+            "entries": [],
+            "matrix": None,
+        }
+    )
+
+
 def _extract_summary(entry: dict[str, Any]) -> str:
     """Extract or derive a concise summary from an OKF entry dict."""
     if entry.get("summary"):

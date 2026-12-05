@@ -303,6 +303,7 @@ describe('Profile Hierarchy, Narrow-Screen Layout & Transparency (Items 6 & 10)'
     const practiceRhythm = screen.getByText('Sacred Sadhana Rhythm');
     const milestones = screen.getByText('Practice Milestones & Sacred Badges');
     const familiarity = screen.getByText('Seeker (Sadhaka)');
+    const learningPaths = screen.getByRole('link', { name: /guided learning paths/i });
     const wisdomMap = screen.getByText('Living Wisdom Map');
 
     const follows = (a: HTMLElement, b: HTMLElement) =>
@@ -312,7 +313,9 @@ describe('Profile Hierarchy, Narrow-Screen Layout & Transparency (Items 6 & 10)'
     expect(follows(recentActivity, practiceRhythm)).toBe(true);
     expect(follows(practiceRhythm, milestones)).toBe(true);
     expect(follows(milestones, familiarity)).toBe(true);
-    expect(follows(familiarity, wisdomMap)).toBe(true);
+    expect(follows(familiarity, learningPaths)).toBe(true);
+    expect(learningPaths).toHaveAttribute('href', '/learning-paths');
+    expect(follows(learningPaths, wisdomMap)).toBe(true);
 
     // Practice summary still carries all stat metrics.
     expect(screen.getByText('12')).toBeInTheDocument();
