@@ -212,15 +212,23 @@ class _FakeTable:
 class _FakeSupabase:
     """Minimal Supabase client mock."""
 
-    def __init__(self, memories: list[dict] | None = None, events: list[dict] | None = None):
+    def __init__(
+        self,
+        memories: list[dict] | None = None,
+        events: list[dict] | None = None,
+        learning_progress: list[dict] | None = None,
+    ):
         self._memories = memories or []
         self._events = events or []
+        self._learning_progress = learning_progress or []
 
     def table(self, name: str):
         if name == "canonical_memories":
             return _FakeTable(self._memories, count=len(self._memories))
         if name == "canonical_memory_events":
             return _FakeTable(self._events)
+        if name == "learning_path_progress":
+            return _FakeTable(self._learning_progress)
         return _FakeTable()
 
 
@@ -943,6 +951,7 @@ class TestConsentEndpoint:
         assert resp.json()["status"] == "revoked"
         assert resp.json()["pending_outbox_rows_deleted"] == 5
         assert resp.json()["pending_extractions_deleted"] == 0
+        assert resp.json()["learning_path_progress_deleted"] == 0
 
     @pytest.mark.anyio
     async def test_consent_no_outbox(self):
@@ -990,10 +999,19 @@ class TestExportEndpoint:
 
         rows = [_make_memory_row()]
         events = [_make_event_row()]
+        progress = [
+            {
+                "revision_id": "33333333-3333-4333-8333-333333333333",
+                "evidence_id": "evidence-001",
+                "event_type": "completed",
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+        ]
         container = _FakeContainer(
             supabase=_FakeSupabase(memories=rows, events=events),
             memory_outbox=_GrantedConsentOutbox(),
         )
+        container.supabase_client._learning_progress = progress
 
         async def _auth():
             return _make_user()
@@ -1013,6 +1031,7 @@ class TestExportEndpoint:
         assert len(body["memories"]) == 1
         assert body["memories"][0]["statement"] == "User prefers concise answers"
         assert len(body["audit_events"]) == 1
+        assert body["learning_path_progress"] == progress
 
     @pytest.mark.anyio
     async def test_export_empty(self):
@@ -1040,6 +1059,7 @@ class TestExportEndpoint:
         resp = client.get("/memory/export")
         assert resp.status_code == 200
         assert resp.json()["total_memories"] == 0
+        assert resp.json()["learning_path_progress"] == []
 
 
 class TestCrossUserIsolation:

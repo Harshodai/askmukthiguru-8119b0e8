@@ -13,14 +13,14 @@ const COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const PushPermissionPrompt = () => {
   const { t } = useTranslation();
-  const { supported, permission, subscribed, subscribe, loading } = useWebPush();
+  const { supported, vapidConfigured, permission, subscribed, subscribe, loading } = useWebPush();
   const { capabilities } = useChatCapabilities();
   const location = useLocation();
   const [open, setOpen] = useState(false);
   const [chatResponseSeen, setChatResponseSeen] = useState(false);
   const isNative = Capacitor.isNativePlatform();
   const isChatRoute = location.pathname.startsWith('/chat');
-  const gated = isNative || !capabilities.pushNotifications;
+  const gated = isNative || !capabilities.pushNotifications || !vapidConfigured;
 
   useEffect(() => {
     const handleChatSuccess = () => setChatResponseSeen(true);

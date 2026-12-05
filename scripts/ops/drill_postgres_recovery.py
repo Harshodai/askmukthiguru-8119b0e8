@@ -37,6 +37,9 @@ EXPECTED = [
     "0",
     "1",
 ]
+ERASED_SUBJECT_DIGEST = "a" * 64
+PRESERVED_SUBJECT_DIGEST = "b" * 64
+ERASURE_RECEIPT_ID = "81818181-0000-4000-8000-000000000099"
 
 
 def run(*command, **streams):
@@ -53,6 +56,120 @@ def sha256(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def seed_erasure_replay_fixture(source) -> None:
+    """Add synthetic personal rows and an append-only tombstone ledger to the backup."""
+    run(
+        *source,
+        PSQL[0],
+        *PSQL[1:],
+        "-c",
+        """
+        CREATE TABLE public.recovery_personal_rows (
+            subject_digest text NOT NULL,
+            tenant_id text NOT NULL,
+            payload text NOT NULL,
+            PRIMARY KEY (subject_digest, tenant_id)
+        );
+        CREATE TABLE public.recovery_erasure_tombstones (
+            receipt_id uuid PRIMARY KEY,
+            subject_digest text NOT NULL,
+            tenant_id text NOT NULL,
+            recorded_at timestamptz NOT NULL
+        );
+        INSERT INTO public.recovery_personal_rows VALUES
+          ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'recovery-tenant', 'synthetic erased subject'),
+          ('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'recovery-tenant', 'synthetic preserved subject');
+        """,
+    )
+
+
+def simulate_post_snapshot_erasure(source) -> tuple[str, str, str]:
+    """Write a synthetic erasure after the backup artifact has been captured."""
+    apply_fixture_erasure(source, (ERASURE_RECEIPT_ID, ERASED_SUBJECT_DIGEST, "recovery-tenant"))
+    row = run(
+        *source,
+        PSQL[0],
+        *PSQL[1:],
+        "-F",
+        "|",
+        "-c",
+        "SELECT receipt_id, subject_digest, tenant_id FROM public.recovery_erasure_tombstones;",
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+    values = tuple(row.split("|"))
+    expected = (ERASURE_RECEIPT_ID, ERASED_SUBJECT_DIGEST, "recovery-tenant")
+    if values != expected:
+        raise RuntimeError(f"Unexpected synthetic erasure ledger row: {values!r}")
+    return values
+
+
+def apply_fixture_erasure(cluster, tombstone: tuple[str, str, str]) -> None:
+    receipt_id, subject_digest, tenant_id = tombstone
+    run(
+        *cluster,
+        *PSQL,
+        "-v",
+        f"receipt_id={receipt_id}",
+        "-v",
+        f"subject_digest={subject_digest}",
+        "-v",
+        f"tenant_id={tenant_id}",
+        "--single-transaction",
+        "-f",
+        "-",
+        input="""
+        INSERT INTO public.recovery_erasure_tombstones
+          (receipt_id, subject_digest, tenant_id, recorded_at)
+        VALUES (:'receipt_id', :'subject_digest', :'tenant_id', now());
+        DELETE FROM public.recovery_personal_rows
+        WHERE subject_digest = :'subject_digest' AND tenant_id = :'tenant_id';
+        """,
+        text=True,
+    )
+
+
+def erasure_fixture_state(cluster) -> str:
+    return run(
+        *cluster,
+        *PSQL,
+        "-F",
+        "|",
+        "-v",
+        f"erased={ERASED_SUBJECT_DIGEST}",
+        "-v",
+        f"preserved={PRESERVED_SUBJECT_DIGEST}",
+        "-v",
+        f"receipt_id={ERASURE_RECEIPT_ID}",
+        "-f",
+        "-",
+        input="""
+        SELECT
+          (SELECT count(*) FROM public.recovery_personal_rows
+           WHERE subject_digest = :'erased')::text,
+          (SELECT count(*) FROM public.recovery_personal_rows
+           WHERE subject_digest = :'preserved')::text,
+          (SELECT count(*) FROM public.recovery_erasure_tombstones
+           WHERE receipt_id = :'receipt_id')::text;
+        """,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+
+
+def replay_erasure_tombstone(target, tombstone: tuple[str, str, str]) -> None:
+    """Apply a post-backup tombstone to the restored disposable PostgreSQL cluster."""
+    if tombstone != (ERASURE_RECEIPT_ID, ERASED_SUBJECT_DIGEST, "recovery-tenant"):
+        raise RuntimeError("Refusing an unrecognized erasure tombstone")
+    before = erasure_fixture_state(target)
+    if before != "1|1|0":
+        raise RuntimeError(f"Expected stale restore state 1|1|0 before replay, got {before!r}")
+    apply_fixture_erasure(target, tombstone)
+    after = erasure_fixture_state(target)
+    if after != "0|1|1":
+        raise RuntimeError(f"Erasure replay verification failed; expected 0|1|1, got {after!r}")
 
 
 def drill(docker: str) -> dict:
@@ -107,6 +224,7 @@ def drill(docker: str) -> dict:
 
         with tempfile.TemporaryDirectory(prefix="askmukthiguru-pg-recovery-") as tmp:
             roles, database = Path(tmp) / "roles.sql", Path(tmp) / "postgres.dump"
+            seed_erasure_replay_fixture(src)
             with private_file(roles) as stream:
                 run(
                     *src,
@@ -120,6 +238,7 @@ def drill(docker: str) -> dict:
             with private_file(database) as stream:
                 run(*src, "pg_dump", "-U", "postgres", "-Fc", "postgres", stdout=stream)
             manifest = {file.name: sha256(file) for file in (roles, database)}
+            tombstone = simulate_post_snapshot_erasure(src)
             started = monotonic()
             if manifest != {file.name: sha256(file) for file in (roles, database)}:
                 raise RuntimeError("PostgreSQL backup checksum mismatch")
@@ -146,6 +265,7 @@ def drill(docker: str) -> dict:
             rows = observed.stdout.decode().splitlines()
             if rows != EXPECTED:
                 raise RuntimeError(f"Restored PostgreSQL fixture mismatch: {rows!r}")
+            replay_erasure_tombstone(dst, tombstone)
             version = run(*dst, "postgres", "--version", stdout=subprocess.PIPE, text=True)
             return {
                 "status": "PASS",
@@ -163,6 +283,8 @@ def drill(docker: str) -> dict:
                     "role membership",
                     "password omission",
                     "row-level security",
+                    "post-snapshot synthetic erasure tombstone replay",
+                    "erased subject absent after replay; unrelated synthetic subject preserved",
                 ],
             }
     finally:

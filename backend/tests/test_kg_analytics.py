@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from services.kg_analytics import enrich_graph, export_d3blocks_html
@@ -60,3 +62,20 @@ def test_export_d3blocks_html_smoke(sample_graph):
     html = export_d3blocks_html(sample_graph, title="Test Map")
     assert "<!DOCTYPE html>" in html or "<html" in html.lower()
     assert "Test Map" in html or "D3Blocks" in html
+
+
+def test_graph_export_removes_partial_artifact_on_layout_failure(sample_graph, monkeypatch):
+    d3blocks = pytest.importorskip("d3blocks")
+    paths = []
+
+    def fail_layout(self, edges, *, showfig, filepath):
+        path = Path(filepath)
+        paths.append(path)
+        path.write_text("synthetic private reflection", encoding="utf-8")
+        raise RuntimeError("fixture layout failure")
+
+    monkeypatch.setattr(d3blocks.D3Blocks, "d3graph", fail_layout)
+    with pytest.raises(RuntimeError, match="fixture layout failure"):
+        export_d3blocks_html(sample_graph)
+    assert len(paths) == 1
+    assert not paths[0].parent.exists()

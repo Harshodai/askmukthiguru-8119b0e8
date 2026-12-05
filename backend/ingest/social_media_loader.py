@@ -453,6 +453,8 @@ async def ingest_social_media(
                 }
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(url, download=True)
+                    if not isinstance(info, dict):
+                        return {"error": "yt-dlp returned empty metadata"}
                     return {
                         "title": info.get("title") or info.get("id", ""),
                         "duration": info.get("duration") or 0,
@@ -476,21 +478,28 @@ async def ingest_social_media(
                 "error": result_info["error"],
             }
 
-        # Find the downloaded audio file
+        # Find the downloaded audio file (prefer extracted .wav, ignore partial downloads)
         audio_file = None
-        for fname in os.listdir(tmpdir):
-            if fname.startswith("audio."):
+        candidates = sorted(
+            fname
+            for fname in os.listdir(tmpdir)
+            if fname.startswith("audio.") and not fname.endswith((".part", ".ytdl"))
+        )
+        for fname in candidates:
+            if fname.endswith(".wav"):
                 audio_file = os.path.join(tmpdir, fname)
                 break
+        if audio_file is None and candidates:
+            audio_file = os.path.join(tmpdir, candidates[0])
 
-        if not audio_file or not os.path.exists(audio_file):
+        if not audio_file or not os.path.exists(audio_file) or os.path.getsize(audio_file) == 0:
             return {
                 "text": "",
                 "source_url": url,
                 "title": result_info.get("title", ""),
                 "content_type": "social_video",
                 "method": "no_audio_file",
-                "error": "Audio extraction produced no file",
+                "error": "Audio extraction produced no valid file",
             }
 
         # Step 2: Transcribe with Whisper
@@ -498,13 +507,20 @@ async def ingest_social_media(
             try:
                 if whisper_service is not None:
                     result = whisper_service.transcribe(af)
-                    if isinstance(result, dict):
-                        return result.get("text", "")
-                    return str(result)
+                    if result is None:
+                        raise RuntimeError("Whisper service returned None")
+                    text = result.get("text", "") if isinstance(result, dict) else str(result)
+                    if not isinstance(text, str) or not text.strip():
+                        raise RuntimeError("Whisper service returned empty transcript")
+                    return text
                 from services.whisper_local_service import transcribe_with_whisper
 
                 text = transcribe_with_whisper("", af)
-                return text or ""
+                if text is None or not str(text).strip():
+                    raise RuntimeError(
+                        "Local Whisper transcription returned empty or failed result"
+                    )
+                return text
             except Exception as e:
                 logger.warning(
                     "transcribe_with_whisper failed (%s), trying faster-whisper directly", e
@@ -516,7 +532,10 @@ async def ingest_social_media(
 
                     model = WhisperModel("large-v3", device="cpu", compute_type="int8")
                     segments, _ = model.transcribe(af, **WHISPER_HARDENING_KWARGS)
-                    return " ".join(seg.text for seg in segments)
+                    fallback_text = " ".join(seg.text for seg in segments).strip()
+                    if not fallback_text:
+                        raise RuntimeError("faster-whisper produced empty transcript")
+                    return fallback_text
                 except Exception as e2:
                     logger.error("faster-whisper direct transcription failed: %s", e2)
                     raise
@@ -536,7 +555,16 @@ async def ingest_social_media(
 
     import unicodedata
 
-    clean_text = unicodedata.normalize("NFC", transcript.replace("\x00", "")).strip()
+    clean_text = unicodedata.normalize("NFC", (transcript or "").replace("\x00", "")).strip()
+    if not clean_text:
+        return {
+            "text": "",
+            "source_url": url,
+            "title": result_info.get("title", ""),
+            "content_type": "social_video",
+            "method": "whisper_failed",
+            "error": "Transcription produced empty transcript",
+        }
     try:
         from services.doctrine_terms import apply_corrections
 

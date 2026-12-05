@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
 from app import telemetry_db
 from app.api.admin import _require_admin
+from app.api.organization_workspace import WorkspaceScope, build_workspace_router
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container_async
 from domain.evidence_contract import EvidenceCandidate
@@ -36,26 +38,68 @@ from services.editorial.media_render import (
     MediaRenderUnavailable,
     editorial_media_root,
 )
+from services.editorial.research_export import export_research_dossier
+from services.editorial.research_workspace import (
+    SupabaseWorkspaceStore,
+    WorkspaceStore,
+)
 from services.evidence_adapters import (
     MemgraphEvidenceAdapter,
     OKFEvidenceAdapter,
     QdrantEvidenceAdapter,
 )
 from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
+from services.evidence_adapters.qdrant_projection import GOVERNED_QDRANT_PREFIX
 from services.evidence_governance import (
     EvidenceGovernanceStore,
     EvidenceGovernanceUnavailable,
     resolve_active_candidates,
 )
+from services.organization_access import require_organization_permission
 from services.tenant_context import TenantContext, get_tenant_collection, get_tenant_id_from_user
 from services.unified_evidence_harness import UnifiedEvidenceHarness
 
 logger = logging.getLogger(__name__)
 
 
-async def _editorial_admin(admin: dict = Depends(_require_admin)) -> AsyncIterator[dict]:
-    with TenantContext.scope(get_tenant_id_from_user(admin)):
+def _legacy_editorial_tenant(admin: dict) -> str:
+    tenant = get_tenant_id_from_user(admin)
+    # Organization tenants require a fresh membership check, even for admins.
+    if tenant.startswith("org_"):
+        raise HTTPException(status_code=403, detail="Organization selection required")
+    return tenant
+
+
+async def _editorial_admin(
+    request: Request, admin: dict = Depends(_require_admin)
+) -> AsyncIterator[dict]:
+    # Selected-organization support is deliberately limited to project reads.
+    if "x-organization-id" in request.headers:
+        raise HTTPException(
+            status_code=400, detail="Organization selection is unavailable for this operation"
+        )
+    with TenantContext.scope(_legacy_editorial_tenant(admin)):
         yield admin
+
+
+_require_org_editorial_read = require_organization_permission("editorial.read")
+
+
+async def _editorial_project_reader(
+    request: Request, admin: dict = Depends(_require_admin)
+) -> AsyncIterator[bool]:
+    selected = request.headers.get("x-organization-id")
+    if selected is None:
+        tenant = _legacy_editorial_tenant(admin)
+    else:
+        try:
+            organization_id = UUID(selected)
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid organization selection") from exc
+        access = await _require_org_editorial_read(user=admin, organization_id=organization_id)
+        tenant = access.tenant_id
+    with TenantContext.scope(tenant):
+        yield selected is not None
 
 
 async def _store_errors_as_503() -> AsyncIterator[None]:
@@ -68,6 +112,42 @@ async def _store_errors_as_503() -> AsyncIterator[None]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (EditorialStoreError, EvidenceGovernanceUnavailable, MediaRenderUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def _editorial_scope(permission: str):
+    """Scope dependency for routes that accept an explicit organization selection.
+
+    Why: the legacy admin tenant and a selected organization must be resolved through the same
+    code for every route that supports both. Membership is checked live on each request (no
+    caching) so a revoked member loses access immediately, and the permission is the explicit
+    grant (editorial.read for reads, editorial.write for writes) rather than a role claim.
+    """
+    org_dependency = require_organization_permission(permission)  # type: ignore[arg-type]
+
+    async def dependency(
+        request: Request, admin: dict = Depends(_require_admin)
+    ) -> AsyncIterator[WorkspaceScope]:
+        selected = request.headers.get("x-organization-id")
+        organization_id: UUID | None = None
+        if selected is None:
+            tenant = _legacy_editorial_tenant(admin)
+        else:
+            try:
+                organization_id = UUID(selected)
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise HTTPException(
+                    status_code=400, detail="Invalid organization selection"
+                ) from exc
+            access = await org_dependency(user=admin, organization_id=organization_id)
+            tenant = access.tenant_id
+        with TenantContext.scope(tenant):
+            yield WorkspaceScope(actor=_actor(admin), organization_id=organization_id)
+
+    return dependency
+
+
+_editorial_read_scope = _editorial_scope("editorial.read")
+_editorial_write_scope = _editorial_scope("editorial.write")
 
 
 router = APIRouter(
@@ -87,6 +167,75 @@ def _actor(user: dict) -> str:
 
 def _lane_err(lane: str, exc: Exception) -> str:
     return f"{lane}: {type(exc).__name__}: {str(exc)[:200]}"
+
+
+def _book_coverage_status(
+    client, qdrant, collection: str, tenant: str, corpus: str
+) -> dict[str, str]:
+    """Report current registration and projection separately; never infer completeness."""
+    status = {"book_registration": "unknown", "book_projection": "unknown"}
+    if client is None:
+        return status
+    try:
+        ids = []
+        # Refuse to call a truncated scan complete. Candidate resolution checks
+        # current rights, source version, checksum and corpus scope.
+        for offset in range(0, 1000, 100):
+            rows = (
+                client.table("canonical_evidence")
+                .select("evidence_id")
+                .eq("tenant_id", tenant)
+                .eq("source_type", "book")
+                .order("evidence_id")
+                .range(offset, offset + 99)
+                .execute()
+                .data
+            )
+            if not isinstance(rows, list):
+                return status
+            ids.extend(
+                str(row["evidence_id"])
+                for row in rows
+                if isinstance(row, dict) and row.get("evidence_id")
+            )
+            if len(rows) < 100:
+                break
+        else:
+            return status
+        active = {}
+        store = EvidenceGovernanceStore(client)
+        for offset in range(0, len(ids), 100):
+            active.update(
+                store.resolve(ids[offset : offset + 100], corpus_id=corpus, tenant_id=tenant)
+            )
+        status["book_registration"] = "present" if active else "none"
+        if not active:
+            return status
+        if not collection.startswith(GOVERNED_QDRANT_PREFIX) or qdrant is None:
+            return status
+        adapter = QdrantEvidenceAdapter(qdrant, collection, tenant_id=tenant, corpus_id=corpus)
+        projected = {}
+        active_ids = list(active)
+        for offset in range(0, len(active_ids), 100):
+            projected.update(adapter.fetch_by_ids(active_ids[offset : offset + 100]))
+        status["book_projection"] = (
+            "present"
+            if any(
+                eid in projected
+                and projected[eid].content_hash == candidate.content_hash
+                and projected[eid].source_version == candidate.source_version
+                and projected[eid].source_id == candidate.source_id
+                and hashlib.sha256(projected[eid].text.encode("utf-8")).hexdigest()
+                == candidate.content_hash
+                and projected[eid].provenance.get("release_checksum")
+                == candidate.provenance.get("release_checksum")
+                for eid, candidate in active.items()
+            )
+            else "none"
+        )
+    except Exception:
+        logger.warning("[EditorialAPI] Book coverage lookup unavailable", exc_info=True)
+    return status
 
 
 def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceService:
@@ -158,44 +307,16 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
         )
 
     def _ingestion_status_fn() -> dict[str, Any]:
-        books_indexed = False
-        try:
-            client = telemetry_db._get_client()
-            if client is not None:
-                tenant = TenantContext.get()
-                rows = list(
-                    getattr(
-                        client.table("canonical_evidence")
-                        .select("evidence_id")
-                        .eq("tenant_id", tenant)
-                        .eq("source_type", "book")
-                        .limit(20)
-                        .execute(),
-                        "data",
-                        None,
-                    )
-                    or []
-                )
-                candidate_ids = [
-                    str(r["evidence_id"])
-                    for r in rows
-                    if isinstance(r, dict) and r.get("evidence_id")
-                ]
-                if candidate_ids:
-                    active = EvidenceGovernanceStore(client).resolve(
-                        candidate_ids, corpus_id=settings.default_corpus_id, tenant_id=tenant
-                    )
-                    books_indexed = any(
-                        cand.rights_status == "licensed" for cand in active.values()
-                    )
-        except Exception:
-            books_indexed = False
-        return {
-            "collection": settings.canonical_evidence_collection
-            or settings.first_person_context_collection
-            or settings.first_person_collection,
-            "books_indexed": books_indexed,
-        }
+        tenant = TenantContext.get()
+        client = telemetry_db._get_client()
+        collection = (settings.canonical_evidence_collection or "").strip()
+        return _book_coverage_status(
+            client,
+            getattr(container, "qdrant_client", None),
+            collection,
+            tenant,
+            settings.default_corpus_id,
+        )
 
     def _resolve_evidence(ids: list[str]) -> dict[str, EvidenceCandidate]:
         if not ids:
@@ -231,6 +352,8 @@ class ProjectCreateRequest(BaseModel):
     topic: str = Field(min_length=2, max_length=300)
     objective: str = Field(default="", max_length=1000)
     target_format: str = Field(default="youtube_video")
+    # Client-chosen ID makes a retried create idempotent (an uncertain first attempt is safe).
+    project_id: UUID | None = None
 
 
 class FactCheckRequest(BaseModel):
@@ -297,22 +420,45 @@ async def _project_view(
     return (await asyncio.to_thread(svc.project_read_views, [project]))[0]
 
 
+def _organization_project_summary(project: EditorialProject) -> dict[str, Any]:
+    return {
+        "project_id": project.project_id,
+        "title": project.title,
+        "topic": project.topic,
+        "status": project.status,
+    }
+
+
 @router.get("/projects")
 async def list_editorial_projects(
     response: Response,
-    _admin: dict = Depends(_editorial_admin),
+    _organization: bool = Depends(_editorial_project_reader),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
     projects = await asyncio.to_thread(svc.list_projects)
     response.headers["Cache-Control"] = "no-store"
+    if _organization:
+        return {"projects": [_organization_project_summary(project) for project in projects]}
     return {"projects": await asyncio.to_thread(svc.project_read_views, projects)}
+
+
+async def _write_response(
+    svc: EditorialIntelligenceService, project: EditorialProject, scope: WorkspaceScope
+) -> dict[str, Any]:
+    """Organization writers get the minimized summary: snapshot text stays out of org payloads."""
+    if scope.organization_id is not None:
+        return {
+            **_organization_project_summary(project),
+            "has_dossier": project.dossier is not None,
+        }
+    return await _project_view(svc, project)
 
 
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
 async def create_editorial_project(
     body: ProjectCreateRequest,
-    _admin: dict = Depends(_editorial_admin),
+    scope: WorkspaceScope = Depends(_editorial_write_scope),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -322,16 +468,17 @@ async def create_editorial_project(
         topic=body.topic,
         objective=body.objective,
         target_format=body.target_format,
-        author_id=_actor(_admin),
+        author_id=scope.actor,
+        project_id=str(body.project_id) if body.project_id else None,
     )
-    return await _project_view(svc, proj)
+    return await _write_response(svc, proj, scope)
 
 
 @router.get("/projects/{project_id}")
 async def get_editorial_project(
     project_id: str,
     response: Response,
-    _admin: dict = Depends(_editorial_admin),
+    _organization: bool = Depends(_editorial_project_reader),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -339,7 +486,58 @@ async def get_editorial_project(
     if proj is None:
         raise HTTPException(status_code=404, detail="Editorial project not found")
     response.headers["Cache-Control"] = "no-store"
+    if _organization:
+        view = await _project_view(svc, proj)
+        result = {
+            **_organization_project_summary(proj),
+            "has_dossier": proj.dossier is not None,
+            "script_evidence_status": view["script_evidence_status"],
+        }
+        if proj.script is not None and view["script_evidence_status"] == "eligible":
+            result["script"] = {
+                "script_id": proj.script.script_id,
+                "blocks": [
+                    {"block_id": block.block_id, "text": block.text} for block in proj.script.blocks
+                ],
+            }
+        return result
     return await _project_view(svc, proj)
+
+
+@router.get("/projects/{project_id}/dossier/export")
+async def export_project_dossier(
+    project_id: str,
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> Response:
+    cache_headers = {"Cache-Control": "private, no-store"}
+    svc = get_editorial_service(container)
+    project = await asyncio.to_thread(svc.get_project, project_id)
+    if project is None or project.dossier is None:
+        raise HTTPException(
+            status_code=404, detail="Saved research dossier not found", headers=cache_headers
+        )
+    if svc._evidence_resolver is None:
+        raise HTTPException(
+            status_code=503, detail="Evidence verification unavailable", headers=cache_headers
+        )
+    try:
+        report = await asyncio.to_thread(
+            export_research_dossier, project.dossier, svc._evidence_resolver
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc), headers=cache_headers) from exc
+    except EvidenceGovernanceUnavailable as exc:
+        raise HTTPException(
+            status_code=503, detail="Evidence verification unavailable", headers=cache_headers
+        ) from exc
+    return JSONResponse(
+        report,
+        headers={
+            **cache_headers,
+            "Content-Disposition": 'attachment; filename="research-dossier.json"',
+        },
+    )
 
 
 @router.post("/projects/{project_id}/script")
@@ -372,7 +570,7 @@ async def attach_editorial_script(
 async def build_and_attach_dossier(
     project_id: str,
     body: ResearchRequest,
-    _admin: dict = Depends(_editorial_admin),
+    scope: WorkspaceScope = Depends(_editorial_write_scope),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -385,16 +583,14 @@ async def build_and_attach_dossier(
         teacher_scope=body.teacher_scope,
         max_evidence=body.max_evidence,
     )
-    updated = await asyncio.to_thread(
-        svc.attach_dossier, project_id, dossier, actor_id=_actor(_admin)
-    )
-    return await _project_view(svc, updated)
+    updated = await asyncio.to_thread(svc.attach_dossier, project_id, dossier, actor_id=scope.actor)
+    return await _write_response(svc, updated, scope)
 
 
 @router.post("/projects/{project_id}/brief")
 async def build_and_attach_brief(
     project_id: str,
-    _admin: dict = Depends(_editorial_admin),
+    scope: WorkspaceScope = Depends(_editorial_write_scope),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -405,14 +601,14 @@ async def build_and_attach_brief(
         svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
     )
     brief = svc.generate_brief(dossier=dossier, target_format=proj.target_format)
-    updated = await asyncio.to_thread(svc.attach_brief, project_id, brief, actor_id=_actor(_admin))
-    return await _project_view(svc, updated)
+    updated = await asyncio.to_thread(svc.attach_brief, project_id, brief, actor_id=scope.actor)
+    return await _write_response(svc, updated, scope)
 
 
 @router.post("/projects/{project_id}/outline")
 async def build_and_attach_outline(
     project_id: str,
-    _admin: dict = Depends(_editorial_admin),
+    scope: WorkspaceScope = Depends(_editorial_write_scope),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
@@ -423,10 +619,8 @@ async def build_and_attach_outline(
         svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
     )
     outline = svc.generate_outline(title=proj.title, dossier=dossier, brief=proj.brief)
-    updated = await asyncio.to_thread(
-        svc.attach_outline, project_id, outline, actor_id=_actor(_admin)
-    )
-    return await _project_view(svc, updated)
+    updated = await asyncio.to_thread(svc.attach_outline, project_id, outline, actor_id=scope.actor)
+    return await _write_response(svc, updated, scope)
 
 
 @router.post("/projects/{project_id}/approve")
@@ -565,6 +759,21 @@ async def list_editorial_renders(
     return {"renders": renders}
 
 
+@router.get("/projects/{project_id}/renders/{job_id}/authorization", status_code=204)
+async def check_editorial_render_authorization(
+    project_id: UUID,
+    job_id: UUID,
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> Response:
+    store = _media_store(container)
+    job = await asyncio.to_thread(store.get_job, str(project_id), TenantContext.get(), str(job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Editorial render not found")
+    await asyncio.to_thread(store.authorize_preview_policy, job)
+    return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/projects/{project_id}/renders/{job_id}/artifact")
 async def download_editorial_render(
     project_id: UUID,
@@ -635,3 +844,25 @@ async def download_editorial_render_captions(
         filename=f"editorial-{job_id}.vtt",
         headers=common_headers,
     )
+
+
+# Collections/plans persist through the same Supabase client as telemetry; None client surfaces
+# as a store-unavailable error in the store (503), not a silent in-memory fallback.
+def _workspace_store(container: ServiceContainer) -> WorkspaceStore:
+    sink = getattr(container, "telemetry_sink", None)
+    return SupabaseWorkspaceStore(getattr(sink, "client", None))
+
+
+# Collections, comparisons, program plans and retreat resume share this router's tenant/org
+# scope dependencies; they are injected so the new module needs no import of this one.
+router.include_router(
+    build_workspace_router(
+        read_scope=_editorial_read_scope,
+        write_scope=_editorial_write_scope,
+        # Late-bound so tests (and any future override) can replace these module attributes.
+        get_service=lambda container: get_editorial_service(container),
+        get_workspace_store=lambda container: _workspace_store(container),
+        # Named for what it is: the async container dependency (L-DOCKER-18 guard).
+        get_container_async=get_container_async,
+    )
+)

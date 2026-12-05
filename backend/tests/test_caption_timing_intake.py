@@ -48,6 +48,46 @@ def test_source_loader_preserves_manual_caption_timing(monkeypatch):
     listing.find_generated_transcript.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("snippet", "reason", "expected_start", "expected_end"),
+    [
+        (
+            SimpleNamespace(start=1.2345, duration=float("nan"), text="Valid words."),
+            "invalid_cue_timing",
+            1235,
+            None,
+        ),
+        (
+            SimpleNamespace(start=1.2345, duration=0.7655, text=None),
+            "invalid_cue_text",
+            1235,
+            2000,
+        ),
+    ],
+)
+def test_source_loader_rejections_keep_recoverable_rounded_coordinates(
+    monkeypatch, snippet, reason, expected_start, expected_end
+):
+    from ingest import youtube_loader
+
+    track = Mock(language_code="en")
+    track.fetch.return_value = [snippet]
+    listing = Mock()
+    listing.find_manually_created_transcript.return_value = track
+    api = Mock()
+    api.list.return_value = listing
+    monkeypatch.setattr(youtube_loader, "_apply_proxy", lambda: None)
+    monkeypatch.setattr("youtube_transcript_api.YouTubeTranscriptApi", lambda: api)
+
+    with pytest.raises(CaptionTimingIntakeError) as exc:
+        fetch_timed_youtube_captions("synthetic01", allow_auto=False)
+
+    assert exc.value.reasons == [reason]
+    assert exc.value.cue_index == 0
+    assert exc.value.cue_start_time_ms == expected_start
+    assert exc.value.cue_end_time_ms == expected_end
+
+
 def _span(
     *,
     evidence_id: str = "ev-cap-1",

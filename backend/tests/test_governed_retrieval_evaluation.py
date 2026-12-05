@@ -159,7 +159,8 @@ def test_cli_reports_mechanical_failure_without_creating_review_packet(monkeypat
     assert json.loads(output.read_text(encoding="utf-8")) == result
 
 
-def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch):
+@pytest.mark.parametrize("vector_answers", [True, False])
+def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch, vector_answers):
     from evaluation.governed_retrieval import evaluate_vector_vs_graph_ablation
     from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
@@ -199,8 +200,11 @@ def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch):
     )
 
     def _fake_retrieve(self, *, query, query_dense, research_mode=False):
-        items = [vec_item] if self._memgraph is None else [graph_item, vec_item]
-        return package(evidence=items)
+        if self._config.vector_only:
+            if vector_answers:
+                return package(evidence=[vec_item])
+            return package(status="abstained")
+        return package(evidence=[graph_item, vec_item])
 
     monkeypatch.setattr(UnifiedEvidenceHarness, "retrieve_and_verify", _fake_retrieve)
     ablation = evaluate_vector_vs_graph_ablation(
@@ -216,9 +220,112 @@ def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch):
         research_mode=True,
     )
     assert ablation["summary"]["total_cases"] == 1
-    assert ablation["summary"]["vector_only_answered"] == 1
+    assert ablation["summary"]["vector_only_answered"] == int(vector_answers)
+    assert ablation["summary"]["vector_only_mechanical_passed"] is True
+    assert ablation["summary"]["comparable_cases"] == 1
     assert ablation["summary"]["combined_answered"] == 1
-    assert ablation["summary"]["graph_added_evidence_count"] == 1
+    assert ablation["summary"]["graph_added_evidence_count"] == (1 if vector_answers else 2)
     assert ablation["summary"]["top1_changed_count"] == 1
-    assert ablation["per_item"][0]["added_evidence_ids"] == ["graph-added-2"]
+    expected_additions = ["graph-added-2"] if vector_answers else ["graph-added-2", "vec-only-1"]
+    assert ablation["per_item"][0]["added_evidence_ids"] == expected_additions
+    assert len(ablation["vector_only_observations"]) == 1
     assert ablation["combined_report"]["mechanical_passed"] is True
+
+
+def test_vector_vs_graph_ablation_reuses_the_same_embedding_for_both_arms(monkeypatch):
+    from evaluation.governed_retrieval import evaluate_vector_vs_graph_ablation
+    from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
+
+    class _FakeQdrant:
+        def search(self, **_kwargs):
+            return []
+
+    class _FakeMemgraph:
+        def discover_by_concepts(self, *_args, **_kwargs):
+            return []
+
+    harness = UnifiedEvidenceHarness(
+        qdrant_adapter=_FakeQdrant(),
+        memgraph_adapter=_FakeMemgraph(),
+        okf_adapter=None,
+        resolve_candidates=lambda _ids: {},
+        config=HarnessConfig(require_licensed=True, require_speaker_verified=True),
+    )
+    vectors_seen = []
+
+    def _fake_retrieve(self, *, query, query_dense, research_mode=False):
+        vectors_seen.append(list(query_dense))
+        return package(evidence=[], status="abstained")
+
+    monkeypatch.setattr(UnifiedEvidenceHarness, "retrieve_and_verify", _fake_retrieve)
+    embed_calls = []
+
+    def _changing_embed(query):
+        embed_calls.append(query)
+        return [float(len(embed_calls)), 1.0]
+
+    result = evaluate_vector_vs_graph_ablation(
+        [{"id": "case-1", "query": "same paired query"}],
+        _changing_embed,
+        harness,
+        research_mode=True,
+    )
+
+    assert result["summary"]["total_cases"] == 1
+    assert embed_calls == ["same paired query"]
+    assert vectors_seen == [[1.0, 1.0], [1.0, 1.0]]
+
+
+def test_vector_vs_graph_ablation_does_not_count_failed_arm_as_empty_retrieval(monkeypatch):
+    from evaluation.governed_retrieval import evaluate_vector_vs_graph_ablation
+    from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
+
+    graph_evidence = SimpleNamespace(
+        evidence_id="graph-item",
+        source_id="source",
+        source_version="1",
+        content_hash="hash",
+        teacher_id="teacher",
+        speaker_verified=True,
+        rights_status="licensed",
+        provenance={},
+        source_url="https://example.invalid/source",
+        start_time=0,
+        text="Evidence found by the combined arm.",
+    )
+
+    class _Qdrant:
+        def search(self, **_kwargs):
+            return []
+
+    harness = UnifiedEvidenceHarness(
+        qdrant_adapter=_Qdrant(),
+        memgraph_adapter=object(),
+        okf_adapter=None,
+        resolve_candidates=lambda _ids: {},
+        config=HarnessConfig(),
+    )
+
+    def _retrieve(self, *, query, query_dense, research_mode=False):
+        if self._memgraph is None:
+            raise RuntimeError("vector store unavailable")
+        return package(evidence=[graph_evidence])
+
+    monkeypatch.setattr(UnifiedEvidenceHarness, "retrieve_and_verify", _retrieve)
+    result = evaluate_vector_vs_graph_ablation(
+        [{"id": "case", "query": "question"}], lambda _: [1.0], harness
+    )
+
+    assert result["summary"]["vector_only_mechanical_passed"] is False
+    assert result["summary"]["combined_mechanical_passed"] is True
+    assert result["summary"]["graph_added_evidence_count"] == 0
+    assert result["summary"]["top1_changed_count"] == 0
+    assert result["summary"]["comparable_cases"] == 0
+    assert result["per_item"][0]["comparison_status"] == "incomplete"
+    assert result["per_item"][0]["top1_changed"] is False
+    assert result["per_item"][0]["added_evidence_ids"] == []
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts" / "ops"))
+    cli = importlib.import_module("run_governed_retrieval_eval")
+    assert cli._ablation_report(result)["mechanical_failures"] == [
+        {"reason": "incomplete_ablation"}
+    ]

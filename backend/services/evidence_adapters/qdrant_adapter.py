@@ -288,6 +288,7 @@ class QdrantEvidenceAdapter:
                     ],
                     provenance={
                         "collection": self._collection,
+                        "release_checksum": pl.get("source_release_checksum"),
                         "point_id": str(getattr(h, "id", "")),
                         "parent_unit_id": pl.get("parent_unit_id") or pl.get("parent_id"),
                         "corpus_version": pl.get("corpus_version"),

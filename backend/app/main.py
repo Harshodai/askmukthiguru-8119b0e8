@@ -110,8 +110,10 @@ from app.api.feedback import router as feedback_router
 from app.api.healing_course import router as healing_course_router
 from app.api.health import router as health_router
 from app.api.ingest import router as ingest_router
+from app.api.learning_paths import router as learning_paths_router
 from app.api.memory import router as memory_router
 from app.api.metrics import router as metrics_router
+from app.api.organizations import router as organizations_router
 from app.api.profile import router as profile_router
 from app.api.push import router as push_router
 from app.api.retention import router as retention_router
@@ -532,11 +534,9 @@ async def _background_startup_body(container, fastapi_app) -> None:
             getattr(settings, "corpus_publication_enforcement_enabled", False)
         )
 
-        # Redis is the durable cross-deploy publication store. The local file
-        # preserves diagnostic visibility for development only; it never
-        # satisfies enforcement because it cannot establish release continuity.
+        # Redis is the durable cross-deploy publication store. A Redis outage
+        # leaves the publication unverified.
         _stored_contract = None
-        _redis_available = False
         try:
             import redis as _redis_lib
 
@@ -546,15 +546,10 @@ async def _background_startup_body(container, fastapi_app) -> None:
             _stored_raw = _r.get(_fp_redis_key)
             if _stored_raw:
                 _stored_contract = _json.loads(_stored_raw)
-            _redis_available = True
-        except Exception:
-            _fp_path = "/tmp/embedding_model_fingerprint.json"
-            if __import__("os").path.exists(_fp_path):
-                try:
-                    with open(_fp_path) as _f:
-                        _stored_contract = _json.load(_f)
-                except Exception as _e:
-                    logger.debug("[startup/shutdown] suppressed non-critical error: %s", _e)
+        except Exception as _e:
+            logger.debug(
+                "Lifespan: retrieval-index publication unavailable (%s)", type(_e).__name__
+            )
 
         if _stored_contract is not None:
             try:
@@ -601,16 +596,6 @@ async def _background_startup_body(container, fastapi_app) -> None:
                 "enforcement is disabled — publish to Redis to enable validation",
                 _collection,
             )
-            # Preserve a development diagnostic without claiming it was a
-            # publication. Operators must explicitly publish to Redis before
-            # enabling the fail-closed setting.
-            if not _redis_available:
-                _fp_path = "/tmp/embedding_model_fingerprint.json"
-                try:
-                    with open(_fp_path, "w") as _f:
-                        _json.dump(_contract.published_payload(), _f)
-                except Exception as _e:
-                    logger.debug("[startup/shutdown] suppressed non-critical error: %s", _e)
     except Exception as e:
         if bool(
             getattr(settings, "index_contract_enforcement_enabled", False)
@@ -995,6 +980,27 @@ async def lifespan(app: FastAPI):
         "Lifespan: release manifest validated (release_id=%s)", get_release_manifest().release_id
     )
 
+    # Restore fence (section 26.5.6, finding a): a Postgres snapshot restored
+    # while its fence row said 'clear' would serve erased data. Compare the DB
+    # receipt ledger with the external Redis mark and fence automatically when
+    # the DB is behind. Never fails startup: crisis help must stay up, and the
+    # per-request fence still enforces whatever state this leaves.
+    try:
+        from services.personalization.restore_fence import auto_fence_if_ledger_behind
+
+        _fence_outcome = await asyncio.to_thread(
+            auto_fence_if_ledger_behind,
+            getattr(container, "supabase_client", None),
+            getattr(settings, "redis_url", None),
+        )
+        log_fn = logger.warning if _fence_outcome == "fenced" else logger.info
+        log_fn("Lifespan: restore fence ledger check -> %s", _fence_outcome)
+    except Exception as exc:
+        logger.error(
+            "Lifespan: restore fence ledger check could not run (%s); rollback undetected",
+            type(exc).__name__,
+        )
+
     # Loud, immediate signal if BRAIN_KEK no longer unwraps the vault keys already stored
     # (a swapped key makes every vault call a 500). Log-only: chat must not go down for it.
     try:
@@ -1303,6 +1309,7 @@ if settings.is_production:
         "Content-Type",
         "X-Session-Id",
         "X-Correlation-Id",
+        "X-Organization-ID",
         "Idempotency-Key",
         # Sent by the SPA (src/lib/secondBrainApi.ts, src/admin/lib/api.ts). A header
         # missing here fails the browser preflight, which the UI reports as "failed (—)".
@@ -1317,6 +1324,7 @@ else:
         "Content-Type",
         "X-Session-Id",
         "X-Correlation-Id",
+        "X-Organization-ID",
         "Idempotency-Key",
         "X-Test-Key",
         "X-Brain-Unlock",
@@ -1815,6 +1823,8 @@ app.include_router(push_router, prefix="/api")
 app.include_router(cancel_flow_router, prefix="/api")
 app.include_router(compliance_router)
 app.include_router(retention_router)
+app.include_router(learning_paths_router)
+app.include_router(organizations_router)
 app.include_router(ritual_router)
 app.include_router(metrics_router)
 app.include_router(healing_course_router)

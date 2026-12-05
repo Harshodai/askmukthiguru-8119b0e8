@@ -261,12 +261,12 @@ def test_editorial_workflow_blocks_misattributed_scripts_and_requires_human_appr
     dossier = svc.generate_dossier(topic="Suffering", objective="Video brief")
     assert dossier.existing_coverage_count == 1
     assert any(
-        "books not yet in active first-person index" in a for a in dossier.underexplored_angles
+        "No book passages appeared in this result" in a for a in dossier.underexplored_angles
     )
 
     opps = svc.discover_opportunities(limit=5)
     assert opps[0].topic == "Sufkor"
-    assert "Ingestion incomplete" in opps[0].ingestion_completeness_note
+    assert "registration could not be established" in opps[0].ingestion_completeness_note
 
     proj = svc.create_project(
         title="Why Division Causes Suffering", topic="Suffering", author_id="author-1"

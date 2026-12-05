@@ -38,6 +38,7 @@ import hashlib
 import json
 import logging
 import os
+import tempfile
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -263,6 +264,70 @@ class ComplianceLogger:
             except OSError:
                 continue
         return records
+
+    def pseudonymize_user(self, user_id: str) -> int:
+        """Replace raw ``user_id`` with a stable SHA-256 pseudonym across JSONL audit logs.
+
+        Preserves audit record counts and action/status metadata (including
+        ``gdpr_deletion_request`` records) while stripping the raw ``user_id`` PII.
+        Rewrites modified files atomically via temporary file + ``os.replace``.
+        """
+        if not user_id or not self._audit_dir.exists():
+            return 0
+
+        pseudo_id = f"erased:{hashlib.sha256(user_id.encode('utf-8')).hexdigest()[:16]}"
+        updated_count = 0
+
+        for path in sorted(self._audit_dir.glob(f"{_AUDIT_FILE_PREFIX}_*.jsonl")):
+            try:
+                raw_lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            except OSError as exc:
+                logger.warning("ComplianceLogger: failed reading %s: %s", path.name, exc)
+                continue
+
+            file_changed = False
+            new_lines: list[str] = []
+            for raw_line in raw_lines:
+                stripped = raw_line.strip()
+                if not stripped:
+                    new_lines.append(raw_line)
+                    continue
+                try:
+                    rec = json.loads(stripped)
+                except json.JSONDecodeError:
+                    new_lines.append(raw_line)
+                    continue
+                if isinstance(rec, dict) and rec.get("user_id") == user_id:
+                    rec["user_id"] = pseudo_id
+                    new_lines.append(json.dumps(rec, ensure_ascii=False) + "\n")
+                    file_changed = True
+                    updated_count += 1
+                else:
+                    new_lines.append(raw_line)
+
+            if not file_changed:
+                continue
+
+            tmp_path: Optional[Path] = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=path.parent,
+                    prefix=f".{path.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_file:
+                    tmp_path = Path(tmp_file.name)
+                    tmp_file.writelines(new_lines)
+                    tmp_file.flush()
+                os.replace(tmp_path, path)
+            except OSError as exc:
+                logger.warning("ComplianceLogger: failed rewriting %s: %s", path.name, exc)
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+
+        return updated_count
 
 
 # -----------------------------------------------------------------------

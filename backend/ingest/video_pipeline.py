@@ -88,6 +88,8 @@ class VideoPipeline:
                 tmpdir = stack.enter_context(tempfile.TemporaryDirectory())
                 resolved_audio = os.path.join(tmpdir, "audio.wav")
                 duration = await self._extract_audio(file_path, resolved_audio)
+                if not os.path.exists(resolved_audio) or os.path.getsize(resolved_audio) == 0:
+                    raise RuntimeError(f"Audio extraction produced empty file for {file_path}")
 
             # 2. Transcribe with Whisper (text + real segment timings when available)
             transcript, segments = await self._transcribe_with_segments(resolved_audio, video_id)
@@ -124,8 +126,28 @@ class VideoPipeline:
                 graph_namespace=graph_namespace,
             )
 
-        if written == 0:
+        if (
+            not isinstance(written, int)
+            or isinstance(written, bool)
+            or written <= 0
+            or not point_ids
+        ):
             return VideoIngestResult(0, duration, cleaned[:200], "chunks_rejected")
+
+        if written < len(chunks):
+            logger.warning(
+                "video_pipeline: partial Qdrant upsert for %s (%d/%d chunks written)",
+                file_path,
+                written,
+                len(chunks),
+            )
+            return VideoIngestResult(
+                chunks_ingested=written,
+                duration_seconds=duration,
+                transcript_preview=cleaned[:500],
+                status="partial",
+                point_ids=point_ids,
+            )
 
         return VideoIngestResult(
             chunks_ingested=written,
@@ -247,16 +269,19 @@ class VideoPipeline:
         def _run_whisper(path: str) -> str:
             try:
                 result = self._whisper.transcribe(path)
-                if isinstance(result, dict):
-                    return result.get("text", "")
-                return str(result)
+                if result is None:
+                    raise RuntimeError("Whisper transcription returned None")
+                text = str(result.get("text") or "") if isinstance(result, dict) else str(result)
+                if not text.strip():
+                    raise RuntimeError("Whisper transcription returned empty result")
+                return text
             except Exception:
                 # Fallback: try faster-whisper style
                 try:
                     raw = self._whisper.model.transcribe(path)
-                    if isinstance(raw, dict) and "text" in raw:
-                        return raw["text"]
-                    if isinstance(raw, str):
+                    if isinstance(raw, dict) and raw.get("text"):
+                        return str(raw["text"])
+                    if isinstance(raw, str) and raw.strip():
                         return raw
                 except Exception as _e:
                     logger.debug("[video ingest] suppressed non-critical error: %s", _e)
@@ -365,8 +390,10 @@ class VideoPipeline:
 
         def _run() -> tuple[str, list[dict[str, Any]]]:
             raw = self._whisper.transcribe(audio_path)
+            if raw is None:
+                raise RuntimeError("Whisper transcription returned None")
             if isinstance(raw, dict):
-                return str(raw.get("text", "")), list(raw.get("segments") or [])
+                return str(raw.get("text") or ""), list(raw.get("segments") or [])
             return str(raw), []
 
         loop = asyncio.get_running_loop()
@@ -518,7 +545,7 @@ class VideoPipeline:
         # Rights are resolved once per file, from the curated register, and fail
         # closed to "unverified". A caller must never overwrite this with a
         # hardcoded "licensed" (X40: register -> stamp -> filter -> enforce).
-        rights_status = resolve_source_rights_status(source)
+        rights_status = resolve_source_rights_status(source, video_id=video_id)
         teacher_tags, primary_teacher_id, attributed_teacher_ids = resolve_teacher_attribution(
             title=title or "",
             source_url=source or "",
@@ -556,6 +583,8 @@ class VideoPipeline:
                 "modality": "video",
                 "rights_status": rights_status,
                 "domain_rights_status": rights_status,
+                "speaker_verified": False,
+                "speaker_verification_status": "pending_voice_check",
                 "content_hash": content_hash,
                 "point_id": point_id,
                 "video_id": video_id,
@@ -575,7 +604,22 @@ class VideoPipeline:
                 "provenance_kind": "speech_turn_clip",
             }
             if chunk_voice and i < len(chunk_voice) and chunk_voice[i]:
-                metadata.update(chunk_voice[i])
+                voice_fields = dict(chunk_voice[i])
+                if voice_fields.get("speaker_verified") is True:
+                    from domain.speaker_provenance import (
+                        pending_voice_fields,
+                        speaker_write_violations,
+                    )
+
+                    if speaker_write_violations(voice_fields):
+                        logger.error(
+                            "video_pipeline: invalid speaker_verified record for %s chunk %d — "
+                            "demoting to pending_voice_check",
+                            video_id or source,
+                            i,
+                        )
+                        voice_fields = pending_voice_fields()
+                metadata.update(voice_fields)
                 if metadata.get("speaker_verified") is True:
                     voice_verified += 1
             metadatas.append(metadata)
@@ -603,7 +647,44 @@ class VideoPipeline:
             sparse_vectors=sparse_vectors,
             replace_source_url=source,
         )
-        logger.info("Upserted %d video chunks to %s via QdrantIndexer", written, target_collection)
+        written_count = written if isinstance(written, int) and not isinstance(written, bool) else 0
+        if written_count <= 0:
+            logger.warning(
+                "video_pipeline: Qdrant upsert wrote %r/%d chunks to %s — skipping Memgraph write",
+                written,
+                len(texts),
+                target_collection,
+            )
+            return 0, []
+
+        written_indices = list(range(len(texts)))
+        if written_count < len(texts):
+            logger.warning(
+                "video_pipeline: partial Qdrant upsert wrote %d/%d chunks to %s",
+                written_count,
+                len(texts),
+                target_collection,
+            )
+            from services.text_quality_filter import collapse_repeats
+
+            keep_unique, _ = collapse_repeats(
+                texts,
+                [m.get("source_url") or "__missing_source__" for m in metadatas],
+                metadatas=metadatas,
+            )
+            if len(keep_unique) == written_count:
+                written_indices = keep_unique
+            else:
+                written_indices = list(range(min(written_count, len(texts))))
+
+        written_metadatas = [metadatas[idx] for idx in written_indices]
+        written_point_ids = [point_ids[idx] for idx in written_indices]
+        logger.info(
+            "Upserted %d/%d video chunks to %s via QdrantIndexer",
+            written_count,
+            len(texts),
+            target_collection,
+        )
 
         # Best-effort Memgraph dual-write for relational ontology
         try:
@@ -628,22 +709,25 @@ class VideoPipeline:
                         source_url=str(source),
                         ingest_namespace=graph_namespace or "default",
                     )
-                    for meta in metadatas:
+                    for meta in written_metadatas:
                         session.run(
-                            "CREATE (tu:TeachingUnit {point_id: $point_id, text: $text, chunk_index: $chunk_index, rights: $rights, ingest_namespace: $ingest_namespace}) "
+                            "CREATE (tu:TeachingUnit {point_id: $point_id, text: $text, chunk_index: $chunk_index, rights: $rights, domain_rights_status: $rights, speaker_verified: $speaker_verified, ingest_namespace: $ingest_namespace}) "
                             "WITH tu MATCH (v:Video {video_id: $video_id}) "
                             "MERGE (v)-[:HAS_TEACHING_UNIT]->(tu)",
                             point_id=meta.get("point_id"),
                             text=meta.get("text", "")[:250],
                             chunk_index=meta.get("chunk_index", 0),
                             rights=meta.get("rights_status"),
+                            speaker_verified=bool(meta.get("speaker_verified") is True),
                             video_id=graph_video_id,
                             ingest_namespace=graph_namespace or "default",
                         )
                 logger.info(
-                    "Indexed %d TeachingUnits in Memgraph for video %s", len(metadatas), video_id
+                    "Indexed %d TeachingUnits in Memgraph for video %s",
+                    len(written_metadatas),
+                    video_id,
                 )
         except Exception as mg_exc:
             logger.debug("Memgraph video indexing non-fatal exception: %s", mg_exc)
 
-        return written, point_ids[:written] if written else []
+        return written_count, written_point_ids

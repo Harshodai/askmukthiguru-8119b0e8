@@ -14,6 +14,9 @@ class EvidenceGovernanceUnavailable(RuntimeError):
     """A current canonical decision could not be read."""
 
 
+_MAX_CANONICAL_DOCUMENT_CHARS = 2_000_000  # Matches register_evidence_document's source limit.
+
+
 class EvidenceGovernanceStore:
     def __init__(self, client: Any) -> None:
         self.client = client
@@ -54,6 +57,41 @@ class EvidenceGovernanceStore:
                     "chunker_version",
                 },
             )
+            # Character positions have no dedicated canonical_evidence columns;
+            # register_evidence_spans stores the serialized span as provenance.
+            # Preserve only this explicitly supported source-coordinate pair,
+            # and derive the locator from it rather than trusting caller text.
+            char_start = span.provenance.get("start_char")
+            char_end = span.provenance.get("end_char")
+            if (char_start is None) != (char_end is None):
+                raise ValueError("Character source coordinates must be provided as a pair")
+            if char_start is not None:
+                if type(char_start) is not int or type(char_end) is not int:
+                    raise ValueError("Character source coordinates must be integers")
+                if (
+                    char_start < 0
+                    or char_end <= char_start
+                    or char_end > _MAX_CANONICAL_DOCUMENT_CHARS
+                    or char_end - char_start != len(span.original_text)
+                ):
+                    raise ValueError("Character source coordinates are outside the span bounds")
+                row["start_char"] = char_start
+                row["end_char"] = char_end
+                row["locator"] = f"chars:{char_start}-{char_end}"
+            elif span.start_time_ms is not None or span.end_time_ms is not None:
+                start_ms, end_ms = span.start_time_ms, span.end_time_ms
+                if (
+                    type(start_ms) is not int
+                    or type(end_ms) is not int
+                    or start_ms < 0
+                    or end_ms <= start_ms
+                ):
+                    raise ValueError("Timed source coordinates must be a valid pair")
+                row["locator"] = f"t:{start_ms}-{end_ms}"
+            elif span.page_number is not None:
+                if type(span.page_number) is not int or span.page_number < 1:
+                    raise ValueError("Page source coordinate must be a positive integer")
+                row["locator"] = f"p:{span.page_number}"
             if "tags" in span.provenance:
                 row["tags"] = span.provenance["tags"]
             if "caption_cues" in span.provenance:

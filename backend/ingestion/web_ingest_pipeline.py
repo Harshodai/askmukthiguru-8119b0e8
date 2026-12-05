@@ -374,10 +374,13 @@ async def _redirect_guard(response) -> None:
     await _validate_redirect(next_url)
 
 
-async def ingest_url(url: str, *, mode: str = "auto") -> list[dict]:
-    """One-call helper: fetch (auto-escalating) + chunk. `mode` ∈
-    auto|static|dynamic|stealth. Auto tries static first, escalates on thin
-    content or 403."""
+async def fetch_document(url: str, *, mode: str = "auto") -> IngestedDoc:
+    """Fetch and extract one complete source document without chunking it.
+
+    Governed intake needs the exact extracted source text so its release hash
+    and review spans describe the original page rather than a lossy join of
+    overlapping retrieval chunks.
+    """
     url = await _validate_and_normalize(url)
     doc: Optional[IngestedDoc] = None
     if mode in ("auto", "static"):
@@ -399,7 +402,14 @@ async def ingest_url(url: str, *, mode: str = "auto") -> list[dict]:
                 doc = await fetch_stealth(url)
             else:
                 raise
-    return to_chunks(doc)
+    return doc
+
+
+async def ingest_url(url: str, *, mode: str = "auto") -> list[dict]:
+    """One-call helper: fetch (auto-escalating) + chunk. `mode` ∈
+    auto|static|dynamic|stealth. Auto tries static first, escalates on thin
+    content or 403."""
+    return to_chunks(await fetch_document(url, mode=mode))
 
 
 # ---------------------------------------------------------------------------

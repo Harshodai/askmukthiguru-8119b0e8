@@ -41,10 +41,13 @@ class GovernedQdrantProjection:
     def apply(self, delivery: dict[str, Any]) -> None:
         snapshot = self._read(delivery)
         if snapshot["candidate"]:
-            vector = self._embed(snapshot["candidate"]["text"])
+            embedded_text = snapshot["candidate"]["text"]
+            vector = self._embed(embedded_text)
             # A slow embedder can consume the lease or race a new review.
             # Check authority again before spending the result.
             snapshot = self._read(delivery)
+            if snapshot["candidate"] and snapshot["candidate"]["text"] != embedded_text:
+                raise ValueError("Canonical evidence text changed during embedding")
         else:
             vector = []
 

@@ -259,8 +259,10 @@ def process_whatsapp_turn_task(
     from services.tenant_context import TenantContext
 
     async def _run_pipeline():
+        from services.chat_evidence import pipeline_evidence_current
+
         with TenantContext.scope(link["tenant_id"], user_id=user_id):
-            return await PipelineCoordinator(container).execute(
+            result = await PipelineCoordinator(container).execute(
                 user_msg=user_message,
                 preferred_lang="en",
                 chat_body=ChatRequest(
@@ -272,8 +274,24 @@ def process_whatsapp_turn_task(
                 session_id=session_id,
                 user={"id": user_id, "is_anonymous": False},
             )
+            # Delivery boundary: a source withdrawn or revised while the turn ran
+            # must not reach WhatsApp. Same fail-closed check /api/chat applies.
+            return result if await pipeline_evidence_current(result) else None
 
     pipeline_res = run_in_worker_loop(_run_pipeline())
+    if pipeline_res is None:
+        # Previously silent. Log only a fixed reason (never message text or the phone
+        # number) and count it under its own site so WhatsApp refusals are visible apart
+        # from the chat paths. The bool guard cannot tell outage from withdrawal; the
+        # registry-outage split is still counted at site="citations" inside chat_evidence.
+        logger.warning("whatsapp delivery refused: reason=evidence_not_current")
+        try:
+            from app.metrics import CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL
+
+            CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL.labels(site="whatsapp").inc()
+        except Exception:  # noqa: BLE001 - telemetry must not change the refusal
+            logger.debug("whatsapp evidence counter unavailable")
+        return {"status": "evidence_unavailable"}
     raw_response = getattr(pipeline_res, "final_answer", "") or ""
     if not raw_response.strip():
         return {"status": "answer_unavailable"}

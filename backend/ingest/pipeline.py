@@ -21,15 +21,19 @@ import socket
 import threading
 import urllib.parse
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC
 from pathlib import Path
 from typing import Any, Optional
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.config import settings
+from ingest.adaptive_chunking import AdaptiveChunker
 from ingest.boundary_chunker import chunk_with_contextual_headers
 from ingest.chunkers.youtube_chunker import chunk_youtube_transcript
 from ingest.cleaner import clean_transcript
+from ingest.corrector import TranscriptCorrector
 from ingest.deduplication import deduplicate_by_payload
 from ingest.handlers.checkpoint import IngestionCheckpoint
 from ingest.hyper_extract_adapter import enrich_text, is_eligible
@@ -65,11 +69,18 @@ from services.whisper_local_service import (
 
 logger = logging.getLogger(__name__)
 
-from dataclasses import dataclass, field
-from datetime import UTC
 
-from ingest.adaptive_chunking import AdaptiveChunker
-from ingest.corrector import TranscriptCorrector
+def _caption_rejection_coordinates(error: Any) -> dict[str, int]:
+    """Project exact integer cue coordinates into the rejection ledger shape."""
+    coordinates = {}
+    for source_key, target_key in (
+        ("cue_start_time_ms", "source_start_time_ms"),
+        ("cue_end_time_ms", "source_end_time_ms"),
+    ):
+        value = getattr(error, source_key, None)
+        if type(value) is int and -(2**63) <= value <= 2**63 - 1:
+            coordinates[target_key] = value
+    return coordinates
 
 
 class SafeIngestionAbort(Exception):
@@ -1240,6 +1251,7 @@ class IngestionPipeline:
                 "gate_verdict": "rejected",
                 "reason": reason,
                 "gate_reason": reason,
+                **_caption_rejection_coordinates(error),
             }
             await asyncio.to_thread(
                 client.table("corpus_gate_rejections").insert(rejection).execute
@@ -2760,6 +2772,9 @@ class IngestionPipeline:
                     use_boundary=max_accuracy,
                 )
                 if not chunks:
+                    # A video that yields no chunks was NOT ingested; silently
+                    # skipping it let the batch report full success (§26.4.5).
+                    errors.append({"url": video["url"], "error": "No chunks produced"})
                     continue
 
                 final_chunks = chunks
@@ -2910,8 +2925,20 @@ class IngestionPipeline:
                 logger.error(f"Failed to process {video['url']}: {e}")
 
         self._notify(on_progress, "Complete!", 1.0)
+        # §26.4.5: a batch only reports "success" when every member was indexed.
+        # Mirrors the timed-caption playlist branch (success / partial / failure);
+        # "error" (not "rejected") for zero successes so callers raise the job
+        # instead of marking it completed. Retry is safe: indexed members have
+        # durable checkpoints and are skipped in Phase 1 above.
+        if not errors:
+            batch_status = "success"
+        elif processed:
+            batch_status = "partial"
+        else:
+            batch_status = "error"
         return {
-            "status": "success",
+            "status": batch_status,
+            **({"message": f"{processed} succeeded, {len(errors)} failed"} if errors else {}),
             "source_url": url,
             "videos_total": len(videos),
             "videos_processed": processed,

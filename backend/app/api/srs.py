@@ -9,8 +9,11 @@ from app.config import settings
 from app.core.limiter import limiter
 from app.dependencies import ServiceContainer, get_container_async
 from services.auth_service import get_current_user_from_supabase
+from services.personalization.restore_fence import require_restore_replay_complete
 
-router = APIRouter(tags=["SRS"])
+# Restore fence (section 26.5.6): SRS cards are derived from personal memory,
+# so they stay unserved until erasure replay after a restore is verified.
+router = APIRouter(tags=["SRS"], dependencies=[Depends(require_restore_replay_complete)])
 
 
 class ReviewRequest(BaseModel):

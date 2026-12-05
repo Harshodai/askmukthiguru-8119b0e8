@@ -1,0 +1,110 @@
+# Governed weekly-playlist journey over a real broker and real storage.
+# Layered on compose.evidence.yml, which supplies the disposable PostgreSQL
+# (supabase migrations applied), PostgREST and Qdrant. Start order and the
+# service list are owned by run_scheduled_playlist_broker.sh.
+#
+# REAL: Redis broker, Celery worker + chord, ingest_playlist / orchestrate_ingestion /
+#       playlist_complete bodies, canonical timed-caption intake, PostgreSQL,
+#       PostgREST, evidence registry + sync outbox, Qdrant projection.
+# FIXTURE-BACKED: playlist scrape, YouTube caption transport, embedding vectors
+#       (all substituted inside celery_scheduled_playlist_fixture_worker.py).
+services:
+  db:
+    volumes:
+      - ../../../supabase/migrations/20260627120000_create_ingest_jobs.sql:/docker-entrypoint-initdb.d/07-ingest-jobs.sql:ro
+      - ../../../supabase/migrations/20261028000000_ingest_jobs_lifecycle.sql:/docker-entrypoint-initdb.d/08-ingest-jobs-lifecycle.sql:ro
+      - ../../../supabase/migrations/20261204050000_harden_ingest_jobs_access.sql:/docker-entrypoint-initdb.d/09-ingest-jobs-access.sql:ro
+  # Disposable broker/result backend. The redis-test alias is what the worker's
+  # endpoint guard accepts; nothing else can be mistaken for it.
+  scheduled-playlist-redis:
+    image: redis:7-alpine
+    networks:
+      default:
+        aliases: [redis-test]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  # The disposable PostgREST runs as service_role without credentials; this
+  # gateway gives supabase-py the /rest/v1 prefix it expects (same as caption-broker).
+  scheduled-playlist-gateway:
+    image: nginx:alpine
+    volumes:
+      - ./editorial_media_gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/rest/v1/"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      editorial-integration-rest:
+        condition: service_started
+
+  # Real Celery worker on the ingestion queue. Its entrypoint refuses any
+  # destination other than the services in this project.
+  scheduled-playlist-worker:
+    image: backend-backend:latest
+    healthcheck:
+      disable: true
+    entrypoint: [python, -m, tests.integration.celery_scheduled_playlist_fixture_worker]
+    working_dir: /workspace/backend
+    environment: &scheduled-playlist-env
+      CELERY_BROKER_URL: redis://redis-test:6379/5
+      REDIS_URL: redis://redis-test:6379/15
+      SUPABASE_URL: http://scheduled-playlist-gateway:8000
+      SUPABASE_KEY: disposable-scheduled-playlist-key
+      QDRANT_URL: http://qdrant:6333
+      CANONICAL_EVIDENCE_COLLECTION: governed_evidence_scheduled_playlist
+      # Qdrant-only projection: Memgraph and OKF are not part of this journey.
+      CANONICAL_EVIDENCE_MEMGRAPH_PROJECTION_ENABLED: "false"
+      CANONICAL_EVIDENCE_OKF_PROJECTION_ENABLED: "false"
+      DEFAULT_CORPUS_ID: scheduled-playlist-fixture
+      DEFAULT_TENANT_ID: scheduled-playlist-fixture-tenant
+      IS_PRODUCTION: "false"
+      SCHEDULED_PLAYLIST_BROKER_INTEGRATION: "1"
+      ENABLE_SCHEDULED_YOUTUBE_SYNC: "true"
+      CANONICAL_EVIDENCE_TIMED_CAPTION_INTAKE_ENABLED: "true"
+      SCHEDULED_YOUTUBE_SYNC_PLAYLIST_URL: https://www.youtube.com/playlist?list=PLScheduledFixture
+      SCHEDULED_YOUTUBE_SYNC_TENANT_ID: scheduled-playlist-fixture-tenant
+      SCHEDULED_PLAYLIST_REPORT_KEY: scheduled-playlist-fixture:worker-reports
+      LLM_PROVIDER: openrouter
+      OPENROUTER_API_KEY: synthetic-no-network-key
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      scheduled-playlist-redis:
+        condition: service_healthy
+      scheduled-playlist-gateway:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+
+  # Test runner: same environment as the worker so the scheduler and the
+  # worker agree on settings; it also reads PostgREST/Qdrant directly to assert.
+  scheduled-playlist-tests:
+    image: backend-backend:latest
+    entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
+    command:
+      - tests/integration/test_scheduled_playlist_real_broker.py
+      - tests/test_scheduler_safety.py
+      - tests/test_scheduler_governed_ingestion.py
+      - tests/test_governed_playlist_task_contract.py
+    working_dir: /workspace/backend
+    environment:
+      <<: *scheduled-playlist-env
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      scheduled-playlist-worker:
+        condition: service_started

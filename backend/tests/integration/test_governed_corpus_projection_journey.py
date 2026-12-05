@@ -224,6 +224,24 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             query_dense=embedding, raise_on_error=True
         )
         assert [hit.text for hit in discover()] == [original]
+        # No Bolt listener exists on loopback in this test container. Keep the
+        # actual adapter and driver so the real transport failure is exercised.
+        with GraphDatabase.driver("bolt://127.0.0.1:7687", connection_timeout=1) as offline_graph:
+            degraded_harness = UnifiedEvidenceHarness(
+                qdrant_adapter=vector,
+                memgraph_adapter=MemgraphEvidenceAdapter(offline_graph, tenant_id=tenant),
+                okf_adapter=okf,
+                config=HarnessConfig(store_timeout_s=5),
+                resolve_candidates=resolve,
+            )
+            degraded = degraded_harness.retrieve_and_verify(
+                query="Reflection", query_dense=embedding, research_mode=True
+            )
+        assert [item.evidence_id for item in degraded.evidence_items] == [first_id]
+        assert any(failure.startswith("memgraph:") for failure in degraded.degraded_stores)
+        assert not harness.retrieve_and_verify(
+            query="Reflection", query_dense=embedding, research_mode=True
+        ).degraded_stores
         baseline = {"id": "reflection", "query": "Reflection", "expected_status": "answered"}
         report = evaluate_candidates([baseline], lambda _: embedding, harness, research_mode=True)
         assert report["mechanical_passed"], report["mechanical_failures"]
@@ -234,17 +252,30 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             runner = importlib.import_module("run_governed_retrieval_eval")
             dataset = tmp_path / "governed-cases.jsonl"
             dataset.write_text(json.dumps(baseline) + "\n", encoding="utf-8")
-            run = runner.run(
-                SimpleNamespace(
-                    dataset=dataset,
-                    collection=collection,
-                    tenant=tenant,
-                    corpus=corpus,
-                    qdrant_url="http://qdrant:6333",
-                    memgraph_url="bolt://memgraph:7687",
-                    ablation=True,
-                )
+            receipt_path = tmp_path / "shadow-build.json"
+            receipt = {
+                "status": "shadow_built_and_verified",
+                "tenant_id": tenant,
+                "corpus_id": corpus,
+                "collection_fingerprint": runner.collection_fingerprint(
+                    qdrant, collection, tenant, corpus
+                ),
+            }
+            args = SimpleNamespace(
+                dataset=dataset,
+                collection=collection,
+                tenant=tenant,
+                corpus=corpus,
+                qdrant_url="http://qdrant:6333",
+                memgraph_url="bolt://memgraph:7687",
+                ablation=True,
+                shadow_build_report=receipt_path,
             )
+            receipt_path.write_text(json.dumps({**receipt, "tenant_id": "other"}))
+            with pytest.raises(ValueError, match="differs from the verified shadow build"):
+                runner.run(args)
+            receipt_path.write_text(json.dumps(receipt))
+            run = runner.run(args)
             assert run["mechanical_passed"], run["mechanical_failures"]
             assert run["candidate_cases_for_human_review"][0]["top_evidence_id"] == first_id
             assert len(run["corpus_fingerprint"]["points_sha256"]) == 64

@@ -1207,6 +1207,10 @@ class Settings(BaseSettings):
     # Enable explicitly with ENABLE_SCHEDULED_YOUTUBE_SYNC=true after setting
     # an operational budget and monitoring plan.
     enable_scheduled_youtube_sync: bool = False
+    # No URL or tenant is selected implicitly. Enabling weekly synchronization
+    # requires an exact playlist URL and an owner-approved ingestion tenant.
+    scheduled_youtube_sync_playlist_url: str = ""
+    scheduled_youtube_sync_tenant_id: str = ""
 
     # --- YouTube Cookie & Runtime Paths (macOS cookie extraction) ---
     # Override with YOUTUBE_COOKIES_PATH in .env to point to a custom cookies.txt location.
@@ -1315,7 +1319,8 @@ class Settings(BaseSettings):
     llm_queue_maxsize: int = 150
 
     # --- Server ---
-    host: str = "0.0.0.0"
+    # Container HTTP ingress requires a bind on all container interfaces.
+    host: str = "0.0.0.0"  # nosec B104
     port: int = 8000
     cors_origins: str = "http://localhost:5173,http://localhost:8080,http://localhost:3000"
     # --- Security ---

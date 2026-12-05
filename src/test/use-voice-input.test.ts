@@ -111,4 +111,63 @@ describe('useVoiceInput', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('stop() cancels a pending microphone permission request before recording starts', async () => {
+    const origMediaDevices = navigator.mediaDevices;
+    const origMediaRecorder = (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
+    let grantPermission!: (stream: MediaStream) => void;
+    const getUserMedia = vi.fn(() => new Promise<MediaStream>((resolve) => { grantPermission = resolve; }));
+    const trackStop = vi.fn();
+    const recorderStart = vi.fn();
+    class StubRecorder {
+      state = 'inactive';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start = recorderStart;
+      stop() { this.state = 'inactive'; }
+    }
+
+    try {
+      Object.defineProperty(globalThis, 'MediaRecorder', {
+        configurable: true,
+        writable: true,
+        value: StubRecorder,
+      });
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        writable: true,
+        value: { getUserMedia },
+      });
+      const { result } = renderHook(() => useVoiceInput());
+      let startPromise!: Promise<void>;
+      await act(async () => {
+        startPromise = result.current.start();
+        await Promise.resolve();
+      });
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+      act(() => result.current.stop());
+      const stream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream;
+      await act(async () => {
+        grantPermission(stream);
+        await startPromise;
+      });
+
+      expect(trackStop).toHaveBeenCalledTimes(1);
+      expect(recorderStart).not.toHaveBeenCalled();
+      expect(result.current.isListening).toBe(false);
+      expect(result.current.error).toBeNull();
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        writable: true,
+        value: origMediaDevices,
+      });
+      Object.defineProperty(globalThis, 'MediaRecorder', {
+        configurable: true,
+        writable: true,
+        value: origMediaRecorder,
+      });
+    }
+  });
 });

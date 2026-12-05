@@ -80,6 +80,10 @@ LIGHTRAG_CHUNK_OVERLAP = int(os.environ.get("RAG_CHUNK_OVERLAP", 200))
 LIGHTRAG_SLEEP_BETWEEN = 3.0  # seconds between chunks (thermal throttling)
 
 
+class IngestionRejected(ValueError):
+    """Deterministic policy/quality rejection; retrying cannot change the outcome."""
+
+
 def chunk_text(
     text: str,
     chunk_size: int = LIGHTRAG_CHUNK_SIZE,
@@ -852,8 +856,17 @@ async def main():
                 res = await pipeline.ingest_url(url, max_accuracy=True, tags=tags)
 
                 # Check status return to throw error and trigger the retry delays
-                if res.get("status") == "error":
-                    raise ValueError(res.get("message", "Ingestion pipeline returned error status"))
+                # §26.4.5: only a fully successful result may mark the video processed.
+                # "partial"/"rejected"/"failed"/unknown previously fell through and the
+                # video was checkpointed as done; raising routes them into the retry/DLQ path.
+                # Why: "rejected" is deterministic; retrying it only burns cooldown sleeps.
+                if res.get("status") == "rejected":
+                    raise IngestionRejected(res.get("message") or "Ingestion rejected")
+                if res.get("status") not in ("success", "ok", "indexed"):
+                    raise ValueError(
+                        res.get("message")
+                        or f"Ingestion pipeline returned non-success status: {res.get('status')!r}"
+                    )
 
                 chunks = res.get("chunks_indexed", 0)
                 title = res.get("title") or res.get("metadata", {}).get("title") or "Unknown"
@@ -924,6 +937,18 @@ async def main():
                 success = True
                 break
 
+            except IngestionRejected as e:
+                # Record once as failed and stop retrying (no DLQ exists in this script).
+                state["metrics"][vid] = {
+                    "latency": time.time() - start_video_time,
+                    "status": "failed",
+                    "error": str(e),
+                    "error_category": "permanent",
+                }
+                save_state()
+                logger.error(f"❌ Video rejected (permanent, not retried): {vid} | {e}")
+                break
+
             except Exception as e:
                 latency = time.time() - start_video_time
                 logger.warning(f"⚠️ Attempt {attempt}/{max_attempts} failed for video {vid}: {e}")
@@ -969,6 +994,10 @@ async def main():
         logger.warning(f"\n⚠️  {len(failed)} items failed. Re-run this script to retry them.")
 
     logger.info(f"{'=' * 60}")
+    if failed:
+        # Non-zero exit so a run with failed items is never read as fully successful
+        # (§26.4.5). State is already saved, so a re-run resumes from the checkpoint.
+        sys.exit(1)
 
 
 if __name__ == "__main__":

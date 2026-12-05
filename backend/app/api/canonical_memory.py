@@ -35,11 +35,15 @@ from app.memory_consent import require_active_memory_consent
 from app.sanitization import sanitize_log_input
 from services.auth_service import get_current_user_from_supabase
 from services.cache.invalidation import invalidate_user_exact_cache
+from services.personalization.restore_fence import require_restore_replay_complete
 from services.tenant_context import TenantContext, get_tenant_id_from_user, set_tenant_from_request
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["CanonicalMemory"])
+# Restore fence: refuse (503) personal-data serving until post-restore erasure replay is verified.
+router = APIRouter(
+    tags=["CanonicalMemory"], dependencies=[Depends(require_restore_replay_complete)]
+)
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +154,8 @@ class GDPRExportResponse(BaseModel):
     audit_events: list[dict[str, Any]]
     total_memories: int
     comprehension_signals: list[dict[str, Any]] = Field(default_factory=list)
+    # Part of the user's portable data export (progress rows, tenant+user scoped).
+    learning_path_progress: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SeekerDashboardResponse(BaseModel):
@@ -1083,10 +1089,18 @@ async def export_canonical_memories(
                 "created_at": str(e.get("created_at", "")),
             }
 
+        from services.learning_path_store import LearningPathStore
         from services.seeker.consent import export_comprehension_signals
+
+        # GDPR/DPDP export must include learning-path progress now that it is stored per user.
+        # Scoped by (tenant_id, user_id); store call is sync, so run it off the event loop.
+        learning_path_progress = await asyncio.to_thread(
+            LearningPathStore(db).export_progress, tenant_id, user_id
+        )
 
         return GDPRExportResponse(
             comprehension_signals=await export_comprehension_signals(db, user_id, tenant_id),
+            learning_path_progress=learning_path_progress,
             user_id=user_id,
             exported_at=now,
             memories=[_sanitize_mem(m) for m in memories],

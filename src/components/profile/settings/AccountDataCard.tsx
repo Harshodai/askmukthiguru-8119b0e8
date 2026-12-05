@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Download, Trash2, Brain } from 'lucide-react';
+import { Download, Trash2, Brain, Cookie } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -34,6 +35,8 @@ import {
   exportAllData,
   resetProfile,
 } from '@/lib/profileStorage';
+import { downloadBlob } from '@/lib/downloadBlob';
+import { openCookieSettings } from '@/lib/cookieConsent';
 
 /**
  * Export + danger zone. Secondary destructive actions sit behind native
@@ -48,18 +51,93 @@ export const AccountDataCard = () => {
   const [eraseMemoriesOpen, setEraseMemoriesOpen] = useState(false);
   const [eraseMemoriesConfirm, setEraseMemoriesConfirm] = useState('');
   const [eraseMemoriesLoading, setEraseMemoriesLoading] = useState(false);
+  const mountedRef = useRef(false);
+  const authUserIdRef = useRef<string | null>(null);
+  const authRevisionRef = useRef(0);
+  const exportRequestRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      const nextUserId = session?.user?.id ?? null;
+      if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        authUserIdRef.current = nextUserId;
+        return;
+      }
+      if (event === 'SIGNED_OUT') {
+        authRevisionRef.current += 1;
+        authUserIdRef.current = null;
+        return;
+      }
+      if (event === 'SIGNED_IN') {
+        if (authUserIdRef.current && nextUserId !== authUserIdRef.current) {
+          authRevisionRef.current += 1;
+        }
+        authUserIdRef.current = nextUserId;
+      }
+    });
+    return () => {
+      mountedRef.current = false;
+      authRevisionRef.current += 1;
+      exportRequestRef.current += 1;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const handleExport = () => {
     const blob = new Blob([JSON.stringify(exportAllData(), null, 2)], {
       type: 'application/json',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `askmukthiguru-export-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, `askmukthiguru-export-${new Date().toISOString().slice(0, 10)}.json`);
     toast({ title: t('profile.danger.exported', 'Exported'), description: t('profile.danger.exportedDesc', 'Your data was downloaded.') });
+  };
+
+  const handleCloudExport = async () => {
+    const requestId = ++exportRequestRef.current;
+    const authRevision = authRevisionRef.current;
+    const isCurrentRequest = () =>
+      mountedRef.current &&
+      exportRequestRef.current === requestId &&
+      authRevisionRef.current === authRevision;
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!isCurrentRequest()) return;
+      if (!session?.user?.id || !session.access_token) {
+        toast({ title: t('common.signIn', 'Sign in'), variant: 'destructive' });
+        return;
+      }
+
+      const initiatingUserId = session.user.id;
+      authUserIdRef.current = initiatingUserId;
+      const { data, error } = await supabase.functions.invoke('export-my-data', {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (error) throw error;
+      if (!isCurrentRequest()) return;
+      const exportedUserId = (data as { user?: { id?: string } } | null)?.user?.id;
+      if (exportedUserId !== initiatingUserId) {
+        throw new Error(t(
+          'profile.danger.cloudExportIdentityMismatch',
+          'The export did not match the signed-in account. Please try again.',
+        ));
+      }
+
+      const { data: { session: activeSession } } = await supabase.auth.getSession();
+      if (
+        !isCurrentRequest() ||
+        !activeSession?.access_token ||
+        activeSession.user.id !== initiatingUserId
+      ) return;
+
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      downloadBlob(blob, `askmukthiguru-cloud-export-${new Date().toISOString().slice(0, 10)}.json`);
+      toast({ title: t('profile.danger.cloudExported', 'Cloud data exported') });
+    } catch (e) {
+      if (isCurrentRequest()) {
+        toast({ title: t('profile.danger.exportFailed', 'Export failed'), description: e instanceof Error ? e.message : t('common.unknown', 'Unknown error'), variant: 'destructive' });
+      }
+    }
   };
 
   const handleClearLocalData = () => {
@@ -110,29 +188,35 @@ export const AccountDataCard = () => {
             <Button
               variant="outline"
               className="flex-1 gap-2 rounded-xl min-h-[44px] border-hairline"
-              onClick={async () => {
-                try {
-                  const { data: { session } } = await supabase.auth.getSession();
-                  if (!session) return toast({ title: t('common.signIn', 'Sign in'), variant: 'destructive' });
-                  const { data, error } = await supabase.functions.invoke('export-my-data');
-                  if (error) throw error;
-                  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `askmukthiguru-cloud-export-${new Date().toISOString().slice(0, 10)}.json`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                  toast({ title: t('profile.danger.cloudExported', 'Cloud data exported') });
-                } catch (e) {
-                  toast({ title: t('profile.danger.exportFailed', 'Export failed'), description: e instanceof Error ? e.message : t('common.unknown', 'Unknown error'), variant: 'destructive' });
-                }
-              }}
+              onClick={handleCloudExport}
             >
               <Download className="w-4 h-4" /> {t('profile.danger.exportCloudData', 'Export cloud data')}
             </Button>
           </div>
         </div>
+
+        {!Capacitor.isNativePlatform() && (
+          <div className="pt-4 border-t border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h4 className="text-[10px] uppercase tracking-[0.14em] font-medium text-muted-foreground">
+                {t('profile.danger.cookiePreferencesLabel', 'Privacy & cookie choices')}
+              </h4>
+              <p className="text-xs text-muted-foreground">
+                {t('profile.danger.cookieSettingsHint', 'Review strictly necessary storage and optional analytics.')}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="gap-2 rounded-xl min-h-[40px] border-hairline shrink-0 self-start sm:self-auto"
+              onClick={() => openCookieSettings()}
+            >
+              <Cookie className="w-4 h-4" aria-hidden="true" />
+              {t('common.cookieSettings', 'Cookie settings')}
+            </Button>
+          </div>
+        )}
 
         <div className="pt-4 border-t border-hairline space-y-3">
           <h4 className="text-[10px] uppercase tracking-[0.14em] font-medium text-destructive/80">{t('profile.danger.zone', 'Danger zone')}</h4>

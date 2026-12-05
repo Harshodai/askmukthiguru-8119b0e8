@@ -130,6 +130,11 @@ _CELERY_ALLOWED_QUEUES = frozenset(
     {"ingestion", "embedding", "indexing", "okf", "memory", "editorial"}
 )
 # Cost mode: Railway cron starts a `celery-on-demand` run every 5 minutes. It
+# (Note 2026-12-04: the live Railway cron observed 2026-11-29 and 2026-12-03 is
+# `0 0 * * *`, once a day, not every 5 minutes; see
+# docs/engineering/RAILWAY_PRERELEASE_RUNBOOK_PR130.md. Queued work can wait up
+# to ~24 h between runs. The target is a continuous worker plus one Beat; the
+# owner sets the cadence in Railway, nothing in this file changes it.)
 # exits at once when nothing is queued, otherwise runs a worker until the queues
 # stay empty. It also drains `celery`, the default queue that holds unrouted
 # tasks (retention, win-back, cache prune); it is kept out of

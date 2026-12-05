@@ -455,6 +455,19 @@ export const MemoryManager = () => {
   return (
     <div className="space-y-6">
 
+      {/* ── Privacy, Saving & Teaching Transparency ──────────────────────── */}
+      <div className="rounded-2xl border border-hairline bg-muted/25 px-4 py-3 text-xs text-muted-foreground leading-relaxed space-y-1">
+        <p className="font-medium text-foreground">
+          {t('memory.transparencyTitle', 'What is saved, how consent works, and how teachings stay accurate')}
+        </p>
+        <p>
+          {t(
+            'memory.transparencyBody',
+            'Only when memory is active do reflections, your guiding note, and personal wisdom map links save to your signed-in cloud account; device settings stay local. Pausing stops new memory capture from chat, and you can edit, export, or erase everything anytime. Saved memory only shapes assistant framing — recorded teacher quotes always stay word-for-word and source-linked.',
+          )}
+        </p>
+      </div>
+
       {/* ── Approval Notification Banner ─────────────────────────────────── */}
       {hasConsent !== true && (
         <div className="bg-gradient-to-r from-ojas/10 via-ojas/5 to-background border border-ojas/25 rounded-2xl p-4 shadow-sm">

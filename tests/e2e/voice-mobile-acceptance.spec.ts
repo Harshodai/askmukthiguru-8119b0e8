@@ -263,6 +263,13 @@ test.describe('Workstream B: Voice & Mobile Acceptance', () => {
       });
     });
 
+    // Force the documented native-speech fallback so the cancellation check
+    // observes a started utterance rather than stopping while `/tts` is still
+    // awaiting a response.
+    await page.route(/\/api\/speech\/tts(?:\?.*)?$/, async (route) => {
+      await route.fulfill({ status: 503, contentType: 'application/json', body: '{"detail":"synthetic fallback"}' });
+    });
+
     await page.route(/\/api\/chat\/stream/, async (route) => {
       const payload = route.request().postDataJSON() as { user_message?: string };
       const msg = payload?.user_message ?? '';
@@ -354,6 +361,11 @@ test.describe('Workstream B: Voice & Mobile Acceptance', () => {
       const readAloudBtn = page.getByRole('button', { name: /read aloud/i }).last();
       await expect(readAloudBtn).toBeVisible({ timeout: 5_000 });
       await readAloudBtn.click();
+      await page.waitForFunction(
+        () => ((window as unknown as { __ttsSpeakCalls?: number }).__ttsSpeakCalls ?? 0) > 0,
+        undefined,
+        { timeout: 5_000 },
+      );
       const stopReadingBtn = page.getByRole('button', { name: /stop reading/i }).first();
       await expect(stopReadingBtn).toBeVisible({ timeout: 5_000 });
       await stopReadingBtn.click();
@@ -365,9 +377,9 @@ test.describe('Workstream B: Voice & Mobile Acceptance', () => {
       expect(ttsStats.speakCalls).toBeGreaterThanOrEqual(1);
       expect(ttsStats.cancelCalls).toBeGreaterThanOrEqual(1);
 
-      // 3. VoiceModeModal opens, surfaces mic denial error cleanly, and closes back to text
-      await page.getByRole('button', { name: /more actions/i }).click();
-      await page.getByRole('menuitem', { name: /^voice$/i }).click();
+      // 3. Open the dedicated voice conversation mode from the composer. The
+      // More actions menu only exposes attachments and voice-output settings.
+      await page.getByTestId('open-voice-mode-button').click();
       const voiceModal = page.getByTestId('voice-mode-modal');
       await expect(voiceModal).toBeVisible({ timeout: 5_000 });
       await expect(voiceModal.getByText(/Microphone access denied/i).first()).toBeVisible({ timeout: 5_000 });

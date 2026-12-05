@@ -43,6 +43,7 @@ from services.auth_service import (  # auth guard
     require_aal2,
 )
 from services.ontology_exporter import OntologyExporter
+from services.personalization.restore_fence import require_restore_replay_complete
 from services.tenant_context import TenantContext, get_tenant_id_from_user
 
 logger = logging.getLogger(__name__)
@@ -410,7 +411,12 @@ _KG_SUBGRAPH_RATE_LIMITER = TTLRateLimiter(ttl=60.0, max_requests=30)
 _KG_PERSONAL_RATE_LIMITER = TTLRateLimiter(ttl=60.0, max_requests=15)
 
 
-@router.get("/kg/personal-subgraph", response_model=SubgraphResponse)
+# Personal graph only: the public /kg/subgraph and ontology routes stay unfenced.
+@router.get(
+    "/kg/personal-subgraph",
+    response_model=SubgraphResponse,
+    dependencies=[Depends(require_restore_replay_complete)],
+)
 async def kg_personal_subgraph(
     request: Request,
     query: str = Query("", max_length=200),

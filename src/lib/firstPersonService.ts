@@ -85,6 +85,33 @@ export type FirstPersonCitation = z.infer<typeof firstPersonCitationSchema>;
 export type FirstPersonStatus = z.infer<typeof firstPersonStatusSchema>;
 export type FirstPersonResponse = z.infer<typeof firstPersonResponseSchema>;
 
+export const teachingsLibraryItemSchema = z.object({
+  evidence_id: z.string(),
+  source_id: z.string(),
+  source_url: z.string(),
+  title: z.string(),
+  teacher: z.string(),
+  speaker_verified: z.boolean(),
+  start_ms: z.number().nullable().optional(),
+  end_ms: z.number().nullable().optional(),
+  duration_ms: z.number().nullable().optional(),
+  excerpt: z.string(),
+  pedagogical_role: z.string(),
+  concepts: z.array(z.string()).default([]),
+  rights_status: z.string(),
+});
+
+export const teachingsLibraryResponseSchema = z.object({
+  items: z.array(teachingsLibraryItemSchema),
+  total: z.number().int().min(0),
+  available: z.boolean(),
+  degraded_reason: z.string().nullable().optional(),
+  available_teachers: z.array(z.object({ id: z.string(), label: z.string() })).optional(),
+});
+
+export type TeachingsLibraryItem = z.infer<typeof teachingsLibraryItemSchema>;
+export type TeachingsLibraryResponse = z.infer<typeof teachingsLibraryResponseSchema>;
+
 export type FirstPersonErrorCode =
   | 'disabled'      // 404 — FIRST_PERSON_ROUTE_ENABLED / FIRST_PERSON_MODE is off
   | 'rate_limited'  // 429
@@ -112,35 +139,31 @@ export interface QueryFirstPersonOptions {
   signal?: AbortSignal;
 }
 
-export async function queryFirstPerson(
-  query: string,
-  options?: QueryFirstPersonOptions,
-): Promise<FirstPersonResponse> {
-  const endpoint = `${BACKEND_URL}/api/first-person/query`;
-  const token = await getAccessToken();
+export interface FetchTeachingsLibraryOptions {
+  q?: string;
+  topic?: string;
+  teacher?: string;
+  pedagogicalRole?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}
 
+async function fetchValidatedFirstPerson<T>(
+  endpoint: string,
+  init: RequestInit,
+  schema: { safeParse: (data: unknown) => { success: true; data: T } | { success: false } },
+  messages: { disabled: string; unavailable: string },
+): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        query,
-        teacher_id: options?.teacherId ?? 'both',
-        max_clips: options?.maxClips ?? 3,
-      }),
-      signal: options?.signal,
-    });
+    response = await fetch(endpoint, init);
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
     throw new FirstPersonError('network', 'Could not reach the backend. Check your connection and try again.');
   }
 
   if (response.status === 404) {
-    throw new FirstPersonError('disabled', 'First-person verbatim mode is currently disabled.', 404);
+    throw new FirstPersonError('disabled', messages.disabled, 404);
   }
   if (response.status === 429) {
     const retryAfter = Number(response.headers.get('Retry-After'));
@@ -152,7 +175,7 @@ export async function queryFirstPerson(
     );
   }
   if (response.status === 503) {
-    throw new FirstPersonError('unavailable', 'First-person retrieval is temporarily unavailable.', 503);
+    throw new FirstPersonError('unavailable', messages.unavailable, 503);
   }
   if (!response.ok) {
     throw new FirstPersonError('unavailable', `Unexpected error (${response.status}).`, response.status);
@@ -165,9 +188,78 @@ export async function queryFirstPerson(
     throw new FirstPersonError('invalid_response', 'The server returned an unparseable response.');
   }
 
-  const parsed = firstPersonResponseSchema.safeParse(data);
+  const parsed = schema.safeParse(data);
   if (!parsed.success) {
     throw new FirstPersonError('invalid_response', 'The server returned an unexpected response shape.');
   }
   return parsed.data;
+}
+
+export async function queryFirstPerson(
+  query: string,
+  options?: QueryFirstPersonOptions,
+): Promise<FirstPersonResponse> {
+  const endpoint = `${BACKEND_URL}/api/first-person/query`;
+  const token = await getAccessToken();
+
+  return fetchValidatedFirstPerson(
+    endpoint,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        query,
+        teacher_id: options?.teacherId ?? 'both',
+        max_clips: options?.maxClips ?? 3,
+      }),
+      signal: options?.signal,
+    },
+    firstPersonResponseSchema,
+    {
+      disabled: 'First-person verbatim mode is currently disabled.',
+      unavailable: 'First-person retrieval is temporarily unavailable.',
+    },
+  );
+}
+
+export async function fetchTeachingsLibrary(
+  options?: FetchTeachingsLibraryOptions,
+): Promise<TeachingsLibraryResponse> {
+  const params = new URLSearchParams();
+  const q = options?.q?.trim();
+  const topic = options?.topic?.trim();
+  const teacher = options?.teacher?.trim();
+  const role = options?.pedagogicalRole?.trim();
+
+  if (q) params.set('q', q);
+  if (topic) params.set('topic', topic);
+  if (teacher && teacher.toLowerCase() !== 'all') params.set('teacher', teacher);
+  if (role && role.toLowerCase() !== 'all') params.set('pedagogical_role', role);
+  if (typeof options?.limit === 'number' && Number.isFinite(options.limit)) {
+    params.set('limit', String(options.limit));
+  }
+
+  const qs = params.toString();
+  const endpoint = `${BACKEND_URL}/api/teachings/library${qs ? `?${qs}` : ''}`;
+  const token = await getAccessToken();
+
+  return fetchValidatedFirstPerson(
+    endpoint,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      signal: options?.signal,
+    },
+    teachingsLibraryResponseSchema,
+    {
+      disabled: 'Teaching clip library is not enabled on this deployment.',
+      unavailable: 'Teaching clip library is temporarily unavailable.',
+    },
+  );
 }

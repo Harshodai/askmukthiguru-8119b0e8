@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { BookOpen, CheckCircle2, FileSearch, FileText, Lightbulb, ShieldAlert, Sparkles } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -8,6 +9,9 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchWithAuth, fetchWithAuthResponse } from "@/admin/lib/api";
 import { EditorialRenderPlayer } from "@/admin/components/EditorialRenderPlayer";
+import { ResearchWorkspacePanel } from "@/admin/components/ResearchWorkspacePanel";
+import { ProgramPlanPanel } from "@/admin/components/ProgramPlanPanel";
+import { supabase } from "@/integrations/supabase/client";
 
 interface EvidenceItem {
   evidence_id: string;
@@ -108,6 +112,7 @@ interface EditorialProject {
   title: string;
   topic: string;
   status: string;
+  target_format?: string;
   approved_by?: string | null;
   approved_script_id?: string | null;
   script_evidence_status: "no_script" | "eligible" | "ineligible" | "unavailable";
@@ -118,15 +123,28 @@ interface EditorialProject {
   outline?: { outline_id: string; sections: OutlineSectionSummary[] } | null;
 }
 
+function safeResearchSource(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password ? parsed.href : null;
+  } catch { return null; }
+}
+
 function withUnavailableScriptEvidence(project: EditorialProject): EditorialProject {
   return project.script ? { ...project, script_evidence_status: "unavailable" } : project;
 }
 
-export default function EditorialWorkbenchPage() {
+function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
+  const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState("research");
   const [topic, setTopic] = useState("Dissolving suffering and emotional hurt");
   const [objective, setObjective] = useState("Create a deeply sourced 10-minute teaching exploration");
   const [teacherScope, setTeacherScope] = useState("");
+  const [retreatTheme, setRetreatTheme] = useState("");
+  const [retreatAudience, setRetreatAudience] = useState("");
+  const [retreatGoal, setRetreatGoal] = useState("");
+  const [retreatMinutes, setRetreatMinutes] = useState("");
+  const retreatAttempt = useRef<{ key: string; project?: EditorialProject; uncertain: boolean } | null>(null);
   const [dossier, setDossier] = useState<DossierResponse | null>(null);
   const [savedDossier, setSavedDossier] = useState(false);
   const [opportunities, setOpportunities] = useState<OpportunityItem[]>([]);
@@ -134,17 +152,36 @@ export default function EditorialWorkbenchPage() {
   const [blockType, setBlockType] = useState<ScriptBlock["block_type"]>("exact_quote");
   const [attributedTeacher, setAttributedTeacher] = useState("");
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
+  // Bumped on every user selection and on each run start. An async research result only
+  // auto-selects its first evidence item if no newer action happened, so a slow response
+  // cannot overwrite the evidence the editor chose by hand (stale-write guard).
+  const evidenceSelectionGeneration = useRef(0);
   const [factCheck, setFactCheck] = useState<FactCheckResponse | null>(null);
   const [activeProject, setActiveProject] = useState<EditorialProject | null>(null);
+  const dossierDownloadGeneration = useRef(0);
+  const renderDownloadGeneration = useRef(0);
+  const renderDownloadPending = useRef(false);
+  useEffect(() => {
+    renderDownloadGeneration.current += 1;
+    if (renderDownloadPending.current) {
+      renderDownloadPending.current = false;
+      setLoading(false);
+    }
+  }, [activeProject?.project_id]);
+  useEffect(() => () => { renderDownloadGeneration.current += 1; }, []);
+  useEffect(() => { dossierDownloadGeneration.current += 1; }, [activeProject?.project_id]);
+  useEffect(() => () => { dossierDownloadGeneration.current += 1; }, []);
   const [approvalNotes, setApprovalNotes] = useState("");
   const [projects, setProjects] = useState<EditorialProject[]>([]);
   const [renders, setRenders] = useState<EditorialRender[]>([]);
   const [previewRenderId, setPreviewRenderId] = useState<string | null>(null);
   const [sequenceDraft, setSequenceDraft] = useState<SequenceDraftItem[]>([]);
   const [loading, setLoading] = useState(false);
+  useEffect(() => { onBusyChange(loading); }, [loading, onBusyChange]);
   const [error, setError] = useState<string | null>(null);
 
   const runResearch = async () => {
+    const selectionGeneration = ++evidenceSelectionGeneration.current;
     setLoading(true);
     setError(null);
     try {
@@ -162,7 +199,7 @@ export default function EditorialWorkbenchPage() {
       if (res.lane_errors && res.lane_errors.length > 0) {
         setError(`Some evidence lanes failed: ${res.lane_errors.join("; ")}`);
       }
-      if (res.evidence_items.length > 0) {
+      if (res.evidence_items.length > 0 && evidenceSelectionGeneration.current === selectionGeneration) {
         setSelectedEvidenceId(res.evidence_items[0].evidence_id);
       }
     } catch (e) {
@@ -217,31 +254,46 @@ export default function EditorialWorkbenchPage() {
     }
   };
 
-  const createAndBuildProjectBrief = async () => {
+  const createAndBuildProjectBrief = async (context?: { topic: string; objective: string; targetFormat: string }) => {
+    const selectionGeneration = ++evidenceSelectionGeneration.current;
     setLoading(true);
     setError(null);
     try {
-      const created = await fetchWithAuth<EditorialProject>("/api/editorial/projects", {
-        method: "POST",
-        body: JSON.stringify({ title: topic, topic, objective }),
-      });
+      const projectTopic = context?.topic ?? topic;
+      const projectObjective = context?.objective ?? objective;
+      const key = JSON.stringify([projectTopic, projectObjective, context?.targetFormat, teacherScope]);
+      if (context && retreatAttempt.current && retreatAttempt.current.key !== key) retreatAttempt.current = null;
+      if (context && retreatAttempt.current?.uncertain) {
+        throw new Error(t('editorial.retreat.uncertain', 'Project creation could not be confirmed. Load projects and check before trying again.'));
+      }
+      if (context && !retreatAttempt.current) retreatAttempt.current = { key, uncertain: true };
+      const created = retreatAttempt.current?.key === key && retreatAttempt.current.project
+        ? retreatAttempt.current.project
+        : await fetchWithAuth<EditorialProject>("/api/editorial/projects", {
+          method: "POST",
+          body: JSON.stringify({ title: projectTopic, topic: projectTopic, objective: projectObjective,
+            ...(context ? { target_format: context.targetFormat } : {}) }),
+        });
+      if (context && retreatAttempt.current) { retreatAttempt.current.project = created; retreatAttempt.current.uncertain = false; }
       setActiveProject(created);
       setRenders([]);
       setPreviewRenderId(null);
       setSequenceDraft([]);
-      setProjects((current) => [created, ...current]);
+      setProjects((current) => [created, ...current.filter((project) => project.project_id !== created.project_id)]);
       const researched = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/dossier`, {
         method: "POST",
-        body: JSON.stringify({ topic, objective, teacher_scope: teacherScope || null, max_evidence: 15 }),
+        body: JSON.stringify({ topic: projectTopic, objective: projectObjective, teacher_scope: teacherScope || null, max_evidence: 15 }),
       });
       setActiveProject(researched);
       if (researched.dossier) {
         const projectDossier = researched.dossier;
         setDossier(projectDossier);
         setSavedDossier(true);
-        setSelectedEvidenceId((current) => projectDossier.evidence_items.some(
-          (item) => item.evidence_id === current,
-        ) ? current : (projectDossier.evidence_items[0]?.evidence_id ?? ""));
+        if (evidenceSelectionGeneration.current === selectionGeneration) {
+          setSelectedEvidenceId((current) => projectDossier.evidence_items.some(
+            (item) => item.evidence_id === current,
+          ) ? current : (projectDossier.evidence_items[0]?.evidence_id ?? ""));
+        }
       }
       const briefed = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/brief`, {
         method: "POST",
@@ -254,8 +306,44 @@ export default function EditorialWorkbenchPage() {
       setProjects((current) => current.map((project) =>
         project.project_id === outlined.project_id ? outlined : project
       ));
+      if (context) setActiveTab("script");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create editorial brief & outline");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const prepareRetreat = () => {
+    const theme = retreatTheme.trim();
+    const audience = retreatAudience.trim();
+    const goal = retreatGoal.trim();
+    const minutes = Number(retreatMinutes);
+    if (theme.length < 2 || !audience || !goal || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      setError(t('editorial.retreat.invalid', 'Enter a theme, audience, goal and duration between 1 and 1440 minutes.'));
+      return;
+    }
+    const context = `Audience: ${audience}\nSession goal: ${goal}\nDuration: ${minutes} minutes`;
+    if (theme.length > 200 || context.length > 1000) {
+      setError(t('editorial.retreat.tooLong', 'Please shorten the session details.'));
+      return;
+    }
+    void createAndBuildProjectBrief({ topic: theme, objective: context, targetFormat: 'retreat_session' });
+  };
+
+  // Unfinished retreat drafts live on the server (the project snapshot is the durable draft),
+  // so a reload or a failed run is resumed from what was already saved instead of starting over.
+  const unfinishedRetreats = projects.filter((project) => project.target_format === "retreat_session" && !project.outline);
+  const resumeRetreat = async (projectId: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      await fetchWithAuth(`/api/editorial/projects/${encodeURIComponent(projectId)}/retreat/resume`, { method: "POST" });
+      const refreshed = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${encodeURIComponent(projectId)}`);
+      setActiveProject(refreshed);
+      setProjects((current) => current.map((project) => project.project_id === refreshed.project_id ? refreshed : project));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('editorial.retreat.resumeError', 'The draft could not be resumed. Try again.'));
     } finally {
       setLoading(false);
     }
@@ -421,42 +509,80 @@ export default function EditorialWorkbenchPage() {
 
   const downloadRender = async (renderId: string) => {
     if (!activeProject) return;
+    const generation = ++renderDownloadGeneration.current;
+    renderDownloadPending.current = true;
     setLoading(true);
     setError(null);
     try {
       const path = `/api/editorial/projects/${activeProject.project_id}/renders/${renderId}/artifact`;
       const response = await fetchWithAuthResponse(path);
-      const href = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (generation !== renderDownloadGeneration.current) return;
+      const href = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = href;
       link.download = `editorial-${renderId}.mp4`;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
     } catch (e) {
+      if (generation !== renderDownloadGeneration.current) return;
       setError(e instanceof Error ? e.message : "The editorial artifact could not be downloaded");
     } finally {
-      setLoading(false);
+      if (generation === renderDownloadGeneration.current) {
+        renderDownloadPending.current = false;
+        setLoading(false);
+      }
     }
+  };
+
+  const downloadDossier = async () => {
+    if (!activeProject || !savedDossier) return;
+    const projectId = activeProject.project_id;
+    const generation = ++dossierDownloadGeneration.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetchWithAuthResponse(`/api/editorial/projects/${projectId}/dossier/export`);
+      const blob = await response.blob();
+      if (generation !== dossierDownloadGeneration.current) return;
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = "research-dossier.json";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
+    } catch (e) {
+      if (generation !== dossierDownloadGeneration.current) return;
+      setError(e instanceof Error ? e.message : "The dossier could not be exported.");
+    } finally { if (generation === dossierDownloadGeneration.current) setLoading(false); }
   };
 
   const downloadCaptions = async (renderId: string, format: "vtt" | "srt" | "json" = "vtt") => {
     if (!activeProject) return;
+    const generation = ++renderDownloadGeneration.current;
+    renderDownloadPending.current = true;
     setLoading(true);
     setError(null);
     try {
       const suffix = format === "vtt" ? "" : `?format=${format}`;
       const path = `/api/editorial/projects/${activeProject.project_id}/renders/${renderId}/captions${suffix}`;
       const response = await fetchWithAuthResponse(path);
-      const href = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (generation !== renderDownloadGeneration.current) return;
+      const href = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = href;
       link.download = `editorial-${renderId}.${format === "json" ? "captions.json" : format}`;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
     } catch (e) {
+      if (generation !== renderDownloadGeneration.current) return;
       setError(e instanceof Error ? e.message : "The editorial captions could not be downloaded");
     } finally {
-      setLoading(false);
+      if (generation === renderDownloadGeneration.current) {
+        renderDownloadPending.current = false;
+        setLoading(false);
+      }
     }
   };
 
@@ -519,6 +645,32 @@ export default function EditorialWorkbenchPage() {
           {error}
         </div>
       )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('editorial.retreat.title', 'Retreat session preparation')}</CardTitle>
+          <CardDescription>{t('editorial.retreat.description', 'Create a research dossier and a starting outline for a session. The outline is a template, not a timed agenda; review and edit the script before use.')}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-sm"><span>{t('editorial.retreat.theme', 'Session theme')}</span><Input value={retreatTheme} onChange={(event) => setRetreatTheme(event.target.value)} maxLength={200} /></label>
+            <label className="space-y-1 text-sm"><span>{t('editorial.retreat.audience', 'Audience')}</span><Input value={retreatAudience} onChange={(event) => setRetreatAudience(event.target.value)} maxLength={300} /></label>
+            <label className="space-y-1 text-sm"><span>{t('editorial.retreat.goal', 'Session goal')}</span><Input value={retreatGoal} onChange={(event) => setRetreatGoal(event.target.value)} maxLength={600} /></label>
+            <label className="space-y-1 text-sm"><span>{t('editorial.retreat.duration', 'Duration in minutes')}</span><Input type="number" min={1} max={1440} value={retreatMinutes} onChange={(event) => setRetreatMinutes(event.target.value)} /></label>
+          </div>
+          <Button type="button" disabled={loading} onClick={prepareRetreat}>{t('editorial.retreat.create', 'Prepare draft session')}</Button>
+          <p className="text-xs text-muted-foreground">{t('editorial.retreat.notice', 'This creates a draft. Sources and content require review; nothing is approved or published automatically.')}</p>
+          {unfinishedRetreats.length > 0 && <div className="space-y-2 border-t pt-3 text-sm">
+            <p className="font-medium">{t('editorial.retreat.unfinished', 'Unfinished retreat drafts')}</p>
+            {unfinishedRetreats.map((project) => <div key={project.project_id} className="flex items-center justify-between gap-2">
+              <span>{project.title}</span>
+              <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => void resumeRetreat(project.project_id)}>{t('editorial.retreat.resume', 'Resume draft')}</Button>
+            </div>)}
+          </div>}
+        </CardContent>
+      </Card>
+      <ResearchWorkspacePanel canWrite />
+      {activeProject && <ProgramPlanPanel projectId={activeProject.project_id} canWrite />}
 
       <Tabs
         value={activeTab}
@@ -592,6 +744,7 @@ export default function EditorialWorkbenchPage() {
                 </CardHeader>
                 <CardContent className="space-y-3 max-h-[420px] overflow-y-auto">
                   {savedDossier && <p className="text-sm text-muted-foreground">Saved research snapshot. Source eligibility may have changed.</p>}
+                  {savedDossier && activeProject && <Button type="button" variant="outline" disabled={loading} onClick={() => void downloadDossier()}>Download checked dossier</Button>}
                   {Boolean(dossier.potential_conflicts?.length) && (
                     <div className="rounded-md border p-3 text-sm" role="note">
                       <p className="font-medium">Sources may disagree. Review both excerpts before making a claim.</p>
@@ -617,6 +770,7 @@ export default function EditorialWorkbenchPage() {
                         </div>
                       </div>
                       <p className="text-muted-foreground text-xs leading-relaxed">{ev.text}</p>
+                      {safeResearchSource(ev.source_url) && <a href={safeResearchSource(ev.source_url)!} target="_blank" rel="noopener noreferrer" className="inline-block text-ojas-ink underline break-all">Open original source <span className="sr-only">(opens in a new tab)</span></a>}
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <span className="font-mono text-[11px] text-muted-foreground truncate">{ev.evidence_id}</span>
                         <Button
@@ -624,6 +778,7 @@ export default function EditorialWorkbenchPage() {
                           variant="outline"
                           size="sm"
                           onClick={() => {
+                            evidenceSelectionGeneration.current += 1;
                             setSelectedEvidenceId(ev.evidence_id);
                             if (ev.teacher_id) setAttributedTeacher(ev.teacher_id);
                             setScriptText(ev.text);
@@ -690,7 +845,10 @@ export default function EditorialWorkbenchPage() {
                   <option value="proposed_connection">Proposed Connection</option>
                 </select>
                 <Input value={attributedTeacher} onChange={(e) => setAttributedTeacher(e.target.value)} placeholder="Attributed teacher id (required for quotes)" />
-                <Input value={selectedEvidenceId} onChange={(e) => setSelectedEvidenceId(e.target.value)} placeholder="Evidence ID" />
+                <Input value={selectedEvidenceId} onChange={(e) => {
+                  evidenceSelectionGeneration.current += 1;
+                  setSelectedEvidenceId(e.target.value);
+                }} placeholder="Evidence ID" />
               </div>
               <Textarea
                 rows={4}
@@ -702,7 +860,7 @@ export default function EditorialWorkbenchPage() {
                 <Button onClick={runFactCheck} disabled={loading || !dossier}>
                   Verify Claim & Attribution
                 </Button>
-                <Button variant="outline" onClick={createAndBuildProjectBrief} disabled={loading}>
+                <Button variant="outline" onClick={() => void createAndBuildProjectBrief()} disabled={loading}>
                   Create Project, Brief & Outline
                 </Button>
                 <Button variant="secondary" onClick={() => attachProjectScript()} disabled={loading || !activeProject || (!dossier && !activeProject?.dossier)}>
@@ -721,8 +879,10 @@ export default function EditorialWorkbenchPage() {
                     className="rounded-md border bg-background p-2 text-sm"
                     aria-label="Choose an editorial project"
                     value={activeProject?.project_id ?? ""}
-                    disabled={loading}
                     onChange={(event) => {
+                      evidenceSelectionGeneration.current += 1;
+                      dossierDownloadGeneration.current += 1;
+                      setLoading(false);
                       const project = projects.find((candidate) => candidate.project_id === event.target.value) ?? null;
                       setActiveProject(project);
                       setDossier(project?.dossier ?? null);
@@ -958,4 +1118,172 @@ export default function EditorialWorkbenchPage() {
       </Tabs>
     </div>
   );
+}
+
+
+interface OrganizationOption {
+  id: string;
+  name: string;
+  permissions: string[];
+}
+
+interface OrganizationProjectSummary {
+  project_id: string;
+  title: string;
+  topic: string;
+  status: string;
+}
+
+interface OrganizationProjectDetail extends OrganizationProjectSummary {
+  has_dossier: boolean;
+  script_evidence_status: "no_script" | "eligible" | "ineligible" | "unavailable";
+  script?: { script_id: string; blocks: Array<{ block_id: string; text: string }> };
+}
+
+function OrganizationProjects({ organization }: { organization: OrganizationOption }) {
+  const { t } = useTranslation();
+  const [projects, setProjects] = useState<OrganizationProjectSummary[]>([]);
+  const [project, setProject] = useState<OrganizationProjectDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, []);
+  const headers = { "X-Organization-ID": organization.id };
+  // Explicit grant from the membership list; the server re-checks it on every write.
+  // (UI gate only; authorization is enforced by the server per organization on every write.)
+  const canWrite = organization.permissions.includes("editorial.write");
+  const [newTitle, setNewTitle] = useState("");
+
+  // Creates a project inside the selected organization (X-Organization-ID header scopes the
+  // write server-side). Generation guard drops stale results if the org view changed meanwhile.
+  const createProject = async () => {
+    const current = ++generation.current;
+    setError(null);
+    try {
+      await fetchWithAuth("/api/editorial/projects", {
+        method: "POST", headers, body: JSON.stringify({ title: newTitle.trim(), topic: newTitle.trim() }),
+      });
+      if (current !== generation.current) return;
+      setNewTitle("");
+      await loadProjects();
+    } catch (e) {
+      if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.workspace.error", "The request could not be completed."));
+    }
+  };
+
+  const loadProjects = async () => {
+    const current = ++generation.current;
+    setProject(null);
+    setProjects([]);
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await fetchWithAuth<{ projects: OrganizationProjectSummary[] }>("/api/editorial/projects", { headers });
+      if (current === generation.current) setProjects(result.projects);
+    } catch (e) {
+      if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.organizations.projectsError", "Projects could not be loaded."));
+    } finally {
+      if (current === generation.current) setLoading(false);
+    }
+  };
+
+  const selectProject = async (id: string) => {
+    const current = ++generation.current;
+    setProject(null);
+    setError(null);
+    if (!id) { setLoading(false); return; }
+    setLoading(true);
+    try {
+      const result = await fetchWithAuth<OrganizationProjectDetail>(`/api/editorial/projects/${encodeURIComponent(id)}`, { headers });
+      if (current === generation.current) setProject(result);
+    } catch (e) {
+      if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.organizations.projectError", "Project could not be loaded."));
+    } finally {
+      if (current === generation.current) setLoading(false);
+    }
+  };
+
+  return <section className="space-y-4" aria-label="Organization projects">
+    <h1 className="text-2xl font-semibold">Editorial Intelligence Workbench</h1>
+    <p className="text-sm text-muted-foreground">{organization.name}: {canWrite ? t("editorial.workspace.writeNote", "You can create projects, collections and program plans in this organization.") : t("editorial.organizations.projectsReadOnly", "Projects are read-only.")} {t("editorial.organizations.readOnly", "Editing, research, exports and media are unavailable in organization workspaces.")}</p>
+    {error && <p role="alert">{error}</p>}
+    <Button onClick={() => void loadProjects()} disabled={loading || !organization.permissions.includes("editorial.read")}>{t("editorial.organizations.loadProjects", "Load Projects")}</Button>
+    {canWrite && <div className="flex gap-2">
+      <Input aria-label={t("editorial.workspace.projectTitle", "Project title")} placeholder={t("editorial.workspace.projectTitle", "Project title")} value={newTitle} maxLength={200} onChange={(e) => setNewTitle(e.target.value)} />
+      <Button type="button" disabled={newTitle.trim().length < 2} onClick={() => void createProject()}>{t("editorial.workspace.createProject", "Create project")}</Button>
+    </div>}
+    {!organization.permissions.includes("editorial.read") && <p>{t("editorial.organizations.noPermission", "You do not have permission to view projects in this organization.")}</p>}
+    {projects.length > 0 && <label className="block text-sm">{t("editorial.organizations.chooseProject", "Choose an editorial project")}
+      <select className="ml-2 rounded-md border bg-background p-2" defaultValue="" onChange={(event) => void selectProject(event.target.value)}>
+        <option value="">{t("editorial.organizations.chooseProjectShort", "Choose a project")}</option>
+        {projects.map((item) => <option key={item.project_id} value={item.project_id}>{item.title} · {item.status}</option>)}
+      </select>
+    </label>}
+    {project && <Card><CardHeader><CardTitle>{project.title}</CardTitle><CardDescription>{project.topic} · {project.status}</CardDescription></CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {project.has_dossier && <p className="font-medium">{t("editorial.organizations.savedResearch", "Saved research")}</p>}
+        {project.script && project.script_evidence_status === "eligible" && <><p className="font-medium">{t("editorial.organizations.scriptRevision", "Script revision")}: {project.script.script_id}</p>{project.script.blocks.map((block) => <p key={block.block_id}>{block.text}</p>)}</>}
+        {project.script_evidence_status !== "no_script" && project.script_evidence_status !== "eligible" && <p>{t("editorial.organizations.scriptUnavailable", "Script text is unavailable until its evidence is verified.")}</p>}
+        {!project.has_dossier && project.script_evidence_status === "no_script" && <p>{t("editorial.organizations.emptyProject", "No saved research or script.")}</p>}
+      </CardContent></Card>}
+    {project && organization.permissions.includes("editorial.read") && <ProgramPlanPanel key={project.project_id} projectId={project.project_id} organizationId={organization.id} canWrite={canWrite} />}
+    {organization.permissions.includes("editorial.read") && <ResearchWorkspacePanel organizationId={organization.id} canWrite={canWrite} />}
+  </section>;
+}
+
+function EditorialWorkspace() {
+  const { t } = useTranslation();
+  const [organizations, setOrganizations] = useState<OrganizationOption[] | null>(null);
+  const [organizationId, setOrganizationId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [discoveryLoading, setDiscoveryLoading] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const discoveryGeneration = useRef(0);
+  useEffect(() => () => { discoveryGeneration.current += 1; }, []);
+  const discover = async () => {
+    const current = ++discoveryGeneration.current;
+    setDiscoveryLoading(true);
+    setDiscoveryError(null);
+    try {
+      const result = await fetchWithAuth<{ organizations: OrganizationOption[] }>("/api/organizations");
+      if (current === discoveryGeneration.current) setOrganizations(result.organizations);
+    } catch (e) {
+      if (current === discoveryGeneration.current) setDiscoveryError(e instanceof Error ? e.message : t("editorial.organizations.discoveryError", "Organizations could not be loaded."));
+    } finally {
+      if (current === discoveryGeneration.current) setDiscoveryLoading(false);
+    }
+  };
+  const selected = organizations?.find((organization) => organization.id === organizationId);
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center gap-3">
+      <Button variant="outline" onClick={() => void discover()} disabled={busy || discoveryLoading || Boolean(organizationId)}>{t("editorial.organizations.find", "Find organizations")}</Button>
+      {organizations && <label className="text-sm">{t("editorial.organizations.workspace", "Workspace")}
+        <select aria-label={t("editorial.organizations.workspace", "Workspace")} className="ml-2 rounded-md border bg-background p-2" value={organizationId} disabled={busy} onChange={(event) => setOrganizationId(event.target.value)}>
+          <option value="">{t("editorial.organizations.defaultWorkspace", "Default editorial workspace")}</option>
+          {organizations.map((organization) => <option value={organization.id} key={organization.id}>{organization.name}</option>)}
+        </select>
+      </label>}
+      {organizations?.length === 0 && <span className="text-sm">{t("editorial.organizations.none", "No active organizations available.")}</span>}
+    </div>
+    {discoveryError && <p role="alert">{discoveryError}</p>}
+    {selected ? <OrganizationProjects key={selected.id} organization={selected} /> : <LegacyEditorialWorkbench onBusyChange={setBusy} />}
+  </div>;
+}
+
+export default function EditorialWorkbenchPage() {
+  const [userId, setUserId] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    let generation = 0;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      generation += 1;
+      if (active) setUserId(session?.user?.id ?? null);
+    });
+    const initial = generation;
+    void supabase.auth.getSession().then(({ data: { session } }) => {
+      if (active && generation === initial) setUserId(session?.user?.id ?? null);
+    }).catch(() => { if (active && generation === initial) setUserId(null); });
+    return () => { active = false; subscription.unsubscribe(); };
+  }, []);
+  return userId ? <EditorialWorkspace key={userId} /> : null;
 }

@@ -31,6 +31,10 @@ def _same_source(left: str, right: str) -> bool:
 
 
 def _current(citation: dict, record: EvidenceCandidate, *, verbatim: bool) -> bool:
+    # When a citation names its source, that identity must be the registry's:
+    # a matching version number on a different source is not the same evidence.
+    if citation.get("source_id") is not None and citation["source_id"] != record.source_id:
+        return False
     if (
         record.rights_status != "licensed"
         or citation.get("source_version") != record.source_version
@@ -79,30 +83,70 @@ def _canonical_evidence_enforced(items: list) -> bool:
     )
 
 
-async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
-    """Check an entire set in one read. Partial validation cannot authorize an assembled answer."""
+CURRENT = "current"
+STALE_OR_WITHDRAWN = "stale_or_withdrawn"
+REGISTRY_UNAVAILABLE = "registry_unavailable"
+
+
+def _count_registry_unavailable(site: str) -> None:
+    """Count a registry outage; total so metrics can never change the fail-closed result."""
+    try:
+        from app.metrics import CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL
+
+        CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL.labels(site=site).inc()
+    except Exception:  # noqa: BLE001 - telemetry must not raise
+        logger.debug("registry-unavailable counter unavailable")
+
+
+async def citations_verdict(citations: list, *, verbatim: bool = False) -> str:
+    """Like ``citations_current`` but says WHY a set was refused.
+
+    Both refusals abstain; the split lets callers label an outage
+    ("canonical_evidence_unavailable" / system_unavailable) instead of reporting a
+    withdrawal, and lets operators alert on the outage alone.
+    """
     if not citations:
-        return True
+        return CURRENT
     if not _canonical_evidence_enforced(citations):
-        return all(isinstance(c, (dict, str)) for c in citations)
+        ok = all(isinstance(c, (dict, str)) for c in citations)
+        return CURRENT if ok else STALE_OR_WITHDRAWN
     if not all(isinstance(c, dict) for c in citations):
-        return False
+        return STALE_OR_WITHDRAWN
     ids = [c.get("evidence_id") for c in citations]
     if not all(isinstance(eid, str) and eid.strip() for eid in ids):
-        return False
+        return STALE_OR_WITHDRAWN
     try:
         records = await asyncio.wait_for(resolve_active_candidates(ids), timeout=3.0)
-        return all(
+        ok = all(
             eid in records
             and _current(c, records[eid], verbatim=verbatim or c.get("is_verbatim") is True)
             for c, eid in zip(citations, ids, strict=True)
         )
+        return CURRENT if ok else STALE_OR_WITHDRAWN
     except (EvidenceGovernanceUnavailable, TimeoutError, ValueError, TypeError):
         logger.warning("Canonical citation validation unavailable")
-        return False
+        _count_registry_unavailable("citations")
+        return REGISTRY_UNAVAILABLE
 
 
-async def filter_current_verbatim_clips(clips: list[dict]) -> list[dict]:
+async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
+    """Check an entire set in one read. Partial validation cannot authorize an assembled answer."""
+    return await citations_verdict(citations, verbatim=verbatim) == CURRENT
+
+
+class CanonicalRegistryUnavailable(RuntimeError):
+    """The canonical registry could not be read while filtering candidates.
+
+    Raised only when a caller opts in (``raise_on_unavailable=True``) so it can
+    abstain as ``canonical_evidence_unavailable`` (system_unavailable) instead
+    of telling the seeker no teaching exists. Found by the live outage matrix
+    run of 2026-12-04 (PostgREST down abstained as no_evidence).
+    """
+
+
+async def filter_current_verbatim_clips(
+    clips: list[dict], *, raise_on_unavailable: bool = False
+) -> list[dict]:
     """Filter candidate verbatim clips against canonical active/licensed PostgreSQL records.
 
     Pre-provisioned legacy/shadow corpora without ``evidence_id`` pass through
@@ -127,6 +171,10 @@ async def filter_current_verbatim_clips(clips: list[dict]) -> list[dict]:
         records = await asyncio.wait_for(resolve_active_candidates(ids), timeout=3.0)
     except (EvidenceGovernanceUnavailable, TimeoutError, ValueError, TypeError):
         logger.warning("Canonical candidate filtering unavailable; failing closed")
+        _count_registry_unavailable("candidate_filter")
+        if raise_on_unavailable:
+            # Still fail closed (nothing is served); the caller labels the outage.
+            raise CanonicalRegistryUnavailable("canonical registry unavailable") from None
         return []
     kept: list[dict] = []
     for clip in clips:
@@ -138,8 +186,15 @@ async def filter_current_verbatim_clips(clips: list[dict]) -> list[dict]:
     return kept
 
 
-def filter_current_verbatim_clips_sync(clips: list[dict]) -> list[dict]:
-    """Synchronous bridge to ``filter_current_verbatim_clips`` for sync worker-thread pipelines."""
+def filter_current_verbatim_clips_sync(
+    clips: list[dict], *, raise_on_unavailable: bool = False
+) -> list[dict]:
+    """Synchronous bridge to ``filter_current_verbatim_clips`` for sync worker-thread pipelines.
+
+    ``raise_on_unavailable`` has the same meaning as on the async variant: the
+    registry outage surfaces as ``CanonicalRegistryUnavailable`` (still serving
+    nothing) so the caller can label it honestly.
+    """
     if not clips:
         return []
     if not _canonical_evidence_enforced(clips):
@@ -147,8 +202,13 @@ def filter_current_verbatim_clips_sync(clips: list[dict]) -> list[dict]:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(filter_current_verbatim_clips(clips))
+        return asyncio.run(
+            filter_current_verbatim_clips(clips, raise_on_unavailable=raise_on_unavailable)
+        )
     logger.warning("Sync canonical filter called on active event loop; failing closed")
+    if raise_on_unavailable:
+        # The check could not run here, which is an availability failure, not "no clip".
+        raise CanonicalRegistryUnavailable("sync canonical filter on active event loop")
     return []
 
 
@@ -289,7 +349,7 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
     def resolve(ids):
         return asyncio.run(resolve_active_candidates(ids, corpus_id=scope.corpus_id))
 
-    collection = settings.canonical_evidence_collection
+    collection = (settings.canonical_evidence_collection or "").strip()
     client = getattr(container, "qdrant_client", None)
     driver = getattr(container, "memgraph_driver", None)
     okf = None
@@ -310,7 +370,10 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
         else None,
         okf_adapter=okf,
         resolve_candidates=resolve,
-        config=HarnessConfig(store_timeout_s=max(0, deadline - asyncio.get_running_loop().time())),
+        config=HarnessConfig(
+            store_timeout_s=max(0, deadline - asyncio.get_running_loop().time()),
+            qdrant_configured=bool(collection),
+        ),
     )
     with TenantContext.scope(scope.tenant_id):
         package = await asyncio.to_thread(

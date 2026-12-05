@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Loader2,
@@ -18,6 +19,7 @@ import {
   ListChecks,
   ShieldCheck,
   Play,
+  Ban,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -28,6 +30,7 @@ import {
   listOkfReviewQueue,
   approveOkfReview,
   rejectOkfReview,
+  revokeOkfReview,
   listGovernedOkfReviews,
   upsertGovernedOkfReview,
   decideGovernedOkfReview,
@@ -39,6 +42,24 @@ import {
 import type { CorpusSyncOutboxRow, GovernedOkfReview } from "@/admin/types";
 
 const TYPES = ["teaching", "practice", "glossary", "qa", "reflection"];
+const LIFECYCLE_STATES = [
+  "draft",
+  "extracted",
+  "reviewed",
+  "approved",
+  "compiled",
+  "published",
+  "revoked",
+] as const;
+
+type ReviewStatusFilter = "pending" | "approved" | "rejected" | "revoked";
+
+const REVIEW_HEADINGS: Record<ReviewStatusFilter, string> = {
+  pending: "Pending Review",
+  approved: "Approved Entries",
+  rejected: "Rejected Entries",
+  revoked: "Revoked Entries",
+};
 
 type ReviewEntry = {
   type?: string;
@@ -80,6 +101,77 @@ function VerifiedBadge({ verified }: { verified?: { by?: string; at?: string } }
   );
 }
 
+function LifecycleStateBadge({ state }: { state?: string }) {
+  if (!state) return null;
+  const normalized = state.toLowerCase();
+  const styleClass =
+    normalized === "published"
+      ? "text-emerald-400 border-emerald-500/30"
+      : normalized === "compiled" || normalized === "approved"
+        ? "text-blue-400 border-blue-500/30"
+        : normalized === "revoked"
+          ? "text-destructive border-destructive/40"
+          : "text-amber-400 border-amber-500/30";
+  return (
+    <Badge
+      variant="outline"
+      data-testid="okf-lifecycle-badge"
+      className={styleClass}
+    >
+      {state}
+    </Badge>
+  );
+}
+
+function RevokeInlinePanel({
+  notes,
+  onNotesChange,
+  onConfirm,
+  onCancel,
+  busy,
+}: {
+  notes: string;
+  onNotesChange: (value: string) => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+  busy: boolean;
+}) {
+  return (
+    <div className="mt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-2.5">
+      <Input
+        value={notes}
+        onChange={(e) => onNotesChange(e.target.value)}
+        placeholder="Optional reviewer notes (e.g. pending source check)"
+        aria-label="Revocation notes"
+        className="h-8 text-xs flex-1"
+      />
+      <div className="flex gap-1.5 shrink-0">
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          className="h-8 px-3 text-xs"
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {busy && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" />}
+          Confirm Revoke
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8 px-3 text-xs"
+          disabled={busy}
+          onClick={onCancel}
+        >
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default function OkfManagerPage() {
   const [entries, setEntries] = useState<OkfEntry[]>([]);
   const [total, setTotal] = useState(0);
@@ -89,11 +181,19 @@ export default function OkfManagerPage() {
   const [triaging, setTriaging] = useState(false);
   const [triageResult, setTriageResult] = useState<OkfTriageResult | null>(null);
   const [typeFilter, setTypeFilter] = useState<string>("");
+  const [lifecycleFilter, setLifecycleFilter] = useState<string>("");
 
   const [reviewItems, setReviewItems] = useState<OkfReviewItem[]>([]);
-  const [reviewStatus, setReviewStatus] = useState<"pending" | "rejected">("pending");
+  const [reviewStatus, setReviewStatus] = useState<ReviewStatusFilter>("pending");
   const [reviewLoading, setReviewLoading] = useState(false);
   const [tab, setTab] = useState("entries");
+
+  const [revokeTarget, setRevokeTarget] = useState<{ scope: "entry" | "review"; id: string } | null>(
+    null,
+  );
+  const [revokeNotes, setRevokeNotes] = useState("");
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Governed OKF & Outbox state
   const [governedReviews, setGovernedReviews] = useState<GovernedOkfReview[]>([]);
@@ -111,25 +211,31 @@ export default function OkfManagerPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listOkfEntries(typeFilter || undefined);
+      const res = lifecycleFilter
+        ? await listOkfEntries(typeFilter || undefined, lifecycleFilter)
+        : await listOkfEntries(typeFilter || undefined);
       setEntries(Array.isArray(res?.entries) ? res.entries : []);
       setTotal(typeof res?.total === "number" ? res.total : (res?.entries?.length ?? 0));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Failed to load OKF entries");
+      const msg = e instanceof Error ? e.message : "Failed to load OKF entries";
+      setActionError(msg);
+      toast.error(msg);
       setEntries([]);
       setTotal(0);
     } finally {
       setLoading(false);
     }
-  }, [typeFilter]);
+  }, [typeFilter, lifecycleFilter]);
 
-  const loadReviewQueue = useCallback(async (statusFilter: "pending" | "rejected" = reviewStatus) => {
+  const loadReviewQueue = useCallback(async (statusFilter: ReviewStatusFilter = reviewStatus) => {
     setReviewLoading(true);
     try {
       const items = await listOkfReviewQueue(statusFilter);
       setReviewItems(Array.isArray(items) ? items : []);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Failed to load OKF review queue");
+      const msg = e instanceof Error ? e.message : "Failed to load OKF review queue";
+      setActionError(msg);
+      toast.error(msg);
       setReviewItems([]);
     } finally {
       setReviewLoading(false);
@@ -202,24 +308,47 @@ export default function OkfManagerPage() {
   }
 
   async function handleApprove(id: string) {
+    setActionError(null);
     try {
       const res = await approveOkfReview(id);
       const fileName = res?.file ? res.file.split("/").pop() : "entry";
       toast.success(`Approved → ${fileName ?? "entry"}`);
-      void loadReviewQueue(reviewStatus);
-      void load();
+      await Promise.all([loadReviewQueue(reviewStatus), load()]);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Approve failed");
+      const msg = e instanceof Error ? e.message : "Approve failed";
+      setActionError(msg);
+      toast.error(msg);
     }
   }
 
   async function handleReject(id: string) {
+    setActionError(null);
     try {
       await rejectOkfReview(id, "Rejected by admin");
       toast.success("Entry rejected");
-      void loadReviewQueue(reviewStatus);
+      await loadReviewQueue(reviewStatus);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Reject failed");
+      const msg = e instanceof Error ? e.message : "Reject failed";
+      setActionError(msg);
+      toast.error(msg);
+    }
+  }
+
+  async function handleRevoke(reviewId: string, notes?: string) {
+    setRevokingId(reviewId);
+    setActionError(null);
+    try {
+      const res = await revokeOkfReview(reviewId, notes?.trim() || undefined);
+      toast.success(`Entry revoked (${res?.lifecycle_state ?? "revoked"})`);
+      setRevokeTarget(null);
+      setRevokeNotes("");
+      await Promise.all([load(), loadReviewQueue(reviewStatus)]);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Revoke failed";
+      setActionError(msg);
+      toast.error(msg);
+    } finally {
+      setRevokingId(null);
     }
   }
 
@@ -345,6 +474,12 @@ export default function OkfManagerPage() {
         </div>
       </div>
 
+      {actionError && (
+        <Alert variant="destructive">
+          <AlertDescription>{actionError}</AlertDescription>
+        </Alert>
+      )}
+
       {triageResult && (
         <Card className="border-primary/20">
           <CardHeader className="pb-2">
@@ -402,20 +537,36 @@ export default function OkfManagerPage() {
         <TabsContent value="entries">
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center justify-between">
+              <CardTitle className="flex flex-wrap items-center justify-between gap-2">
                 <span>All Entries</span>
-                <select
-                  value={typeFilter}
-                  onChange={(e) => setTypeFilter(e.target.value)}
-                  className="text-sm border rounded px-2 py-1 bg-background"
-                >
-                  <option value="">All types</option>
-                  {TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Filter by lifecycle state"
+                    value={lifecycleFilter}
+                    onChange={(e) => setLifecycleFilter(e.target.value)}
+                    className="text-sm font-normal border rounded px-2 py-1 bg-background"
+                  >
+                    <option value="">All states</option>
+                    {LIFECYCLE_STATES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Filter by type"
+                    value={typeFilter}
+                    onChange={(e) => setTypeFilter(e.target.value)}
+                    className="text-sm font-normal border rounded px-2 py-1 bg-background"
+                  >
+                    <option value="">All types</option>
+                    {TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -425,36 +576,76 @@ export default function OkfManagerPage() {
                 </p>
               ) : (
                 <div className="space-y-3">
-                  {(entries ?? []).map((e, idx) => (
-                    <div
-                      key={e?.title ? `${e.title}-${idx}` : `entry-${idx}`}
-                      className="border rounded-lg p-3"
-                    >
-                      <div className="flex items-center gap-2 mb-1 flex-wrap">
-                        <Badge variant="secondary">{e?.type ?? "entry"}</Badge>
-                        <span className="font-medium">{e?.title ?? "Untitled"}</span>
-                        <VerifiedBadge verified={e?.verified} />
-                      </div>
-                      {e?.source && <p className="text-xs text-muted-foreground">{e.source}</p>}
-                      {(e?.tags?.length ?? 0) > 0 && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {(e?.tags ?? []).map((t, tIdx) => (
-                            <span
-                              key={`${t}-${tIdx}`}
-                              className="text-[10px] px-1.5 py-0.5 bg-muted rounded"
+                  {(entries ?? []).map((e, idx) => {
+                    const entryReviewId = e?.review_id;
+                    const canRevoke = Boolean(entryReviewId) && e?.lifecycle_state !== "revoked";
+                    const isRevokeOpen =
+                      revokeTarget?.scope === "entry" && revokeTarget.id === entryReviewId;
+                    return (
+                      <div
+                        key={entryReviewId || (e?.title ? `${e.title}-${idx}` : `entry-${idx}`)}
+                        className="border rounded-lg p-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 mb-1 flex-wrap">
+                            <Badge variant="secondary">{e?.type ?? "entry"}</Badge>
+                            <span className="font-medium">{e?.title ?? "Untitled"}</span>
+                            <VerifiedBadge verified={e?.verified} />
+                            <LifecycleStateBadge state={e?.lifecycle_state} />
+                          </div>
+                          {canRevoke && entryReviewId && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              className="h-7 px-2.5 text-xs shrink-0"
+                              disabled={revokingId === entryReviewId}
+                              onClick={() => {
+                                setActionError(null);
+                                setRevokeNotes("");
+                                setRevokeTarget(
+                                  isRevokeOpen ? null : { scope: "entry", id: entryReviewId },
+                                );
+                              }}
                             >
-                              {t}
-                            </span>
-                          ))}
+                              <Ban className="w-3 h-3 mr-1" />
+                              Revoke
+                            </Button>
+                          )}
                         </div>
-                      )}
-                      {e?.body_preview && (
-                        <p className="text-xs text-muted-foreground mt-2 line-clamp-2">
-                          {e.body_preview}
-                        </p>
-                      )}
-                    </div>
-                  ))}
+                        {e?.source && <p className="text-xs text-muted-foreground">{e.source}</p>}
+                        {(e?.tags?.length ?? 0) > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {(e?.tags ?? []).map((t, tIdx) => (
+                              <span
+                                key={`${t}-${tIdx}`}
+                                className="text-[10px] px-1.5 py-0.5 bg-muted rounded"
+                              >
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {e?.body_preview && (
+                          <p className="text-xs text-muted-foreground mt-2 line-clamp-2">
+                            {e.body_preview}
+                          </p>
+                        )}
+                        {isRevokeOpen && entryReviewId && (
+                          <RevokeInlinePanel
+                            notes={revokeNotes}
+                            onNotesChange={setRevokeNotes}
+                            busy={revokingId === entryReviewId}
+                            onConfirm={() => void handleRevoke(entryReviewId, revokeNotes)}
+                            onCancel={() => {
+                              setRevokeTarget(null);
+                              setRevokeNotes("");
+                            }}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </CardContent>
@@ -463,26 +654,25 @@ export default function OkfManagerPage() {
 
         <TabsContent value="review">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-2">
+            <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
               <CardTitle>
-                {reviewStatus === "pending" ? "Pending Review" : "Rejected Entries"} (
-                {(reviewItems ?? []).length})
+                {REVIEW_HEADINGS[reviewStatus]} ({(reviewItems ?? []).length})
               </CardTitle>
-              <div className="flex gap-1.5">
-                <Button
-                  size="sm"
-                  variant={reviewStatus === "pending" ? "default" : "outline"}
-                  onClick={() => setReviewStatus("pending")}
-                >
-                  Pending
-                </Button>
-                <Button
-                  size="sm"
-                  variant={reviewStatus === "rejected" ? "default" : "outline"}
-                  onClick={() => setReviewStatus("rejected")}
-                >
-                  Rejected
-                </Button>
+              <div className="flex flex-wrap gap-1.5">
+                {(["pending", "approved", "rejected", "revoked"] as const).map((statusOption) => (
+                  <Button
+                    key={statusOption}
+                    size="sm"
+                    variant={reviewStatus === statusOption ? "default" : "outline"}
+                    className="capitalize"
+                    onClick={() => {
+                      setRevokeTarget(null);
+                      setReviewStatus(statusOption);
+                    }}
+                  >
+                    {statusOption}
+                  </Button>
+                ))}
               </div>
             </CardHeader>
             <CardContent>
@@ -502,6 +692,12 @@ export default function OkfManagerPage() {
                   {(reviewItems ?? []).map((item) => {
                     const entry = getReviewEntry(item?.entry_json ?? {});
                     const sourceLabel = item.source_video_title || entry.source || item.source_video_id;
+                    const itemStatus = item.status || reviewStatus;
+                    const canRevoke =
+                      (reviewStatus === "approved" || itemStatus === "approved") &&
+                      item.lifecycle_state !== "revoked";
+                    const isRevokeOpen =
+                      revokeTarget?.scope === "review" && revokeTarget.id === item.id;
                     return (
                       <div key={item.id} className="border rounded-lg p-4 space-y-3">
                         <div className="flex items-start justify-between gap-4">
@@ -514,13 +710,16 @@ export default function OkfManagerPage() {
                               <Badge
                                 variant="outline"
                                 className={
-                                  reviewStatus === "rejected"
+                                  itemStatus === "rejected" || itemStatus === "revoked"
                                     ? "text-destructive border-destructive/40"
-                                    : "text-amber-400 border-amber-500/30"
+                                    : itemStatus === "approved"
+                                      ? "text-emerald-400 border-emerald-500/30"
+                                      : "text-amber-400 border-amber-500/30"
                                 }
                               >
-                                <AlertCircle className="w-3 h-3 mr-1" /> {reviewStatus}
+                                <AlertCircle className="w-3 h-3 mr-1" /> {itemStatus}
                               </Badge>
+                              <LifecycleStateBadge state={item.lifecycle_state} />
                               {item.guru_slug && item.guru_slug !== "default" && (
                                 <Badge variant="outline">{item.guru_slug}</Badge>
                               )}
@@ -537,7 +736,7 @@ export default function OkfManagerPage() {
                                 size="sm"
                                 variant="default"
                                 className="bg-emerald-600 hover:bg-emerald-700 h-8 px-3 text-xs"
-                                onClick={() => handleApprove(item.id)}
+                                onClick={() => void handleApprove(item.id)}
                               >
                                 <CheckCircle className="w-3.5 h-3.5 mr-1" /> Approve
                               </Button>
@@ -545,9 +744,29 @@ export default function OkfManagerPage() {
                                 size="sm"
                                 variant="destructive"
                                 className="h-8 px-3 text-xs"
-                                onClick={() => handleReject(item.id)}
+                                onClick={() => void handleReject(item.id)}
                               >
                                 <XCircle className="w-3.5 h-3.5 mr-1" /> Reject
+                              </Button>
+                            </div>
+                          )}
+                          {canRevoke && (
+                            <div className="flex gap-2 shrink-0">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                className="h-8 px-3 text-xs"
+                                disabled={revokingId === item.id}
+                                onClick={() => {
+                                  setActionError(null);
+                                  setRevokeNotes("");
+                                  setRevokeTarget(
+                                    isRevokeOpen ? null : { scope: "review", id: item.id },
+                                  );
+                                }}
+                              >
+                                <Ban className="w-3.5 h-3.5 mr-1" /> Revoke
                               </Button>
                             </div>
                           )}
@@ -559,6 +778,18 @@ export default function OkfManagerPage() {
                           <p className="text-[10px] text-amber-400/70 italic">
                             Notes: {item.reviewer_notes}
                           </p>
+                        )}
+                        {isRevokeOpen && (
+                          <RevokeInlinePanel
+                            notes={revokeNotes}
+                            onNotesChange={setRevokeNotes}
+                            busy={revokingId === item.id}
+                            onConfirm={() => void handleRevoke(item.id, revokeNotes)}
+                            onCancel={() => {
+                              setRevokeTarget(null);
+                              setRevokeNotes("");
+                            }}
+                          />
                         )}
                       </div>
                     );

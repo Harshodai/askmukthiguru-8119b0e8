@@ -145,15 +145,22 @@ async def ingest_endpoint(
         )
 
     from ingest.youtube_loader import is_playlist_url
-    from services.tenant_context import get_tenant_id_from_user
 
     tags = list({t.strip().lower() for t in ingest_body.tags if t and t.strip()})
     tags = tags or ["general"]
-    tenant_kwargs = (
-        {"tenant_id": get_tenant_id_from_user(user)}
-        if is_yt and settings.canonical_evidence_timed_caption_intake_enabled
-        else {}
-    )
+    governed_youtube = bool(is_yt and settings.canonical_evidence_timed_caption_intake_enabled)
+    tenant_kwargs: dict[str, str | bool] = {}
+    if governed_youtube:
+        app_metadata = user.get("app_metadata") if isinstance(user, dict) else None
+        explicit_tenant = (user.get("tenant_id") if isinstance(user, dict) else None) or (
+            app_metadata.get("tenant_id") if isinstance(app_metadata, dict) else None
+        )
+        if not isinstance(explicit_tenant, str) or not explicit_tenant.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Governed YouTube ingestion requires an explicit tenant identity.",
+            )
+        tenant_kwargs = {"tenant_id": explicit_tenant.strip(), "require_governed": True}
 
     if is_yt and is_playlist_url(url):
         job_id = None
@@ -946,6 +953,15 @@ async def ingest_task_status_endpoint(
     if result.state == "FAILURE":
         resp.error = str(result.result) if result.result else "Unknown error"
 
+    outcome = result.result if result.state == "SUCCESS" else None
+    application_status = outcome.get("status") if isinstance(outcome, dict) else None
+    awaiting_children = application_status == "queued"
+    if awaiting_children:
+        resp.status = "STARTED"
+    elif application_status in ("rejected", "partial", "error", "failed"):
+        resp.status = "FAILURE"
+        resp.error = f"Ingestion reported {application_status}."
+
     # DB status → Celery vocabulary mapping
     _DB_STATUS_MAP = {
         "running": "STARTED",
@@ -973,7 +989,9 @@ async def ingest_task_status_endpoint(
                 # Only let the DB override Celery when Celery is still non-terminal.
                 # Never downgrade a resolved SUCCESS or FAILURE to a stale DB state.
                 _CELERY_TERMINAL = {"SUCCESS", "FAILURE"}
-                if db_status and result.state not in _CELERY_TERMINAL:
+                if awaiting_children and db_status in {"completed", "failed"}:
+                    resp.status = _DB_STATUS_MAP[db_status]
+                elif db_status and result.state not in _CELERY_TERMINAL:
                     resp.status = _DB_STATUS_MAP.get(db_status, resp.status)
     except Exception as e:
         logger.debug(
@@ -1059,6 +1077,12 @@ async def ingest_federated_endpoint(
     engine = FederatedDataSourceIngestionEngine(
         qdrant_service=qdrant_svc,
         memgraph_driver=memgraph_drv,
+        # Why: the engine raises "no embedder configured" without one, so enabling the
+        # flag could never ingest. container.embedding is the same EmbeddingService the
+        # normal pipeline uses (dense encode(texts), dimension pinned to
+        # settings.embedding_dimension inside the service), so no second model or
+        # fallback dimension can sneak in.
+        embedder=getattr(container, "embedding", None),
     )
 
     try:

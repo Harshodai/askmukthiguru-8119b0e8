@@ -6,9 +6,10 @@ import hashlib
 import json
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
-from services.unified_evidence_harness import UnifiedEvidenceHarness
+from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
 _EXPECTED = ("answered", "abstained", "crisis_preempted")
 
@@ -37,6 +38,7 @@ def evaluate_candidates(
     harness: UnifiedEvidenceHarness,
     *,
     research_mode: bool = False,
+    enforce_expected_status: bool = True,
 ) -> dict[str, Any]:
     """Retain observable outcomes and fail mechanical checks independently of review."""
     seen: set[str] = set()
@@ -81,7 +83,7 @@ def evaluate_candidates(
         if package.degraded_stores:
             failures.append({"item_id": item_id, "reason": "degraded_store"})
         expected = item.get("expected_status")
-        if expected is not None and package.status != expected:
+        if enforce_expected_status and expected is not None and package.status != expected:
             failures.append({"item_id": item_id, "reason": "unexpected_status"})
         if package.status not in _EXPECTED:
             failures.append({"item_id": item_id, "reason": "invalid_retrieval_status"})
@@ -153,10 +155,28 @@ def evaluate_vector_vs_graph_ablation(
         semantic_engine=getattr(harness, "_semantic", None),
         claim_verifier=getattr(harness, "_verifier", None),
         rerank_fn=getattr(harness, "_rerank_fn", None),
-        config=config,
+        config=replace(config or HarnessConfig(), vector_only=True),
     )
-    vector_report = evaluate_candidates(items, embed, vector_harness, research_mode=research_mode)
-    combined_report = evaluate_candidates(items, embed, harness, research_mode=research_mode)
+    # A paired ablation must vary the retrieval stores, not the query vector.
+    # Reusing successful embeddings also avoids running an expensive encoder
+    # twice per query. Cache failures too, so both arms record the same outcome.
+    embeddings: dict[str, tuple[bool, Any]] = {}
+
+    def embed_once(query: str) -> list[float]:
+        if query not in embeddings:
+            try:
+                embeddings[query] = (True, embed(query))
+            except Exception as exc:
+                embeddings[query] = (False, exc)
+        succeeded, value = embeddings[query]
+        if not succeeded:
+            raise value
+        return list(value)
+
+    vector_report = evaluate_candidates(
+        items, embed_once, vector_harness, research_mode=research_mode, enforce_expected_status=False
+    )
+    combined_report = evaluate_candidates(items, embed_once, harness, research_mode=research_mode)
 
     vec_obs = {row["item_id"]: row for row in vector_report["observations"]}
     comb_obs = {row["item_id"]: row for row in combined_report["observations"]}
@@ -168,32 +188,46 @@ def evaluate_vector_vs_graph_ablation(
     per_item: list[dict[str, Any]] = []
     added_evidence_total = 0
     top1_changed_count = 0
+    vec_failed = {row["item_id"] for row in vector_report["mechanical_failures"]}
+    comb_failed = {row["item_id"] for row in combined_report["mechanical_failures"]}
     for item in items:
         item_id = item["id"]
         v_ids = list(vec_obs.get(item_id, {}).get("evidence_ids") or [])
         c_ids = list(comb_obs.get(item_id, {}).get("evidence_ids") or [])
-        added = [eid for eid in c_ids if eid not in v_ids]
+        # A one-sided failure is not evidence that the surviving arm contributed
+        # anything. Keep it visible as an incomplete comparison instead of
+        # treating the failed arm like a successful empty retrieval.
+        comparable = (
+            item_id in vec_obs
+            and item_id in comb_obs
+            and item_id not in vec_failed
+            and item_id not in comb_failed
+        )
+        added = [eid for eid in c_ids if eid not in v_ids] if comparable else []
         added_evidence_total += len(added)
         v_top = (vec_cases.get(item_id) or {}).get("top_evidence_id", "")
         c_top = (comb_cases.get(item_id) or {}).get("top_evidence_id", "")
-        if v_top != c_top:
+        if comparable and v_top != c_top:
             top1_changed_count += 1
         per_item.append(
             {
                 "item_id": item_id,
+                "comparison_status": "comparable" if comparable else "incomplete",
                 "vector_only_status": (vec_cases.get(item_id) or {}).get("status", "error"),
                 "combined_status": (comb_cases.get(item_id) or {}).get("status", "error"),
                 "vector_only_count": len(v_ids),
                 "combined_count": len(c_ids),
                 "added_evidence_ids": added,
-                "top1_changed": v_top != c_top,
+                "top1_changed": comparable and v_top != c_top,
             }
         )
 
     return {
         "combined_report": combined_report,
+        "vector_only_observations": vector_report["observations"],
         "summary": {
             "total_cases": len(items),
+            "comparable_cases": sum(row["comparison_status"] == "comparable" for row in per_item),
             "vector_only_answered": sum(
                 1 for row in vec_cases.values() if row.get("status") == "answered"
             ),

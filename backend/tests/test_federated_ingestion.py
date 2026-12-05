@@ -90,6 +90,8 @@ def test_federated_ingestion_connector_routing():
         engine_with_dbs = FederatedDataSourceIngestionEngine(
             qdrant_service=mock_qdrant,
             memgraph_driver=mock_driver,
+            # Why: the engine now embeds chunks itself (real upsert_chunks takes vectors).
+            embedder=MagicMock(encode=lambda texts: [[0.0]] * len(texts)),
         )
 
         result = engine_with_dbs.ingest_source(
@@ -124,6 +126,7 @@ def test_invariant_x40_rights_stamping():
     mock_qdrant = MagicMock()
     mock_qdrant.upsert_chunks.return_value = 1
     engine.qdrant_service = mock_qdrant
+    engine.embedder = MagicMock(encode=lambda texts: [[0.0]] * len(texts))  # see above
 
     res = engine.ingest_source("okf_staging", "test.md")
     assert res["status"] == "success"

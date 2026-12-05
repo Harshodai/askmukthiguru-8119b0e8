@@ -489,6 +489,29 @@ def _clear_dependency_overrides():
 
 
 @pytest.fixture(autouse=True)
+def _restore_fence_open_for_route_tests(monkeypatch):
+    """Open the restore serving fence for the ~70 route tests that mock the container.
+
+    Why: the fence dependency fails closed when it cannot read Postgres, and these
+    tests have no fence table. Patching the module function (not an app override)
+    also covers tests that build their own FastAPI app around a router. The
+    fence's real behaviour is proven in tests/test_restore_serving_fence_20261204.py,
+    which restores the real function.
+    """
+    from services.personalization import restore_fence
+
+    monkeypatch.setattr(restore_fence, "is_serving_allowed", lambda _client: True)
+    # The external ledger mirror talks to Redis; unit tests must never reach a
+    # developer's real Redis (a test run once leaked into local Qdrant). The
+    # ledger functions are exercised with an explicit fake in the fence tests.
+    monkeypatch.setattr(restore_fence, "record_ledger_high_water", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        restore_fence, "auto_fence_if_ledger_behind", lambda *_a, **_k: "no_external_ledger"
+    )
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_publication_manifest_dir(tmp_path, monkeypatch):
     """Ingest tests write a publication manifest; keep it out of the repo tree.
 

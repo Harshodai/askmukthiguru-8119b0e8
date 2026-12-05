@@ -256,7 +256,10 @@ def test_editorial_ingestion_status_reports_governed_books_dynamically(
         def eq(self, *_a):
             return self
 
-        def limit(self, *_a):
+        def order(self, *_a):
+            return self
+
+        def range(self, *_a):
             return self
 
         def execute(self):
@@ -276,4 +279,7 @@ def test_editorial_ingestion_status_reports_governed_books_dynamically(
     )
     svc = editorial_api.get_editorial_service(_container(None))
     status = svc._ingestion_status_fn()
-    assert status["books_indexed"] is has_licensed_book
+    assert status == {
+        "book_registration": "present" if has_licensed_book else "none",
+        "book_projection": "unknown",
+    }

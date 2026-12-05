@@ -1,0 +1,21 @@
+# Disposable Postgres for the research-collections RLS/constraint check.
+# Real: Postgres 16 and migration 20261204090000 applied verbatim.
+# Fixture: roles and the two referenced parent tables (see the bootstrap SQL);
+# no Supabase stack, no PostgREST, no network (network_mode: none).
+services:
+  research-collections-security-db:
+    image: postgres:16-alpine
+    network_mode: none
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ../../../supabase/migrations/20261204090000_research_collections.sql:/fixture/migration.sql:ro
+      - ./research_collections_security_bootstrap.sql:/docker-entrypoint-initdb.d/01-bootstrap.sql:ro
+      - ./research_collections_security_verify.sql:/fixture/verify.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
