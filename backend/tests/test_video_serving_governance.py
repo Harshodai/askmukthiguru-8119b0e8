@@ -198,11 +198,7 @@ def upload_client(tmp_path, monkeypatch, decisions_dir):
         graph_db=None,
     )
     monkeypatch.setattr(ingest_api, "_video_storage_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(
-        ingest_api.subprocess,
-        "run",
-        lambda *a, **k: __import__("types").SimpleNamespace(returncode=1),
-    )
+    # (the route no longer shells out to ffmpeg: decoding happens in the media sandbox)
 
     app = FastAPI()
     app.include_router(ingest_api.router, prefix="/api")

@@ -113,3 +113,55 @@ def test_oversize_output_rejected(box):
         client(box).extract_wav(
             box / "src.bin", box / "o.wav", max_duration_s=1000, max_out_bytes=1 << 20
         )
+
+
+# --- cleanup + copy-out verification (2026-12-05 lane: wiring) ---
+
+
+def _exchange_empty(box: Path) -> bool:
+    leftovers = [p.name for p in (box / "in").iterdir()]
+    leftovers += [p.name for p in (box / "out").iterdir() if p.name != "heartbeat.json"]
+    return not leftovers
+
+
+def test_success_records_sha_and_cleans_exchange_dirs(box):
+    import hashlib
+
+    answer(box, {"ok": True, "probe": {}, "wav_bytes": 32044}, wav(32000))
+    r = extract(box)
+    assert r.sha256 == hashlib.sha256((box / "o.wav").read_bytes()).hexdigest()
+    assert _exchange_empty(box)  # inbox copy of the upload and outbox result both removed
+    assert not list(box.glob("o.wav.*.tmp"))
+
+
+def test_rejection_and_timeout_also_clean_up(box):
+    answer(box, {"ok": False, "error": "too_long", "detail": "x"})
+    with pytest.raises(MediaRejected):
+        extract(box)
+    assert _exchange_empty(box)
+
+
+def test_reported_size_mismatch_rejected_and_nothing_published(box):
+    answer(box, {"ok": True, "probe": {}, "wav_bytes": 999}, wav(32000))
+    with pytest.raises(MediaOutputInvalid):
+        extract(box)
+    assert not (box / "o.wav").exists() and not list(box.glob("o.wav.*.tmp"))
+
+
+def test_invalid_output_leaves_no_dest_file(box):
+    answer(box, {"ok": True, "probe": {}}, wav(320, rate=44100))
+    with pytest.raises(MediaOutputInvalid):
+        extract(box)
+    assert not (box / "o.wav").exists() and not list(box.glob("o.wav.*.tmp"))
+
+
+def test_client_from_env_requires_both_dirs(monkeypatch, tmp_path):
+    from services.media_sandbox_client import client_from_env
+
+    monkeypatch.delenv("MEDIA_SANDBOX_INBOX_DIR", raising=False)
+    monkeypatch.delenv("MEDIA_SANDBOX_OUTBOX_DIR", raising=False)
+    with pytest.raises(MediaSandboxUnavailable):
+        client_from_env()
+    monkeypatch.setenv("MEDIA_SANDBOX_INBOX_DIR", str(tmp_path))
+    monkeypatch.setenv("MEDIA_SANDBOX_OUTBOX_DIR", str(tmp_path))
+    assert client_from_env().inbox == tmp_path

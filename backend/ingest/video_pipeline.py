@@ -9,6 +9,7 @@ import logging
 import os
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from ingest.cleaner import clean_transcript
@@ -24,9 +25,79 @@ class UnsafeMediaProcessingUnavailable(RuntimeError):
     """Media processing has no enforced filesystem and network isolation."""
 
 
+class MediaProcessingRejected(RuntimeError):
+    """Terminal: the media sandbox refused, timed out, or was unavailable.
+
+    Deliberately a RuntimeError and NOT an OSError/TimeoutError, so the Celery tasks'
+    ``RETRYABLE_INGEST_ERRORS`` never auto-retry it (no retry storm against a sandbox that
+    just said no). ``reason`` is the recorded, typed cause; ``http_status`` is what the
+    upload route answers (422 = the media is bad, 503 = the sandbox is not usable).
+    """
+
+    def __init__(self, reason: str, http_status: int = 422) -> None:
+        super().__init__(reason)
+        self.reason, self.http_status = reason, http_status
+
+
+# Hard caps handed to the sandbox (it clamps to the same ceilings): 4 h of audio, 16 kHz mono
+# PCM16 is 32 kB/s, so 4 h is ~460 MB; 512 MB leaves header slack.
+MEDIA_MAX_DURATION_S = 4 * 3600
+MEDIA_MAX_WAV_BYTES = 512 * 1024 * 1024
+
+
 def require_isolated_media_processing() -> None:
-    """Refuse until a resource-bounded, isolated media worker is available."""
-    raise UnsafeMediaProcessingUnavailable("Secure media processing is unavailable")
+    """Refuse unless the isolated media sandbox is explicitly enabled.
+
+    The flag is read here, at the single call site every decode/probe passes through, so
+    flag-off behaviour is exactly the old unconditional refusal.
+    """
+    from app.config import settings
+
+    if not settings.media_sandbox_enabled:
+        raise UnsafeMediaProcessingUnavailable("Secure media processing is unavailable")
+
+
+def _guarded_sandbox_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run one sandbox client call, mapping every sandbox failure to a terminal typed error."""
+    from services.media_sandbox_client import (
+        MediaOutputInvalid,
+        MediaRejected,
+        MediaSandboxError,
+        MediaSandboxTimeout,
+        MediaSandboxUnavailable,
+    )
+
+    try:
+        return fn(*args, **kwargs)
+    except MediaRejected as exc:
+        raise MediaProcessingRejected(f"media_rejected:{exc.code}", 422) from exc
+    except MediaOutputInvalid as exc:
+        raise MediaProcessingRejected("sandbox_output_invalid", 422) from exc
+    except MediaSandboxTimeout as exc:
+        raise MediaProcessingRejected("sandbox_timeout", 503) from exc
+    except MediaSandboxUnavailable as exc:
+        raise MediaProcessingRejected("sandbox_unavailable", 503) from exc
+    except MediaSandboxError as exc:  # any future subclass is still terminal, never a fallback
+        raise MediaProcessingRejected(f"sandbox_error:{type(exc).__name__}", 503) from exc
+
+
+async def run_in_sandbox(op: str, *args: Any, **kwargs: Any) -> Any:
+    """Run ``MediaSandboxClient.<op>`` off the event loop; NEVER falls back to in-process ffmpeg."""
+    require_isolated_media_processing()
+    from services.media_sandbox_client import MediaSandboxUnavailable, client_from_env
+
+    def _call() -> Any:
+        try:
+            client = client_from_env()
+        except MediaSandboxUnavailable as exc:
+            raise MediaProcessingRejected("sandbox_unavailable", 503) from exc
+        return _guarded_sandbox_call(getattr(client, op), *args, **kwargs)
+
+    try:
+        return await asyncio.to_thread(_call)
+    except MediaProcessingRejected as exc:
+        logger.warning("media sandbox rejected %s: %s", op, exc.reason)
+        raise
 
 
 @dataclass
@@ -162,14 +233,22 @@ class VideoPipeline:
         )
 
     async def _probe_duration(self, video_path: str) -> float:
-        """Duration in seconds via ffprobe; 0.0 when unknown."""
+        """Duration in seconds, probed inside the media sandbox (never in-process)."""
         require_isolated_media_processing()
-        raise UnsafeMediaProcessingUnavailable("Secure duration probing is unavailable")
+        info = await run_in_sandbox("probe", Path(video_path), max_duration_s=MEDIA_MAX_DURATION_S)
+        return float(info["duration_s"])
 
     async def _extract_audio(self, video_path: str, output_path: str) -> float:
-        """Extract audio from video using ffmpeg. Returns estimated duration."""
+        """Extract 16 kHz mono WAV inside the media sandbox. Returns the WAV duration."""
         require_isolated_media_processing()
-        raise UnsafeMediaProcessingUnavailable("Secure audio extraction is unavailable")
+        res = await run_in_sandbox(
+            "extract_wav",
+            Path(video_path),
+            Path(output_path),
+            max_duration_s=MEDIA_MAX_DURATION_S,
+            max_out_bytes=MEDIA_MAX_WAV_BYTES,
+        )
+        return float(res.duration_s)
 
     async def _transcribe(self, audio_path: str, video_id: str = "") -> str:
         """Transcribe audio using local Whisper.

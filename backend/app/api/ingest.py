@@ -7,8 +7,8 @@ import hashlib
 import logging
 import os
 import re
-import subprocess
 import unicodedata
+import uuid
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
@@ -552,9 +552,66 @@ def _video_storage_dir() -> str:
     return video_dir
 
 
-def _write_bytes(path: str, data: bytes) -> None:
-    with open(path, "wb") as fh:
-        fh.write(data)
+async def _stream_upload_to_disk(file: UploadFile, dest_dir: str) -> tuple[str, str, int]:
+    """Stream an upload to a temp file with a hard size cap; returns (tmp_path, sha256_hex, size).
+
+    The handler never holds or parses the untrusted bytes: it only copies them to disk in 1 MiB
+    steps (hashing for the content-addressed id) and stops reading at the cap. All decoding
+    happens later, inside the media sandbox.
+    """
+    tmp_path = os.path.join(dest_dir, f".upload-{uuid.uuid4().hex}.part")
+    h = hashlib.sha256()
+    size = 0
+    try:
+        with open(tmp_path, "wb") as fh:
+            while chunk := await file.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_VIDEO_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"File exceeds maximum video limit of {MAX_VIDEO_UPLOAD_BYTES // (1024 * 1024)}MB",
+                    )
+                h.update(chunk)
+                await asyncio.to_thread(fh.write, chunk)
+    except BaseException:
+        os.unlink(tmp_path) if os.path.exists(tmp_path) else None
+        raise
+    if size == 0:
+        os.unlink(tmp_path)
+        raise HTTPException(status_code=400, detail="Uploaded video file is empty")
+    return tmp_path, h.hexdigest(), size
+
+
+def _discard_files(*paths: str) -> None:
+    """Remove an upload that the sandbox rejected: it must never stay reachable via /api/media."""
+    for p in paths:
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning(
+                "Could not remove rejected upload file %s: %s", sanitize_log_input(p), exc
+            )
+
+
+def _record_rejected_upload(container: ServiceContainer, source_url: str, reason: str) -> None:
+    """Persist WHY an upload was refused (typed reason only, never media bytes or ffmpeg stderr)."""
+    if not container.supabase_client:
+        return
+    try:
+        container.supabase_client.table("ingest_jobs").insert(
+            {
+                "source_url": source_url,
+                "status": "failed",
+                "progress_pct": 0,
+                "error_message": reason,
+            }
+        ).execute()
+    except Exception as exc:
+        logger.warning(
+            "Could not record rejected upload %s: %s", sanitize_log_input(source_url), exc
+        )
 
 
 def _resolve_video_file_path(video_id: str) -> Optional[str]:
@@ -755,68 +812,50 @@ async def ingest_upload_video_endpoint(
             detail=f"Unsupported video format '{filename}'. Supported extensions: {list(valid_exts)}",
         )
 
-    content = await file.read(MAX_VIDEO_UPLOAD_BYTES + 1)
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded video file is empty")
-    if len(content) > MAX_VIDEO_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"File exceeds maximum video limit of {MAX_VIDEO_UPLOAD_BYTES // (1024 * 1024)}MB",
-        )
+    video_dir = _video_storage_dir()
+    tmp_upload, digest, _size = await _stream_upload_to_disk(file, video_dir)
 
     # Deterministic video_id from content SHA-256
-    video_id = hashlib.sha256(content).hexdigest()[:11]
+    video_id = digest[:11]
     resolved_title = (
         title.strip() or filename.rsplit(".", 1)[0].replace("-", " ").replace("_", " ").title()
     )
     tag_list = list({t.strip().lower() for t in tags.split(",") if t.strip()}) or ["general"]
-
-    video_dir = _video_storage_dir()
+    source_url = f"video:{video_id}"
 
     file_ext = os.path.splitext(filename)[1].lower()
     if file_ext not in {".mp4", ".mov", ".webm", ".mkv"}:
         file_ext = ".mp4"
     base_video_dir = Path(video_dir).resolve()
     video_save_path = str((base_video_dir / f"{video_id}{file_ext}").resolve())
-    # Blocking disk and ffmpeg work runs off the event loop so one upload cannot stall
-    # /api/chat and the health checks (L-DOCKER-18).
-    await asyncio.to_thread(_write_bytes, video_save_path, content)
+    os.replace(tmp_upload, video_save_path)
 
-    # Extract audio to 16kHz mono WAV for Whisper / ECAPA
+    # Extract audio to 16kHz mono WAV for Whisper / ECAPA. Decoding happens ONLY inside the
+    # media sandbox; any refusal, timeout or sandbox outage is terminal (no in-process
+    # fallback, no retry) and the unprocessed upload is deleted rather than left servable.
     wav_save_path = str((base_video_dir / f"{video_id}.wav").resolve())
-    try:
-        extraction = await asyncio.to_thread(
-            subprocess.run,
-            [
-                "ffmpeg",
-                "-y",
-                "-i",
-                video_save_path,
-                "-ar",
-                "16000",
-                "-ac",
-                "1",
-                "-c:a",
-                "pcm_s16le",
-                wav_save_path,
-            ],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=120,
-        )
-        if extraction.returncode != 0:
-            # The pipeline below extracts its own audio, so ingestion continues, but a
-            # failed archive copy must be visible (it used to be dropped silently).
-            logger.warning(
-                "Audio archive extraction failed for %s (ffmpeg exit %s)",
-                sanitize_log_input(video_id),
-                extraction.returncode,
-            )
-    except Exception as exc:
-        logger.warning("Audio extraction warning for %s: %s", sanitize_log_input(video_id), exc)
+    from ingest.video_pipeline import (
+        MEDIA_MAX_DURATION_S,
+        MEDIA_MAX_WAV_BYTES,
+        MediaProcessingRejected,
+        run_in_sandbox,
+    )
 
-    source_url = f"video:{video_id}"
+    try:
+        await run_in_sandbox(
+            "extract_wav",
+            Path(video_save_path),
+            Path(wav_save_path),
+            max_duration_s=MEDIA_MAX_DURATION_S,
+            max_out_bytes=MEDIA_MAX_WAV_BYTES,
+        )
+    except MediaProcessingRejected as exc:
+        _discard_files(video_save_path, wav_save_path)
+        _record_rejected_upload(container, source_url, exc.reason)
+        raise HTTPException(
+            status_code=exc.http_status, detail=f"Video upload rejected: {exc.reason}"
+        ) from exc
+
     media_url = f"/api/media/videos/{video_id}"
 
     job_id = None
@@ -932,6 +971,13 @@ async def ingest_upload_video_endpoint(
             video_id=video_id,
             media_url=media_url,
         )
+    except MediaProcessingRejected as e:
+        # The pipeline's own sandbox probe refused: same terminal handling as the extract above.
+        _discard_files(video_save_path, wav_save_path)
+        _record_rejected_upload(container, source_url, e.reason)
+        raise HTTPException(
+            status_code=e.http_status, detail=f"Video upload rejected: {e.reason}"
+        ) from e
     except Exception as e:
         safe_filename = sanitize_log_input(filename)
         logger.error("Direct video ingestion error for %s: %s", safe_filename, e, exc_info=True)

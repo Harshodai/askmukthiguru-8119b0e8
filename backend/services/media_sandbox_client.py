@@ -5,11 +5,12 @@ outbox, validates the output independently of the sandbox, and raises typed erro
 deliberately NO fallback to in-process ffmpeg: if the sandbox is down or slow the caller gets an
 error, because falling back would re-open the exact hole the sandbox exists to close.
 
-Not wired into any call site yet (video_pipeline / api.ingest switch happens after review).
+Call sites (behind MEDIA_SANDBOX_ENABLED): ingest.video_pipeline.run_in_sandbox and the upload route.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -52,6 +53,18 @@ class ExtractResult:
     wav_path: Path
     duration_s: float
     probe: dict
+    sha256: str = ""  # of the bytes actually kept at wav_path
+
+
+def client_from_env() -> MediaSandboxClient:
+    """Build the client from MEDIA_SANDBOX_{INBOX,OUTBOX}_DIR; unset means the sandbox is not deployed."""
+    inbox, outbox = (
+        os.environ.get("MEDIA_SANDBOX_INBOX_DIR"),
+        os.environ.get("MEDIA_SANDBOX_OUTBOX_DIR"),
+    )
+    if not inbox or not outbox:
+        raise MediaSandboxUnavailable("MEDIA_SANDBOX_INBOX_DIR/OUTBOX_DIR not configured")
+    return MediaSandboxClient(Path(inbox), Path(outbox))
 
 
 class MediaSandboxClient:
@@ -88,34 +101,91 @@ class MediaSandboxClient:
             time.sleep(POLL_S)
         raise MediaSandboxTimeout(f"no result for {job_id} in {self.deadline_s}s")
 
-    def _run(
-        self, src: Path, op: str, max_duration_s: float, max_out_bytes: int
-    ) -> tuple[str, dict]:
+    def _cleanup(self, job_id: str) -> None:
+        """Best-effort removal of this job's exchange files, so 500 MB uploads do not pile up.
+
+        Inbox first (we own it; removing job.json also stops an unclaimed job being picked up),
+        then the outbox dir and the claim marker. The outbox may be mounted read-only for the
+        backend in some topologies; then the sandbox side must reap it and these are no-ops.
+        """
+        (self.inbox / f"{job_id}.job.json").unlink(missing_ok=True)
+        shutil.rmtree(self.inbox / job_id, ignore_errors=True)
+        shutil.rmtree(self.outbox / job_id, ignore_errors=True)
+        (self.outbox / f"{job_id}.claimed").unlink(missing_ok=True)
+
+    def _run(self, src: Path, op: str, max_duration_s: float, max_out_bytes: int, consume=None):
+        """Submit, wait, and (always) clean up. ``consume(job_id, result)`` runs BEFORE cleanup."""
         self.check_alive()
         job_id = self._submit(Path(src), op, max_duration_s, max_out_bytes)
-        res = self._wait(job_id)
-        if not res.get("ok"):
-            raise MediaRejected(str(res.get("error", "unknown")), str(res.get("detail", "")))
-        return job_id, res
+        try:
+            res = self._wait(job_id)
+            if not res.get("ok"):
+                raise MediaRejected(str(res.get("error", "unknown")), str(res.get("detail", "")))
+            return consume(job_id, res) if consume else res
+        finally:
+            self._cleanup(job_id)
 
     def probe(self, src: Path, *, max_duration_s: float = 4 * 3600) -> dict:
-        return self._run(src, "probe", max_duration_s, 0)[1]["probe"]
+        return self._run(src, "probe", max_duration_s, 0)["probe"]
 
     def extract_wav(
         self, src: Path, dest: Path, *, max_duration_s: float, max_out_bytes: int
     ) -> ExtractResult:
-        job_id, res = self._run(src, "extract_wav", max_duration_s, max_out_bytes)
-        out = self.outbox / job_id / "out.wav"
-        dur = validate_wav(out, max_out_bytes, max_duration_s)
-        shutil.copyfile(out, dest)  # outbox is read-only to us; copy out, caller owns dest
-        return ExtractResult(Path(dest), dur, res["probe"])
+        def consume(job_id: str, res: dict) -> ExtractResult:
+            return self._copy_out(
+                self.outbox / job_id / "out.wav", Path(dest), res, max_duration_s, max_out_bytes
+            )
+
+        return self._run(src, "extract_wav", max_duration_s, max_out_bytes, consume)
+
+    @staticmethod
+    def _copy_out(
+        out: Path, dest: Path, res: dict, max_duration_s: float, max_out_bytes: int
+    ) -> ExtractResult:
+        """Copy the sandbox output to ``dest`` and validate the COPY, not the shared file.
+
+        The outbox is writable by the sandbox, so validating it and then copying would leave a
+        window where the bytes change in between. We hash while copying (reads capped at
+        max_out_bytes+1 so a hostile file cannot make us read unbounded), re-hash what landed on
+        disk, validate that, and only then publish it atomically at ``dest``.
+        """
+        tmp = dest.with_name(dest.name + f".{uuid.uuid4().hex}.tmp")
+        h = hashlib.sha256()
+        try:
+            try:
+                with open(out, "rb") as fi, open(tmp, "wb") as fo:
+                    left = max_out_bytes + 1
+                    while left > 0 and (buf := fi.read(min(1 << 20, left))):
+                        h.update(buf)
+                        fo.write(buf)
+                        left -= len(buf)
+            except OSError as e:
+                raise MediaOutputInvalid(f"output unreadable: {e}")
+            kept = hashlib.sha256()
+            with open(tmp, "rb") as f:
+                while buf := f.read(1 << 20):
+                    kept.update(buf)
+            if kept.hexdigest() != h.hexdigest():
+                raise MediaOutputInvalid("sha256 mismatch between read and written bytes")
+            reported = res.get("wav_bytes")
+            if reported is not None and int(reported) != tmp.stat().st_size:
+                raise MediaOutputInvalid(f"size {tmp.stat().st_size} != reported {reported}")
+            dur = validate_wav(tmp, max_out_bytes, max_duration_s)
+            os.replace(tmp, dest)
+        except BaseException:
+            tmp.unlink(
+                missing_ok=True
+            )  # never leave a rejected/partial WAV where a caller might use it
+            raise
+        return ExtractResult(dest, dur, res["probe"], h.hexdigest())
 
 
 def validate_wav(path: Path, max_bytes: int, max_duration_s: float) -> float:
     """Re-check size, duration cap and 16 kHz mono PCM16 header; returns duration in seconds."""
     try:
         size = path.stat().st_size
-        head = path.read_bytes()[:44]
+        with open(path, "rb") as f:
+            head = f.read(44)
     except OSError as e:
         raise MediaOutputInvalid(f"output unreadable: {e}")
     if size < 44 or size > max_bytes:

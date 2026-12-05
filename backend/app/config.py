@@ -523,6 +523,12 @@ class Settings(BaseSettings):
     # read at the orchestrator's only entry point so enabling it later is an explicit act.
     # Env: SPECULATIVE_GENERATION_ENABLED.
     speculative_generation_enabled: bool = False
+    # Isolated media sandbox (design 2026-12-05 s2). Read at require_isolated_media_processing(),
+    # the one gate every ffprobe/ffmpeg decode passes through. False keeps the old hard refusal of
+    # video upload and local-WAV ingestion; True routes every decode through the network-less
+    # sandbox container and never falls back to in-process ffmpeg. Env: MEDIA_SANDBOX_ENABLED
+    # (plus MEDIA_SANDBOX_INBOX_DIR / MEDIA_SANDBOX_OUTBOX_DIR, read by the client factory).
+    media_sandbox_enabled: bool = False
     first_person_llm_fallback_enabled: bool = False
     # Mode 2 Grounded Synthesis (2026-11-23): when True and first_person_llm_fallback_enabled
     # is True, eligible speech spans from FirstPersonBridgeStage may be synthesized with
