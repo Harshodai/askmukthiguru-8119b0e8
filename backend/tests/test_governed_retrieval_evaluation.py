@@ -159,7 +159,8 @@ def test_cli_reports_mechanical_failure_without_creating_review_packet(monkeypat
     assert json.loads(output.read_text(encoding="utf-8")) == result
 
 
-def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch):
+@pytest.mark.parametrize("vector_answers", [True, False])
+def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch, vector_answers):
     from evaluation.governed_retrieval import evaluate_vector_vs_graph_ablation
     from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
@@ -199,8 +200,11 @@ def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch):
     )
 
     def _fake_retrieve(self, *, query, query_dense, research_mode=False):
-        items = [vec_item] if self._memgraph is None else [graph_item, vec_item]
-        return package(evidence=items)
+        if self._config.vector_only:
+            if vector_answers:
+                return package(evidence=[vec_item])
+            return package(status="abstained")
+        return package(evidence=[graph_item, vec_item])
 
     monkeypatch.setattr(UnifiedEvidenceHarness, "retrieve_and_verify", _fake_retrieve)
     ablation = evaluate_vector_vs_graph_ablation(
@@ -216,11 +220,15 @@ def test_vector_vs_graph_ablation_reports_graph_contribution(monkeypatch):
         research_mode=True,
     )
     assert ablation["summary"]["total_cases"] == 1
-    assert ablation["summary"]["vector_only_answered"] == 1
+    assert ablation["summary"]["vector_only_answered"] == int(vector_answers)
+    assert ablation["summary"]["vector_only_mechanical_passed"] is True
+    assert ablation["summary"]["comparable_cases"] == 1
     assert ablation["summary"]["combined_answered"] == 1
-    assert ablation["summary"]["graph_added_evidence_count"] == 1
+    assert ablation["summary"]["graph_added_evidence_count"] == (1 if vector_answers else 2)
     assert ablation["summary"]["top1_changed_count"] == 1
-    assert ablation["per_item"][0]["added_evidence_ids"] == ["graph-added-2"]
+    expected_additions = ["graph-added-2"] if vector_answers else ["graph-added-2", "vec-only-1"]
+    assert ablation["per_item"][0]["added_evidence_ids"] == expected_additions
+    assert len(ablation["vector_only_observations"]) == 1
     assert ablation["combined_report"]["mechanical_passed"] is True
 
 

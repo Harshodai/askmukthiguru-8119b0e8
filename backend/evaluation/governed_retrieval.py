@@ -6,9 +6,10 @@ import hashlib
 import json
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
-from services.unified_evidence_harness import UnifiedEvidenceHarness
+from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
 _EXPECTED = ("answered", "abstained", "crisis_preempted")
 
@@ -37,6 +38,7 @@ def evaluate_candidates(
     harness: UnifiedEvidenceHarness,
     *,
     research_mode: bool = False,
+    enforce_expected_status: bool = True,
 ) -> dict[str, Any]:
     """Retain observable outcomes and fail mechanical checks independently of review."""
     seen: set[str] = set()
@@ -81,7 +83,7 @@ def evaluate_candidates(
         if package.degraded_stores:
             failures.append({"item_id": item_id, "reason": "degraded_store"})
         expected = item.get("expected_status")
-        if expected is not None and package.status != expected:
+        if enforce_expected_status and expected is not None and package.status != expected:
             failures.append({"item_id": item_id, "reason": "unexpected_status"})
         if package.status not in _EXPECTED:
             failures.append({"item_id": item_id, "reason": "invalid_retrieval_status"})
@@ -153,7 +155,7 @@ def evaluate_vector_vs_graph_ablation(
         semantic_engine=getattr(harness, "_semantic", None),
         claim_verifier=getattr(harness, "_verifier", None),
         rerank_fn=getattr(harness, "_rerank_fn", None),
-        config=config,
+        config=replace(config or HarnessConfig(), vector_only=True),
     )
     # A paired ablation must vary the retrieval stores, not the query vector.
     # Reusing successful embeddings also avoids running an expensive encoder
@@ -172,7 +174,7 @@ def evaluate_vector_vs_graph_ablation(
         return list(value)
 
     vector_report = evaluate_candidates(
-        items, embed_once, vector_harness, research_mode=research_mode
+        items, embed_once, vector_harness, research_mode=research_mode, enforce_expected_status=False
     )
     combined_report = evaluate_candidates(items, embed_once, harness, research_mode=research_mode)
 
@@ -222,6 +224,7 @@ def evaluate_vector_vs_graph_ablation(
 
     return {
         "combined_report": combined_report,
+        "vector_only_observations": vector_report["observations"],
         "summary": {
             "total_cases": len(items),
             "comparable_cases": sum(row["comparison_status"] == "comparable" for row in per_item),

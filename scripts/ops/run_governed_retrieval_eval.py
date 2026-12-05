@@ -190,7 +190,9 @@ def run(args: argparse.Namespace) -> dict:
     if implementation_digest(scope) != digest:
         report["mechanical_failures"].append({"reason": "implementation_changed"})
     observed: dict[str, set[str]] = {}
-    for item in report["observations"]:
+    for item in report["observations"] + report.get("graph_ablation", {}).get(
+        "vector_only_observations", []
+    ):
         for evidence_id, revision in item["evidence_fingerprints"].items():
             observed.setdefault(evidence_id, set()).add(revision)
     observed_ids = list(observed)
@@ -216,7 +218,11 @@ def run(args: argparse.Namespace) -> dict:
 def _ablation_report(ablation: dict) -> dict:
     report = ablation["combined_report"]
     summary = ablation["summary"]
-    report["graph_ablation"] = {"summary": summary, "per_item": ablation["per_item"]}
+    report["graph_ablation"] = {
+        "summary": summary,
+        "per_item": ablation["per_item"],
+        "vector_only_observations": ablation["vector_only_observations"],
+    }
     if summary["comparable_cases"] != summary["total_cases"]:
         report["mechanical_failures"].append({"reason": "incomplete_ablation"})
     return report

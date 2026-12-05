@@ -233,10 +233,16 @@ export function createProvenanceManifestFromMessage(
   const backendSourceCount = asNumber(raw?.source_count) ?? asNumber(raw?.sourceCount);
   // Source-only partial evidence ships grounding_state="grounded" with
   // verification.partial=true / passed=false; the manifest must not say "grounded".
-  const verificationFailed = message.verification?.partial === true || message.verification?.passed === false;
-  const fallbackGroundingStatus: GroundingStatus = message.groundingState === 'grounded' && verificationFailed
+  const verificationFailed = message.verification?.partial === true
+    || message.verification?.passed === false
+    || message.citationsVerified === false
+    || message.answerEvidence?.citations_verified === false
+    || message.verification?.citation_integrity_verified === false
+    || message.verification?.evidence_set_supported === false;
+  const inferredGroundingStatus = message.groundingState || (citations.length > 0 ? 'grounded' : 'unverified');
+  const fallbackGroundingStatus: GroundingStatus = inferredGroundingStatus === 'grounded' && verificationFailed
     ? 'unverified'
-    : message.groundingState || (citations.length > 0 ? 'grounded' : 'unverified');
+    : inferredGroundingStatus;
   const manifest: AIProvenanceManifest = {
     id: asString(raw?.manifest_id) || asString(raw?.content_id) || asString(raw?.artifact_id) || message.id || `msg-${Date.now()}`,
     originType: normalizeOriginType(raw?.origin_type),

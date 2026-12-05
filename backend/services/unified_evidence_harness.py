@@ -166,6 +166,7 @@ class HarnessConfig:
     ontology_version: str = "v1"
     model_version: str = "retrieval_only"
     prompt_version: str = "v1"
+    vector_only: bool = False
 
 
 class UnifiedEvidenceHarness:
@@ -234,8 +235,10 @@ class UnifiedEvidenceHarness:
 
         plan: RetrievalPlan = plan_retrieval(understanding)
         eff_teacher = teacher_scope or understanding.teacher_scope or plan.teacher_scope
-        use_memgraph = research_mode or ("memgraph" in plan.adapters and plan.graph_depth > 0)
-        use_okf = research_mode or "okf" in plan.adapters
+        use_memgraph = not self._config.vector_only and (
+            research_mode or ("memgraph" in plan.adapters and plan.graph_depth > 0)
+        )
+        use_okf = not self._config.vector_only and (research_mode or "okf" in plan.adapters)
         effective_top_k = max(self._config.vector_top_k, plan.top_k) if plan.top_k > 0 else 0
         effective_rerank = (
             max(self._config.rerank_depth, plan.rerank_depth) if plan.rerank_depth > 0 else 0

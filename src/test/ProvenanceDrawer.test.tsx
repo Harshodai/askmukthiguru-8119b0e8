@@ -234,6 +234,17 @@ describe('createProvenanceManifestFromMessage grounding status', () => {
     expect(manifest.grounding.evidenceSupportLabel).toBe('Source Excerpts (not verified)');
   });
 
+  it('does not infer verified grounding from citations after an explicit integrity failure', () => {
+    const manifest = createProvenanceManifestFromMessage({
+      ...base,
+      groundingState: undefined,
+      citations: [{ url: 'https://www.youtube.com/watch?v=abcdefghijk' }],
+      verification: { passed: true, citation_integrity_verified: false },
+    } as Message);
+    expect(manifest.grounding.status).toBe('unverified');
+    expect(manifest.grounding.evidenceSupportLabel).toBe('Source Excerpts (not verified)');
+  });
+
   it('labels a first-person weak match as related, not verified corpus grounding', () => {
     const manifest = createProvenanceManifestFromMessage({
       ...base,
