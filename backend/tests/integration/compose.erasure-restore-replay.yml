@@ -90,6 +90,7 @@ services:
       # Real production migration (restore serving fence, plan 26.5.6), applied to restore-db only.
       - ../../../supabase/migrations/20261204100000_restore_serving_fence.sql:/fixture/restore_serving_fence.sql:ro
       - ../../../supabase/migrations/20261205140000_restore_replay_marker_integrity.sql:/fixture/restore_replay_marker_integrity.sql:ro
+      - ../../../supabase/migrations/20261205150000_restore_fence_inventory_guard.sql:/fixture/restore_fence_inventory_guard.sql:ro
       - erasure-recovery-scratch:/scratch
 
   tests:

@@ -6,6 +6,8 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from postgrest.exceptions import APIError
+
 from scripts.ops.restore_fence import _replay
 
 
@@ -91,6 +93,16 @@ async def replay_receipt_and_clear_fence(
         raise RuntimeError("Restore DB must be fenced before replay")
     result = await replay_completed_receipt(db, receipt_id, container)
     high_water = datetime.now(UTC)
+    for untrusted in ({}, {"receipt_inventory_sha256": "0" * 64}):
+        try:
+            db.table(fence.FENCE_TABLE).update(
+                {"state": "clear", "ledger_high_water": high_water.isoformat(), **untrusted}
+            ).eq("singleton", True).execute()
+        except APIError as exc:
+            if exc.code != "55000" or "receipt inventory differs" not in str(exc):
+                raise
+        else:
+            raise AssertionError("Database cleared the fence without a matching receipt inventory")
     with_missing_receipt = fence.receipt_inventory_digest(
         {receipt_id, "99999999-9999-4999-8999-999999999999"}
     )

@@ -320,9 +320,10 @@ def clear_fence(
             != expected_receipt_digest
         ):
             raise RestoreFenceError("Imported receipt inventory differs from the preserved ledger")
-    client.table(FENCE_TABLE).update(
-        {"state": "clear", "ledger_high_water": ledger_high_water.isoformat()}
-    ).eq("singleton", True).execute()
+    update = {"state": "clear", "ledger_high_water": ledger_high_water.isoformat()}
+    if expected_receipt_digest is not None:
+        update["receipt_inventory_sha256"] = expected_receipt_digest
+    client.table(FENCE_TABLE).update(update).eq("singleton", True).execute()
     if read_fence(client)["state"] != "clear":
         raise RestoreFenceError("Fence did not clear")
 
