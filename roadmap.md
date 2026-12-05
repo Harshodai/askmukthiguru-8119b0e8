@@ -5,6 +5,9 @@
 - [x] Research chatbot reading patterns and reproduce long-send / recovery layouts at phone, tablet and desktop sizes.
 - [ ] Implement approved reading-space, streaming, scrolling, tablet and Profile hierarchy repairs.
 - [ ] Run regressions and simulated streaming visual checks; report real service outcomes separately.
+- [ ] Review Brevo email presentation, source-linked teacher attribution, accessible rendering, unsubscribe and delivery evidence; no unapproved campaign or test resend.
+- [ ] Verify cookie acceptance/rejection reaches tracking controls and notification permission reaches subscription, reminder delivery and opt-out; repair confirmed gaps.
+- [ ] Improve visible transparency about recorded teachings, generated personalization, privacy choices and unavailable services without affiliation, clinical or readiness overclaims.
 - [ ] Verify real teaching stream and signed-in Profile — blocked by preview HTTP 502 and unavailable secure session for external Supabase.
 
 ## Current request — 2026-12-02: guided WhatsApp menus and enhanced launch signup
