@@ -5,6 +5,14 @@ from unittest.mock import Mock
 import pytest
 
 from domain.evidence_contract import CanonicalEvidenceRecord, SourceType
+from domain.first_person_context import (
+    BoundaryStatus,
+    CompletenessStatus,
+    SourceSpan,
+    SpeakerRole,
+    clip_text_hash,
+    make_source_span_id,
+)
 from services.evidence_governance import EvidenceGovernanceStore, EvidenceGovernanceUnavailable
 
 
@@ -127,6 +135,245 @@ def test_register_source_preserves_supported_canonical_locators():
     assert spans[1]["locator"] == "t:1250-2200"
     assert spans[2]["page_number"] == 7
     assert spans[2]["locator"] == "p:7"
+
+
+def _registered_fp_span(**overrides):
+    text = "A source-backed teacher passage."
+    transcript_hash = hashlib.sha256(b"full synthetic transcript").hexdigest()
+    video_id = "abcde123456"
+    values = {
+        "corpus_version": "fp-context-shadow-v1",
+        "guru_id": "preethaji",
+        "video_id": video_id,
+        "source_asset_id": "synthetic-audio-asset",
+        "evidence_id": "fp-evidence-1",
+        "source_version": "1",
+        "source_span_id": make_source_span_id(
+            guru_id="preethaji",
+            video_id=video_id,
+            corpus_version="fp-context-shadow-v1",
+            word_start=3,
+            word_end=8,
+            transcript_hash=transcript_hash,
+        ),
+        "parent_unit_id": "synthetic-parent",
+        "turn_id": "synthetic-turn-3",
+        "turn_index": 3,
+        "source_span_index": 0,
+        "start_ms": 1_000,
+        "end_ms": 4_000,
+        "word_start": 3,
+        "word_end": 8,
+        "speaker_id": "preethaji",
+        "speaker_role": SpeakerRole.GURU,
+        "speaker_verified": False,
+        "source_transcript_text": text,
+        "verbatim_text": text,
+        "transcript_hash": transcript_hash,
+        "source_text_hash": clip_text_hash(text),
+        "boundary_status": BoundaryStatus.VERIFIED,
+        "completeness_status": CompletenessStatus.COMPLETE,
+        "rights_cleared": False,
+        "domain_rights_status": "unverified",
+        "caption_status": "auto_asr",
+        "source_url": f"https://www.youtube.com/watch?v={video_id}",
+        "source_artifact_sha256": hashlib.sha256(b"synthetic media").hexdigest(),
+        "chunker_version": "boundary_v1:source_caption_cues",
+        "language": "en",
+        "speaker_verification_status": "pending_voice_check",
+    }
+    values.update(overrides)
+    return SourceSpan(**values)
+
+
+def _canonical_fp_record(**overrides):
+    text = "A source-backed teacher passage."
+    fp_span = _registered_fp_span()
+    provenance = {
+        "first_person_span": fp_span.model_dump(mode="json"),
+        "source_artifact_sha256": fp_span.source_artifact_sha256,
+    }
+    values = {
+        "evidence_id": "fp-evidence-1",
+        "source_id": "fixture-source",
+        "teacher_id": "preethaji",
+        "source_type": SourceType.VIDEO,
+        "source_title": "Synthetic video",
+        "canonical_uri": "https://www.youtube.com/watch?v=abcde123456",
+        "original_text": text,
+        "start_time_ms": 1_000,
+        "end_time_ms": 4_000,
+        "language": "en",
+        "source_version": "1",
+        "chunker_version": "boundary_v1:source_caption_cues",
+        "content_hash": hashlib.sha256(text.encode()).hexdigest(),
+        "provenance": provenance,
+    }
+    values.update(overrides)
+    return CanonicalEvidenceRecord(**values)
+
+
+def test_register_source_round_trips_valid_first_person_provenance():
+    client = Mock()
+    record = _canonical_fp_record()
+
+    EvidenceGovernanceStore(client).register_source(
+        corpus_id="fixture-corpus",
+        source_identity="fixture-source",
+        tenant_id="fixture-tenant",
+        source_checksum=hashlib.sha256(b"whole source").hexdigest(),
+        spans=[record],
+    )
+
+    persisted = client.rpc.call_args.args[1]["p_spans"][0]
+    assert persisted["first_person_span"] == record.provenance["first_person_span"]
+    assert persisted["source_artifact_sha256"] == record.provenance["source_artifact_sha256"]
+    # Persistence preserves pending rights/speaker state without converting it
+    # into an approval; active resolution is the separate serving gate.
+    assert persisted["first_person_span"]["speaker_verified"] is False
+    assert persisted["first_person_span"]["rights_cleared"] is False
+
+
+def test_register_source_accepts_complete_ecapa_provenance_without_human_choice():
+    client = Mock()
+    span = _registered_fp_span(
+        speaker_verified=True,
+        voice_verification_method="ecapa_voxceleb_span_slice_v2",
+        speaker_verification_status="verified",
+        voice_model_revision="pinned-model-revision",
+        voice_calibration_id="fixture-calibration",
+        voice_score=0.91,
+        voice_margin=0.12,
+        voice_threshold_applied={"cosine_floor": 0.75, "margin_threshold": 0.08},
+    )
+    record = _canonical_fp_record(
+        provenance={
+            "first_person_span": span.model_dump(mode="json"),
+            "source_artifact_sha256": span.source_artifact_sha256,
+        }
+    )
+
+    EvidenceGovernanceStore(client).register_source(
+        corpus_id="fixture-corpus",
+        source_identity="fixture-source",
+        tenant_id="fixture-tenant",
+        source_checksum=hashlib.sha256(b"whole source").hexdigest(),
+        spans=[record],
+    )
+
+    client.rpc.assert_called_once()
+    persisted = client.rpc.call_args.args[1]["p_spans"][0]
+    assert persisted["first_person_span"]["speaker_verified"] is True
+    assert (
+        persisted["first_person_span"]["voice_verification_method"]
+        == "ecapa_voxceleb_span_slice_v2"
+    )
+    assert persisted["first_person_span"]["review_choice"] is None
+
+
+def test_register_source_refuses_nested_speaker_matching_other_teacher_choice():
+    client = Mock()
+    span = _registered_fp_span(
+        speaker_id="krishnaji",
+        speaker_verified=True,
+        voice_verification_method="human_listen_v1",
+        speaker_verification_status="verified",
+        reviewer_id="reviewer-fixture",
+        reviewed_at="2026-12-05T00:00:00Z",
+        review_guidelines_version="fixture-v1",
+        reviewed_audio_sha256=hashlib.sha256(b"reviewed audio").hexdigest(),
+        review_choice="sri_krishnaji",
+    )
+    record = _canonical_fp_record(
+        provenance={
+            "first_person_span": span.model_dump(mode="json"),
+            "source_artifact_sha256": span.source_artifact_sha256,
+        }
+    )
+
+    with pytest.raises(ValueError, match="speaker contradicts canonical teacher"):
+        EvidenceGovernanceStore(client).register_source(
+            corpus_id="fixture-corpus",
+            source_identity="fixture-source",
+            tenant_id="fixture-tenant",
+            source_checksum=hashlib.sha256(b"whole source").hexdigest(),
+            spans=[record],
+        )
+    client.rpc.assert_not_called()
+
+
+def test_register_source_refuses_generic_verified_speaker_without_confirming_review():
+    client = Mock()
+    span = _registered_fp_span(
+        speaker_id="speaker_17",
+        speaker_verified=True,
+        voice_verification_method="human_listen_v1",
+        speaker_verification_status="verified",
+        reviewer_id="reviewer-fixture",
+        reviewed_at="2026-12-05T00:00:00Z",
+        review_guidelines_version="fixture-v1",
+        reviewed_audio_sha256=hashlib.sha256(b"reviewed audio").hexdigest(),
+        review_choice="sri_krishnaji",
+    )
+    record = _canonical_fp_record(
+        provenance={
+            "first_person_span": span.model_dump(mode="json"),
+            "source_artifact_sha256": span.source_artifact_sha256,
+        }
+    )
+
+    with pytest.raises(ValueError, match="speaker verification provenance"):
+        EvidenceGovernanceStore(client).register_source(
+            corpus_id="fixture-corpus",
+            source_identity="fixture-source",
+            tenant_id="fixture-tenant",
+            source_checksum=hashlib.sha256(b"whole source").hexdigest(),
+            spans=[record],
+        )
+    client.rpc.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "record_change,span_change",
+    [
+        ({"evidence_id": "different"}, {}),
+        ({"source_version": "2"}, {}),
+        ({"original_text": "Different original passage."}, {}),
+        ({"content_hash": "0" * 64}, {}),
+        ({"canonical_uri": "https://www.youtube.com/watch?v=zzzzz123456"}, {}),
+        ({"start_time_ms": 1_001}, {}),
+        ({"end_time_ms": 4_001}, {}),
+        ({"teacher_id": "krishnaji"}, {}),
+        ({"language": "hi"}, {}),
+        ({"chunker_version": "recursive_v1:fixture"}, {}),
+        ({}, {"evidence_id": "different"}),
+        ({}, {"source_version": "2"}),
+        ({}, {"verbatim_text": "Different source passage."}),
+        ({}, {"source_text_hash": "0" * 64}),
+        ({}, {"source_artifact_sha256": "0" * 64}),
+        ({}, {"start_ms": 1_001}),
+        ({}, {"guru_id": "krishnaji"}),
+        ({}, {"language": "hi"}),
+        ({}, {"chunker_version": "recursive_v1:fixture"}),
+    ],
+)
+def test_register_source_rejects_mismatched_first_person_provenance(record_change, span_change):
+    client = Mock()
+    record = _canonical_fp_record()
+    span_payload = dict(record.provenance["first_person_span"])
+    span_payload.update(span_change)
+    provenance = {**record.provenance, "first_person_span": span_payload}
+    record = record.model_copy(update={**record_change, "provenance": provenance})
+
+    with pytest.raises(ValueError, match="first_person_span provenance"):
+        EvidenceGovernanceStore(client).register_source(
+            corpus_id="fixture-corpus",
+            source_identity="fixture-source",
+            tenant_id="fixture-tenant",
+            source_checksum=hashlib.sha256(b"whole source").hexdigest(),
+            spans=[record],
+        )
+    client.rpc.assert_not_called()
 
 
 @pytest.mark.parametrize(

@@ -5,7 +5,7 @@ Provides GDPR-safe audit logging for all LLM interactions.
 
 Design decisions:
   - Prompts are SHA-256 hashed — plaintext is NEVER stored.
-  - Responses are truncated to 500 chars for audit trail (not full storage).
+  - Response and error text are not stored; only operational metadata is retained.
   - Tenant ID and user ID are stored for data deletion requests (GDPR Art. 17).
   - Log format: newline-delimited JSON (NDJSON) for easy streaming / ingestion.
   - Storage: local JSONL file (compliance_audit.jsonl in the backend directory).
@@ -20,7 +20,6 @@ Log record schema:
     "action": "generate|stream|classify",
     "model": "gemma3:12b|...",
     "prompt_hash": "sha256:...", # Hash of system+user prompts
-    "response_preview": "...",   # First 500 chars of response
     "tokens_in": 123,            # Estimated input tokens
     "tokens_out": 456,           # Estimated output tokens
     "latency_ms": 789,           # Wall-clock ms
@@ -53,7 +52,6 @@ _DEFAULT_AUDIT_DIR = Path(
     os.environ.get("COMPLIANCE_AUDIT_DIR", "/app/logs" if Path("/app").exists() else "logs")
 )
 _AUDIT_FILE_PREFIX = "compliance_audit"
-_MAX_RESPONSE_PREVIEW = 500
 
 
 def _get_audit_path(base_dir: Path = _DEFAULT_AUDIT_DIR) -> Path:
@@ -141,17 +139,23 @@ class ComplianceLogger:
 
     def write_record(self, record: dict) -> None:
         """Append a single audit record to today's JSONL file."""
+        # Audit logs need outcome and timing metadata, not user-authored or
+        # model-generated content. Also sanitize callers that write records
+        # directly instead of going through log_interaction().
+        safe_record = dict(record)
+        safe_record.pop("response_preview", None)
+        safe_record.pop("error", None)
         try:
             path = _get_audit_path(self._audit_dir)
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+                f.write(json.dumps(safe_record, ensure_ascii=False) + "\n")
         except OSError as exc:
             try:
                 fallback_path = _get_audit_path(Path("logs"))
                 fallback_path.parent.mkdir(parents=True, exist_ok=True)
                 with fallback_path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    f.write(json.dumps(safe_record, ensure_ascii=False) + "\n")
             except OSError as fallback_exc:
                 logger.error(
                     f"ComplianceLogger: failed to write audit record: {exc} (fallback failed: {fallback_exc})"
@@ -189,14 +193,11 @@ class ComplianceLogger:
             "action": action,
             "model": model,
             "prompt_hash": _hash_prompt(combined_prompt),
-            "response_preview": response[:_MAX_RESPONSE_PREVIEW],
             "tokens_in": tokens_in,
             "tokens_out": tokens_out,
             "latency_ms": round(latency_ms, 2),
             "status": status,
         }
-        if error:
-            record["error"] = error[:500]
         # GDPR Art. 6/17 metadata — written only when the caller supplies it so
         # existing call sites keep the historical schema unchanged.
         if legal_basis:
@@ -299,6 +300,11 @@ class ComplianceLogger:
                     continue
                 if isinstance(rec, dict) and rec.get("user_id") == user_id:
                     rec["user_id"] = pseudo_id
+                    # Older audit versions stored response previews and raw
+                    # errors. Erasure removes those content fields for this
+                    # user while preserving event counts and other users.
+                    rec.pop("response_preview", None)
+                    rec.pop("error", None)
                     new_lines.append(json.dumps(rec, ensure_ascii=False) + "\n")
                     file_changed = True
                     updated_count += 1

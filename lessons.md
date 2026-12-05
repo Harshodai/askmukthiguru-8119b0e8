@@ -1,5 +1,17 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 5, 2026 — Canonical first-person writes and governed uploads
+
+### L-FIRST-PERSON-DB-GUARD-MUST-BIND-ALL-FIELDS-1 (2026-12-05). Validate the entire first-person evidence envelope at the shared database write boundary.
+- **What:** Validating nested clip provenance only in the timed-caption RPC left ordinary RPC/direct service-role writes able to mismatch timestamps, source version, media hash, chunker and teacher claims. PostgreSQL `IF` also treats NULL predicates as neither true nor false, so equality checks can accidentally accept two missing values.
+- **Fix:** The shared canonical-evidence trigger checks exact source/release bindings, JSON boolean types, nonblank speaker, explicit media hash, ordered integer times, supported chunker grammar, and teacher-claim consistency on INSERT and UPDATE; Python preflight follows the same contract. Disposable tests exercise ordinary RPC and direct writes, malformed values and rollback.
+- **Rule:** Put policy at the common persistence boundary, compare every canonical claim explicitly, guard NULL with `IS DISTINCT FROM` or non-null checks, and test adversarial direct writes as well as the normal helper path.
+
+### L-GOVERNED-UPLOAD-REFUSAL-MUST-NOT-AUTORETRY-1 (2026-12-05). Use a terminal policy exception when a queue worker refuses an obsolete write path.
+- **What:** Celery's transient retry tuple includes `OSError`; `PermissionError` therefore retried a deterministic refusal after canonical intake was enabled.
+- **Fix:** Governed-mode refusal uses `GovernedVideoUploadDisabled(RuntimeError)` and a task-level test verifies one terminal failed result with no retry.
+- **Rule:** Keep policy/schema failures outside transport retry classes and assert final job state and retry count at the Celery task boundary.
+
 ## Dec 5, 2026 — Profile, chat reading/streaming, cookies, notifications & email repair
 
 ### L-PUSH-NATIVE-OPT-OUT-REREGISTER-1 (2026-12-05). `unregisterNativePush()` must persist an opt-out flag so `PushNotificationsManager` does not immediately re-register on the same OS grant.

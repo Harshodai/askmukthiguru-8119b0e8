@@ -669,6 +669,11 @@ async def enqueue_first_person_video_ingest(
 
     if req.rights_cleared is not True:
         raise HTTPException(status_code=403, detail="Explicit rights clearance is required")
+    if settings.canonical_evidence_timed_caption_intake_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="First-person video upload is unavailable while governed video intake is enabled",
+        )
     video_id = extract_youtube_video_id(req.video_url)
     if not video_id:
         raise HTTPException(status_code=400, detail="Invalid YouTube URL or video ID")

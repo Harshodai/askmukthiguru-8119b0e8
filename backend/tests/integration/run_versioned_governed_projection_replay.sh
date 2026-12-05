@@ -25,3 +25,6 @@ export VERSIONED_EVIDENCE_REPLAY=1
 "${compose[@]}" run --no-deps --rm -e VERSIONED_EVIDENCE_REPLAY=1 tests \
   tests/integration/test_versioned_governed_projection_replay.py::test_fresh_projection_consumers_resume_correct_and_withdraw_idempotently \
   -q -p no:cacheprovider
+"${compose[@]}" run --no-deps --rm -e VERSIONED_EVIDENCE_REPLAY=1 tests \
+  tests/integration/test_versioned_governed_projection_replay.py::test_timed_first_person_span_version_tracks_active_release \
+  -q -p no:cacheprovider

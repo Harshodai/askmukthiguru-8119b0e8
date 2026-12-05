@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import type { User } from '@supabase/supabase-js';
 import { clearMeditationResume } from '@/lib/meditationResume';
 import { clearLocalChatData } from '@/lib/chatStorage';
+import { clearAccountBoundProfileData } from '@/lib/profileStorage';
 import { PUSH_DEVICE_STORAGE_KEY } from '@/components/common/PushNotificationsManager';
 import { BACKEND_URL } from '@/lib/backendUrl';
 
@@ -43,6 +44,7 @@ const originalSignOut = supabase.auth.signOut;
 supabase.auth.signOut = async function (...args) {
   sessionStorage.setItem('auth_explicit_signout', 'true');
   clearMeditationResume();
+  clearAccountBoundProfileData();
   void clearLocalChatData({ includeLegacy: false }).catch((error) => {
     console.warn('[SessionExpiredHandler] local chat purge failed:', error);
   });
@@ -89,6 +91,7 @@ export const SessionExpiredHandler = () => {
 
       if (event === 'SIGNED_OUT') {
         const isExplicit = sessionStorage.getItem('auth_explicit_signout') === 'true';
+        clearAccountBoundProfileData();
         void clearLocalChatData({ includeLegacy: false }).catch((error) => {
           console.warn('[SessionExpiredHandler] local chat purge failed:', error);
         });

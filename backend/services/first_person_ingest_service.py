@@ -23,6 +23,10 @@ from app.sanitization import sanitize_log_input
 logger = logging.getLogger(__name__)
 
 
+class GovernedVideoUploadDisabled(RuntimeError):
+    """This legacy upload cannot run while governed video intake is enforced."""
+
+
 # Redis key template for tracking async ingestion job state
 _REDIS_JOB_KEY_PREFIX = "first_person:ingest:job:"
 _JOB_TTL_SECONDS = 7 * 86400  # 7 days retention
@@ -269,6 +273,14 @@ def execute_first_person_video_ingestion(
         raise ValueError("Invalid YouTube URL or missing YouTube video ID")
     if rights_cleared is not True:
         raise PermissionError("Explicit rights clearance is required before first-person ingestion")
+
+    # The asynchronous legacy writer has no canonical release, tenant scope or
+    # outbox. Recheck in the worker so a job queued before a governance switch
+    # cannot write a new ungoverned projection after the switch takes effect.
+    if settings.canonical_evidence_timed_caption_intake_enabled:
+        raise GovernedVideoUploadDisabled(
+            "First-person video upload is unavailable while governed video intake is enabled"
+        )
 
     target_collection = (
         collection or getattr(settings, "first_person_collection", None) or "first_person_v10"

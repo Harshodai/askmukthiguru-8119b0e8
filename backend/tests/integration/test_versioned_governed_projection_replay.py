@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import os
 from contextlib import closing
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -25,9 +26,26 @@ from qdrant_client import QdrantClient, models
 
 from app import dependencies, telemetry_db
 from app.config import settings
-from domain.evidence_contract import CanonicalEvidenceRecord, SourceType, make_evidence_id
+from domain.evidence_contract import (
+    CanonicalEvidenceRecord,
+    SourceType,
+    make_evidence_id,
+    make_source_id,
+)
+from domain.first_person_context import (
+    BoundaryStatus,
+    CompletenessStatus,
+    SourceSpan,
+    SpeakerRole,
+    clip_text_hash,
+    make_source_span_id,
+)
 from services.evidence_adapters.memgraph_projection import PROJECTION_CONSTRAINT
 from services.evidence_governance import EvidenceGovernanceStore
+from services.first_person_canonical_adapter import (
+    CanonicalFirstPersonMappingError,
+    source_span_from_active_record,
+)
 
 TENANT = "versioned-replay-tenant"
 CORPUS = "versioned-replay-corpus"
@@ -36,6 +54,10 @@ SOURCE_URL = "https://example.invalid/versioned-replay"
 COLLECTION = "governed_evidence_versioned_replay"
 REVIEWER = "00000000-0000-4000-8000-000000000071"
 VECTOR = [1.0, 0.0, 0.0]
+FP_VIDEO_ID = "fpvrsion001"
+FP_SOURCE_URL = f"https://www.youtube.com/watch?v={FP_VIDEO_ID}"
+FP_SOURCE_ID = make_source_id(FP_SOURCE_URL)
+FP_SOURCE_IDENTITY = "versioned-replay-first-person"
 
 
 def _enabled(monkeypatch):
@@ -168,6 +190,235 @@ def _assert_registry_coordinates(
     return source
 
 
+def _first_person_record(text: str, *, evidence_version: int):
+    """Synthetic persisted first-person coordinates for the version-rewrite drill."""
+    checksum = hashlib.sha256(f"{evidence_version}:{text}".encode()).hexdigest()
+    content_hash = hashlib.sha256(text.encode()).hexdigest()
+    transcript_hash = hashlib.sha256(f"video transcript: {text}".encode()).hexdigest()
+    artifact_hash = hashlib.sha256(f"synthetic audio: {text}".encode()).hexdigest()
+    evidence_id = make_evidence_id(
+        source_id=FP_SOURCE_ID,
+        source_version=str(evidence_version),
+        segment_version="1",
+        locator="t:1000-5000",
+        text_hash=content_hash,
+    )
+    first_person_span = SourceSpan(
+        corpus_version="fp-context-shadow-v1",
+        guru_id="preethaji",
+        video_id=FP_VIDEO_ID,
+        source_asset_id=f"synthetic-audio-{evidence_version}",
+        evidence_id=evidence_id,
+        # Timed registration replaces this provisional version with the release
+        # version in both the enclosing record and this nested payload.
+        source_version="1",
+        source_span_id=make_source_span_id(
+            guru_id="preethaji",
+            video_id=FP_VIDEO_ID,
+            corpus_version="fp-context-shadow-v1",
+            word_start=0,
+            word_end=len(text.split()),
+            transcript_hash=transcript_hash,
+        ),
+        parent_unit_id=f"synthetic-parent-{evidence_version}",
+        turn_id=f"synthetic-turn-{evidence_version}",
+        turn_index=0,
+        source_span_index=0,
+        start_ms=1_000,
+        end_ms=5_000,
+        word_start=0,
+        word_end=len(text.split()),
+        speaker_id="preethaji",
+        speaker_role=SpeakerRole.GURU,
+        speaker_verified=True,
+        source_transcript_text=text,
+        verbatim_text=text,
+        transcript_hash=transcript_hash,
+        source_text_hash=clip_text_hash(text),
+        boundary_status=BoundaryStatus.VERIFIED,
+        completeness_status=CompletenessStatus.COMPLETE,
+        rights_cleared=True,
+        domain_rights_status="licensed",
+        caption_status="human_timed_source_caption",
+        chunker_version="boundary_v1:source_caption_cues",
+        language="en",
+        voice_verification_method="human_listen_v1",
+        speaker_verification_status="verified",
+        reviewer_id=REVIEWER,
+        reviewed_at="2026-12-05T00:00:00Z",
+        review_guidelines_version="synthetic-fixture-v1",
+        reviewed_audio_sha256=artifact_hash,
+        review_choice="sri_preethaji",
+        source_url=FP_SOURCE_URL,
+        source_artifact_sha256=artifact_hash,
+    )
+    cues = [{"start_time_ms": 1_000, "end_time_ms": 5_000, "text": text}]
+    return CanonicalEvidenceRecord(
+        evidence_id=evidence_id,
+        source_id=FP_SOURCE_ID,
+        teacher_id="preethaji",
+        source_type=SourceType.VIDEO,
+        source_title="Synthetic first-person source",
+        canonical_uri=FP_SOURCE_URL,
+        original_text=text,
+        start_time_ms=1_000,
+        end_time_ms=5_000,
+        language="en",
+        source_version="1",
+        transcript_version="1",
+        segment_version="1",
+        chunker_version="boundary_v1:source_caption_cues",
+        content_hash=content_hash,
+        provenance={
+            "caption_cues": cues,
+            "first_person_span": first_person_span.model_dump(mode="json"),
+            "source_artifact_sha256": artifact_hash,
+        },
+    ), checksum
+
+
+def _approve_timed_fixture_release(db, release: str, evidence_id: str) -> None:
+    db.table("source_releases").update(
+        {"rights_status": "licensed", "rights_basis_ref": "synthetic fixture permission"}
+    ).eq("id", release).execute()
+    db.rpc("approve_source_release", {"p_release_id": release, "p_approved_by": REVIEWER}).execute()
+    db.table("evidence_speaker_reviews").insert(
+        {
+            "evidence_id": evidence_id,
+            "teacher_id": "preethaji",
+            "reviewer_id": REVIEWER,
+            "evidence_ref": "synthetic fixture speaker review",
+        }
+    ).execute()
+    db.rpc("activate_source_release", {"p_release_id": release}).execute()
+
+
+def _assert_invalid_speaker_rejected(db, speaker_id: str, review_choice: str) -> None:
+    record, checksum = _first_person_record(
+        f"Contradictory speaker fixture {speaker_id} {review_choice}.",
+        evidence_version=1,
+    )
+    provenance = dict(record.provenance)
+    span = dict(provenance["first_person_span"])
+    span["speaker_id"] = speaker_id
+    span["review_choice"] = review_choice
+    provenance["first_person_span"] = span
+    span_payload = provenance["first_person_span"]
+    row = {
+        "evidence_id": record.evidence_id,
+        "source_id": record.source_id,
+        "teacher_id": record.teacher_id,
+        "source_type": record.source_type.value,
+        "source_title": record.source_title,
+        "canonical_uri": record.canonical_uri,
+        "original_text": record.original_text,
+        "start_time_ms": record.start_time_ms,
+        "end_time_ms": record.end_time_ms,
+        "language": record.language,
+        "source_version": record.source_version,
+        "transcript_version": record.transcript_version,
+        "segment_version": record.segment_version,
+        "chunker_version": record.chunker_version,
+        "content_hash": record.content_hash,
+        "caption_cues": provenance["caption_cues"],
+        "first_person_span": span_payload,
+        "source_artifact_sha256": provenance["source_artifact_sha256"],
+        "locator": "t:1000-5000",
+    }
+    for function_name in (
+        "register_evidence_source",
+        "register_evidence_timed_source",
+    ):
+        with pytest.raises(Exception, match="first-person"):
+            db.rpc(
+                function_name,
+                {
+                    "p_corpus_id": CORPUS,
+                    "p_source_url": record.canonical_uri,
+                    "p_source_identity": FP_SOURCE_IDENTITY,
+                    "p_checksum": checksum,
+                    "p_spans": [row],
+                    "p_tenant_id": TENANT,
+                },
+            ).execute()
+        assert (
+            not db.table("source_releases")
+            .select("id")
+            .eq("corpus_id", CORPUS)
+            .eq("source_identity", FP_SOURCE_IDENTITY)
+            .execute()
+            .data
+        )
+        assert (
+            not db.table("canonical_evidence")
+            .select("evidence_id")
+            .eq("evidence_id", record.evidence_id)
+            .execute()
+            .data
+        )
+
+    # The same BEFORE INSERT guard also protects direct service-role writes.
+    with pytest.raises(Exception, match="first-person"):
+        db.table("canonical_evidence").insert(
+            {
+                "evidence_id": record.evidence_id,
+                "source_id": record.source_id,
+                "source_type": record.source_type.value,
+                "teacher_id": record.teacher_id,
+                "canonical_uri": record.canonical_uri,
+                "original_text": record.original_text,
+                "content_hash": record.content_hash,
+                "provenance": row,
+            }
+        ).execute()
+    assert (
+        not db.table("canonical_evidence")
+        .select("evidence_id")
+        .eq("evidence_id", record.evidence_id)
+        .execute()
+        .data
+    )
+
+
+def _assert_invalid_direct_first_person_insert(
+    db, record, *, label: str, mutate_span, mutate_row=None
+) -> None:
+    span = deepcopy(record.provenance["first_person_span"])
+    mutate_span(span)
+    evidence_id = f"{record.evidence_id}-{label}"
+    span["evidence_id"] = evidence_id
+    row = {
+        "evidence_id": evidence_id,
+        "source_id": record.source_id,
+        "source_type": record.source_type.value,
+        "teacher_id": record.teacher_id,
+        "canonical_uri": record.canonical_uri,
+        "original_text": record.original_text,
+        "source_version": record.source_version,
+        "start_time_ms": record.start_time_ms,
+        "end_time_ms": record.end_time_ms,
+        "language": record.language,
+        "chunker_version": record.chunker_version,
+        "content_hash": record.content_hash,
+        "provenance": {
+            "teacher_id": record.teacher_id,
+            "source_artifact_sha256": span.get("source_artifact_sha256"),
+            "first_person_span": span,
+        },
+    }
+    if mutate_row:
+        mutate_row(row)
+    with pytest.raises(Exception, match="first-person"):
+        db.table("canonical_evidence").insert(row).execute()
+    assert (
+        not db.table("canonical_evidence")
+        .select("evidence_id")
+        .eq("evidence_id", evidence_id)
+        .execute()
+        .data
+    )
+
+
 @pytest.mark.skipif(
     os.getenv("VERSIONED_EVIDENCE_REPLAY") != "1",
     reason="Requires the private disposable evidence Compose project",
@@ -216,6 +467,277 @@ def test_canonical_commit_is_left_pending_for_a_new_projection_process(monkeypat
         assert source["status"] == "active"
         # Returning ends this pytest process. The runner then starts a fresh container before
         # any projection consumer is constructed or any delivery is claimed.
+    finally:
+        graph.close()
+        qdrant_context.__exit__(None, None, None)
+        db.session.close()
+
+
+@pytest.mark.skipif(
+    os.getenv("VERSIONED_EVIDENCE_REPLAY") != "1",
+    reason="Requires the private disposable evidence Compose project",
+)
+def test_timed_first_person_span_version_tracks_active_release():
+    db, qdrant_context, graph = _clients()
+    qdrant_context.__enter__()
+    try:
+        store = EvidenceGovernanceStore(db)
+        _assert_invalid_speaker_rejected(db, "krishnaji", "sri_krishnaji")
+        _assert_invalid_speaker_rejected(db, "speaker_17", "sri_krishnaji")
+        versions = (
+            (1, "Version one carries exact synthetic caption wording."),
+            (2, "Version two corrects the synthetic caption wording."),
+        )
+        releases: dict[int, tuple[str, str, dict]] = {}
+        for version, text in versions:
+            record, checksum = _first_person_record(text, evidence_version=version)
+            release = store.register_source(
+                corpus_id=CORPUS,
+                source_identity=FP_SOURCE_IDENTITY,
+                tenant_id=TENANT,
+                source_checksum=checksum,
+                spans=[record],
+                assign_timed_release_version=True,
+            )
+            persisted = store.get_original(record.evidence_id)
+            assert persisted is not None
+            expected_version = str(version)
+            assert persisted["source_version"] == expected_version
+            assert persisted["provenance"]["source_version"] == expected_version
+            assert (
+                persisted["provenance"]["first_person_span"]["source_version"] == expected_version
+            )
+            assert persisted["provenance"]["first_person_span"]["verbatim_text"] == text
+            releases[version] = (release, record.evidence_id, persisted)
+
+        # A pending release is not serveable until separate rights and speaker
+        # decisions activate it.
+        first_release, first_id, first_record = releases[1]
+        assert store.resolve([first_id], tenant_id=TENANT, corpus_id=CORPUS) == {}
+        _approve_timed_fixture_release(db, first_release, first_id)
+        active_v1 = store.resolve([first_id], tenant_id=TENANT, corpus_id=CORPUS)[first_id]
+        mapped_v1 = source_span_from_active_record(
+            first_record, active_v1, tenant_id=TENANT, corpus_id=CORPUS
+        )
+        assert mapped_v1.source_version == "1"
+
+        second_release, second_id, second_record = releases[2]
+        assert store.resolve([second_id], tenant_id=TENANT, corpus_id=CORPUS) == {}
+        _approve_timed_fixture_release(db, second_release, second_id)
+        current = store.resolve([first_id, second_id], tenant_id=TENANT, corpus_id=CORPUS)
+        assert first_id not in current
+        assert current[second_id].source_version == "2"
+        mapped_v2 = source_span_from_active_record(
+            second_record, current[second_id], tenant_id=TENANT, corpus_id=CORPUS
+        )
+        assert mapped_v2.source_version == "2"
+        with pytest.raises(CanonicalFirstPersonMappingError, match="not active"):
+            source_span_from_active_record(
+                first_record, current.get(first_id), tenant_id=TENANT, corpus_id=CORPUS
+            )
+
+        store.withdraw(second_release, "synthetic versioned replay withdrawal")
+        assert store.resolve([second_id], tenant_id=TENANT, corpus_id=CORPUS) == {}
+        with pytest.raises(CanonicalFirstPersonMappingError, match="not active"):
+            source_span_from_active_record(second_record, None, tenant_id=TENANT, corpus_id=CORPUS)
+
+        # A complete automated verdict for a recognized matching teacher does not
+        # require a human blind choice. Exercise the normal store against disposable
+        # Postgres so the SQL trigger and Python adapter agree on the accepted shape.
+        ecapa_record, ecapa_checksum = _first_person_record(
+            "Complete synthetic ECAPA provenance is accepted without a human choice.",
+            evidence_version=3,
+        )
+        ecapa_span = deepcopy(ecapa_record.provenance["first_person_span"])
+        ecapa_span["voice_verification_method"] = "ecapa_voxceleb_span_slice_v2"
+        ecapa_span["speaker_verification_status"] = "verified"
+        ecapa_span["voice_model_revision"] = "pinned-synthetic-ecapa-revision"
+        ecapa_span["voice_calibration_id"] = "synthetic-calibration-v1"
+        ecapa_span["voice_score"] = 0.91
+        ecapa_span["voice_margin"] = 0.12
+        ecapa_span["voice_threshold_applied"] = {
+            "cosine_floor": 0.75,
+            "margin_threshold": 0.08,
+        }
+        for key in (
+            "reviewer_id",
+            "reviewed_at",
+            "review_guidelines_version",
+            "reviewed_audio_sha256",
+            "review_choice",
+        ):
+            ecapa_span.pop(key, None)
+        ecapa_record = ecapa_record.model_copy(
+            update={
+                "provenance": {
+                    **ecapa_record.provenance,
+                    "first_person_span": ecapa_span,
+                }
+            }
+        )
+        ecapa_release = store.register_source(
+            corpus_id=CORPUS,
+            source_identity=FP_SOURCE_IDENTITY,
+            tenant_id=TENANT,
+            source_checksum=ecapa_checksum,
+            spans=[ecapa_record],
+            assign_timed_release_version=True,
+        )
+        [ecapa_row] = (
+            db.table("canonical_evidence")
+            .select("evidence_id,provenance")
+            .eq("release_id", ecapa_release)
+            .execute()
+            .data
+        )
+        assert ecapa_row["provenance"]["first_person_span"]["speaker_verified"] is True
+        assert ecapa_row["provenance"]["first_person_span"]["review_choice"] is None
+
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="missing-method",
+            mutate_span=lambda span: span.pop("voice_verification_method", None),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="unknown-method",
+            mutate_span=lambda span: span.__setitem__("voice_verification_method", "made_up_v1"),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="malformed-ecapa",
+            mutate_span=lambda span: span.pop("voice_threshold_applied", None),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-version",
+            mutate_span=lambda span: span.__setitem__("source_version", "999"),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-url",
+            mutate_span=lambda span: span.__setitem__(
+                "source_url", "https://youtube.com/watch?v=AAAAAAAAAAA"
+            ),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-text-hash",
+            mutate_span=lambda span: span.__setitem__("verbatim_text", "different text"),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-time",
+            mutate_span=lambda span: span.__setitem__("start_ms", span["start_ms"] + 1),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-missing-artifact-hash",
+            mutate_span=lambda span: span.pop("source_artifact_sha256", None),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-null-time",
+            mutate_span=lambda span: span.__setitem__("start_ms", None),
+            mutate_row=lambda row: row.__setitem__("start_time_ms", None),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-string-time",
+            mutate_span=lambda span: span.__setitem__("start_ms", "1000"),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-unknown-chunker",
+            mutate_span=lambda span: span.__setitem__("chunker_version", "unknown_legacy"),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-string-speaker-flag",
+            mutate_span=lambda span: span.__setitem__("speaker_verified", "true"),
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="binding-null-rights-flag",
+            mutate_span=lambda span: span.__setitem__("rights_cleared", None),
+        )
+        conflict_id = f"{ecapa_record.evidence_id}-binding-teacher-conflict"
+        conflict_span = deepcopy(ecapa_record.provenance["first_person_span"])
+        conflict_span["evidence_id"] = conflict_id
+        with pytest.raises(Exception, match="first-person"):
+            db.table("canonical_evidence").insert(
+                {
+                    "evidence_id": conflict_id,
+                    "source_id": ecapa_record.source_id,
+                    "source_type": ecapa_record.source_type.value,
+                    "teacher_id": "preethaji",
+                    "canonical_uri": ecapa_record.canonical_uri,
+                    "original_text": ecapa_record.original_text,
+                    "source_version": ecapa_record.source_version,
+                    "start_time_ms": ecapa_record.start_time_ms,
+                    "end_time_ms": ecapa_record.end_time_ms,
+                    "language": ecapa_record.language,
+                    "chunker_version": ecapa_record.chunker_version,
+                    "content_hash": ecapa_record.content_hash,
+                    "provenance": {
+                        "teacher_id": "krishnaji",
+                        "source_artifact_sha256": conflict_span["source_artifact_sha256"],
+                        "first_person_span": conflict_span,
+                    },
+                }
+            ).execute()
+
+        # The ordinary registration RPC must hit the same guard even though it
+        # does not use the timed intake RPC's nested-version normalization.
+        rpc_record, rpc_checksum = _first_person_record(
+            "Ordinary registration rejects mismatched nested provenance.", evidence_version=4
+        )
+        rpc_payload = rpc_record.model_dump(mode="json")
+        rpc_payload["teacher_id"] = rpc_record.teacher_id
+        rpc_payload["source_artifact_sha256"] = rpc_record.provenance["source_artifact_sha256"]
+        rpc_payload["first_person_span"] = deepcopy(rpc_record.provenance["first_person_span"])
+        rpc_payload["first_person_span"]["source_version"] = "999"
+        with pytest.raises(Exception, match="first-person"):
+            db.rpc(
+                "register_evidence_source",
+                {
+                    "p_corpus_id": CORPUS,
+                    "p_source_url": rpc_record.canonical_uri,
+                    "p_source_identity": "first-person-binding-guard-rpc",
+                    "p_checksum": rpc_checksum,
+                    "p_spans": [rpc_payload],
+                    "p_tenant_id": TENANT,
+                },
+            ).execute()
+        assert (
+            not db.table("canonical_evidence")
+            .select("evidence_id")
+            .eq("evidence_id", rpc_record.evidence_id)
+            .execute()
+            .data
+        )
+        _assert_invalid_direct_first_person_insert(
+            db,
+            ecapa_record,
+            label="opaque-without-choice",
+            mutate_span=lambda span: (
+                span.__setitem__("speaker_id", "speaker_17"),
+                span.pop("review_choice", None),
+            ),
+        )
     finally:
         graph.close()
         qdrant_context.__exit__(None, None, None)

@@ -83,6 +83,26 @@ def _caption_rejection_coordinates(error: Any) -> dict[str, int]:
     return coordinates
 
 
+def _persist_ingestion_rejection(client: Any, row: dict[str, Any]) -> None:
+    """Persist a policy rejection or fail closed under invariant X40."""
+    from ingest.quality_gate import RejectionLedgerPersistenceError
+
+    if client is None:
+        raise RejectionLedgerPersistenceError(
+            "ingestion rejected a source but the rejection ledger is unavailable"
+        )
+    try:
+        client.table("corpus_gate_rejections").insert(row).execute()
+    except Exception as error:
+        logger.error(
+            "Failed to persist corpus_gate_rejections in ingestion pipeline: %s",
+            type(error).__name__,
+        )
+        raise RejectionLedgerPersistenceError(
+            "ingestion rejected a source but could not persist its rejection ledger row"
+        ) from error
+
+
 class SafeIngestionAbort(Exception):
     """Raised when ingestion cannot safely proceed (e.g. backup failed on existing source or probe failure)."""
 
@@ -562,6 +582,44 @@ class IngestionPipeline:
             qdrant_service=self._qdrant,
         )
 
+    async def _audit_source_quality(self, text: str, source_url: str, *, speaker: str = ""):
+        """Run the source gate and durably record every negative production verdict."""
+        result = await self._auditor.run(text, source_url, speaker=speaker)
+        if result.passed:
+            return result
+
+        from app.telemetry_db import _get_client
+        from ingest.quality_gate import RejectionLedgerPersistenceError
+
+        if not isinstance(source_url, str) or not source_url.strip():
+            raise RejectionLedgerPersistenceError(
+                "quality gate rejected source without a durable source identity"
+            )
+
+        tier = result.tier_reached
+        if isinstance(tier, bool) or not isinstance(tier, int) or tier not in (0, 1, 2, 3):
+            raise RejectionLedgerPersistenceError(
+                "quality gate rejected source with invalid tier provenance"
+            )
+        # Scorer reasons can contain prompt excerpts, provider exception text, or
+        # model-authored strings. Persist a stable code; diagnostics stay in logs
+        # where the caller can apply its existing redaction policy.
+        reason = "source_quality_rejected"
+        client = await asyncio.to_thread(_get_client)
+        await asyncio.to_thread(
+            _persist_ingestion_rejection,
+            client,
+            {
+                "source_url": source_url,
+                "chunk_index": None,
+                "gate_layer": f"quality_gate_tier_{tier}",
+                "gate_verdict": "rejected",
+                "reason": reason,
+                "gate_reason": reason,
+            },
+        )
+        return result
+
     async def _try_audio_transcribe_fallback(self, video_id: str) -> Optional[dict]:
         """Shared Tier-4 fallback: local audio download + transcription.
 
@@ -1015,6 +1073,22 @@ class IngestionPipeline:
 
         if is_yt and settings.canonical_evidence_timed_caption_intake_enabled:
             if not isinstance(tenant_id, str) or not tenant_id.strip():
+                from app.telemetry_db import _get_client
+
+                source_url = url
+                client = await asyncio.to_thread(_get_client)
+                await asyncio.to_thread(
+                    _persist_ingestion_rejection,
+                    client,
+                    {
+                        "source_url": source_url,
+                        "chunk_index": None,
+                        "gate_layer": "quality_gate_tier_1",
+                        "gate_verdict": "rejected",
+                        "reason": "missing_explicit_tenant",
+                        "gate_reason": "missing_explicit_tenant",
+                    },
+                )
                 raise SafeIngestionAbort(
                     "Canonical timed caption intake requires an explicit tenant"
                 )
@@ -1037,6 +1111,22 @@ class IngestionPipeline:
                             )
                         )
                     else:
+                        from app.telemetry_db import _get_client
+
+                        client = await asyncio.to_thread(_get_client)
+                        reason = "invalid_source_video_identifier"
+                        await asyncio.to_thread(
+                            _persist_ingestion_rejection,
+                            client,
+                            {
+                                "source_url": video["url"],
+                                "chunk_index": None,
+                                "gate_layer": "quality_gate_tier_1",
+                                "gate_verdict": "rejected",
+                                "reason": reason,
+                                "gate_reason": reason,
+                            },
+                        )
                         results.append(
                             {
                                 "status": "rejected",
@@ -1108,7 +1198,7 @@ class IngestionPipeline:
                     self._persist_raw_corpus(pdf_content_hash, url, text, "pdf")
 
                     # Data Quality Gate
-                    quality_res = await self._auditor.run(text, url)
+                    quality_res = await self._audit_source_quality(text, url)
                     if not quality_res.passed:
                         return {
                             "status": "rejected",
@@ -1160,7 +1250,7 @@ class IngestionPipeline:
                         raise ValueError("Scraped web page contains no readable text")
 
                     # Data Quality Gate
-                    quality_res = await self._auditor.run(text, url)
+                    quality_res = await self._audit_source_quality(text, url)
                     if not quality_res.passed:
                         return {
                             "status": "rejected",
@@ -1253,9 +1343,7 @@ class IngestionPipeline:
                 "gate_reason": reason,
                 **_caption_rejection_coordinates(error),
             }
-            await asyncio.to_thread(
-                client.table("corpus_gate_rejections").insert(rejection).execute
-            )
+            await asyncio.to_thread(_persist_ingestion_rejection, client, rejection)
             return {
                 "status": "rejected",
                 "message": str(error),
@@ -1343,7 +1431,7 @@ class IngestionPipeline:
 
         # Data Quality Gate
         self._notify(on_progress, "Auditing content quality...", 0.4)
-        quality_res = await self._auditor.run(clean_text, url, speaker=video_speaker)
+        quality_res = await self._audit_source_quality(clean_text, url, speaker=video_speaker)
         if not quality_res.passed:
             return {
                 "status": "rejected",
@@ -1630,7 +1718,7 @@ class IngestionPipeline:
 
         # Quality Gate
         self._notify(on_progress, "Auditing content quality...", 0.15)
-        quality_res = await self._auditor.run(clean_text, source_url)
+        quality_res = await self._audit_source_quality(clean_text, source_url)
         if not quality_res.passed:
             return {
                 "status": "rejected",
@@ -1926,7 +2014,9 @@ class IngestionPipeline:
         raw_text = await self._corrector.correct_transcript(sanitized_text, url)
 
         self._notify(on_progress, "Auditing content quality...", 0.2)
-        quality_res = await self._auditor.run(raw_text, url, speaker=result.get("speaker", ""))
+        quality_res = await self._audit_source_quality(
+            raw_text, url, speaker=result.get("speaker", "")
+        )
 
         if not quality_res.passed:
             return {
@@ -2260,7 +2350,7 @@ class IngestionPipeline:
         # Fix: enhanced path skipped this entirely — only the deterministic
         # pre-filter ran. Same 3-tier gate as _ingest_video() for parity.
         self._notify(on_progress, "Auditing content quality...", 0.32)
-        quality_res = await self._auditor.run(raw_text, url, speaker=enhanced_speaker)
+        quality_res = await self._audit_source_quality(raw_text, url, speaker=enhanced_speaker)
         if not quality_res.passed:
             return {
                 "status": "rejected",
@@ -2735,7 +2825,7 @@ class IngestionPipeline:
                 # Fix: self._auditor is a DataQualityGate (no audit_transcript method) —
                 # this raised AttributeError on every playlist video, silently swallowed
                 # by the broad except below. Use the same .run() gate as _ingest_video().
-                quality_res = await self._auditor.run(raw_text, video["url"])
+                quality_res = await self._audit_source_quality(raw_text, video["url"])
                 if not quality_res.passed:
                     errors.append(
                         {
@@ -2970,7 +3060,7 @@ class IngestionPipeline:
 
         # Data Quality Gate (Iceberg-style stage-before-merge). Auditing before cleaning.
         self._notify(on_progress, "Auditing content quality...", 0.4)
-        quality_res = await self._auditor.run(result["text"], url)
+        quality_res = await self._audit_source_quality(result["text"], url)
         if not quality_res.passed:
             return {
                 "status": "rejected",

@@ -168,6 +168,11 @@ def speaker_write_violations(
 
     out: list[str] = []
 
+    speaker_teacher = teacher_code(payload.get("speaker_id"))
+    guru_teacher = teacher_code(payload.get("guru_id"))
+    if speaker_teacher is not None and guru_teacher is not None and speaker_teacher != guru_teacher:
+        out.append("speaker_identity_conflicts_with_guru")
+
     status = payload.get("speaker_verification_status")
     if not _blank(status) and status != STATUS_VERIFIED:
         out.append(f"status_contradicts_flag:{status}")
@@ -230,7 +235,10 @@ def speaker_write_violations(
         # D2: the recorded choice must confirm THIS span's teacher, and the clip must be long
         # enough to judge. `unclear`, `host_or_interviewer`, `other` or the other teacher's
         # choice are answers that mean "do not verify".
-        teacher = teacher_code(payload.get("speaker_id"), payload.get("guru_id"))
+        # The canonical guru attribution controls the review decision. A nested
+        # diarization label must not override it; speaker_id is only a fallback
+        # for legacy rows that have no recognized guru_id.
+        teacher = guru_teacher or speaker_teacher
         choice = payload.get("review_choice")
         if _blank(choice):
             out.append("human_missing:review_choice")
@@ -243,6 +251,16 @@ def speaker_write_violations(
             out.append("human_missing:clip_bounds")
         elif float(end) - float(start) < HUMAN_LISTEN_MIN_MS:
             out.append("human_clip_too_short")
+
+    if (
+        method in {METHOD_ECAPA_SPAN_SLICE_V2, METHOD_ECAPA_WINDOWED_V1}
+        and speaker_teacher is None
+        and not _blank(payload.get("speaker_id"))
+    ):
+        # A choice field alone does not prove anyone listened to the audio. Opaque
+        # diarization labels require the separate human_listen_v1 method and its
+        # complete reviewer, clip-hash, and confirming-choice evidence.
+        out.append("opaque_speaker_requires_human_listen")
 
     return out
 

@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 from collections.abc import Callable, Iterable
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from domain.evidence_contract import CanonicalEvidenceRecord, EvidenceCandidate
+from domain.first_person_context import SourceSpan, clip_text_hash
+from domain.speaker_provenance import (
+    speaker_write_violations,
+    teacher_code,
+)
 
 
 class EvidenceGovernanceUnavailable(RuntimeError):
@@ -96,6 +103,60 @@ class EvidenceGovernanceStore:
                 row["tags"] = span.provenance["tags"]
             if "caption_cues" in span.provenance:
                 row["caption_cues"] = span.provenance["caption_cues"]
+            if "first_person_span" in span.provenance:
+                fp_span = span.provenance["first_person_span"]
+                if not isinstance(fp_span, dict):
+                    raise ValueError("first_person_span provenance must be an object")
+                try:
+                    fp = SourceSpan.model_validate(fp_span)
+                except Exception as exc:
+                    raise ValueError("first_person_span provenance is invalid") from exc
+
+                parsed = urlsplit(span.canonical_uri)
+                video_ids = parse_qs(parsed.query).get("v", [])
+                if (
+                    span.source_type.value != "video"
+                    or not span.teacher_id
+                    or span.start_time_ms is None
+                    or span.end_time_ms is None
+                    or not span.content_hash
+                    or span.content_hash
+                    != hashlib.sha256(span.original_text.encode("utf-8")).hexdigest()
+                    or len(video_ids) != 1
+                    or parsed.scheme != "https"
+                    or parsed.hostname not in {"youtube.com", "www.youtube.com"}
+                    or parsed.path != "/watch"
+                    or fp.evidence_id != span.evidence_id
+                    or fp.source_version != span.source_version
+                    or fp.video_id != video_ids[0]
+                    or fp.source_url != span.canonical_uri
+                    or fp.verbatim_text != span.original_text
+                    or fp.source_text_hash != clip_text_hash(span.original_text)
+                    or fp.start_ms != span.start_time_ms
+                    or fp.end_ms != span.end_time_ms
+                    or fp.guru_id != span.teacher_id
+                    or fp.language != span.language
+                    or fp.chunker_version != span.chunker_version
+                    or span.chunker_version == "unknown_legacy"
+                    or not re.fullmatch(
+                        r"(?:boundary_v1:.+|recursive_v1:.+|adaptive_v1|semantic_v1)",
+                        span.chunker_version,
+                    )
+                    or not isinstance(fp.source_artifact_sha256, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", fp.source_artifact_sha256)
+                    or fp.source_artifact_sha256 != span.provenance.get("source_artifact_sha256")
+                ):
+                    raise ValueError(
+                        "first_person_span provenance does not match canonical evidence fields"
+                    )
+                self._validate_first_person_speaker_provenance(span.teacher_id, fp)
+                # Preserve only after the typed span agrees with every canonical
+                # identity/source field. Approval still comes from active resolution.
+                row["first_person_span"] = fp.model_dump(mode="json")
+                # register_evidence_spans stores the full serialized row as provenance;
+                # keep the canonical teacher available to the shared INSERT guard.
+                row["teacher_id"] = span.teacher_id
+                row["source_artifact_sha256"] = fp.source_artifact_sha256
             row["content_hash"] = hashlib.sha256(span.original_text.encode("utf-8")).hexdigest()
             rows.append(row)
         return (
@@ -115,6 +176,27 @@ class EvidenceGovernanceStore:
             .execute()
             .data
         )
+
+    @staticmethod
+    def _validate_first_person_speaker_provenance(teacher_id: str | None, span: SourceSpan) -> None:
+        canonical_teacher = teacher_code(teacher_id)
+        nested_teacher = teacher_code(span.guru_id)
+        if canonical_teacher is None or nested_teacher != canonical_teacher:
+            raise ValueError(
+                "first_person_span provenance teacher does not match canonical teacher"
+            )
+
+        nested_speaker = teacher_code(span.speaker_id)
+        if nested_speaker is not None and nested_speaker != canonical_teacher:
+            raise ValueError("first_person_span provenance speaker contradicts canonical teacher")
+
+        if span.speaker_verified:
+            violations = speaker_write_violations(span.model_dump(mode="python"))
+            if violations:
+                raise ValueError(
+                    "first_person_span speaker verification provenance is incomplete: "
+                    + ", ".join(violations)
+                )
 
     def resolve(
         self, evidence_ids: list[str], *, corpus_id: str, tenant_id: str

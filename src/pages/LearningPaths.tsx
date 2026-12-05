@@ -8,6 +8,7 @@ import { BACKEND_URL } from '@/lib/backendUrl';
 type Step = { evidence_id: string; source_title: string; source_url: string; prerequisites: { evidence_id: string; explanation: string }[] };
 type Path = { path_id: string; title: string; steps: Step[] };
 type State = 'loading' | 'ready' | 'signin' | 'error' | 'withdrawn';
+type ProgressState = 'loading' | 'loaded' | 'consent' | 'unavailable';
 
 function safeLink(value: string): string | null {
   try { const u = new URL(value); return u.protocol === 'https:' && !u.username && !u.password ? u.href : null; }
@@ -32,7 +33,7 @@ export default function LearningPaths() {
   const [offset, setOffset] = useState(0);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [completed, setCompleted] = useState<Set<string>>(new Set());
-  const [progressAvailable, setProgressAvailable] = useState(true);
+  const [progressState, setProgressState] = useState<ProgressState>('loading');
   const [progressMessage, setProgressMessage] = useState('');
   const [updatingEvidence, setUpdatingEvidence] = useState<string | null>(null);
   const request = useRef(0);
@@ -42,7 +43,7 @@ export default function LearningPaths() {
     setState('loading');
     setSelected(null);
     setCompleted(new Set());
-    setProgressAvailable(true);
+    setProgressState('loading');
     setProgressMessage('');
     setUpdatingEvidence(null);
     try {
@@ -62,21 +63,36 @@ export default function LearningPaths() {
       if (id) {
         if (!isPath(result) || result.path_id !== id) throw new Error('invalid');
         setSelected(result);
-        const progressResponse = await fetch(`${BACKEND_URL}/api/learning-paths/${encodeURIComponent(id)}/progress`, {
-          headers: { Authorization: `Bearer ${session.access_token}` }, cache: 'no-store',
-        });
-        if (current !== request.current) return;
-        if (progressResponse.status === 403) {
-          setProgressAvailable(false);
-          setProgressMessage(t('learningPaths.progressConsent', 'Turn on memory consent to save learning progress.'));
-        } else if (!progressResponse.ok) {
-          setProgressAvailable(false);
+        try {
+          const progressResponse = await fetch(`${BACKEND_URL}/api/learning-paths/${encodeURIComponent(id)}/progress`, {
+            headers: { Authorization: `Bearer ${session.access_token}` }, cache: 'no-store',
+          });
+          if (current !== request.current) return;
+          if (progressResponse.status === 404) {
+            setSelected(null);
+            setCompleted(new Set());
+            setProgressState('unavailable');
+            setProgressMessage('');
+            setState('withdrawn');
+            return;
+          } else if (progressResponse.status === 403) {
+            setProgressState('consent');
+            setProgressMessage(t('learningPaths.progressConsent', 'Turn on memory consent to save learning progress.'));
+          } else if (!progressResponse.ok) {
+            setProgressState('unavailable');
+            setProgressMessage(t('learningPaths.progressUnavailable', 'Learning progress is temporarily unavailable.'));
+          } else {
+            const progress: unknown = await progressResponse.json();
+            if (current !== request.current) return;
+            if (!progress || typeof progress !== 'object' || !Array.isArray((progress as { completed_evidence_ids?: unknown }).completed_evidence_ids)
+              || !(progress as { completed_evidence_ids: unknown[] }).completed_evidence_ids.every((value) => typeof value === 'string')) throw new Error('invalid progress');
+            setCompleted(new Set((progress as { completed_evidence_ids: string[] }).completed_evidence_ids));
+            setProgressState('loaded');
+          }
+        } catch {
+          if (current !== request.current) return;
+          setProgressState('unavailable');
           setProgressMessage(t('learningPaths.progressUnavailable', 'Learning progress is temporarily unavailable.'));
-        } else {
-          const progress: unknown = await progressResponse.json();
-          if (!progress || typeof progress !== 'object' || !Array.isArray((progress as { completed_evidence_ids?: unknown }).completed_evidence_ids)
-            || !(progress as { completed_evidence_ids: unknown[] }).completed_evidence_ids.every((value) => typeof value === 'string')) throw new Error('invalid progress');
-          setCompleted(new Set((progress as { completed_evidence_ids: string[] }).completed_evidence_ids));
         }
       }
       else {
@@ -104,7 +120,7 @@ export default function LearningPaths() {
   }, [load]);
 
   async function setStepCompleted(evidenceId: string, value: boolean) {
-    if (!selected || !progressAvailable || updatingEvidence) return;
+    if (!selected || progressState !== 'loaded' || updatingEvidence) return;
     const current = request.current;
     setUpdatingEvidence(evidenceId);
     setProgressMessage('');
@@ -119,7 +135,8 @@ export default function LearningPaths() {
       });
       if (current !== request.current) return;
       if (response.status === 403) {
-        setProgressAvailable(false);
+        setProgressState('consent');
+        setCompleted(new Set());
         setProgressMessage(t('learningPaths.progressConsent', 'Turn on memory consent to save learning progress.'));
         return;
       }
@@ -148,15 +165,15 @@ export default function LearningPaths() {
       {state === 'error' && <div role="alert"><p>{t('learningPaths.error', 'Learning paths are unavailable right now.')}</p><button className="mt-3 underline text-ojas-ink" onClick={() => void load()}>{t('learningPaths.retry', 'Try again')}</button></div>}
       {state === 'withdrawn' && <div role="status"><p>{t('learningPaths.withdrawn', 'This path is no longer available. Its sources may have changed.')}</p><button className="mt-3 underline text-ojas-ink" onClick={() => void load()}>{t('learningPaths.seePaths', 'See available paths')}</button></div>}
       {state === 'ready' && selected && <section><button className="underline text-ojas-ink" onClick={() => void load(undefined, offset)}>{t('learningPaths.allPaths', 'All paths')}</button>
-        <h2 className="mt-6 font-display text-3xl">{selected.title}</h2><p className="mt-2 text-sm text-muted-foreground">{t('learningPaths.progressSummary', '{{completed}} of {{total}} teachings complete', { completed: completed.size, total: selected.steps.length })}</p><ol className="mt-6 space-y-4">
+        <h2 className="mt-6 font-display text-3xl">{selected.title}</h2>{progressState === 'loaded' && <p className="mt-2 text-sm text-muted-foreground">{t('learningPaths.progressSummary', '{{completed}} of {{total}} teachings complete', { completed: completed.size, total: selected.steps.length })}</p>}<ol className="mt-6 space-y-4">
           {selected.steps.map((step, i) => <li key={step.evidence_id} className="rounded-2xl border border-border bg-card p-5">
             <p className="text-sm text-muted-foreground">{t('learningPaths.teachingNumber', 'Teaching {{number}}', { number: i + 1 })}</p>
             <h3 className="mt-1 text-lg font-semibold break-words">{step.source_title || 'Source teaching'}</h3>
             {safeLink(step.source_url) ? <a className="mt-3 inline-block text-ojas-ink underline break-all" href={safeLink(step.source_url)!} target="_blank" rel="noopener noreferrer">Open source teaching <span className="sr-only">{t('learningPaths.newTab', '(opens in a new tab)')}</span></a> : <p className="mt-3 text-muted-foreground">{t('learningPaths.sourceUnavailable', 'Source link unavailable.')}</p>}
-            <button className="mt-4 rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ojas disabled:opacity-60" disabled={!progressAvailable || updatingEvidence !== null} aria-pressed={completed.has(step.evidence_id)} onClick={() => void setStepCompleted(step.evidence_id, !completed.has(step.evidence_id))}>{updatingEvidence === step.evidence_id ? t('learningPaths.progressSaving', 'Saving…') : completed.has(step.evidence_id) ? t('learningPaths.progressCompleted', 'Completed · mark as not complete') : t('learningPaths.progressComplete', 'Mark teaching complete')}</button>
+            <button className="mt-4 rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ojas disabled:opacity-60" disabled={progressState !== 'loaded' || updatingEvidence !== null} aria-pressed={completed.has(step.evidence_id)} onClick={() => void setStepCompleted(step.evidence_id, !completed.has(step.evidence_id))}>{updatingEvidence === step.evidence_id ? t('learningPaths.progressSaving', 'Saving…') : completed.has(step.evidence_id) ? t('learningPaths.progressCompleted', 'Completed · mark as not complete') : t('learningPaths.progressComplete', 'Mark teaching complete')}</button>
             {step.prerequisites.length > 0 && <div className="mt-4 border-t border-border pt-3"><p className="text-sm font-semibold">{t('learningPaths.whyNext', 'Why this comes next')}</p><ul className="mt-1 list-disc pl-5 text-sm text-muted-foreground">{step.prerequisites.map((p) => <li key={p.evidence_id}>{p.explanation}</li>)}</ul></div>}
           </li>)}
-        </ol>{progressMessage && <div role="status" className="mt-4 text-sm text-muted-foreground"><p>{progressMessage}</p>{!progressAvailable && progressMessage.includes('consent') && <Link className="mt-2 inline-block underline text-ojas-ink" to="/profile?tab=memory">{t('learningPaths.manageConsent', 'Manage memory consent')}</Link>}</div>}<button className="mt-6 underline text-ojas-ink" onClick={() => void load(selected.path_id)}>{t('learningPaths.refresh', 'Refresh source availability')}</button></section>}
+        </ol>{progressMessage && <div role="status" className="mt-4 text-sm text-muted-foreground"><p>{progressMessage}</p>{progressState === 'consent' && <Link className="mt-2 inline-block underline text-ojas-ink" to="/profile?tab=memory">{t('learningPaths.manageConsent', 'Manage memory consent')}</Link>}</div>}<button className="mt-6 underline text-ojas-ink" onClick={() => void load(selected.path_id)}>{t('learningPaths.refresh', 'Refresh source availability')}</button></section>}
       {state === 'ready' && !selected && <section aria-label={t('learningPaths.available', 'Available learning paths')}>
         {paths.length === 0 ? <p>{t('learningPaths.empty', 'No reviewed learning paths are available yet.')}</p> : <ul className="grid gap-4 sm:grid-cols-2">{paths.map((path) => <li key={path.path_id}><button className="w-full min-h-28 rounded-2xl border border-border bg-card p-5 text-left hover:border-ojas focus-visible:ring-2 focus-visible:ring-ojas" onClick={() => void load(path.path_id)}><span className="font-display text-xl font-semibold">{path.title}</span><span className="mt-2 block text-sm text-muted-foreground">{t('learningPaths.explore', '{{count}} teachings · Explore path →', { count: path.steps.length })}</span></button></li>)}</ul>}
         <div className="mt-6 flex gap-6">{offset > 0 && <button className="underline text-ojas-ink" onClick={() => void load(undefined, Math.max(0, offset - 20))}>{t('learningPaths.previous', 'Previous')}</button>}{nextOffset !== null && <button className="underline text-ojas-ink" onClick={() => void load(undefined, nextOffset)}>{t('learningPaths.next', 'Next')}</button>}</div></section>}

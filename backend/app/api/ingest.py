@@ -686,6 +686,15 @@ async def ingest_upload_video_endpoint(
     if not user.get("is_superuser", False):
         raise HTTPException(status_code=403, detail="Admin access required")
 
+    # Direct uploads have a local ``video:<hash>`` identity and bypass the
+    # canonical release/outbox. A governed video environment must reject them
+    # before saving media or writing any legacy Qdrant/Memgraph projection.
+    if settings.canonical_evidence_timed_caption_intake_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="Direct video upload is unavailable while governed video intake is enabled",
+        )
+
     from services.first_person_serving_contract import is_protected_upload_target
 
     target_collection = settings.qdrant_collection.strip()

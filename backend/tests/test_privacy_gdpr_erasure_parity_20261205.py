@@ -29,29 +29,35 @@ OTHER_USER_ID = "00000000-0000-4000-8000-00000000e999"
 
 def test_compliance_logger_pseudonymize_user_preserves_counts_and_strips_raw_id(tmp_path):
     logger = ComplianceLogger(audit_dir=tmp_path)
-    logger.write_record(
+    # Seed a legacy file directly because current writes intentionally strip
+    # these fields before they reach disk.
+    legacy_path = tmp_path / f"{_AUDIT_FILE_PREFIX}_{datetime.now(tz=UTC):%Y-%m-%d}.jsonl"
+    legacy_records = [
         {
             "ts": "2026-12-05T00:00:00+00:00",
             "user_id": USER_ID,
             "action": "generate",
             "status": "ok",
-        }
-    )
-    logger.write_record(
+            "response_preview": "private teaching response",
+            "error": "private provider diagnostic",
+        },
         {
             "ts": "2026-12-05T00:01:00+00:00",
             "user_id": OTHER_USER_ID,
             "action": "generate",
             "status": "ok",
-        }
-    )
-    logger.write_record(
+            "response_preview": "other user's response",
+            "error": "other user's diagnostic",
+        },
         {
             "ts": "2026-12-05T00:02:00+00:00",
             "user_id": USER_ID,
             "action": "gdpr_deletion_request",
             "status": "completed",
-        }
+        },
+    ]
+    legacy_path.write_text(
+        "".join(json.dumps(record) + "\n" for record in legacy_records), encoding="utf-8"
     )
 
     updated = logger.pseudonymize_user(USER_ID)
@@ -71,6 +77,41 @@ def test_compliance_logger_pseudonymize_user_preserves_counts_and_strips_raw_id(
     assert rows[0]["user_id"] == expected_pseudo
     assert rows[1]["user_id"] == OTHER_USER_ID
     assert rows[2]["user_id"] == expected_pseudo
+    assert "response_preview" not in rows[0]
+    assert "error" not in rows[0]
+    assert rows[1]["response_preview"] == "other user's response"
+    assert rows[1]["error"] == "other user's diagnostic"
+
+
+def test_compliance_logger_does_not_write_response_or_error_content(tmp_path):
+    logger = ComplianceLogger(audit_dir=tmp_path)
+    logger.log_interaction(
+        tenant_id="tenant",
+        user_id=USER_ID,
+        session_id="session",
+        action="generate",
+        model="model",
+        system_prompt="system prompt",
+        user_prompt="private user prompt",
+        response="private spiritual response",
+        error="private provider error",
+        status="error",
+        tokens_in=12,
+        tokens_out=3,
+    )
+
+    files = list(tmp_path.glob(f"{_AUDIT_FILE_PREFIX}_*.jsonl"))
+    assert len(files) == 1
+    raw = files[0].read_text(encoding="utf-8")
+    record = json.loads(raw)
+    assert "private spiritual response" not in raw
+    assert "private provider error" not in raw
+    assert "private user prompt" not in raw
+    assert "response_preview" not in record
+    assert "error" not in record
+    assert record["tokens_in"] == 12
+    assert record["tokens_out"] == 3
+    assert record["status"] == "error"
 
 
 def test_cascade_erasure_uses_scan_iter_whatsapp_seen_clips_and_second_brain():

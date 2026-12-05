@@ -2,6 +2,12 @@
 
 > **Scope & Truthfulness Notice:** This runbook documents **implemented technical controls** observed in the repository alongside **external legal, DPO, and owner governance gates**. Passing unit/integration tests verify code-level behavior against mocks or local fixtures; they do **not** constitute legal certification of GDPR or DPDP Act 2023 compliance.
 
+## December 5 local evidence correction
+
+- Sign-out/session-expiry browser controls clear account-bound profile, voice, reminder and practice-history preferences while retaining theme/language; focused frontend tests and typecheck passed on the local branch. This does not establish deletion of server-side data.
+- `ComplianceLogger.write_record` omits top-level response-preview and error fields for new writes. The pseudonymization helper that removes those legacy fields is called by the admin audit-session purge route; ordinary account deletion does not call it. The route can still write nested `errors`/`result`, and the helper's JSONL rewrite has no demonstrated coordination with concurrent appends. Therefore do not claim that account deletion scrubs compliance logs end to end. Add a deletion-flow integration test, nested payload minimization, filesystem fallback coverage, and append/rewrite race handling.
+- The checked privacy set passed 12 focused backend tests in the earlier checkpoint; the latest combined focused backend batch passed 236 total. These are local code tests, not a hosted data-plane audit. Retention/TTL, legal basis, notices, processor/transfer inventory, backup/queue/cache erasure completeness and incident exercises remain open. Jurisdiction-specific conclusions require qualified human review.
+
 ---
 
 ## 1. Personal Data Planes & Storage Inventory
@@ -53,8 +59,8 @@ Verified against `supabase/schema_snapshot.sql` and `supabase/migrations/`.
 | Ephemeral session memory | Redis (`ephemeral:*:{user_id}:*`) + `_lru_fallback` | Turn context | `MemoryServiceV2.clear_ephemeral(user_id, all_tenants=True)` + `SCAN` (`scan_iter`) in `cascade_erasure` | 24h idle (`cleanup_redis_keys`) |
 | Seen-clip diversity state | Redis (`fp_seen:{tenant_id}:{user_id}:*`) + `_LOCAL_STORE` | Served clip/video IDs | `_clear_user_seen_clips` in `/memory/all`, `erase_seeker_signals`, and `cascade_erasure` | 90d TTL (`SEEN_CLIPS_TTL_SECONDS`) |
 | Exact-answer & personal KG caches | Redis / `exact_cache` + `MemoryServiceV2._KG_CACHE` | Personalized answers & graph projections | `invalidate_user_exact_cache(..., all_tenants=True)` + `invalidate_personal_knowledge_graph_cache` | TTL-bounded; evicted immediately on revoke/erase |
-| Compliance JSONL audit logs | Local filesystem (`compliance_audit_YYYY-MM-DD.jsonl`) | `user_id`, SHA-256 `prompt_hash`, 500-char `response_preview`, deletion status | `ComplianceLogger.pseudonymize_user(user_id)` replaces `user_id` with `erased:<sha256[:16]>` atomically on completed deletion | 90d file purge (`cleanup_compliance_audit_files`) |
-| Frontend localStorage | Browser (`serene_mind_resume_v1`, `askmukthiguru_profile`) | Meditation resume state & cached profile | Cleared on sign-out (`clearMeditationResume()`, `clearProfile()`) | 24h TTL on resume payload |
+| Compliance JSONL audit logs | Local filesystem (`compliance_audit_YYYY-MM-DD.jsonl`) | `user_id`, SHA-256 `prompt_hash`, operational metadata and deletion status; new records omit response/error text | `ComplianceLogger.pseudonymize_user(user_id)` replaces `user_id` with `erased:<sha256[:16]>` and removes legacy `response_preview`/`error` fields for the target user while preserving event counts and other users | 90d file purge (`cleanup_compliance_audit_files`) |
+| Frontend localStorage | Browser (`serene_mind_resume_v1`, `askmukthiguru_profile`) | Meditation resume state, account profile and preferences | Explicit sign-out and session expiry clear account-bound profile, voice, reminder and practice-history fields; only theme/language are preserved. Meditation resume is cleared at sign-out. | 24h TTL on resume payload |
 
 ### 1.3 Restore Serving Fence (Rollback Protection)
 - **Table:** `public.restore_serving_fence` & `public.restore_replay_markers` (`20261204100000_restore_serving_fence.sql`).
@@ -66,8 +72,8 @@ Verified against `supabase/schema_snapshot.sql` and `supabase/migrations/`.
 
 - **Authoritative retention schedule:** `docs/runbooks/RETENTION.md` and `docs/operations/memory-plane-inventory.json`, executed daily by Celery Beat (`tasks.retention_tasks.cleanup_retention_data`, 86,400 s).
 - **Logging minimization:**
-  - `ComplianceLogger` stores SHA-256 `prompt_hash` (`sha256:...`), **never** plaintext user prompts (`compliance_logger.py`), and truncates `response_preview` to 500 chars.
-  - Completed admin deletions (`DELETE /api/compliance/audit/sessions/{user_id}`) call `ComplianceLogger.pseudonymize_user(user_id)` so audit line counts (`GET /api/compliance/audit/stats`) are preserved without retaining raw `user_id` PII.
+  - `ComplianceLogger` stores SHA-256 `prompt_hash` (`sha256:...`), **never** plaintext user prompts, and no longer writes response or error text. `write_record` also strips legacy `response_preview` and `error` keys from direct callers.
+  - Completed admin deletions (`DELETE /api/compliance/audit/sessions/{user_id}`) call `ComplianceLogger.pseudonymize_user(user_id)` so audit line counts (`GET /api/compliance/audit/stats`) are preserved without retaining raw `user_id` or legacy response/error text for that user. Other users' rows remain intact. Session/tenant identifiers and prompt hashes still remain in metadata and need a complete retention/re-identification assessment.
   - `app.sanitization.sanitize_log_input` strips control/newline characters before logging identifiers.
   - Sentry session replay (`src/lib/sentry.ts`) enforces `maskAllText: true`, `blockAllMedia: true`, `maskAllInputs: true`, with `replaysSessionSampleRate: 0`.
   - `search_provenance` (`GET /api/compliance/provenance/search`) returns empty `results: []` (`count: 0`) when an artifact ID does not exist in `ProvenanceOntologyService`, rather than fabricating synthetic provenance manifests.
@@ -108,6 +114,9 @@ Verified against `supabase/schema_snapshot.sql` and `supabase/migrations/`.
 - **Backup Expiry & Restore Drill Governance:** Scheduled verification that cold database/snapshot backups age out within policy and that the restore-fence replay procedure (`scripts/ops/restore_fence.py`) is executed after every restore.
 - **Append-Only Receipt Ledger Cascade Behavior:** `memory_consent_receipts`, `memory_deletion_receipts`, `canonical_memory_events`, and `memory_audit_events` intentionally omit `service_role` `DELETE` grants (`test_service_role_grants_migration.py::test_receipts_stay_append_only`) and instead rely on `auth.users(id) ON DELETE CASCADE` during `delete-my-account` (`admin.auth.admin.deleteUser`); confirm `export-my-data` runtime env (`SUPABASE_SERVICE_ROLE_KEY`) is configured in the hosted Supabase project.
 # December 5, 2026 privacy engineering checkpoint
+
+- A follow-up audit found profile settings could survive sign-out when other profile fields were already defaults. Explicit sign-out and expired-session handling now reset account-bound profile, voice, reminder and pre-practice data while preserving browser theme/language. Focused tests passed **19** and TypeScript passed.
+- New compliance JSONL entries omit response and error text. Erasure scrubs those fields from legacy target-user entries while preserving line counts and other users' rows. Focused erasure tests passed **12**. Session/tenant identifiers, prompt hashes, file backups and processor-held data still need a full inventory; this is not a compliance certification.
 
 - The account export now includes answer text, citations and timestamps by deriving response scope from the authenticated user's exported `chat_queries` IDs. It batches query IDs at 200, paginates responses, excludes evaluator scores/flags/confidence/reasoning, and discloses unavailable sections. Targeted tests prove empty-ID behavior, a 205-ID batch boundary, foreign-query exclusion and 501-row response pagination.
 - Account deletion cleans assistant access grants and owned assistants before Auth deletion; the `ON DELETE CASCADE` guard closes the cleanup-to-delete race. The isolated local PostgreSQL test verifies both concurrent FK lock orderings and preservation of curated NULL-owner and other-user rows.

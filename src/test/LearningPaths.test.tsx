@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import LearningPaths from '@/pages/LearningPaths';
+import i18n from '@/i18n';
 
 const session = vi.hoisted(() => vi.fn());
 const auth = vi.hoisted(() => ({ change: (_event: string) => {} }));
@@ -15,6 +16,7 @@ const renderPage = () => render(<MemoryRouter><LearningPaths /></MemoryRouter>);
 
 describe('reviewed learning paths', () => {
   beforeEach(() => { session.mockReset(); session.mockResolvedValue({ data: { session: { access_token: 'token' } } }); });
+  afterEach(async () => { await i18n.changeLanguage('en'); });
   it('loads the list then rechecks and shows ordered sources and prerequisites', async () => {
     const fetcher = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ paths: [sample], next_offset: null }) })
       .mockResolvedValueOnce({ ok: true, json: async () => sample })
@@ -28,6 +30,7 @@ describe('reviewed learning paths', () => {
     expect(links.map((link) => link.getAttribute('href'))).toEqual(['https://example.com/a', 'https://example.com/b']);
     expect(fetcher.mock.calls[1][1]).toMatchObject({ cache: 'no-store', headers: { Authorization: 'Bearer token' } });
     expect(screen.getByRole('button', { name: /completed/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('1 of 2 teachings complete')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /mark teaching complete/i }));
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(4));
     expect(fetcher.mock.calls[3][1]).toMatchObject({ method: 'POST', cache: 'no-store', body: JSON.stringify({ evidence_id: 'b', completed: true }) });
@@ -39,6 +42,17 @@ describe('reviewed learning paths', () => {
     expect(await screen.findByText(/no longer available/i)).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /open source teaching/i })).not.toBeInTheDocument();
   });
+  it('hides stale sources when the path is withdrawn between detail and progress reads', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ paths: [sample], next_offset: null }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => sample })
+      .mockResolvedValueOnce({ ok: false, status: 404 }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /attention/i }));
+    expect(await screen.findByText(/no longer available/i)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /open source teaching/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/of 2 teachings complete/i)).not.toBeInTheDocument();
+  });
   it('does not track progress without consent and links to consent settings', async () => {
     vi.stubGlobal('fetch', vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ paths: [sample], next_offset: null }) })
@@ -49,6 +63,44 @@ describe('reviewed learning paths', () => {
     expect(await screen.findByText(/turn on memory consent/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /manage memory consent/i })).toHaveAttribute('href', '/profile?tab=memory');
     expect(screen.getAllByRole('button', { name: /mark teaching complete/i })[0]).toBeDisabled();
+    expect(screen.queryByText(/of 2 teachings complete/i)).not.toBeInTheDocument();
+  });
+  it('offers consent settings when the consent message is translated', async () => {
+    await i18n.changeLanguage('hi');
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ paths: [sample], next_offset: null }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => sample })
+      .mockResolvedValueOnce({ ok: false, status: 403 }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /attention/i }));
+    expect(await screen.findByText(i18n.t('learningPaths.progressConsent'))).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: i18n.t('learningPaths.manageConsent') })).toHaveAttribute('href', '/profile?tab=memory');
+    expect(screen.queryByText(i18n.t('learningPaths.progressSummary', { completed: 0, total: 2 }))).not.toBeInTheDocument();
+  });
+  it('shows unavailable progress without a count or consent link', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ paths: [sample], next_offset: null }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => sample })
+      .mockResolvedValueOnce({ ok: false, status: 503 }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /attention/i }));
+    expect(await screen.findByText(/progress is temporarily unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText(/of 2 teachings complete/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /manage memory consent/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /mark teaching complete/i })[0]).toBeDisabled();
+  });
+  it('stops showing progress when consent is withdrawn during an update', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ paths: [sample], next_offset: null }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => sample })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ completed_evidence_ids: ['a'] }) })
+      .mockResolvedValueOnce({ ok: false, status: 403 }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /attention/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /mark teaching complete/i }));
+    expect(await screen.findByText(/turn on memory consent/i)).toBeInTheDocument();
+    expect(screen.queryByText(/of 2 teachings complete/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /manage memory consent/i })).toBeInTheDocument();
   });
   it('shows sign-in, empty and error states', async () => {
     session.mockResolvedValueOnce({ data: { session: null } });
