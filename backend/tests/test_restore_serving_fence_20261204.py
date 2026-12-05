@@ -143,6 +143,44 @@ def test_clear_refuses_an_inventory_missing_a_receipt_even_after_replay() -> Non
     assert rf.read_fence(db)["state"] == "clear"
 
 
+def test_clear_refuses_a_missing_out_of_order_receipt_from_preserved_inventory() -> None:
+    """A receipt with an older timestamp can commit after the visible high-water row."""
+    db = FakeDB()
+    late_commit_old_timestamp = "22222222-2222-4222-8222-222222222222"
+    # The restore contains and replays the newer receipt, but missed an older
+    # receipt that committed out of timestamp order. Both were in the source
+    # ledger's snapshot window and its independently supplied digest.
+    db.tables[rf.FENCE_TABLE][0]["snapshot_watermark"] = "2026-02-01T00:00:00+00:00"
+    db.tables[rf.FENCE_TABLE][0]["ledger_last_receipt_at"] = "2026-03-01T00:00:00+00:00"
+    db.tables[rf.RECEIPT_TABLE] = [
+        {"id": RECEIPT, "deleted_at": "2026-02-20T00:00:00+00:00", "status": "completed"}
+    ]
+    rf.record_verified_replay(db, RECEIPT, {"status": "completed", "failures": []})
+    assert rf.pending_receipts(db) == []
+
+    preserved_source_inventory = {RECEIPT, late_commit_old_timestamp}
+    with pytest.raises(rf.RestoreFenceError, match="differs from the preserved ledger"):
+        rf.clear_fence(
+            db,
+            ledger_high_water=datetime(2026, 3, 1, tzinfo=UTC),
+            expected_receipt_digest=rf.receipt_inventory_digest(preserved_source_inventory),
+        )
+    assert rf.read_fence(db)["state"] == "fenced"
+
+
+def test_invalid_imported_receipt_stays_pending_and_blocks_fence_clear() -> None:
+    db = FakeDB()
+    db.tables[rf.RECEIPT_TABLE][0].update(status="partial_failure", store_counts={})
+    assert rf.pending_receipts(db) == [RECEIPT]
+    with pytest.raises(rf.RestoreFenceError, match="not replayed and verified"):
+        rf.clear_fence(
+            db,
+            ledger_high_water=datetime(2026, 3, 1, tzinfo=UTC),
+            expected_receipt_digest=rf.receipt_inventory_digest({RECEIPT}),
+        )
+    assert rf.read_fence(db)["state"] == "fenced"
+
+
 @pytest.fixture(autouse=True)
 def _real_fence(monkeypatch: pytest.MonkeyPatch) -> None:
     """Undo conftest's open-fence patch so these tests exercise the real check."""

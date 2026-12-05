@@ -57,6 +57,10 @@ export const useVoiceInput = (): UseVoiceInputResult => {
     if (rec && rec.state !== 'inactive') {
       rec.stop();
     } else {
+      // There is no recorder while getUserMedia is awaiting the browser's
+      // permission prompt. Invalidate that request so a late grant cannot
+      // start capture after the seeker has pressed Stop or closed the flow.
+      if (!rec) generationRef.current += 1;
       cleanup();
     }
   }, [cleanup]);
