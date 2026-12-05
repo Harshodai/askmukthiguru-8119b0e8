@@ -371,3 +371,18 @@ GitHub main `f02368f68` is an ancestor of local PR #133 checkout `512e80886`. Th
 - **Privacy engineering:** Focused checks passed for exception reporting with device privacy signals and withdrawn consent, and for native push opt-out when local storage rejects writes. With storage unavailable, opt-out lasts for the current app session.
 - **Source inspection:** The route now rejects a licensed projection when the corresponding authoritative record is unverified. The focused governance file passed all 15 tests.
 - Counts remain **23 verified, 42 partial and 8 external** across §26, with four additional partial expansions. See the [implementation register](IMPLEMENTATION_MASTER_REGISTER.md) for commands and test scope.
+
+### December 5 review against published branch 845d3d26f
+
+GitHub advertised main `ef4ab48b7` and PR #133 branch `845d3d26f` during this review. Recounting the 73 numbered rows gives **23 verified, 42 partial, 0 open engineering, and 8 external approval**. Four additional expansions remain partial. Here, Partial includes engineering work still required. The following updates add evidence without treating local fixtures as hosted acceptance.
+
+| Criterion | Current evidence and remaining acceptance |
+|---|---|
+| 26.1.9 / 26.1.10 / 26.8.2 | The published shadow builder and paired evaluator share a point, payload and vector digest. The real-store fixture passed, and the exact same collection snapshot can now be required by evaluation. Approved-corpus serving parity with both existing read paths and roll-forward/rollback are still open. |
+| 26.3.1 / 26.3.5 | The reconciled direct first-person, quota, shadow and canonical-parity suites passed 46 tests. The deployed approved-corpus journey and release-wide semantic support checks remain open. |
+| 26.3.8 / 26.9.6 | The five-case disposable chat outage matrix passed for Redis loss, Qdrant loss, PostgREST loss and API restart. Memgraph and provider-specific failure drills remain open. |
+| 26.5.6 | PostgreSQL now validates the supplied restore inventory and the restore drill proved replay without minting receipts. Signed PostgREST tests and disposable SQL checks covered profile/chat, activity, memory relations and memory search. The independent authenticated full-account journal and hosted erasure lifecycle are still open. |
+| 26.6.8 | The browser-to-worker evidence covers secured downloads and withdrawal on refresh. The newer component checks cover stale MP4 and caption responses on project switch. Hosted production handoff and idle-browser withdrawal remain open. |
+| 26.7.5 / 26.7.6 | The signed post-reconciliation seeker rerun passed locally, with real ONNX and disposable services. The register also records interactive graph relationships and stored conversation provenance. Hosted acceptance with the candidate remains open. |
+
+Unowned parallel verification slice for Antigravity: reproduce passive editorial withdrawal in the existing disposable browser-to-worker journey while the affected project remains open and idle. Start from the published PR head and own a new editorial e2e spec only. Cover the already visible excerpt, rendered preview and caption/export actions, then verify an unaffected project still works. Return the base SHA, patch, exact disposable command, results, and any backend or UI gap separately. Use approved synthetic fixture rights and leave hosted settings unchanged.

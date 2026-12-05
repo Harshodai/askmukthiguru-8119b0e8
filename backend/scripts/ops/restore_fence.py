@@ -65,6 +65,7 @@ async def _replay(client, container) -> int:
     """
     from app.api.memory import erase_all_memory
 
+    fenced_at = rf.read_fence(client).get("fenced_at")
     pending = rf.pending_receipts(client)
     replayed = 0
     for receipt_id in pending:
@@ -83,7 +84,7 @@ async def _replay(client, container) -> int:
         result = await erase_all_memory(
             user_id=rows[0]["user_id"], container=container, record_receipt=False
         )
-        rf.record_verified_replay(client, receipt_id, dict(result))
+        rf.record_verified_replay(client, receipt_id, dict(result), fenced_at=fenced_at)
         replayed += 1
     return replayed
 

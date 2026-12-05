@@ -246,14 +246,29 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
                 vault_collection,
             )
             # A second restore must not inherit the first restore's marker.
+            first_fenced_at = fence.read_fence(restored_db)["fenced_at"]
             fence.set_fence(
                 restored_db, snapshot_watermark=snapshot_watermark, reason="second restore"
             )
             assert fence.pending_receipts(restored_db) == [source_receipt_id]
+            with pytest.raises(APIError) as stale:
+                fence.record_verified_replay(
+                    restored_db,
+                    source_receipt_id,
+                    {"status": "completed", "failures": []},
+                    fenced_at=first_fenced_at,
+                )
+            assert stale.value.code == "55000"
             for invalid in ({"failures": []}, {"status": "completed"}):
                 with pytest.raises(APIError) as rejected:
                     restored_db.table(fence.MARKER_TABLE).insert(
-                        {"receipt_id": source_receipt_id, "verification": invalid}
+                        {
+                            "receipt_id": source_receipt_id,
+                            "verification": {
+                                **invalid,
+                                "fenced_at": fence.read_fence(restored_db)["fenced_at"],
+                            },
+                        }
                     ).execute()
                 assert rejected.value.code == "23514"
             await replay_receipt_and_clear_fence(restored_db, source_receipt_id, restored_container)

@@ -278,7 +278,9 @@ def pending_receipts(client: Any) -> list[str]:
     return sorted(receipts - marked)
 
 
-def record_verified_replay(client: Any, receipt_id: str, verification: dict[str, Any]) -> None:
+def record_verified_replay(
+    client: Any, receipt_id: str, verification: dict[str, Any], *, fenced_at: str | None = None
+) -> None:
     """Record a marker, but only for a replay that the erasure core completed cleanly.
 
     ``verification`` is the erasure core's own result; anything but
@@ -287,6 +289,8 @@ def record_verified_replay(client: Any, receipt_id: str, verification: dict[str,
     """
     if verification.get("status") != "completed" or verification.get("failures") != []:
         raise RestoreFenceError("Replay is not verified: erasure core reported failures")
+    if fenced_at is not None:
+        verification = {**verification, "fenced_at": fenced_at}
     client.table(MARKER_TABLE).insert(
         {"receipt_id": receipt_id, "verification": verification}
     ).execute()
