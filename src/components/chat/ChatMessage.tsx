@@ -2022,26 +2022,24 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
             )}
 
             {/* Follow-up suggestions as clickable chips */}
-            {FEATURE_FLAGS.suggestedFollowUps && isGuru && message.content.trim().length > 0 && !isStreaming && onAction && !message.content.includes('_Stopped by you._') && (
+            {FEATURE_FLAGS.suggestedFollowUps && isGuru && message.followUpSuggestions?.length && message.content.trim().length > 0 && !message.error && !message.isWelcome && !isFirstPersonAbstainMessage(message) && !isCrisisAnswer(message.content) && groundingState !== 'system_error' && groundingState !== 'safety_redirect' && !isStreaming && onAction && !message.content.includes('_Stopped by you._') ? (
               <div className="w-full mt-2">
                 <p className="text-xs font-medium text-muted-foreground mb-2 pl-0.5">{t('chat.suggestedFollowUps')}</p>
                 <div className="flex flex-wrap gap-2">
-                  {(message.followUpSuggestions && message.followUpSuggestions.length > 0
-                    ? message.followUpSuggestions
-                    : [t('chat.nextStep.deeper', 'Help me understand this more deeply'), t('chat.nextStep.practice', 'How can I practise this today?')]
-                  ).map((suggestion, i) => (
-                    <button
+                  {message.followUpSuggestions.map((suggestion, i) => (
+                    <Button
+                      variant="outline"
                       type="button"
                       key={i}
                       onClick={() => onAction(suggestion)}
-                      className="min-h-[44px] sm:min-h-[36px] px-3.5 flex items-center text-left text-sm rounded-full border border-ojas/30 bg-ojas/10 hover:bg-ojas/10 hover:border-ojas/40 text-foreground/80 hover:text-foreground active:scale-[0.98] transition-all duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                      className="h-auto min-h-11 max-w-full whitespace-normal px-3.5 py-2 text-left text-sm"
                     >
                       {suggestion}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </div>
-            )}
+            ) : null}
 
             {/* Sources / Citations status. When there ARE citations, this merges into
                 the REFERENCES <details> summary below instead of rendering here —

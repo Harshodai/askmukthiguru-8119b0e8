@@ -61,7 +61,7 @@ import {
   type PersonalizeTeachingRef,
 } from '@/lib/chat/personalize';
 import type { BackendMetadata, LiveLogisticsEvent, GuidancePlan, AnswerEvidence, GroundingState, TeachingPreview } from '@/lib/chat/types';
-import { FluidTokenPacer } from '@/lib/streaming/FluidTokenPacer';
+import { composerReserve, readingScrollTop } from '@/lib/chat/readingLayout';
 import { supabase } from '@/integrations/supabase/client';
 import { getLastCompletedMeditationTimestamp, loadMeditationSessions } from '@/lib/meditationStorage';
 import { hashMessages, getCachedResponse, setCachedResponse, clearResponseCache } from '@/lib/responseCache';
@@ -435,6 +435,12 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
   const currentJobIdRef = useRef<string | null>(null);
   const tokenBufferRef = useRef('');
   const rafScheduledRef = useRef(false);
+  const streamFrameRef = useRef<number | null>(null);
+  const activeStreamIdRef = useRef(streamingMessageId);
+  activeStreamIdRef.current = streamingMessageId;
+  useEffect(() => () => {
+    if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
+  }, []);
 
   // ── Scroll tracking ──────────────────────────────────────────────
   const handleScroll = useCallback(() => {
@@ -470,10 +476,17 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     if (!container || !inner || typeof ResizeObserver === 'undefined') return;
 
     const observer = new ResizeObserver(() => {
-      // Whenever content height changes (streaming tokens, regenerate, inline edit),
-      // lock the scroll position to the bottom if the user was already near the bottom.
+      // Follow a short answer only until its beginning would leave the viewport.
+      // Once the reader scrolls away, incoming text must not move their position.
       if (isNearBottomRef.current) {
-        container.scrollTop = container.scrollHeight;
+        const answer = activeStreamIdRef.current
+          ? Array.from(inner.querySelectorAll<HTMLElement>('[data-message-id]'))
+            .find((el) => el.dataset.messageId === activeStreamIdRef.current)
+          : undefined;
+        const answerTop = answer
+          ? answer.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 16
+          : undefined;
+        container.scrollTop = readingScrollTop(container.scrollHeight, container.clientHeight, answerTop);
       }
     });
 
@@ -485,6 +498,9 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
 
   // ── Unified stop handler (Esc key, Stop button, onStop prop) ─────
   const handleStopGeneration = useCallback(() => {
+    if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
+    streamFrameRef.current = null;
+    rafScheduledRef.current = false;
     streamControllerRef.current?.abort();
     isSubmittingRef.current = false;
     if (currentJobIdRef.current) {
@@ -1500,26 +1516,17 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
         let streamedSafetyNotices: string[] = [];
         let streamedRelatedClips: Citation[] = [];
 
-        let pacerContent = '';
-        const tokenPacer = new FluidTokenPacer({
-          targetCharsPerSec: 36,
-          onEmit: (char: string) => {
-            pacerContent += char;
-            tokenBufferRef.current = pacerContent;
-            if (!rafScheduledRef.current) {
-              rafScheduledRef.current = true;
-              requestAnimationFrame(() => {
-                rafScheduledRef.current = false;
-                if (isNearBottomRef.current && scrollContainerRef.current) {
-                  scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
-                }
-                startTransition(() => {
-                  setStreamingContent(tokenBufferRef.current);
-                });
-              });
-            }
-          },
-        });
+        // Batch received text once per paint. Never delay verified source words
+        // behind an artificial typewriter queue or add punctuation pauses.
+        const renderReceivedText = () => {
+          if (rafScheduledRef.current) return;
+          rafScheduledRef.current = true;
+          streamFrameRef.current = requestAnimationFrame(() => {
+            streamFrameRef.current = null;
+            rafScheduledRef.current = false;
+            startTransition(() => setStreamingContent(tokenBufferRef.current));
+          });
+        };
 
         const voiceSentenceAccumulator = voiceStreamHandlersRef.current
           ? new SentenceAccumulator(15)
@@ -1675,9 +1682,10 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
             setPipelineHeartbeat(false);
           }
 
-          // Update the streaming message state locally with FluidTokenPacer
+          // Preserve the exact received text and paint it without synthetic lag.
           fullContent += chunk.text;
-          tokenPacer.push(chunk.text);
+          tokenBufferRef.current = fullContent;
+          renderReceivedText();
 
           if (voiceSentenceAccumulator && voiceStreamHandlersRef.current) {
             const newSentences = voiceSentenceAccumulator.push(chunk.text);
@@ -1687,7 +1695,9 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
           }
         }
 
-        tokenPacer.flush();
+        if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
+        streamFrameRef.current = null;
+        rafScheduledRef.current = false;
         tokenBufferRef.current = fullContent;
         setStreamingContent(fullContent);
 
@@ -1917,6 +1927,8 @@ openSereneMind('audio', true);
           }
         }
       } finally {
+        if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
+        streamFrameRef.current = null;
         removeScopeAbortListener?.();
         clearInterval(checkpointInterval);
         rafScheduledRef.current = false;
@@ -2759,9 +2771,22 @@ useEffect(() => {
   // queueing, and first-token latency.
   requestAnimationFrame(() => {
     const container = scrollContainerRef.current;
-    if (container) container.scrollTop = container.scrollHeight;
+    if (container && isNearBottomRef.current) container.scrollTop = container.scrollHeight;
   });
 }, [thinkingVisible]);
+
+// The dock includes queued controls, a growing draft and the cookie notice's
+// reserve. A fixed pb-40 cannot keep the last answer / Retry above all of them.
+useEffect(() => {
+  const container = scrollContainerRef.current;
+  const dock = document.querySelector<HTMLElement>('[data-testid="chat-composer-dock"]');
+  if (!container || !dock) return;
+  const sync = () => { container.style.paddingBottom = `${composerReserve(dock.offsetHeight)}px`; };
+  sync();
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+  observer?.observe(dock);
+  return () => { observer?.disconnect(); container.style.removeProperty('padding-bottom'); };
+}, [isLandingMode]);
 
 return (
   <div className="flex-1 min-h-0 flex bg-background relative overflow-hidden">

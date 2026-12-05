@@ -95,7 +95,13 @@ export const useWebPush = () => {
       return false;
     }
     setState((s) => ({ ...s, loading: true, error: null }));
+    let createdSubscription: PushSubscription | null = null;
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        setState((s) => ({ ...s, loading: false, error: 'not_authenticated' }));
+        return false;
+      }
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') {
         setState((s) => ({ ...s, loading: false, permission }));
@@ -108,13 +114,9 @@ export const useWebPush = () => {
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY).buffer as ArrayBuffer,
       });
+      createdSubscription = sub;
       const json = sub.toJSON();
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        setState((s) => ({ ...s, loading: false, error: 'not_authenticated' }));
-        return false;
-      }
-      await supabase.from('push_subscriptions').upsert(
+      const { error } = await supabase.from('push_subscriptions').upsert(
         {
           user_id: session.user.id,
           endpoint: sub.endpoint,
@@ -123,23 +125,33 @@ export const useWebPush = () => {
         },
         { onConflict: 'user_id,endpoint' },
       );
+      if (error) throw new Error('subscription_save_failed');
       setState({ supported: true, permission: 'granted', subscribed: true, loading: false, error: null });
       return true;
     } catch (e) {
+      if (createdSubscription) await createdSubscription.unsubscribe().catch(() => false);
       setState((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : 'subscribe_failed' }));
       return false;
     }
   }, []);
 
   const unsubscribe = useCallback(async (): Promise<void> => {
-    const reg = await navigator.serviceWorker.getRegistration(SW_SCOPE);
-    const sub = reg ? await reg.pushManager.getSubscription() : null;
-    if (sub) {
-      const endpoint = sub.endpoint;
-      await sub.unsubscribe();
-      await supabase.from('push_subscriptions').delete().eq('endpoint', endpoint);
+    setState((s) => ({ ...s, loading: true, error: null }));
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) throw new Error('not_authenticated');
+      const reg = await navigator.serviceWorker.getRegistration(SW_SCOPE);
+      const sub = reg ? await reg.pushManager.getSubscription() : null;
+      if (sub) {
+        const { error } = await supabase.from('push_subscriptions').delete()
+          .eq('user_id', session.user.id).eq('endpoint', sub.endpoint);
+        if (error) throw new Error('subscription_delete_failed');
+        if (!(await sub.unsubscribe())) throw new Error('browser_unsubscribe_failed');
+      }
+      setState((s) => ({ ...s, subscribed: false, loading: false }));
+    } catch (e) {
+      setState((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : 'unsubscribe_failed' }));
     }
-    setState((s) => ({ ...s, subscribed: false }));
   }, []);
 
   return { ...state, subscribe, unsubscribe };

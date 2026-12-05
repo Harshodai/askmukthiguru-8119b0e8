@@ -71,85 +71,6 @@ export const JourneyOverview = ({
 
   return (
     <div className="space-y-6">
-      {/* ── Practice Overview: Stat tiles & 7-day sparkline ── */}
-      <ProfileStatTiles stats={stats} sessions={sessions} />
-
-      {/* ── Sacred Practice Milestones & Badges ── */}
-      <StreakMilestoneCard
-        currentStreak={stats.streakDays}
-        longestStreak={stats.longestStreakDays}
-      />
-
-      {/* ── Guidance Depth & Sanskrit Lexicon ── */}
-      <FamiliarityProgressWheel
-        level={normalizedLevel}
-        totalConversations={conversations.length}
-        totalReflections={sessions.length}
-      />
-
-      {/* ── Sacred Discovery & World Centre Links ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {/* Living Wisdom Map */}
-        <div
-          onClick={handleOpenKnowledgeGraph}
-          className="p-4 sm:p-5 rounded-2xl border border-hairline/80 bg-card/80 hover:bg-card hover:border-ojas/40 transition-all cursor-pointer shadow-xs group flex items-start gap-3.5"
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenKnowledgeGraph(); }}
-          aria-label="Explore Living Wisdom Map"
-        >
-          <div className="w-10 h-10 rounded-xl bg-ojas/10 border border-ojas/25 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform text-ojas">
-            <Network className="w-5 h-5" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h4 className="text-sm font-semibold text-foreground flex items-center justify-between gap-1.5">
-              <span>{t('profile.journey.wisdomMapTitle', 'Living Wisdom Map')}</span>
-              <ArrowRight className="w-3.5 h-3.5 text-muted-foreground group-hover:text-ojas group-hover:translate-x-0.5 transition-all shrink-0" />
-            </h4>
-            <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-              {t('profile.journey.wisdomMapDesc', 'Explore the interconnected ontology of 8,750+ doctrinal concepts and teachings.')}
-            </p>
-          </div>
-        </div>
-
-        {/* Ekam Sanctuary Emblem & Teaching (Interactive World Centre Link) */}
-        <a
-          href="https://www.ekam.org"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="p-4 sm:p-5 rounded-2xl border border-ojas/25 bg-gradient-to-br from-amber-950/20 via-card to-ojas/5 hover:border-ojas/40 hover:bg-card transition-all cursor-pointer shadow-xs group flex items-start gap-3.5"
-          aria-label="Visit Ekam — World Centre for Enlightenment (opens in a new tab)"
-        >
-          <div className="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 border border-ojas/30 shadow-xs group-hover:scale-105 transition-transform">
-            <img
-              src="/images/ekam-golden-orb-lotus.png"
-              alt="Ekam Golden Orb of Awakening"
-              className="w-full h-full object-cover object-center"
-              loading="lazy"
-            />
-          </div>
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center justify-between gap-1.5">
-              <p className="text-[10px] uppercase tracking-[0.14em] font-semibold text-ojas truncate flex items-center gap-1.5">
-                <img
-                  src="/images/ekam-oneness-logo.png"
-                  alt="Ekam Oneness"
-                  className="h-3.5 w-auto object-contain inline-block shrink-0"
-                />
-                <span>Ekam · World Centre</span>
-              </p>
-              <ExternalLink className="w-3.5 h-3.5 text-muted-foreground group-hover:text-ojas transition-colors shrink-0" />
-            </div>
-            <h4 className="text-sm font-semibold text-foreground">
-              The Golden Orb of Awareness
-            </h4>
-            <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
-              In the sacred presence of the Golden Orb, inner division dissolves into the Beautiful State.
-            </p>
-          </div>
-        </a>
-      </div>
-
       {/* Next step: exactly one card, one action. */}
       <Card className="rounded-none border-0 border-t border-hairline bg-transparent shadow-none">
         <CardHeader className="px-0 pt-6 pb-3">
@@ -251,6 +172,85 @@ export const JourneyOverview = ({
           )}
         </CardContent>
       </Card>
+
+      {/* ── Practice Overview: Stat tiles & 7-day sparkline ── */}
+      <ProfileStatTiles stats={stats} sessions={sessions} />
+
+      {/* ── Sacred Practice Milestones & Badges ── */}
+      <StreakMilestoneCard
+        currentStreak={stats.streakDays}
+        longestStreak={stats.longestStreakDays}
+      />
+
+      {/* ── Guidance Depth & Sanskrit Lexicon ── */}
+      <FamiliarityProgressWheel
+        level={normalizedLevel}
+        totalConversations={conversations.length}
+        totalReflections={sessions.length}
+      />
+
+      {/* ── Sacred Discovery & World Centre Links ── */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Living Wisdom Map */}
+        <div
+          onClick={handleOpenKnowledgeGraph}
+          className="p-4 sm:p-5 rounded-2xl border border-hairline/80 bg-card/80 hover:bg-card hover:border-ojas/40 transition-all cursor-pointer shadow-xs group flex items-start gap-3.5"
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenKnowledgeGraph(); }}
+          aria-label="Explore Living Wisdom Map"
+        >
+          <div className="w-10 h-10 rounded-xl bg-ojas/10 border border-ojas/25 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform text-ojas">
+            <Network className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h4 className="text-sm font-semibold text-foreground flex items-center justify-between gap-1.5">
+              <span>{t('profile.journey.wisdomMapTitle', 'Living Wisdom Map')}</span>
+              <ArrowRight className="w-3.5 h-3.5 text-muted-foreground group-hover:text-ojas group-hover:translate-x-0.5 transition-all shrink-0" />
+            </h4>
+            <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+              {t('profile.journey.wisdomMapDesc', 'Explore the interconnected ontology of 8,750+ doctrinal concepts and teachings.')}
+            </p>
+          </div>
+        </div>
+
+        {/* Ekam Sanctuary Emblem & Teaching (Interactive World Centre Link) */}
+        <a
+          href="https://www.ekam.org"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="p-4 sm:p-5 rounded-2xl border border-ojas/25 bg-gradient-to-br from-amber-950/20 via-card to-ojas/5 hover:border-ojas/40 hover:bg-card transition-all cursor-pointer shadow-xs group flex items-start gap-3.5"
+          aria-label="Visit Ekam — World Centre for Enlightenment (opens in a new tab)"
+        >
+          <div className="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 border border-ojas/30 shadow-xs group-hover:scale-105 transition-transform">
+            <img
+              src="/images/ekam-golden-orb-lotus.png"
+              alt="Ekam Golden Orb of Awakening"
+              className="w-full h-full object-cover object-center"
+              loading="lazy"
+            />
+          </div>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <p className="text-[10px] uppercase tracking-[0.14em] font-semibold text-ojas truncate flex items-center gap-1.5">
+                <img
+                  src="/images/ekam-oneness-logo.png"
+                  alt="Ekam Oneness"
+                  className="h-3.5 w-auto object-contain inline-block shrink-0"
+                />
+                <span>Ekam · World Centre</span>
+              </p>
+              <ExternalLink className="w-3.5 h-3.5 text-muted-foreground group-hover:text-ojas transition-colors shrink-0" />
+            </div>
+            <h4 className="text-sm font-semibold text-foreground">
+              The Golden Orb of Awareness
+            </h4>
+            <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
+              In the sacred presence of the Golden Orb, inner division dissolves into the Beautiful State.
+            </p>
+          </div>
+        </a>
+      </div>
 
       {dailyWisdom?.caption && (
         <Card className="overflow-hidden rounded-none border-0 border-t border-hairline bg-transparent shadow-none">
