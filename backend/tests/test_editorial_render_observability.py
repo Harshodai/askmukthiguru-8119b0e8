@@ -109,3 +109,37 @@ def test_store_fault_is_not_counted_as_denial(exporter, monkeypatch, tmp_path: P
     with pytest.raises(media_render.MediaRenderUnavailable):
         store.authorized_artifact(job, tmp_path)
     assert _denied_count() == before
+
+
+@pytest.mark.parametrize("kind,key", [("clip", "asset_sha256"), ("sequence", "sequence_digest")])
+def test_preview_policy_rechecks_source_without_reading_media(monkeypatch, kind, key):
+    store = EditorialMediaStore(Mock())
+    job = {"state": "completed", "job_kind": kind, key: "current"}
+    monkeypatch.setattr(media_render, "_sha256", Mock(side_effect=AssertionError("media read")))
+    resolve = Mock(return_value={key: "current"})
+    monkeypatch.setattr(store, "resolve", resolve)
+    assert store.authorize_preview_policy(job) == {key: "current"}
+    resolve.assert_called_once_with(job, "preview")
+    resolve.return_value = None
+    with pytest.raises(MediaRenderDenied):
+        store.authorize_preview_policy(job)
+    resolve.return_value = {key: "changed"}
+    with pytest.raises(MediaRenderDenied):
+        store.authorize_preview_policy(job)
+
+
+@pytest.mark.asyncio
+async def test_preview_authorization_endpoint_is_scoped_and_no_store(monkeypatch):
+    from uuid import uuid4
+    from app.api import editorial
+
+    project_id, job_id = uuid4(), uuid4()
+    store = Mock()
+    store.get_job.return_value = {"state": "completed"}
+    monkeypatch.setattr(editorial, "_media_store", lambda container: store)
+    monkeypatch.setattr(editorial.TenantContext, "get", lambda: "tenant-a")
+    response = await editorial.check_editorial_render_authorization(project_id, job_id, {}, Mock())
+    assert response.status_code == 204
+    assert response.headers["cache-control"] == "private, no-store"
+    store.get_job.assert_called_once_with(str(project_id), "tenant-a", str(job_id))
+    store.authorize_preview_policy.assert_called_once_with({"state": "completed"})

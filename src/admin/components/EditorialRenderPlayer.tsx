@@ -74,6 +74,9 @@ interface EditorialRenderPlayerProps {
   onClose?: () => void;
 }
 
+const PREVIEW_RECHECK_MS = 30_000;
+const PREVIEW_CHECK_TIMEOUT_MS = 10_000;
+
 function formatSeconds(ms: number): string {
   return `${(ms / 1000).toFixed(2)}s`;
 }
@@ -82,6 +85,7 @@ export function EditorialRenderPlayer({ projectId, renderId, onClose }: Editoria
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackRef = useRef<HTMLTrackElement | null>(null);
   const downloadGeneration = useRef(0);
+  const invalidateRef = useRef<(message: string) => void>(() => {});
 
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [vttUrl, setVttUrl] = useState<string | null>(null);
@@ -98,6 +102,69 @@ export function EditorialRenderPlayer({ projectId, renderId, onClose }: Editoria
   useEffect(() => {
     let active = true;
     const objectUrls: string[] = [];
+    let pollTimer: number | undefined;
+    let timeoutTimer: number | undefined;
+    let controller: AbortController | undefined;
+    let authorizedAt: number | null = null;
+
+    function invalidatePreview(message: string) {
+      if (!active) return;
+      active = false;
+      downloadGeneration.current += 1;
+      controller?.abort();
+      window.clearTimeout(pollTimer);
+      const video = videoRef.current;
+      if (video) {
+        if (!video.paused) video.pause();
+        video.removeAttribute("src");
+      }
+      for (const url of objectUrls.splice(0)) URL.revokeObjectURL(url);
+      setVideoUrl(null);
+      setVttUrl(null);
+      setManifest(null);
+      setLoading(false);
+      setError(message);
+    }
+    invalidateRef.current = invalidatePreview;
+
+    async function authorizePreview() {
+      controller = new AbortController();
+      const startedAt = Date.now();
+      try {
+        const response = await Promise.race([
+          fetchWithAuthResponse(`/api/editorial/projects/${encodeURIComponent(projectId)}/renders/${encodeURIComponent(renderId)}/authorization`, { signal: controller.signal, cache: "no-store", redirect: "error" }),
+          new Promise<never>((_, reject) => {
+            timeoutTimer = window.setTimeout(() => reject(new Error("Preview authorization could not be checked.")), PREVIEW_CHECK_TIMEOUT_MS);
+          }),
+        ]);
+        if (response.status !== 204 || response.redirected || Date.now() - startedAt >= PREVIEW_CHECK_TIMEOUT_MS) throw new Error("Unexpected authorization response.");
+      } finally {
+        window.clearTimeout(timeoutTimer);
+      }
+    }
+
+    async function recheckPreview() {
+      try {
+        await authorizePreview();
+        if (active) {
+          authorizedAt = Date.now();
+          pollTimer = window.setTimeout(() => void recheckPreview(), PREVIEW_RECHECK_MS);
+        }
+      } catch {
+        invalidatePreview("Preview authorization is unavailable. Close and reopen the preview to try again.");
+      }
+    }
+
+    function checkResumedPreview() {
+      if (authorizedAt !== null && Date.now() - authorizedAt >= PREVIEW_RECHECK_MS) {
+        invalidatePreview("Preview authorization is unavailable. Close and reopen the preview to try again.");
+      }
+    }
+    const onVisibilityChange = () => {
+      if (!document.hidden) checkResumedPreview();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pageshow", checkResumedPreview);
 
     async function loadPreview() {
       setLoading(true);
@@ -121,12 +188,16 @@ export function EditorialRenderPlayer({ projectId, renderId, onClose }: Editoria
           jsonRes.json() as Promise<CaptionManifest>,
         ]);
         if (!active) return;
+        await authorizePreview();
+        if (!active) return;
         const nextVideoUrl = URL.createObjectURL(videoBlob);
         const nextVttUrl = URL.createObjectURL(new Blob([vttBlob], { type: "text/vtt" }));
         objectUrls.push(nextVideoUrl, nextVttUrl);
         setVideoUrl(nextVideoUrl);
         setVttUrl(nextVttUrl);
         setManifest(manifestJson);
+        authorizedAt = Date.now();
+        pollTimer = window.setTimeout(() => void recheckPreview(), PREVIEW_RECHECK_MS);
       } catch (e) {
         if (!active) return;
         setError(e instanceof Error ? e.message : "Failed to load editorial media preview.");
@@ -139,6 +210,12 @@ export function EditorialRenderPlayer({ projectId, renderId, onClose }: Editoria
     return () => {
       active = false;
       downloadGeneration.current += 1;
+      controller?.abort();
+      invalidateRef.current = () => {};
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pageshow", checkResumedPreview);
+      window.clearTimeout(pollTimer);
+      window.clearTimeout(timeoutTimer);
       for (const url of objectUrls) {
         URL.revokeObjectURL(url);
       }
@@ -266,12 +343,7 @@ export function EditorialRenderPlayer({ projectId, renderId, onClose }: Editoria
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
       if (generation !== downloadGeneration.current) return;
-      if (videoUrl) URL.revokeObjectURL(videoUrl);
-      if (vttUrl) URL.revokeObjectURL(vttUrl);
-      setVideoUrl(null);
-      setVttUrl(null);
-      setManifest(null);
-      setError(e instanceof Error ? e.message : "Failed to download captions.");
+      invalidateRef.current(e instanceof Error ? e.message : "Failed to download captions.");
     }
   };
 

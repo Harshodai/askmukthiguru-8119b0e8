@@ -648,8 +648,21 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
     const previewDownload = openPreview.getByRole('button', { name: /download captions webvtt/i });
     await expect(previewDownload).toBeVisible({ timeout: 10_000 });
 
-    // An open preview must recheck authorization before exporting its captions.
+    // The reviewer leaves the preview idle while the source is withdrawn.
+    await reviewerPage.bringToFront();
+    await expect(openPreview.getByTestId('editorial-preview-video')).toBeVisible();
+    await expect(openPreview.getByTestId('active-caption-readout')).toBeVisible();
     withdrawSeededRelease(seed.evidence_a.release_id, 'Live E2E withdrawal verification');
+    const authorizationResponse = await reviewerPage.waitForResponse((response) =>
+      response.request().method() === 'GET' && new URL(response.url()).pathname.endsWith('/authorization'),
+      { timeout: 45_000 },
+    );
+    expect(authorizationResponse.status()).toBe(422);
+    await expect(openPreview.getByRole('alert')).toContainText(/authorization is unavailable/i);
+    await expect(openPreview.locator('video')).toHaveCount(0);
+    await expect(openPreview.getByTestId('active-caption-readout')).toHaveCount(0);
+    await expect(previewDownload).toHaveCount(0);
+
     await programCard.getByRole('button', { name: /load program/i }).click();
     await expect(programCard.getByText(/unavailable: withdrawn or no longer eligible/i)).toBeVisible();
     await expect(programCard.getByText(evidenceLine(seed.evidence_a), { exact: true })).toHaveCount(0);
@@ -667,19 +680,20 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
     await expect(comparison.getByText('No shared evidence.', { exact: true })).toBeVisible();
     await expect(comparison.getByText(evidenceLine(seed.evidence_a), { exact: true })).toHaveCount(0);
     await expect(alphaOnly.getByText(evidenceLine(seed.evidence_b), { exact: true })).toBeVisible();
+    await freshRenderCard.getByRole('button', { name: /hide preview/i }).click();
+
+    const artifactResponse = reviewerPage.waitForResponse((response) =>
+      response.request().method() === 'GET' && new URL(response.url()).pathname.endsWith('/artifact'),
+    );
+    await freshRenderCard.getByRole('button', { name: /^download mp4$/i }).click();
+    expect((await artifactResponse).status()).toBe(422);
+    await expect(reviewerPage.getByRole('alert')).toContainText(/422|withdrawn|authorized|grant/i, { timeout: 10_000 });
+
     const captionResponse = reviewerPage.waitForResponse((response) =>
       response.request().method() === 'GET' && new URL(response.url()).pathname.endsWith('/captions'),
     );
-    await previewDownload.click();
-    expect((await captionResponse).status()).toBe(422);
-    await expect(openPreview.getByRole('alert')).toContainText(/422|withdrawn|authorized|grant/i);
-    await expect(openPreview.locator('video')).toHaveCount(0);
-    await freshRenderCard.getByRole('button', { name: /hide preview/i }).click();
-
-    await freshRenderCard.getByRole('button', { name: /^download mp4$/i }).click();
-    await expect(reviewerPage.getByRole('alert')).toContainText(/422|withdrawn|authorized|grant/i, { timeout: 10_000 });
-
     await freshRenderCard.getByRole('button', { name: /^download vtt$/i }).click();
+    expect((await captionResponse).status()).toBe(422);
     await expect(reviewerPage.getByRole('alert')).toContainText(/422|withdrawn|authorized|grant/i, { timeout: 10_000 });
 
     await freshRenderCard.getByRole('button', { name: /preview & captions/i }).click();

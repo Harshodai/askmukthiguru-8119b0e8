@@ -759,6 +759,21 @@ async def list_editorial_renders(
     return {"renders": renders}
 
 
+@router.get("/projects/{project_id}/renders/{job_id}/authorization", status_code=204)
+async def check_editorial_render_authorization(
+    project_id: UUID,
+    job_id: UUID,
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> Response:
+    store = _media_store(container)
+    job = await asyncio.to_thread(store.get_job, str(project_id), TenantContext.get(), str(job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Editorial render not found")
+    await asyncio.to_thread(store.authorize_preview_policy, job)
+    return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/projects/{project_id}/renders/{job_id}/artifact")
 async def download_editorial_render(
     project_id: UUID,

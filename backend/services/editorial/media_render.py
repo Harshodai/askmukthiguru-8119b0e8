@@ -305,17 +305,7 @@ class EditorialMediaStore:
     def _authorize_preview_checked(
         self, job: dict[str, Any], root: Path
     ) -> tuple[dict[str, Any], Path]:
-        if job["state"] != "completed":
-            raise MediaRenderDenied("The render is not complete.")
-        source = self.resolve(job, "preview")
-        if job.get("job_kind") == "sequence":
-            valid = bool(source and source.get("sequence_digest") == job.get("sequence_digest"))
-        else:
-            valid = bool(source and source.get("asset_sha256") == job.get("asset_sha256"))
-        if not valid or source is None:
-            raise MediaRenderDenied(
-                "The current project revision or media preview grant is unavailable."
-            )
+        source = self.authorize_preview_policy(job)
         path = _artifact_path(root, job, job["artifact_token"])
         try:
             available = _sha256(path) == job["artifact_sha256"]
@@ -324,6 +314,23 @@ class EditorialMediaStore:
         if not available:
             raise MediaRenderUnavailable("The stored video could not be verified.")
         return source, path
+
+    def authorize_preview_policy(self, job: dict[str, Any]) -> dict[str, Any]:
+        """Recheck the current grant and revision without reading media bytes."""
+        if job["state"] != "completed":
+            raise MediaRenderDenied("The render is not complete.")
+        source = self.resolve(job, "preview")
+        if job.get("job_kind") == "sequence":
+            digest = job.get("sequence_digest")
+            valid = bool(digest and source and source.get("sequence_digest") == digest)
+        else:
+            digest = job.get("asset_sha256")
+            valid = bool(digest and source and source.get("asset_sha256") == digest)
+        if not valid or source is None:
+            raise MediaRenderDenied(
+                "The current project revision or media preview grant is unavailable."
+            )
+        return source
 
     def authorized_artifact(self, job: dict[str, Any], root: Path) -> Path:
         # Own span so artifact delivery is distinguishable from caption delivery in traces.
