@@ -90,7 +90,24 @@ async def replay_receipt_and_clear_fence(
     if fence.is_serving_allowed(db):
         raise RuntimeError("Restore DB must be fenced before replay")
     result = await replay_completed_receipt(db, receipt_id, container)
-    fence.clear_fence(db, ledger_high_water=datetime.now(UTC))
+    high_water = datetime.now(UTC)
+    with_missing_receipt = fence.receipt_inventory_digest(
+        {receipt_id, "99999999-9999-4999-8999-999999999999"}
+    )
+    try:
+        fence.clear_fence(
+            db, ledger_high_water=high_water, expected_receipt_digest=with_missing_receipt
+        )
+    except fence.RestoreFenceError as exc:
+        if "differs from the preserved ledger" not in str(exc):
+            raise
+    else:
+        raise AssertionError("Restore accepted an incomplete receipt inventory")
+    fence.clear_fence(
+        db,
+        ledger_high_water=high_water,
+        expected_receipt_digest=fence.receipt_inventory_digest({receipt_id}),
+    )
     if not fence.is_serving_allowed(db):
         raise RuntimeError("Fence did not clear after verified replay")
     return result

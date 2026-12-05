@@ -122,6 +122,27 @@ def test_pending_receipts_reads_all_pages_even_with_a_smaller_server_cap() -> No
     assert rf.pending_receipts(db) == [ids[0], ids[-1]]
 
 
+def test_clear_refuses_an_inventory_missing_a_receipt_even_after_replay() -> None:
+    db = FakeDB()
+    rf.record_verified_replay(db, RECEIPT, {"status": "completed", "failures": []})
+    assert rf.pending_receipts(db) == []
+    high_water = datetime(2026, 3, 1, tzinfo=UTC)
+    missing = "33333333-3333-4333-8333-333333333333"
+    with pytest.raises(rf.RestoreFenceError, match="differs from the preserved ledger"):
+        rf.clear_fence(
+            db,
+            ledger_high_water=high_water,
+            expected_receipt_digest=rf.receipt_inventory_digest({RECEIPT, missing}),
+        )
+    assert rf.read_fence(db)["state"] == "fenced"
+    rf.clear_fence(
+        db,
+        ledger_high_water=high_water,
+        expected_receipt_digest=rf.receipt_inventory_digest({RECEIPT}),
+    )
+    assert rf.read_fence(db)["state"] == "clear"
+
+
 @pytest.fixture(autouse=True)
 def _real_fence(monkeypatch: pytest.MonkeyPatch) -> None:
     """Undo conftest's open-fence patch so these tests exercise the real check."""

@@ -15,6 +15,7 @@ unknown state) is "fenced". Nothing here swallows an error into "serve".
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -254,16 +255,25 @@ def _page_ids(query_factory: Any, column: str) -> set[str]:
         cursor = page[-1]
 
 
+def _window_receipt_ids(client: Any, watermark: datetime) -> set[str]:
+    return _page_ids(
+        lambda: client.table(RECEIPT_TABLE).select("id").gte("deleted_at", watermark.isoformat()),
+        "id",
+    )
+
+
+def receipt_inventory_digest(receipt_ids: set[str]) -> str:
+    """Fingerprint a receipt inventory independently of query or import order."""
+    return hashlib.sha256("\n".join(sorted(receipt_ids)).encode("utf-8")).hexdigest()
+
+
 def pending_receipts(client: Any) -> list[str]:
     """Receipt ids at/after the watermark with no verified replay marker."""
     fence = read_fence(client)
     if fence["state"] != "fenced":
         return []
     watermark = _parse_ts(fence["snapshot_watermark"], "snapshot_watermark")
-    receipts = _page_ids(
-        lambda: client.table(RECEIPT_TABLE).select("id").gte("deleted_at", watermark.isoformat()),
-        "id",
-    )
+    receipts = _window_receipt_ids(client, watermark)
     marked = _page_ids(lambda: client.table(MARKER_TABLE).select("receipt_id"), "receipt_id")
     return sorted(receipts - marked)
 
@@ -282,7 +292,13 @@ def record_verified_replay(client: Any, receipt_id: str, verification: dict[str,
     ).execute()
 
 
-def clear_fence(client: Any, *, ledger_high_water: datetime, redis_url: str | None = None) -> None:
+def clear_fence(
+    client: Any,
+    *,
+    ledger_high_water: datetime,
+    redis_url: str | None = None,
+    expected_receipt_digest: str | None = None,
+) -> None:
     """Open the fence once every receipt in the window has a verified marker.
 
     The Python pre-check gives a precise error; the DB trigger is the actual
@@ -296,6 +312,14 @@ def clear_fence(client: Any, *, ledger_high_water: datetime, redis_url: str | No
     missing = pending_receipts(client)
     if missing:
         raise RestoreFenceError(f"{len(missing)} erasure receipt(s) not replayed and verified")
+    if expected_receipt_digest is not None:
+        active_fence = read_fence(client)
+        watermark = _parse_ts(active_fence.get("snapshot_watermark"), "snapshot_watermark")
+        if (
+            receipt_inventory_digest(_window_receipt_ids(client, watermark))
+            != expected_receipt_digest
+        ):
+            raise RestoreFenceError("Imported receipt inventory differs from the preserved ledger")
     client.table(FENCE_TABLE).update(
         {"state": "clear", "ledger_high_water": ledger_high_water.isoformat()}
     ).eq("singleton", True).execute()

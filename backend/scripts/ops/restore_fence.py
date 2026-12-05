@@ -4,15 +4,20 @@
 Real: drives the production fence module and the shared erasure core.
 Not proven here: that the receipt ledger imported into the restored database is
 complete/authentic (hosted ledger authenticity is an open item), which is why
-`clear` demands an operator-attested --ledger-through.
+`clear` demands an operator-attested --ledger-through and a receipt inventory
+digest obtained independently from the preserved ledger for the replay window.
 
 Restore runbook order:
-  1. restore the snapshot into Postgres (API NOT yet serving personal data)
+  1. freeze the preserved receipt ledger and capture its digest using
+     restore_fence.py inventory --watermark <effective replay watermark>
+     against the preserved source, then restore the Postgres snapshot
+     (API NOT yet serving personal data)
   2. import the preserved erasure-receipt ledger into memory_deletion_receipts
   3. restore_fence.py set --watermark <snapshot time> --reason "<why>"
   4. start the API (personal routes now answer 503 "restore replay pending")
   5. restore_fence.py replay      # replays each pending receipt, records markers
   6. restore_fence.py clear --ledger-through <verified source ledger watermark>
+        --receipt-inventory-sha256 <preserved source receipt IDs digest>
      (replay does not extend the ledger or its external watermark)
 Apply migration 20261204100000 BEFORE deploying code that reads the fence:
 without the table every personal-data route answers 503 by design.
@@ -24,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +49,12 @@ def _ts(value: str) -> datetime:
             "timestamp must include a timezone, e.g. 2026-12-04T00:00:00Z"
         )
     return parsed
+
+
+def _sha256(value: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise argparse.ArgumentTypeError("expected a lowercase SHA-256 digest")
+    return value
 
 
 async def _replay(client, container) -> int:
@@ -86,8 +98,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--reason", required=True)
     sub.add_parser("status")
     sub.add_parser("replay")
+    inventory = sub.add_parser(
+        "inventory", help="Read receipt digest from a preserved source ledger"
+    )
+    inventory.add_argument("--watermark", type=_ts, required=True)
     c = sub.add_parser("clear")
     c.add_argument("--ledger-through", type=_ts, required=True)
+    c.add_argument("--receipt-inventory-sha256", type=_sha256, required=True)
     args = ap.parse_args(argv)
 
     from app.dependencies import get_container
@@ -95,6 +112,9 @@ def main(argv: list[str] | None = None) -> int:
     container = get_container()
     client = container.supabase_client
     try:
+        if args.cmd == "inventory":
+            print(rf.receipt_inventory_digest(rf._window_receipt_ids(client, args.watermark)))
+            return 0
         if args.cmd == "set":
             rf.set_fence(client, snapshot_watermark=args.watermark, reason=args.reason)
         elif args.cmd == "replay":
@@ -108,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
                 client,
                 ledger_high_water=args.ledger_through,
                 redis_url=getattr(settings, "redis_url", None),
+                expected_receipt_digest=args.receipt_inventory_sha256,
             )
         fence = rf.read_fence(client)
         print(f"state={fence['state']} pending={len(rf.pending_receipts(client))}")
