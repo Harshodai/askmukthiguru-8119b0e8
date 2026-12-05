@@ -32,7 +32,7 @@ from services.chat_evidence import citations_current
 from services.first_person_content_assessment import blocks_serving
 from services.first_person_rights import source_is_authoritatively_licensed
 from services.first_person_video_decisions import video_is_blocked
-from services.guru_registry import canonical_guru_id, label_for, voice_teacher_labels
+from services.guru_registry import canonical_guru_id, get_gurus, label_for, voice_teacher_labels
 from services.okf_quality_filter import _LEAKAGE_RE
 from services.qdrant.source_policy import is_blocked_source
 
@@ -287,43 +287,245 @@ def _save_curated_library(teachings: list[dict]) -> None:
 
 
 def _harvest_tip_pool(qdrant) -> list[dict]:
-    """Scroll the corpus per doctrine topic and keep quality sentences."""
+    """Scroll the corpus per doctrine topic and keep governed, quality sentences."""
+    import concurrent.futures
+    import hashlib
+
+    from app import telemetry_db
+    from services.qdrant.source_policy import VIDEO_ID_IN_SOURCE
+
+    def _run_async_sync(coro):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            return executor.submit(asyncio.run, coro).result(timeout=5.0)
+
+    def _release_is_active(client: Any, source_url: str, video_id: str) -> bool:
+        url_candidates = [
+            u
+            for u in (source_url, f"https://www.youtube.com/watch?v={video_id}" if video_id else "")
+            if u
+        ]
+        id_candidates = [
+            v for v in (source_url, video_id, make_source_id(source_url) if source_url else "") if v
+        ]
+        rows: list[dict[str, Any]] = []
+        for col, vals in (("source_url", url_candidates), ("source_identity", id_candidates)):
+            clean_vals = list(dict.fromkeys(vals))
+            if not clean_vals:
+                continue
+            q = client.table("source_releases").select(
+                "id,status,rights_status,withdrawn_at,rights_basis_ref"
+            )
+            resp = q.in_(col, clean_vals).execute() if hasattr(q, "in_") else None
+            if resp is None:
+                for val in clean_vals:
+                    sub = (
+                        client.table("source_releases")
+                        .select("id,status,rights_status,withdrawn_at,rights_basis_ref")
+                        .eq(col, val)
+                        .execute()
+                    )
+                    if isinstance(getattr(sub, "data", None), list):
+                        rows.extend(sub.data)
+            elif isinstance(getattr(resp, "data", None), list):
+                rows.extend(resp.data)
+        if not rows:
+            return True
+        return any(
+            isinstance(r, dict)
+            and r.get("status") == "active"
+            and r.get("withdrawn_at") is None
+            and r.get("rights_status") == "licensed"
+            and ("rights_basis_ref" not in r or bool(str(r.get("rights_basis_ref") or "").strip()))
+            for r in rows
+        )
+
+    db_client = telemetry_db._get_client()
+    release_cache: dict[tuple[str, str], bool] = {}
+
     pool: list[dict] = []
     seen: set[str] = set()
     for topic in SEED_TOPICS:
         try:
             rows = qdrant.scroll_content(topic, limit=25)
-        except Exception as exc:
+        except (
+            ApiException,
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            TimeoutError,
+            AttributeError,
+        ) as exc:
             logger.debug(
                 "Tip harvest for topic '%s' failed: %s", sanitize_log_input(str(topic)), exc
             )
             continue
         for row in rows:
-            text = _first_sentences(
-                _clean_tip_text(row.get("content") or row.get("text") or ""), TIP_MAX_CHARS
-            )
+            if not isinstance(row, dict):
+                continue
+            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            raw_content = row.get("content") or row.get("text") or meta.get("verbatim_text") or ""
+            text = _first_sentences(_clean_tip_text(raw_content), TIP_MAX_CHARS)
             fingerprint = text[:80].lower()
             if not _looks_like_complete_thought(text) or fingerprint in seen:
                 continue
+
+            source_url = str(row.get("source_url") or meta.get("source_url") or "").strip()
+            video_id = str(meta.get("video_id") or row.get("video_id") or "").strip()
+            if not video_id and source_url:
+                match = VIDEO_ID_IN_SOURCE.search(source_url)
+                if match:
+                    video_id = match.group(1)
+
+            combined_meta = {
+                **meta,
+                **({"source_url": source_url} if source_url else {}),
+                **({"video_id": video_id} if video_id else {}),
+            }
+            if is_blocked_source(combined_meta) or (video_id and video_is_blocked(video_id)):
+                continue
+
+            qstatus = (
+                str(meta.get("quality_status") or row.get("quality_status") or "")
+                .strip()
+                .casefold()
+            )
+            qreason = str(
+                meta.get("quarantine_reason") or row.get("quarantine_reason") or ""
+            ).strip()
+            if qstatus in {"blocked", "quarantined"} or bool(qreason):
+                continue
+
+            has_domain_rights = "domain_rights_status" in meta or "domain_rights_status" in row
+            domain_rights_status = (
+                meta.get("domain_rights_status")
+                if "domain_rights_status" in meta
+                else row.get("domain_rights_status")
+            )
+            if has_domain_rights and domain_rights_status != "licensed":
+                continue
+
+            raw_rights = (
+                meta.get("rights_status") if "rights_status" in meta else row.get("rights_status")
+            )
+            if raw_rights is not None and raw_rights in {"unverified", "quarantined", "revoked"}:
+                continue
+
+            eff_url = source_url or (
+                f"https://www.youtube.com/watch?v={video_id}" if video_id else ""
+            )
+            raw_stype = str(meta.get("source_type") or row.get("source_type") or "").strip().lower()
+            if video_id:
+                eff_type = raw_stype or "video"
+            else:
+                eff_type = {"web": "website", "pdf": "document"}.get(
+                    raw_stype, raw_stype or "document"
+                )
+            eff_sid = str(
+                meta.get("source_id") or row.get("source_id") or meta.get("source_asset_id") or ""
+            ).strip() or (make_source_id(eff_url) if eff_url else "")
+
+            if video_id or source_url:
+                if not source_is_authoritatively_licensed(
+                    source_url=eff_url,
+                    video_id=video_id or None,
+                    domain_rights_status=domain_rights_status,
+                    source_type=eff_type,
+                    source_id=eff_sid or None,
+                ):
+                    continue
+
+            if db_client is not None and (eff_url or video_id):
+                cache_key = (eff_url, video_id)
+                if cache_key not in release_cache:
+                    try:
+                        release_cache[cache_key] = _release_is_active(db_client, eff_url, video_id)
+                    except (
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                        TypeError,
+                        TimeoutError,
+                        AttributeError,
+                    ):
+                        release_cache[cache_key] = False
+                if not release_cache[cache_key]:
+                    continue
+
+            evidence_id = str(meta.get("evidence_id") or row.get("evidence_id") or "").strip()
+            speaker_verified = (
+                meta.get("speaker_verified") is True or row.get("speaker_verified") is True
+            )
+            if (
+                evidence_id
+                or (settings.canonical_evidence_collection or "").strip()
+                or getattr(settings, "canonical_chat_local_enabled", False)
+                or getattr(citations_current, "__module__", "") != "services.chat_evidence"
+            ):
+                raw_tid = (
+                    meta.get("teacher_id")
+                    or meta.get("guru_id")
+                    or row.get("teacher_id")
+                    or row.get("guru_id")
+                    or None
+                )
+                if isinstance(raw_tid, str) and raw_tid.strip().lower() in {"", "unknown"}:
+                    raw_tid = None
+                content_hash = (
+                    meta.get("source_text_hash")
+                    or meta.get("content_hash")
+                    or meta.get("content_checksum")
+                    or hashlib.sha256(str(raw_content).encode("utf-8")).hexdigest()
+                )
+                citation_check: dict[str, Any] = {
+                    "source_id": eff_sid,
+                    "source_version": str(
+                        meta.get("source_release_version") or meta.get("source_version") or "1"
+                    ),
+                    "source_url": eff_url,
+                    "teacher_id": raw_tid,
+                    "speaker_verified": speaker_verified,
+                    "content_hash": content_hash,
+                }
+                if evidence_id:
+                    citation_check["evidence_id"] = evidence_id
+                try:
+                    if not _run_async_sync(citations_current([citation_check], verbatim=False)):
+                        continue
+                except (OSError, RuntimeError, ValueError, TypeError, TimeoutError):
+                    continue
+
             seen.add(fingerprint)
-            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
             tip = {
                 "text": text,
-                "source": row.get("source_url")
-                or meta.get("source_url")
+                "source": source_url
                 or row.get("title")
                 or meta.get("title")
+                or meta.get("source_title")
                 or "the teachings",
                 "category": topic.title(),
             }
-            locator = {k: meta[k] for k in ("video_id", "start_ms") if k in meta}
+            locator = {
+                k: (meta[k] if k in meta else row[k])
+                for k in ("span_id", "point_id", "video_id", "start_ms")
+                if k in meta or k in row
+            }
             tip.update(locator)
-            # GURU-012: credit only with a locator; never a default teacher.
-            tip["teacher"] = (
-                (meta.get("teacher") or row.get("teacher") or DEFAULT_TEACHER)
-                if _has_locator(locator)
-                else ""
-            )
+            # GURU-012 + speaker verification: credit teacher only when BOTH locator and speaker_verified are true.
+            if _has_locator(locator) and speaker_verified:
+                raw_teacher = meta.get("teacher") or row.get("teacher") or ""
+                if not raw_teacher:
+                    gid = canonical_guru_id(
+                        str(meta.get("guru_id") or meta.get("teacher_id") or "")
+                    )
+                    raw_teacher = (label_for(gid) if gid else "") or DEFAULT_TEACHER
+                tip["teacher"] = raw_teacher
+            else:
+                tip["teacher"] = ""
             if not _has_locator(locator):
                 for key in locator:
                     tip.pop(key, None)
@@ -614,7 +816,15 @@ async def _fetch_library_candidates(
             if encoded and isinstance(encoded[0], (list, tuple)):
                 dense = list(encoded[0])
 
-    if dense and fp_ctx_store is not None and hasattr(fp_ctx_store, "retrieve"):
+    canonical_col = (getattr(settings, "canonical_evidence_collection", None) or "").strip()
+    prefer_canonical_scroll = bool(canonical_col and collection_name == canonical_col)
+
+    if (
+        dense
+        and not prefer_canonical_scroll
+        and fp_ctx_store is not None
+        and hasattr(fp_ctx_store, "retrieve")
+    ):
         contexts = await asyncio.to_thread(
             fp_ctx_store.retrieve,
             dense,
@@ -623,7 +833,12 @@ async def _fetch_library_candidates(
         )
         return _payloads_from_context_results(list(contexts or [])), True
 
-    if dense and fp_store is not None and hasattr(fp_store, "search_hybrid"):
+    if (
+        dense
+        and not prefer_canonical_scroll
+        and fp_store is not None
+        and hasattr(fp_store, "search_hybrid")
+    ):
         hits = await asyncio.to_thread(
             fp_store.search_hybrid,
             dense,
@@ -634,16 +849,24 @@ async def _fetch_library_candidates(
         )
         return [(str(h.get("point_id") or h.get("id") or ""), dict(h)) for h in (hits or [])], True
 
-    client = (
-        qdrant_client
-        or getattr(fp_ctx_store, "_client", None)
-        or getattr(fp_store, "_client", None)
-    )
-    target_collection = (
-        getattr(fp_ctx_store, "_collection", None)
-        or getattr(fp_store, "_collection", None)
-        or collection_name
-    )
+    if prefer_canonical_scroll:
+        client = (
+            qdrant_client
+            or getattr(fp_ctx_store, "_client", None)
+            or getattr(fp_store, "_client", None)
+        )
+        target_collection = collection_name
+    else:
+        client = (
+            qdrant_client
+            or getattr(fp_ctx_store, "_client", None)
+            or getattr(fp_store, "_client", None)
+        )
+        target_collection = (
+            getattr(fp_ctx_store, "_collection", None)
+            or getattr(fp_store, "_collection", None)
+            or collection_name
+        )
     if client is None or not target_collection:
         raise RuntimeError("vector_store_unavailable")
 
@@ -652,8 +875,6 @@ async def _fetch_library_candidates(
             key="domain_rights_status", match=qmodels.MatchValue(value="licensed")
         ),
         qmodels.FieldCondition(key="speaker_verified", match=qmodels.MatchValue(value=True)),
-        qmodels.FieldCondition(key="rights_cleared", match=qmodels.MatchValue(value=True)),
-        qmodels.FieldCondition(key="is_verbatim", match=qmodels.MatchValue(value=True)),
     ]
     if teacher_str and teacher_str.lower() not in ("all", "both") and hasattr(qmodels, "MatchAny"):
         teacher_variants = _teacher_filter_variants(teacher_str)
@@ -739,12 +960,15 @@ async def get_teachings_library(
     fp_ctx_store = getattr(container, "first_person_context_store", None)
     collection_name = _library_collection_name()
 
+    available_teachers = [{"id": g.id, "label": g.label} for g in get_gurus()]
+
     if qdrant_client is None and fp_store is None and fp_ctx_store is None:
         return {
             "items": [],
             "total": 0,
             "available": False,
             "degraded_reason": "vector_store_unavailable",
+            "available_teachers": available_teachers,
         }
     if not collection_name and fp_store is None and fp_ctx_store is None:
         return {
@@ -752,6 +976,7 @@ async def get_teachings_library(
             "total": 0,
             "available": False,
             "degraded_reason": "collection_not_configured",
+            "available_teachers": available_teachers,
         }
 
     fetch_limit = min(100, max(limit_val * 4, 25))
@@ -783,6 +1008,7 @@ async def get_teachings_library(
             "total": 0,
             "available": False,
             "degraded_reason": f"store_unavailable:{type(exc).__name__}",
+            "available_teachers": available_teachers,
         }
 
     canonical_active = bool(
@@ -812,9 +1038,17 @@ async def get_teachings_library(
             continue
         if pl.get("domain_rights_status") != "licensed":
             continue
-        if pl.get("rights_cleared") is not True:
+        if pl.get("rights_cleared") is False or pl.get("is_verbatim") is False:
             continue
-        if pl.get("is_verbatim") is not True:
+        is_canonical_payload = bool(
+            canonical_active
+            or pl.get("evidence_id")
+            or pl.get("source_release_version")
+            or collection_name.startswith("governed_evidence_")
+        )
+        if not is_canonical_payload and (
+            pl.get("rights_cleared") is not True or pl.get("is_verbatim") is not True
+        ):
             continue
         if pl.get("speaker_verified") is not True:
             continue
@@ -823,11 +1057,16 @@ async def get_teachings_library(
         if not excerpt or blocks_serving(excerpt):
             continue
 
+        source_url = str(pl.get("source_url") or "").strip()
         video_id = str(pl.get("video_id") or "").strip()
+        if not video_id and source_url:
+            from services.qdrant.source_policy import VIDEO_ID_IN_SOURCE
+
+            vid_match = VIDEO_ID_IN_SOURCE.search(source_url)
+            if vid_match:
+                video_id = vid_match.group(1)
         if video_id and video_is_blocked(video_id):
             continue
-
-        source_url = str(pl.get("source_url") or "").strip()
         if not source_url and video_id:
             source_url = f"https://www.youtube.com/watch?v={video_id}"
         source_type = str(pl.get("source_type") or ("video" if video_id else "document")).strip()
@@ -961,4 +1200,5 @@ async def get_teachings_library(
         "total": len(items),
         "available": True,
         "degraded_reason": None,
+        "available_teachers": available_teachers,
     }

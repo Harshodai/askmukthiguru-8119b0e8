@@ -39,6 +39,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO service_role
 \i /migrations/20260718120001_second_brain_keys_table.sql
 \i /migrations/20260506064449_d698be63-b027-463b-ba24-a90cec443811.sql
 \i /migrations/20260825000000_restore_conversation_table_grants.sql
+\i /migrations/20260920120000_add_conversation_continuation_summary.sql
 \i /migrations/20261107000000_create_message_citations.sql
 \i /migrations/20261113000000_message_citations_owner_scoped_read.sql
 INSERT INTO public.conversations(id, user_id, title) VALUES

@@ -1456,6 +1456,7 @@ async def list_okf_entries(
             continue
         items.append(
             {
+                "review_id": e.path.name,
                 "title": e.title,
                 "type": e.type,
                 "source": e.source,

@@ -49,9 +49,57 @@ async function readServiceScopedExportPages<T>(
   }
 }
 
-export async function exportMyData(req: Request): Promise<Response> {
+export interface ExportMyDataDeps {
+  createClient?: typeof createClient;
+  serviceRoleKey?: string;
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+  resolveAllowOrigin?: (req: Request) => string;
+}
+
+function resolveCorsOrigin(
+  req: Request,
+  customResolver?: (req: Request) => string,
+): string {
+  if (customResolver) return customResolver(req);
+  try {
+    if (typeof Deno !== "undefined" && Deno.permissions?.querySync) {
+      const status = Deno.permissions.querySync({
+        name: "env",
+        variable: "ALLOWED_ORIGINS",
+      });
+      if (status.state !== "granted") return "*";
+    }
+    return resolveAllowOrigin(req);
+  } catch {
+    return "*";
+  }
+}
+
+export function exportMyData(req: Request): Promise<Response>;
+export function exportMyData(
+  req: Request,
+  deps: ExportMyDataDeps,
+): Promise<Response>;
+export async function exportMyData(
+  req: Request,
+  deps?: ExportMyDataDeps,
+): Promise<Response> {
+  const safeDeps =
+    deps && typeof deps === "object" && !("remoteAddr" in deps)
+      ? deps
+      : undefined;
+  const makeClient =
+    typeof safeDeps?.createClient === "function"
+      ? safeDeps.createClient
+      : createClient;
   const corsHeaders = {
-    "Access-Control-Allow-Origin": resolveAllowOrigin(req),
+    "Access-Control-Allow-Origin": resolveCorsOrigin(
+      req,
+      typeof safeDeps?.resolveAllowOrigin === "function"
+        ? safeDeps.resolveAllowOrigin
+        : undefined,
+    ),
     "Access-Control-Allow-Headers":
       "authorization, x-client-info, apikey, content-type",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -80,10 +128,17 @@ export async function exportMyData(req: Request): Promise<Response> {
       );
     }
 
-    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-    const supabase = createClient(
+    const supabaseUrl =
+      typeof safeDeps?.supabaseUrl === "string"
+        ? safeDeps.supabaseUrl
+        : readOptionalEnv("SUPABASE_URL");
+    const supabaseAnonKey =
+      typeof safeDeps?.supabaseAnonKey === "string"
+        ? safeDeps.supabaseAnonKey
+        : readOptionalEnv("SUPABASE_ANON_KEY");
+    const supabase = makeClient(
       supabaseUrl,
-      Deno.env.get("SUPABASE_ANON_KEY") ?? "",
+      supabaseAnonKey,
       { global: { headers: { Authorization: authHeader } } },
     );
 
@@ -95,10 +150,13 @@ export async function exportMyData(req: Request): Promise<Response> {
       });
     }
     const userId = userRes.user.id;
-    const serviceRoleKey = readOptionalEnv("SUPABASE_SERVICE_ROLE_KEY");
+    const serviceRoleKey =
+      typeof safeDeps?.serviceRoleKey === "string"
+        ? safeDeps.serviceRoleKey
+        : readOptionalEnv("SUPABASE_SERVICE_ROLE_KEY");
     const hasServiceRoleKey = Boolean(serviceRoleKey);
     const ownerScopedClient = serviceRoleKey
-      ? createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } })
+      ? makeClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } })
       : supabase;
     const omittedServiceRoleSections: string[] = [];
 

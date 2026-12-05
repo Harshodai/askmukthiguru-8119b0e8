@@ -1187,6 +1187,8 @@ async def chat_v2_endpoint(
         # ai_provenance is the loosely-typed dict[str, Any] twin of that
         # strict model, not a second computation.
         ai_provenance=_provenance_manifest_for_result(result),
+        epistemic_category=getattr(result, "epistemic_category", None),
+        comprehension_recovery=getattr(result, "comprehension_recovery", None),
     )
 
 

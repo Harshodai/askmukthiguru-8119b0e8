@@ -194,6 +194,9 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
 
   const firstCard = page.getByTestId('guru-teaching-card').first();
   await expect(firstCard).toBeVisible({ timeout: 30_000 });
+  const epistemicBadges = page.getByTestId('epistemic-category-badge');
+  await expect(epistemicBadges.first()).toBeVisible({ timeout: 10_000 });
+  await expect(epistemicBadges.first()).toHaveAttribute('data-epistemic-category', 'verbatim_evidence');
   const chatRequest = await firstStreamRequest;
   const authorization = await chatRequest.headerValue('authorization');
   expect(Boolean(authorization), 'Signed-in chat should send a bearer token').toBe(true);
@@ -311,6 +314,9 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
   await expect(page.getByTestId('guru-teaching-card')).toHaveCount(2, { timeout: 30_000 });
   const secondCard = page.getByTestId('guru-teaching-card').nth(1);
   await expect(secondCard).toContainText(clipB.verbatim_text.slice(0, 32), { timeout: 15_000 });
+  await expect(epistemicBadges).toHaveCount(2, { timeout: 15_000 });
+  await expect(epistemicBadges.nth(1)).toBeVisible();
+  await expect(epistemicBadges.nth(1)).toHaveAttribute('data-epistemic-category', 'verbatim_evidence');
 
   // Turn 3: Withdraw clip B in PostgreSQL -> non-incognito / revoke-consent fresh query must
   // invalidate exact cache & fall back to remaining active licensed clip A cleanly
@@ -328,6 +334,8 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
     clipA!.verbatim_text.slice(0, 32),
     { timeout: 15_000 },
   );
+  await expect(epistemicBadges).toHaveCount(3, { timeout: 15_000 });
+  await expect(epistemicBadges.nth(2)).toHaveAttribute('data-epistemic-category', 'verbatim_evidence');
 
   // Turn 4: Withdraw remaining clip A -> server must fail closed (abstain, zero withdrawn cards added)
   withdrawRelease(clipA!.release_id);
@@ -337,6 +345,7 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
     timeout: 30_000,
   });
   await expect(page.getByTestId('guru-teaching-card')).toHaveCount(3);
+  await expect(epistemicBadges).toHaveCount(3);
 
   await context.close();
 });

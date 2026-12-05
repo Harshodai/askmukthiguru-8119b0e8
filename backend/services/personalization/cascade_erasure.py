@@ -290,6 +290,7 @@ async def hard_cascade_account_erasure(
             failures.append(f"SecondBrain: {type(exc).__name__}")
 
     # 1. Relational Database Cascade Erasure (All 26 Primary + Extended Tables)
+    erasure_nb_ids: list[str] = []
     if supabase_client is not None:
         for table in CASCADE_DELETION_ORDER:
             try:
@@ -304,6 +305,7 @@ async def hard_cascade_account_erasure(
                             .execute()
                         )
                         nb_ids = [r["id"] for r in (getattr(nb_res, "data", []) or []) if "id" in r]
+                        erasure_nb_ids = list(nb_ids)
                         if nb_ids:
                             del_res = (
                                 supabase_client.table("study_notebook_items")
@@ -526,18 +528,39 @@ async def hard_cascade_account_erasure(
     if supabase_client is not None:
         for table in PRIMARY_26_TABLES:
             try:
-                col_name = "id" if table == "profiles" else "user_id"
-                verify_res = (
-                    supabase_client.table(table).select(col_name).eq(col_name, user_id).execute()
-                )
-                remaining = len(getattr(verify_res, "data", []) or [])
+                if table == "study_notebook_items":
+                    remaining = 0
+                    for i in range(0, len(erasure_nb_ids), 200):
+                        batch = erasure_nb_ids[i : i + 200]
+                        verify_res = (
+                            supabase_client.table("study_notebook_items")
+                            .select("id")
+                            .in_("notebook_id", batch)
+                            .execute()
+                        )
+                        remaining += len(getattr(verify_res, "data", []) or [])
+                else:
+                    col_name = "id" if table == "profiles" else "user_id"
+                    verify_res = (
+                        supabase_client.table(table)
+                        .select(col_name)
+                        .eq(col_name, user_id)
+                        .execute()
+                    )
+                    remaining = len(getattr(verify_res, "data", []) or [])
                 if remaining > 0:
                     audit_verified = False
                     failures.append(f"VerificationFailed:{table}: {remaining} rows remained")
             except Exception as exc:
                 # If table does not exist in this environment, it's non-violating
                 err_msg = str(exc)
-                if not ("relation" in err_msg and "does not exist" in err_msg):
+                err_low = err_msg.lower()
+                if not (
+                    ("relation" in err_msg and "does not exist" in err_msg)
+                    or "pgrst205" in err_low
+                    or "42p01" in err_low
+                    or "could not find the table" in err_low
+                ):
                     audit_verified = False
                     failures.append(f"VerificationError:{table}: {type(exc).__name__}")
 

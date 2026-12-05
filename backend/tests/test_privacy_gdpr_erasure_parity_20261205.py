@@ -422,9 +422,13 @@ def test_delete_all_memory_erases_signals_learning_progress_and_seen_clips():
 
 
 def test_edge_functions_erasure_and_export_parity_contracts():
-    delete_fn = (REPO_ROOT / "supabase" / "functions" / "delete-my-account" / "index.ts").read_text(
-        encoding="utf-8"
-    )
+    delete_index = (
+        REPO_ROOT / "supabase" / "functions" / "delete-my-account" / "index.ts"
+    ).read_text(encoding="utf-8")
+    assert "deleteMyAccount" in delete_index
+    delete_fn = (
+        REPO_ROOT / "supabase" / "functions" / "delete-my-account" / "handler.ts"
+    ).read_text(encoding="utf-8")
     for required_table in (
         "seeker_comprehension_signals",
         "learning_path_progress",
@@ -524,3 +528,46 @@ def test_cascade_erasure_deletes_chat_messages_via_conversations_and_ignores_pgr
     assert ("chat_messages", "conversation_id", ["conv-1", "conv-2"]) in deleted_calls
     assert all(not (tbl == "chat_messages" and col == "user_id") for tbl, col, _ in deleted_calls)
     assert receipt.tables_wiped.get("whatsapp_account_links") == 0
+
+
+def test_cascade_erasure_post_audit_verifies_study_notebook_items_by_notebook_id():
+    nb_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    class _RealSchemaTableQ:
+        def __init__(self, table_name: str):
+            self.table_name = table_name
+            self.op = "select"
+            self.cols = ""
+            self.filter_col = None
+
+        def select(self, cols: str):
+            self.op = "select"
+            self.cols = cols
+            return self
+
+        def delete(self):
+            self.op = "delete"
+            return self
+
+        def eq(self, col: str, val):
+            self.filter_col = col
+            return self
+
+        def in_(self, col: str, vals):
+            self.filter_col = col
+            return self
+
+        def execute(self):
+            if self.table_name == "study_notebook_items" and self.filter_col == "user_id":
+                raise RuntimeError("column study_notebook_items.user_id does not exist (42703)")
+            if self.table_name == "study_notebooks" and self.op == "select" and self.cols == "id":
+                return SimpleNamespace(data=[{"id": nb_id}])
+            return SimpleNamespace(data=[])
+
+    supabase = SimpleNamespace(table=lambda name: _RealSchemaTableQ(name))
+    receipt = asyncio.run(
+        cascade_erasure.hard_cascade_account_erasure(user_id=USER_ID, supabase_client=supabase)
+    )
+    assert receipt.failures == []
+    assert receipt.audit_verified is True
+    assert receipt.status == "completed"

@@ -243,7 +243,9 @@ def test_okf_lifecycle_states_and_revoke_quarantines_and_recompiles(tmp_path, mo
     with patch("app.telemetry_db._get_client", return_value=mock_db):
         list_resp = client.get("/api/admin/okf")
         assert list_resp.status_code == 200
-        assert list_resp.json()["entries"][0]["lifecycle_state"] == "compiled"
+        entry = list_resp.json()["entries"][0]
+        assert entry["lifecycle_state"] == "compiled"
+        assert entry["review_id"] == "live_teaching.md"
 
         review_pending = client.get("/api/admin/okf/review?status=pending")
         assert review_pending.status_code == 200
@@ -428,12 +430,12 @@ def test_teachings_library_degrades_honestly_when_store_unavailable(monkeypatch)
     resp = client.get("/api/teachings/library")
     assert resp.status_code == 200
     body = resp.json()
-    assert body == {
-        "items": [],
-        "total": 0,
-        "available": False,
-        "degraded_reason": "vector_store_unavailable",
-    }
+    assert body["items"] == []
+    assert body["total"] == 0
+    assert body["available"] is False
+    assert body["degraded_reason"] == "vector_store_unavailable"
+    assert isinstance(body["available_teachers"], list)
+    assert len(body["available_teachers"]) >= 1
 
 
 def test_teachings_library_filters_unverified_unlicensed_withdrawn_and_returns_valid(monkeypatch):
@@ -623,11 +625,11 @@ def test_teachings_library_filters_unverified_unlicensed_withdrawn_and_returns_v
         "rights_status": "licensed",
     }
 
-    # Qdrant scroll filter must push down rights_cleared, is_verbatim, and teacher filter
+    # Qdrant scroll filter must push down domain_rights_status, speaker_verified, and teacher filter
     assert len(scroll_filters) == 1
     filter_repr = repr(scroll_filters[0])
-    assert "rights_cleared" in filter_repr
-    assert "is_verbatim" in filter_repr
+    assert "domain_rights_status" in filter_repr
+    assert "speaker_verified" in filter_repr
     assert "preethaji" in filter_repr
 
     # teacher=all must NOT inject bogus MatchAny(any=['all', ...]) into scroll_filter
@@ -648,3 +650,68 @@ def test_teachings_library_filters_unverified_unlicensed_withdrawn_and_returns_v
     # Limit bounds validated
     assert client.get("/api/teachings/library?limit=26").status_code == 422
     assert client.get("/api/teachings/library?limit=0").status_code == 422
+
+
+def test_teachings_library_serves_governed_projection_payload_under_canonical_collection(
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "first_person_collection", "first_person_v10")
+    monkeypatch.setattr(settings, "canonical_evidence_collection", "governed_evidence_v1")
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    monkeypatch.setattr(settings, "first_person_context_harness_enabled", False)
+
+    seen_collections: list[str] = []
+    gov_point = SimpleNamespace(
+        id="gov-pt-1",
+        payload={
+            "evidence_id": "gov-ev-1",
+            "source_id": "gov-src-1",
+            "source_type": "video",
+            "source_url": "https://www.youtube.com/watch?v=govVid12345",
+            "source_title": "Governed Awakening Talk",
+            "source_release_version": "1",
+            "domain_rights_status": "licensed",
+            "speaker_verified": True,
+            "guru_id": "preethaji",
+            "verbatim_text": "Awareness frees attention from old conditioning.",
+            "start_ms": 5000,
+            "end_ms": 18000,
+        },
+    )
+
+    class _FakeQdrant:
+        def scroll(
+            self, collection_name, scroll_filter=None, limit=25, with_payload=True, **kwargs
+        ):
+            seen_collections.append(collection_name)
+            return [gov_point], None
+
+    fake_fp_ctx = SimpleNamespace(_collection="stale_context_col", _client=_FakeQdrant())
+    fake_container = SimpleNamespace(
+        qdrant_client=_FakeQdrant(),
+        qdrant=None,
+        first_person_context_store=fake_fp_ctx,
+        embedding=None,
+    )
+    app.dependency_overrides[get_container_async] = lambda: fake_container
+
+    async def _current(_cits, *, verbatim=False):
+        return True
+
+    with (
+        patch(
+            "app.api.teachings.source_is_authoritatively_licensed",
+            side_effect=lambda **kw: kw.get("video_id") == "govVid12345",
+        ),
+        patch("app.api.teachings.video_is_blocked", return_value=False),
+        patch("app.api.teachings.citations_current", side_effect=_current),
+    ):
+        resp = client.get("/api/teachings/library")
+
+    assert resp.status_code == 200
+    assert seen_collections == ["governed_evidence_v1"]
+    body = resp.json()
+    assert body["available"] is True
+    assert body["total"] == 1
+    assert body["items"][0]["evidence_id"] == "gov-ev-1"
+    assert body["items"][0]["teacher"] == "Sri Preethaji"

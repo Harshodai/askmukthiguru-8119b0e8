@@ -2175,6 +2175,8 @@ export const ChatMessage = memo(ChatMessageInner, (prev, next) => {
     prev.message.groundingState === next.message.groundingState &&
     prev.message.verification === next.message.verification &&
     prev.message.citationsVerified === next.message.citationsVerified &&
+    prev.message.epistemicCategory === next.message.epistemicCategory &&
+    prev.message.comprehensionRecovery === next.message.comprehensionRecovery &&
     // Citation-only updates (citations arriving after content) must re-render:
     // personalizeRef derives from citations, so a stale false here hides the
     // Personalize button and the citation panel. Arrays are replaced wholesale.

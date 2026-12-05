@@ -579,3 +579,61 @@ def test_bridge_wires_comprehension_recovery_excludes_prior_and_preserves_verbat
         assert wire["comprehension_recovery"] == rec_meta
     finally:
         TenantContext.reset()
+
+
+def test_chat_v2_endpoint_forwards_epistemic_category_and_comprehension_recovery(monkeypatch):
+    from fastapi import BackgroundTasks
+
+    from app.api import chat as chat_api
+    from app.chat_engine import ChatEngine, ChatResult
+    from app.schemas import ChatRequest
+
+    fake_result = ChatResult()
+    fake_result.final_answer = "Gentle breathing observation."
+    fake_result.intent = "QUERY"
+    fake_result.citations = []
+    fake_result.citations_verified = False
+    fake_result.orphan_citations_stripped = 0
+    fake_result.epistemic_category = "paraphrase"
+    fake_result.comprehension_recovery = {
+        "active": True,
+        "strategy_used": "simpler_language",
+        "concept": "breathing",
+        "excluded_prior_evidence_ids": [],
+    }
+
+    monkeypatch.setattr(ChatEngine, "chat_advanced", AsyncMock(return_value=fake_result))
+    monkeypatch.setattr(
+        chat_api,
+        "_enforce_anon_quota",
+        AsyncMock(return_value=SimpleNamespace(quota_exceeded=False)),
+    )
+    monkeypatch.setattr(chat_api, "_charge_anon_quota", AsyncMock())
+    monkeypatch.setattr(chat_api, "_release_anon_quota", AsyncMock())
+    container = MagicMock()
+    container.memory_outbox = None
+    container.redis_client = None
+
+    req = MagicMock()
+    req.headers = {}
+    body = ChatRequest(
+        messages=[{"role": "user", "content": "Explain differently please"}],
+        user_message="Explain differently please",
+    )
+    user = {"id": "11111111-1111-1111-1111-111111111111"}
+
+    fn = getattr(chat_api.chat_v2_endpoint, "__wrapped__", chat_api.chat_v2_endpoint)
+    for _ in range(5):
+        if hasattr(fn, "__wrapped__"):
+            fn = fn.__wrapped__
+    resp = asyncio.run(
+        fn(
+            request=req,
+            chat_body=body,
+            background_tasks=BackgroundTasks(),
+            user=user,
+            container=container,
+        )
+    )
+    assert resp.epistemic_category == "paraphrase"
+    assert resp.comprehension_recovery == fake_result.comprehension_recovery

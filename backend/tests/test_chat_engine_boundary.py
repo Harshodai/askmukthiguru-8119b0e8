@@ -338,6 +338,7 @@ async def test_chat_engine_stream_final_chunk_coerces_dict_citations():
             "text_snippet": None,
             "transcript_status": None,
             "asr_artifacts": None,
+            "epistemic_category": "paraphrase",
         }
     ]
 
