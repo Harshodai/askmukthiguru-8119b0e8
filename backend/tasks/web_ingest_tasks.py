@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from celery import shared_task
 
 from app.config import settings
+from ingestion.web_ingest_pipeline import SourceTooLargeError, UnsafeSourceTargetError
 from tasks.worker_loop import run_in_worker_loop
 
 logger = logging.getLogger(__name__)
@@ -15,7 +16,10 @@ logger = logging.getLogger(__name__)
 
 def _sanitize_url(url: str) -> str:
     """Remove query string and fragment from URL for safe logging."""
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "<invalid-url>"
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
 
 
@@ -132,6 +136,8 @@ def ingest_url_task(self, url: str, mode: str = "auto", tenant_id: str | None = 
             status="failed",
             error_log=str(exc)[:500],
         )
+        if isinstance(exc, (SourceTooLargeError, UnsafeSourceTargetError)):
+            raise
         raise self.retry(exc=exc)
 
 

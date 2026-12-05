@@ -36,6 +36,15 @@ from urllib.parse import parse_qs, urlparse
 
 logger = logging.getLogger("web_ingest")
 
+
+class SourceTooLargeError(ValueError):
+    """The source exceeded a fetch limit and cannot be registered completely."""
+
+
+class UnsafeSourceTargetError(ValueError):
+    """A redirect target does not satisfy the source URL policy."""
+
+
 # Approved source domains and YouTube channels
 _ALLOWED_DOMAINS = {
     "youtube.com",
@@ -102,8 +111,8 @@ def _extract_youtube_channel_id(url: str) -> Optional[str]:
 
 def _validate_url(url: str) -> str:
     parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError(f"URL scheme must be http or https: {url}")
+    if parsed.scheme != "https" or parsed.port not in (None, 443):
+        raise ValueError("Source URL must use HTTPS on port 443")
     host = (parsed.hostname or "").lower()
     if any(host.startswith(p) for p in _DENIED_PRIVATE_PREFIXES):
         raise ValueError(f"Private/internal address denied: {url}")
@@ -164,6 +173,15 @@ class IngestedDoc:
 async def fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
     import httpx
 
+    try:
+        return await _fetch_static(url, timeout=timeout)
+    except (httpx.TooManyRedirects, httpx.InvalidURL) as exc:
+        raise UnsafeSourceTargetError("Invalid or excessive source redirects") from exc
+
+
+async def _fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
+    import httpx
+
     from app.config import settings as app_settings
 
     max_bytes = getattr(app_settings, "web_ingest_max_response_bytes", 5 * 1024 * 1024)
@@ -182,19 +200,18 @@ async def fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
         event_hooks={"response": [_redirect_guard]},
     ) as client:
         async with client.stream("GET", url) as resp:
+            effective_url = await _validate_redirect(str(resp.url))
             resp.raise_for_status()
             chunks = []
             total = 0
             async for chunk in resp.aiter_bytes():
                 total += len(chunk)
                 if total > max_bytes:
-                    chunk = chunk[: max_bytes - (total - len(chunk))]
-                    chunks.append(chunk)
-                    break
+                    raise SourceTooLargeError("Web response exceeds configured size limit")
                 chunks.append(chunk)
             content = b"".join(chunks).decode("utf-8", errors="replace")
     title, text = extract_clean_text(content)
-    return IngestedDoc(url=url, title=title, text=text, method="static")
+    return IngestedDoc(url=effective_url, title=title, text=text, method="static")
 
 
 # ---------------------------------------------------------------------------
@@ -217,11 +234,14 @@ async def fetch_dynamic(url: str, *, wait_ms: int = 4000) -> IngestedDoc:
             page = await browser.new_page(user_agent=_UA)
             await page.goto(url, wait_until="networkidle", timeout=page_timeout)
             await page.wait_for_timeout(wait_ms)
-            html = (await page.content())[:max_chars]
+            effective_url = await _validate_redirect(page.url)
+            html = _complete_dom(await page.content(), max_chars)
+            if page.url != effective_url:
+                raise UnsafeSourceTargetError("Source URL changed during document extraction")
         finally:
             await browser.close()
     title, text = extract_clean_text(html)
-    return IngestedDoc(url=url, title=title, text=text, method="dynamic")
+    return IngestedDoc(url=effective_url, title=title, text=text, method="dynamic")
 
 
 # ---------------------------------------------------------------------------
@@ -260,11 +280,20 @@ async def fetch_stealth(url: str, *, wait_ms: int = 6000) -> IngestedDoc:
             await page.wait_for_timeout(wait_ms + random.randint(500, 2000))
             await page.mouse.wheel(0, random.randint(300, 900))
             await page.wait_for_timeout(random.randint(800, 1800))
-            html = (await page.content())[:max_chars]
+            effective_url = await _validate_redirect(page.url)
+            html = _complete_dom(await page.content(), max_chars)
+            if page.url != effective_url:
+                raise UnsafeSourceTargetError("Source URL changed during document extraction")
         finally:
             await browser.close()
     title, text = extract_clean_text(html)
-    return IngestedDoc(url=url, title=title, text=text, method="stealth")
+    return IngestedDoc(url=effective_url, title=title, text=text, method="stealth")
+
+
+def _complete_dom(html: str, max_chars: int) -> str:
+    if len(html) > max_chars:
+        raise SourceTooLargeError("Web document exceeds configured DOM size limit")
+    return html
 
 
 # ---------------------------------------------------------------------------
@@ -332,19 +361,18 @@ def to_chunks(doc: IngestedDoc, *, max_chars: int = 1200, overlap: int = 150) ->
 
 
 async def _validate_and_normalize(url: str) -> str:
-    _validate_url(url)
+    try:
+        _validate_url(url)
+    except ValueError as exc:
+        raise UnsafeSourceTargetError("Source URL violates source URL policy") from exc
     return url
 
 
 async def _validate_redirect(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError(f"Redirect target scheme must be http or https: {url}")
-    host = parsed.hostname or ""
-    if any(host.startswith(p) for p in _DENIED_PRIVATE_PREFIXES):
-        raise ValueError(f"Redirect to internal address denied: {url}")
-    if parsed.username or parsed.password:
-        raise ValueError(f"Redirect target has embedded credentials: {url}")
+    try:
+        _validate_url(url)
+    except ValueError as exc:
+        raise UnsafeSourceTargetError("Redirect target violates source URL policy") from exc
     return url
 
 
@@ -359,8 +387,6 @@ async def _redirect_guard(response) -> None:
     for every intermediate redirect response (httpx calls response hooks per
     hop since 0.19). Raising aborts the chain before the next request.
     """
-    if len(response.history) >= _MAX_REDIRECT_HOPS:
-        raise ValueError(f"Too many redirects (>{_MAX_REDIRECT_HOPS})")
     location = response.headers.get("location")
     if not location:
         return
@@ -370,7 +396,12 @@ async def _redirect_guard(response) -> None:
         is_redirect = response.status_code in (301, 302, 303, 307, 308)
     if not is_redirect:
         return
-    next_url = str(response.request.url.join(location))
+    import httpx
+
+    try:
+        next_url = str(response.request.url.join(location))
+    except (httpx.InvalidURL, ValueError) as exc:
+        raise UnsafeSourceTargetError("Malformed redirect target") from exc
     await _validate_redirect(next_url)
 
 
@@ -388,6 +419,8 @@ async def fetch_document(url: str, *, mode: str = "auto") -> IngestedDoc:
             doc = await fetch_static(url)
             if len(doc.text) < 400:
                 mode = "dynamic"
+        except (SourceTooLargeError, UnsafeSourceTargetError):
+            raise
         except Exception as exc:
             logger.info("static fetch failed for %s (%s)", url, type(exc).__name__)
             if mode == "static":
@@ -396,6 +429,8 @@ async def fetch_document(url: str, *, mode: str = "auto") -> IngestedDoc:
     if doc is None or len(doc.text) < 400:
         try:
             doc = await (fetch_stealth(url) if mode == "stealth" else fetch_dynamic(url))
+        except (SourceTooLargeError, UnsafeSourceTargetError):
+            raise
         except Exception as exc:
             logger.warning("%s fetch failed for %s (%s)", mode, url, type(exc).__name__)
             if mode != "stealth":
