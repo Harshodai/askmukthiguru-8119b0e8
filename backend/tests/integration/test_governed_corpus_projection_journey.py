@@ -224,6 +224,24 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             query_dense=embedding, raise_on_error=True
         )
         assert [hit.text for hit in discover()] == [original]
+        # No Bolt listener exists on loopback in this test container. Keep the
+        # actual adapter and driver so the real transport failure is exercised.
+        with GraphDatabase.driver("bolt://127.0.0.1:7687", connection_timeout=1) as offline_graph:
+            degraded_harness = UnifiedEvidenceHarness(
+                qdrant_adapter=vector,
+                memgraph_adapter=MemgraphEvidenceAdapter(offline_graph, tenant_id=tenant),
+                okf_adapter=okf,
+                config=HarnessConfig(store_timeout_s=5),
+                resolve_candidates=resolve,
+            )
+            degraded = degraded_harness.retrieve_and_verify(
+                query="Reflection", query_dense=embedding, research_mode=True
+            )
+        assert [item.evidence_id for item in degraded.evidence_items] == [first_id]
+        assert any(failure.startswith("memgraph:") for failure in degraded.degraded_stores)
+        assert not harness.retrieve_and_verify(
+            query="Reflection", query_dense=embedding, research_mode=True
+        ).degraded_stores
         baseline = {"id": "reflection", "query": "Reflection", "expected_status": "answered"}
         report = evaluate_candidates([baseline], lambda _: embedding, harness, research_mode=True)
         assert report["mechanical_passed"], report["mechanical_failures"]
