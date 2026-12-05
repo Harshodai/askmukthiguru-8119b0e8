@@ -148,6 +148,7 @@ export const useWebPush = () => {
 
     setErrorCode(null);
     setState((s) => ({ ...s, loading: true, vapidConfigured: true, error: null }));
+    let createdSubscription: PushSubscription | null = null;
     try {
       if (Notification.permission === 'denied') {
         setErrorCode('permission_denied');
@@ -198,6 +199,7 @@ export const useWebPush = () => {
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(vapidKey).buffer as ArrayBuffer,
       });
+      createdSubscription = sub;
       const json = sub.toJSON();
       const { error: upsertError } = await supabase.from('push_subscriptions').upsert(
         {
@@ -238,6 +240,13 @@ export const useWebPush = () => {
       });
       return true;
     } catch (e) {
+      if (createdSubscription) {
+        try {
+          await createdSubscription.unsubscribe();
+        } catch {
+          /* best-effort rollback when persistence or subscription setup fails */
+        }
+      }
       const msg = e instanceof Error ? e.message : 'subscribe_failed';
       setErrorCode(msg);
       setState((s) => ({

@@ -500,7 +500,7 @@ export const useSidebarCollapsed = () => {
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(SIDEBAR_PREF_KEY);
-      if (saved !== null) return JSON.parse(saved) === true;
+      if (saved === 'true' || saved === 'false') return saved === 'true';
       return readDefaultSidebarCollapsed();
     } catch {
       return true;

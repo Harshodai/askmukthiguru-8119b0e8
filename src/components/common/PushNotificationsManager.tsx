@@ -91,14 +91,17 @@ let inFlightRegistration: {
   userId: string | null;
   promise: Promise<boolean>;
 } | null = null;
+const pendingRegistrations = new Set<Promise<boolean>>();
+let nativeOptOutInProgress = false;
 
 const registerNativeDeviceToken = async (token: string): Promise<boolean> => {
-  if (!token || !BACKEND_URL) return false;
+  if (!token || !BACKEND_URL || nativeOptOutInProgress || isNativePushOptedOut()) return false;
   try {
     const info = await Device.getInfo();
     const platform = info.platform === 'ios' ? 'ios' : 'android';
     // Derive user identity from the current Supabase session only — never trust a client-supplied user_id.
     const { data: { session } } = await supabase.auth.getSession();
+    if (nativeOptOutInProgress || isNativePushOptedOut()) return false;
     const userId = session?.user?.id ?? null;
     const stored = readStoredNativeDevice();
     if (stored?.token === token && lastSavedToken === token && lastSavedUserId === userId) {
@@ -129,12 +132,14 @@ const registerNativeDeviceToken = async (token: string): Promise<boolean> => {
       writeStoredNativeDevice({ platform, token });
       return true;
     })().finally(() => {
+      pendingRegistrations.delete(promise);
       if (inFlightRegistration?.promise === promise) {
         inFlightRegistration = null;
       }
     });
 
     inFlightRegistration = { token, userId, promise };
+    pendingRegistrations.add(promise);
     return await promise;
   } catch (e) {
     console.warn(TAG, 'register error:', e);
@@ -238,7 +243,10 @@ export const unregisterNativePush = async (): Promise<{ ok: boolean; error?: str
   if (!Capacitor.isNativePlatform()) {
     return { ok: false, error: 'not_native' };
   }
+  if (nativeOptOutInProgress) return { ok: false, error: 'unregister_in_progress' };
+  nativeOptOutInProgress = true;
   try {
+    await Promise.allSettled(pendingRegistrations);
     const stored = readStoredNativeDevice();
     const token = stored?.token ?? lastSavedToken;
     if (token) {
@@ -274,6 +282,8 @@ export const unregisterNativePush = async (): Promise<{ ok: boolean; error?: str
   } catch (e) {
     console.warn(TAG, 'unregister error:', e);
     return { ok: false, error: e instanceof Error ? e.message : 'unregister_failed' };
+  } finally {
+    nativeOptOutInProgress = false;
   }
 };
 

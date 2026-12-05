@@ -1447,9 +1447,9 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                       )}
                       {personalizeRef && !isAlreadyPersonalized && (
                         <div className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border border-ojas/20 bg-ojas/[0.06] px-2.5 py-2 text-xs">
-                          <div className="flex items-center gap-1.5 text-foreground">
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-foreground">
                             <EkamGoldenOrb className="w-3.5 h-3.5 shrink-0 text-ojas" />
-                            <span className="font-medium leading-snug">{t('chat.personalizeTourTitle', 'Tune this wisdom to your life')}</span>
+                            <span className="break-words font-medium leading-snug">{t('chat.personalizeTourTitle', 'Tune this wisdom to your life')}</span>
                           </div>
                           <span id={`personalize-note-${message.id}`} className="text-[11px] text-muted-foreground" data-testid="personalize-note">
                             {t('chat.personalizeNote', 'Uses only memories you chose to save.')}
@@ -1994,7 +1994,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                         type="button"
                         key={i}
                         onClick={() => onAction(suggestion)}
-                        className="min-h-[44px] sm:min-h-[36px] px-3.5 flex items-center text-left text-sm rounded-full border border-ojas/30 bg-ojas/10 hover:bg-ojas/10 hover:border-ojas/40 text-foreground/80 hover:text-foreground active:scale-[0.98] transition-all duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                        className="min-h-[44px] max-w-full whitespace-normal px-3.5 py-2 flex items-center text-left text-sm rounded-full border border-ojas/30 bg-ojas/10 hover:bg-ojas/10 hover:border-ojas/40 text-foreground/80 hover:text-foreground active:scale-[0.98] transition-all duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
                       >
                         {suggestion}
                       </button>

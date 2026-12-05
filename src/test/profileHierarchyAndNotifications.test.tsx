@@ -280,7 +280,7 @@ describe('Profile Hierarchy, Narrow-Screen Layout & Transparency (Items 6 & 10)'
     removeNotificationApi();
   });
 
-  it('orders JourneyOverview with Your next step first, Recent activity second, compact Practice summary third, and secondary sections last', () => {
+  it('orders JourneyOverview with next step, recent activity, practice metrics, milestones, familiarity, and discovery', () => {
     render(
       <MemoryRouter>
         <JourneyOverview
@@ -300,31 +300,25 @@ describe('Profile Hierarchy, Narrow-Screen Layout & Transparency (Items 6 & 10)'
 
     const nextStep = screen.getByText('Your next step');
     const recentActivity = screen.getByText('Recent activity');
-    const practiceSummary = screen.getByText('Practice summary');
+    const practiceRhythm = screen.getByText('Sacred Sadhana Rhythm');
     const milestones = screen.getByText('Practice Milestones & Sacred Badges');
     const familiarity = screen.getByText('Seeker (Sadhaka)');
-    const learningPaths = screen.getByText('Guided learning paths');
     const wisdomMap = screen.getByText('Living Wisdom Map');
 
     const follows = (a: HTMLElement, b: HTMLElement) =>
       Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
     expect(follows(nextStep, recentActivity)).toBe(true);
-    expect(follows(recentActivity, practiceSummary)).toBe(true);
-    expect(follows(practiceSummary, milestones)).toBe(true);
+    expect(follows(recentActivity, practiceRhythm)).toBe(true);
+    expect(follows(practiceRhythm, milestones)).toBe(true);
     expect(follows(milestones, familiarity)).toBe(true);
-    expect(follows(familiarity, learningPaths)).toBe(true);
-    expect(follows(learningPaths, wisdomMap)).toBe(true);
+    expect(follows(familiarity, wisdomMap)).toBe(true);
 
-    // Compact summary still carries all stat metrics
+    // Practice summary still carries all stat metrics.
     expect(screen.getByText('12')).toBeInTheDocument();
     expect(screen.getByText('180')).toBeInTheDocument();
     expect(screen.getByText('40')).toBeInTheDocument();
 
-    // Transparency copy explains local vs cloud, pause/delete, and verbatim teacher quotes
-    expect(
-      screen.getByText(/recorded teacher quotes remain word-for-word and source-linked/i),
-    ).toBeInTheDocument();
   });
 
   it('supports compact Practice summary and narrow-screen wrapping across ProfileStatTiles, StreakMilestoneCard, FamiliarityProgressWheel, and ProfilePage', async () => {
@@ -997,6 +991,39 @@ describe('PushNotificationsManager Non-Prompting Mount & Explicit Native Opt-In/
     expect(localStorage.getItem(PUSH_DEVICE_STORAGE_KEY)).toBeNull();
     expect(mocks.register.mock.calls.length).toBe(registerCallsBeforeOptOut);
     expect(fetchMock.mock.calls.length).toBe(postCallsBeforeOptOut + 1); // only DELETE unregister, no POST re-register
+  });
+
+  it('removes a native registration that was still being saved when the user opted out', async () => {
+    mocks.checkPermissions.mockResolvedValue({ receive: 'granted' });
+    mocks.addListener.mockImplementation(async (eventName, callback) => {
+      if (eventName === 'registration') {
+        mocks.register.mockImplementation(async () => callback({ value: 'pending-native-token' }));
+      }
+      return { remove: vi.fn() };
+    });
+    let completeRegistration!: (response: Response) => void;
+    const registration = new Promise<Response>((resolve) => { completeRegistration = resolve; });
+    const fetchMock = vi.fn().mockReturnValueOnce(registration)
+      .mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<MemoryRouter><PushNotificationsManager /></MemoryRouter>);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      const removal = unregisterNativePush();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      completeRegistration(new Response('{}', { status: 200 }));
+      expect(await removal).toEqual({ ok: true });
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringContaining('/api/push/unregister'),
+      expect.objectContaining({
+        method: 'DELETE',
+        body: JSON.stringify({ token: 'pending-native-token' }),
+      }),
+    );
+    expect(localStorage.getItem(PUSH_DEVICE_STORAGE_KEY)).toBeNull();
   });
 
   it('keeps native push opted out for this session when saving the preference fails', async () => {

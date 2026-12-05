@@ -363,3 +363,11 @@ GitHub main `f02368f68` is an ancestor of local PR #133 checkout `512e80886`. Th
 - **26.3.9 / 26.9.3:** The actual application telemetry initializer connected a synthetic HTTP request to Redis/Celery and Jaeger in one trace. The full served chat and load/replay proofs remain open.
 - **26.5.5 / 26.5.6 / 26.7.6:** Two signed Chromium seeker tests passed against disposable stores. The embedded map displayed the consented synthetic reflection, its real graph relationship and its stored conversation link. The same suite verified signed data export, erasure receipt, and actual retrieval fallback and abstention after fixture withdrawal. Hosted corpus and privacy acceptance remain open. No goal-wide count changed.
 - A test leaked into the local dev Qdrant `test_collection`. The leak is fixed; the collection itself is left for the owner to decide on.
+
+### December 5 Antigravity handoff verification
+
+- **26.2 / 26.8:** A disposable paired retrieval evaluation with the real ONNX encoder passed after separating deliberate vector-only behavior from store failures. Both comparison arms now contribute evidence to the final registry check. Approved grading labels and hosted collection acceptance are still pending.
+- **26.5.5 / 26.5.6 / 26.7.6:** Two signed Chromium journeys passed on the handoff checkout, including consent and feedback, withdrawal and abstention, and memory erasure with a completed receipt. Synthetic accounts and sources were used.
+- **Privacy engineering:** Focused checks passed for exception reporting with device privacy signals and withdrawn consent, and for native push opt-out when local storage rejects writes. With storage unavailable, opt-out lasts for the current app session.
+- **Source inspection:** The route now rejects a licensed projection when the corresponding authoritative record is unverified. The focused governance file passed all 15 tests.
+- Counts remain **23 verified, 42 partial and 8 external** across §26, with four additional partial expansions. See the [implementation register](IMPLEMENTATION_MASTER_REGISTER.md) for commands and test scope.

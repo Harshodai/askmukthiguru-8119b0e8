@@ -557,8 +557,9 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
         pendingRevealMessageIdRef.current = null;
       }
 
+      const viewport = container.getBoundingClientRect();
       const nextTop = computeRevealAnswerScrollTop(
-        container.getBoundingClientRect(),
+        { top: viewport.top, height: viewport.height - dockHeightPx },
         targetEl.getBoundingClientRect(),
         container.scrollTop,
         Math.max(0, container.scrollHeight - container.clientHeight),
@@ -574,7 +575,7 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     });
 
     return () => cancelAnimationFrame(rafId);
-  }, [messages, streamingMessageId, deferredStreamingContent]);
+  }, [messages, streamingMessageId, deferredStreamingContent, dockHeightPx]);
 
   // ── Unified stop handler (Esc key, Stop button, onStop prop) ─────
   const handleStopGeneration = useCallback(() => {
