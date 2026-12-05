@@ -260,7 +260,7 @@ def test_admin_playlist_with_rejected_member_reports_partial_completion(monkeypa
         "tenant_id": TENANT_ID,
     }
     app.dependency_overrides[ingest.get_container_async] = lambda: SimpleNamespace(
-        supabase_client=None
+        supabase_client=SyncPostgrestClient(POSTGREST_URL)
     )
     # The disposable internal network cannot resolve YouTube. Caption and playlist
     # transports are already supplied by the worker fixture.
@@ -270,6 +270,8 @@ def test_admin_playlist_with_rejected_member_reports_partial_completion(monkeypa
         accepted = http.post("/api/ingest", json={"url": PARTIAL_PLAYLIST_URL})
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["status"] == "processing"
+    job_id = accepted.json()["job_id"]
+    assert job_id
     bad_url = "https://www.youtube.com/watch?v=PartialBad1"
     with SyncPostgrestClient(POSTGREST_URL) as db:
         _wait_for(lambda: _releases(db, "PartialOk01"), "good member registration", 45)
@@ -301,4 +303,9 @@ def test_admin_playlist_with_rejected_member_reports_partial_completion(monkeypa
     assert completion["playlist_url"] == PARTIAL_PLAYLIST_URL
     assert completion["status"] == "partial"
     assert (completion["success"], completion["failed"]) == (1, 1)
+    with TestClient(app) as http:
+        status = http.get(f"/api/ingest/status/{job_id}")
+    assert status.status_code == 200, status.text
+    assert status.json()["status"] == "FAILURE", status.text
+    assert status.json()["progress"] == 100
     redis.close()

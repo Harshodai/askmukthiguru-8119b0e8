@@ -953,6 +953,15 @@ async def ingest_task_status_endpoint(
     if result.state == "FAILURE":
         resp.error = str(result.result) if result.result else "Unknown error"
 
+    outcome = result.result if result.state == "SUCCESS" else None
+    application_status = outcome.get("status") if isinstance(outcome, dict) else None
+    awaiting_children = application_status == "queued"
+    if awaiting_children:
+        resp.status = "STARTED"
+    elif application_status in ("rejected", "partial", "error", "failed"):
+        resp.status = "FAILURE"
+        resp.error = f"Ingestion reported {application_status}."
+
     # DB status → Celery vocabulary mapping
     _DB_STATUS_MAP = {
         "running": "STARTED",
@@ -980,7 +989,9 @@ async def ingest_task_status_endpoint(
                 # Only let the DB override Celery when Celery is still non-terminal.
                 # Never downgrade a resolved SUCCESS or FAILURE to a stale DB state.
                 _CELERY_TERMINAL = {"SUCCESS", "FAILURE"}
-                if db_status and result.state not in _CELERY_TERMINAL:
+                if awaiting_children and db_status in {"completed", "failed"}:
+                    resp.status = _DB_STATUS_MAP[db_status]
+                elif db_status and result.state not in _CELERY_TERMINAL:
                     resp.status = _DB_STATUS_MAP.get(db_status, resp.status)
     except Exception as e:
         logger.debug(

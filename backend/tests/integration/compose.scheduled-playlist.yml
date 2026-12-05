@@ -9,6 +9,11 @@
 # FIXTURE-BACKED: playlist scrape, YouTube caption transport, embedding vectors
 #       (all substituted inside celery_scheduled_playlist_fixture_worker.py).
 services:
+  db:
+    volumes:
+      - ../../../supabase/migrations/20260627120000_create_ingest_jobs.sql:/docker-entrypoint-initdb.d/07-ingest-jobs.sql:ro
+      - ../../../supabase/migrations/20261028000000_ingest_jobs_lifecycle.sql:/docker-entrypoint-initdb.d/08-ingest-jobs-lifecycle.sql:ro
+      - ../../../supabase/migrations/20261204050000_harden_ingest_jobs_access.sql:/docker-entrypoint-initdb.d/09-ingest-jobs-access.sql:ro
   # Disposable broker/result backend. The redis-test alias is what the worker's
   # endpoint guard accepts; nothing else can be mistaken for it.
   scheduled-playlist-redis:

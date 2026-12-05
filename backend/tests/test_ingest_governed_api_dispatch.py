@@ -141,3 +141,40 @@ async def test_disabled_governed_intake_keeps_legacy_and_image_dispatch(monkeypa
     assert video_calls[0]["kwargs"] == {"max_accuracy": False}
     assert video_calls[1]["kwargs"] == {"max_accuracy": False}
     assert ".png" in video_calls[1]["args"][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "job_status", "expected"),
+    [
+        ("rejected", None, "FAILURE"),
+        ("partial", None, "FAILURE"),
+        ("queued", None, "STARTED"),
+        ("queued", "pending", "STARTED"),
+        ("queued", "running", "STARTED"),
+        ("queued", "failed", "FAILURE"),
+        ("queued", "completed", "SUCCESS"),
+        ("success", "pending", "SUCCESS"),
+    ],
+)
+async def test_ingest_status_reports_application_outcome(
+    monkeypatch, outcome, job_status, expected
+):
+    from unittest.mock import Mock
+
+    from celery_config import celery_app
+
+    task_result = SimpleNamespace(state="SUCCESS", result={"status": outcome})
+    monkeypatch.setattr(celery_app, "AsyncResult", lambda _task_id: task_result)
+    db = None
+    if job_status:
+        db = Mock()
+        db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [
+            {"id": "job", "status": job_status}
+        ]
+    response = await ingest_api.ingest_task_status_endpoint(
+        "job",
+        user={"is_superuser": True},
+        container=SimpleNamespace(supabase_client=db),
+    )
+    assert response.status == expected
