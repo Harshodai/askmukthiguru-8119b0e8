@@ -119,3 +119,21 @@ CREATE TABLE IF NOT EXISTS public.study_notebook_items (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 GRANT SELECT, INSERT, DELETE ON public.study_notebooks, public.study_notebook_items TO service_role;
+
+-- Minimal owner-scoped activity tables for the browser restore policy fixture.
+DO $$
+DECLARE
+    fixture_table text;
+BEGIN
+    FOREACH fixture_table IN ARRAY ARRAY['notes', 'meditation_sessions', 'user_course_progress']
+    LOOP
+        EXECUTE format('CREATE TABLE public.%I (id uuid PRIMARY KEY, user_id uuid NOT NULL)', fixture_table);
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', fixture_table);
+        EXECUTE format('GRANT SELECT ON public.%I TO authenticated', fixture_table);
+        EXECUTE format(
+            'CREATE POLICY owner_read ON public.%I FOR SELECT TO authenticated USING (auth.uid() = user_id)',
+            fixture_table
+        );
+    END LOOP;
+END;
+$$;

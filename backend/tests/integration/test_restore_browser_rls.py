@@ -35,7 +35,11 @@ def browser_client(user_id: str) -> SyncPostgrestClient:
 
 def test_browser_personal_rows_are_hidden_until_restore_replay_clears():
     conversation_id, message_id, citation_id, user_profile_id = (str(uuid4()) for _ in range(4))
+    activity_rows = {
+        table: str(uuid4()) for table in ("notes", "meditation_sessions", "user_course_progress")
+    }
     tables = {
+        **activity_rows,
         "profiles": OWNER,
         "user_profiles": user_profile_id,
         "conversations": conversation_id,
@@ -51,6 +55,8 @@ def test_browser_personal_rows_are_hidden_until_restore_replay_clears():
         browser_client(OWNER) as owner,
         browser_client(FOREIGN) as foreign,
     ):
+        for table, row_id in activity_rows.items():
+            service.table(table).insert({"id": row_id, "user_id": OWNER}).execute()
         service.table("profiles").insert({"id": OWNER}).execute()
         service.table("user_profiles").insert({"id": user_profile_id, "user_id": OWNER}).execute()
         service.table("conversations").insert(
