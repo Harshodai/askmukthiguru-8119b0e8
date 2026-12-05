@@ -1,5 +1,12 @@
 # Active UI and backend reliability roadmap
 
+## Current request — 2026-12-04: Profile and Chat sizing / streaming review
+
+- [x] Research chatbot reading patterns and reproduce long-send / recovery layouts at phone, tablet and desktop sizes.
+- [ ] Implement approved reading-space, streaming, scrolling, tablet and Profile hierarchy repairs.
+- [ ] Run regressions and simulated streaming visual checks; report real service outcomes separately.
+- [ ] Verify real teaching stream and signed-in Profile — blocked by preview HTTP 502 and unavailable secure session for external Supabase.
+
 ## Current request — 2026-12-02: guided WhatsApp menus and enhanced launch signup
 
 - [x] Replace mismatched WhatsApp shortcuts with linked-account menus for questions, website guides, practice, journey and privacy; keep phone-app coexistence unchanged.
