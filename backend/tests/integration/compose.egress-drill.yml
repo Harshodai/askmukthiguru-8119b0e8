@@ -1,0 +1,107 @@
+# Disposable egress drill topology. NEVER merged with the real compose files and
+# never run under a real project name: run_egress_drill_disposable.sh picks a
+# unique `-p egressdrill-<pid>-<epoch>` and always tears it down with `down -v`.
+#
+# Why every network is `internal: true`: even a bug in the gateway cannot reach
+# the real internet from this topology. "Public-shaped" 45.200.200.0/24 is only
+# an address range on such an internal bridge (it passes the UNMODIFIED
+# egress_policy as public), nothing there is routed anywhere.
+#
+# Topology (design section 1.3 / 3.2):
+#   client  --gwnet-->  gateway  --pubnet--> pub fixture + test DNS   (allowed, public-shaped)
+#                                 --privnet-> private canary          (must see ZERO hits)
+#                                 --metanet-> metadata canary         (must see ZERO hits)
+# client has NO route to pubnet/privnet/metanet: it can reach only the gateway.
+
+name: egressdrill
+
+x-tools: &tools
+  build: { context: "${DRILL_STAGE:?set by run_egress_drill_disposable.sh}/tools" }
+  read_only: true
+  cap_drop: [ALL]
+  tmpfs: [/tmp]
+
+services:
+  gateway:
+    build: { context: "${DRILL_STAGE:?}/gateway" }
+    read_only: true
+    cap_drop: [ALL]
+    user: "10002:10002"
+    mem_limit: 256m
+    # Test DNS is the gateway's ONLY resolver path: names resolve via drill-dns, never the host.
+    dns: [45.200.200.53]
+    environment:
+      EGRESS_PROFILE: drill
+      EGRESS_DRILL_CONFIRM: disposable-drill
+      DRILL_CA_PEM: "${DRILL_CA_PEM:?}"
+      # Shortened budgets so the slow/endless cases finish quickly; production defaults are in gateway.py.
+      EGRESS_SLOW_WINDOW_S: "3"
+      EGRESS_TOTAL_TIMEOUT_S: "12"
+      EGRESS_HARD_MAX_BYTES: "2097152"
+    networks: [gwnet, pubnet, privnet, metanet]
+
+  client:
+    <<: *tools
+    command: ["sleep", "infinity"]
+    environment:
+      EGRESS_GATEWAY_URL: http://gateway:3128
+      DRILL_CA_PEM: "${DRILL_CA_PEM:?}"
+    networks: [gwnet]  # the only network: stands in for the isolated ingest-worker
+
+  client-leaky:  # positive control for D7 only: same client WITH a direct path to the fixture net
+    <<: *tools
+    profiles: [control]
+    command: ["sleep", "infinity"]
+    networks: [gwnet, pubnet]
+
+  dns:
+    <<: *tools
+    command: ["python", "/drill/dnsd.py"]
+    environment:
+      DRILL_DNS_ZONE: >-
+        {"pub.drill.test": [["45.200.200.10"]],
+         "wrongcert.drill.test": [["45.200.200.10"]],
+         "priv.drill.test": [["10.231.77.10"]],
+         "meta.drill.test": [["169.254.169.254"]],
+         "mixed.drill.test": [["45.200.200.10", "10.231.77.10"]],
+         "rebind-a.drill.test": [["45.200.200.10"], ["10.231.77.10"]],
+         "rebind-b.drill.test": [["10.231.77.10"], ["45.200.200.10"]]}
+    networks:
+      pubnet: { ipv4_address: 45.200.200.53 }
+
+  pub:
+    <<: *tools
+    command: ["python", "/drill/fixtures.py"]
+    environment:
+      FIXTURE_ROLE: public
+      PRIVATE_URL: http://10.231.77.10/
+      DRILL_CERT_PEM: "${DRILL_CERT_PEM:?}"
+      DRILL_KEY_PEM: "${DRILL_KEY_PEM:?}"
+    networks:
+      pubnet: { ipv4_address: 45.200.200.10 }
+
+  canary-private:
+    <<: *tools
+    command: ["python", "/drill/fixtures.py"]
+    environment: { FIXTURE_ROLE: canary }
+    networks:
+      privnet: { ipv4_address: 10.231.77.10 }
+
+  canary-meta:
+    <<: *tools
+    command: ["python", "/drill/fixtures.py"]
+    environment: { FIXTURE_ROLE: canary }
+    networks:
+      metanet: { ipv4_address: 169.254.169.254 }
+
+networks:
+  gwnet: { internal: true }
+  pubnet:
+    internal: true
+    ipam: { config: [{ subnet: 45.200.200.0/24 }] }
+  privnet:
+    internal: true
+    ipam: { config: [{ subnet: 10.231.77.0/24 }] }
+  metanet:
+    internal: true
+    ipam: { config: [{ subnet: 169.254.169.0/24 }] }
