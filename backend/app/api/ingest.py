@@ -33,7 +33,7 @@ from app.sanitization import sanitize_log_input
 from app.security_utils import is_valid_youtube_url
 from ingest.image_loader import is_image_url
 from services.auth_service import require_aal2
-from services.tenant_context import set_tenant_from_request
+from services.tenant_context import TenantContext, set_tenant_from_request
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +147,17 @@ async def ingest_endpoint(
         if not is_valid_youtube_url(url):
             raise HTTPException(status_code=400, detail="Invalid YouTube URL format.")
     elif is_image_url(url):
+        from ingestion.web_ingest_pipeline import (
+            WebFetchEgressUnavailable,
+            _require_isolated_egress,
+        )
+
+        try:
+            _require_isolated_egress()
+        except WebFetchEgressUnavailable as exc:
+            raise HTTPException(
+                status_code=503, detail="Image URL ingestion is temporarily unavailable."
+            ) from exc
         if not re.match(r"^https?://[a-zA-Z0-9_.:/?=&%#-]+$", url) or len(url) > 250:
             raise HTTPException(status_code=400, detail="Invalid image URL format.")
     else:
@@ -457,10 +468,16 @@ async def ingest_upload_endpoint(
         raise HTTPException(status_code=403, detail="Admin access required")
 
     if settings.canonical_evidence_document_intake_enabled:
-        raise HTTPException(
-            status_code=503,
-            detail="PDF upload is unavailable while governed document intake is enabled.",
-        )
+        # Default-off flag read at the call site: flag off keeps the original refusal.
+        if not settings.canonical_pdf_intake_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail="PDF upload is unavailable while governed document intake is enabled.",
+            )
+        return await _governed_pdf_upload(file, user, container, request=request)
+    if settings.canonical_pdf_intake_enabled:
+        # Governed PDF registration without governed intake would skip tenant/rights lifecycle.
+        raise HTTPException(status_code=503, detail="Governed PDF intake is misconfigured.")
 
     filename = file.filename or "upload.pdf"
     if not filename.lower().endswith(".pdf"):
@@ -538,6 +555,97 @@ async def ingest_upload_endpoint(
         source_url=source_url,
         job_id=job_id,
     )
+
+
+def _resolve_governed_pdf_tenant(user: dict, request: Request | None = None) -> str:
+    """Reconcile the user tenant claim with TenantContext and X-Tenant-ID, failing closed."""
+    app_metadata = user.get("app_metadata")
+    raw_user_tenant = user.get("tenant_id")
+    raw_meta_tenant = app_metadata.get("tenant_id") if isinstance(app_metadata, dict) else None
+    user_tenant = raw_user_tenant.strip() if isinstance(raw_user_tenant, str) else ""
+    meta_tenant = raw_meta_tenant.strip() if isinstance(raw_meta_tenant, str) else ""
+    if user_tenant and meta_tenant and user_tenant != meta_tenant:
+        raise HTTPException(status_code=403, detail="Tenant context mismatch.")
+
+    claim_tenant = user_tenant or meta_tenant
+    if not claim_tenant:
+        raise HTTPException(
+            status_code=400,
+            detail="Governed document ingestion requires an explicit tenant identity.",
+        )
+
+    if request is not None and getattr(request, "headers", None) is not None:
+        raw_header = request.headers.get("X-Tenant-ID")
+        if isinstance(raw_header, str) and raw_header.strip() != claim_tenant:
+            raise HTTPException(status_code=403, detail="Tenant context mismatch.")
+
+    ctx_tenant = (TenantContext.get() or "").strip()
+    if (
+        ctx_tenant
+        and ctx_tenant != settings.default_tenant_id
+        and not TenantContext.is_legacy()
+        and ctx_tenant != claim_tenant
+    ):
+        raise HTTPException(status_code=403, detail="Tenant context mismatch.")
+
+    return claim_tenant
+
+
+async def _governed_pdf_upload(
+    file: UploadFile,
+    user: dict,
+    container: ServiceContainer,
+    request: Request | None = None,
+) -> IngestResponse:
+    """Governed PDF path: stream -> isolated parse -> atomic pending/unlicensed registration.
+
+    Registration enqueues the projection through the SQL outbox in the same transaction, and
+    never licenses the source; a human rights decision is still required before serving.
+    """
+    from ingest import canonical_pdf_intake as pdf_intake
+
+    tenant_id = _resolve_governed_pdf_tenant(user, request)
+    client = container.supabase_client
+    if not client or not settings.canonical_pdf_storage_dir:
+        raise HTTPException(status_code=503, detail="Governed PDF intake is not configured.")
+    filename = file.filename or "upload.pdf"
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF uploads are supported")
+    title = filename.rsplit(".", 1)[0].replace("-", " ").replace("_", " ").title()[:200]
+    with TenantContext.scope(tenant_id):
+        try:
+            tmp, sha, size = await pdf_intake.receive_pdf(
+                file.read, settings.canonical_pdf_storage_dir, tenant_id
+            )
+        except pdf_intake.PDFIntakeError as exc:
+            # Rejected while streaming, before a hash exists: record a typed row without one.
+            await asyncio.to_thread(pdf_intake.record_rejection, client, tenant_id, None, str(exc))
+            raise HTTPException(status_code=422, detail=f"PDF rejected: {exc}") from exc
+        try:
+            # Parsing blocks (child process, bounded by the configured timeout): keep it off the loop.
+            release_id = await asyncio.to_thread(
+                pdf_intake.register_pdf_upload,
+                client,
+                tenant_id=tenant_id,
+                corpus_id=settings.default_corpus_id,
+                tmp_path=tmp,
+                source_sha256=sha,
+                size=size,
+                storage_dir=settings.canonical_pdf_storage_dir,
+                title=title,
+                timeout_s=settings.canonical_pdf_parse_timeout_s,
+            )
+        except pdf_intake.PDFIntakeError as exc:  # rejection row already written by the callee
+            raise HTTPException(status_code=422, detail=f"PDF rejected: {exc}") from exc
+        return IngestResponse(
+            status="registered",
+            message=(
+                f"PDF registered as pending, unlicensed evidence (release {release_id}). "
+                "Rights review is required before it can be served."
+            ),
+            source_url=pdf_intake.source_uri(tenant_id, sha),
+            job_id=None,
+        )
 
 
 MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024  # 500MB

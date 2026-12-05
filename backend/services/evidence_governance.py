@@ -37,6 +37,7 @@ class EvidenceGovernanceStore:
         source_checksum: str,
         spans: list[CanonicalEvidenceRecord],
         assign_timed_release_version: bool = False,
+        pdf_source: dict[str, Any] | None = None,
     ) -> str:
         """Create or replay an immutable pending release. Rights and review are separate decisions."""
         if not spans:
@@ -176,6 +177,24 @@ class EvidenceGovernanceStore:
                 row["source_artifact_sha256"] = fp.source_artifact_sha256
             row["content_hash"] = hashlib.sha256(span.original_text.encode("utf-8")).hexdigest()
             rows.append(row)
+        if pdf_source is not None:
+            # Uploaded-PDF path: one RPC registers the byte location, release, spans and outbox
+            # events in a single transaction and is idempotent on (tenant, source sha256).
+            return (
+                self.client.rpc(
+                    "register_pdf_source",
+                    {
+                        "p_corpus_id": corpus_id,
+                        "p_tenant_id": tenant_id,
+                        "p_source_sha256": source_checksum,
+                        "p_byte_size": pdf_source["byte_size"],
+                        "p_storage_key": pdf_source["storage_key"],
+                        "p_spans": rows,
+                    },
+                )
+                .execute()
+                .data
+            )
         return (
             self.client.rpc(
                 "register_evidence_timed_source"
