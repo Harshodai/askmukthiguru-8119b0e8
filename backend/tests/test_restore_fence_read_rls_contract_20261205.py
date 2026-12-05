@@ -9,6 +9,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = (
     REPO_ROOT / "supabase" / "migrations" / "20261205110000_restore_fence_personal_data_reads.sql"
 )
+RPC_MIGRATION = (
+    REPO_ROOT / "supabase" / "migrations" / "20261205120000_restore_fence_memory_rpc.sql"
+)
 TABLES = (
     "profiles",
     "user_profiles",
@@ -58,3 +61,20 @@ def test_migration_leaves_existing_owner_write_and_delete_policies_untouched() -
     ).replace(
         "revoke all on function public.personal_data_serving_allowed() from public, anon;", ""
     )
+
+
+def test_browser_memory_rpc_fails_closed_without_changing_signature_or_grants() -> None:
+    sql = RPC_MIGRATION.read_text(encoding="utf-8")
+    definition = sql.split("CREATE OR REPLACE FUNCTION public.match_user_memories(", 1)[1]
+    definition = definition.split("$$;", 1)[0]
+
+    assert "p_query_embedding public.vector(1024)" in definition
+    assert "p_k integer" in definition
+    assert "p_min_sim double precision" in definition
+    assert "RETURNS TABLE (id uuid, content text, similarity double precision)" in definition
+    assert "SECURITY DEFINER" in definition
+    assert "SET search_path = ''" in definition
+    assert "IF NOT public.personal_data_serving_allowed() THEN" in definition
+    assert "RAISE EXCEPTION 'restore_replay_incomplete'" in definition
+    executable_sql = re.sub(r"--[^\n]*", "", sql).upper()
+    assert not re.search(r"\b(?:GRANT|REVOKE)\b", executable_sql)
