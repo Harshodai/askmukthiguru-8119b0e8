@@ -79,7 +79,7 @@ Astra's independent whole-goal review comes after the engineering workstreams ha
 | 26.7.1 | P2 | Media and product UX | Clip discovery worked with approved synthetic evidence in the live Workbench. Validate against approved release corpus. [E][M] |
 | 26.7.2 | P2 | Media and product UX | Ordered sequence, edit offsets and provenance are visible and tested. Validate learning objectives, pacing and evidence-based sequence explanation. [E][M] |
 | 26.7.5 | P2 | Media and product UX | Signed chat route and browser source interactions have local evidence. The full deployed browser-to-real approved-corpus/provider journey remains unverified. [J] |
-| 26.7.6 | P2 | Media and product UX | Signed local Auth returned the consented synthetic subgraph and authenticated graph export. Verify the user-facing graph visualization and provenance on the final candidate. [J][A] |
+| 26.7.6 | Verified | Media and product UX | Signed local browser acceptance passed on `c7f2fa2db`. See the latest Personal Wisdom checkpoint below. [J][A] |
 | 26.7.7 | P2 | Media and product UX | Capability, permissions and interruption checks pass with emulated transports. Live microphone, native STT/TTS and hosted transport checks remain. [H][J] |
 | 26.7.8 | Human gate | External acceptance | Locale checks and emulation pass. Native-speaker review and language-specific approved acceptance artifacts remain external. [H] |
 | 26.7.9 | Human gate | External acceptance | Desktop and mobile emulation have detailed evidence. Physical iOS and Android hardware sign-offs remain pending. [H] |
@@ -196,7 +196,7 @@ Across all **73** boxes, **23 are verified, 42 are partial, and 8 are external**
 | 26.7.3 | Asynchronous media rendering works in an authorized test environment. | Verified | Authorized local Workbench called Celery and FFmpeg and rendered single and ordered clips. [M] |
 | 26.7.4 | Rendered artifacts retain source provenance. | Verified | Preview manifests, cue and segment coordinates and source binding were tested, including withdrawal denial. [M] |
 | 26.7.5 | Chat and source navigation work end to end. | Partial | Signed chat route and browser source interactions have local evidence. The full deployed browser-to-real approved-corpus/provider journey remains unverified. [J] |
-| 26.7.6 | Personal Wisdom displays real relationships. | Partial | Signed local Auth returned the consented synthetic personal subgraph and authenticated graph export; HTML rendered with private, no-store headers. The user-facing graph visualization and final-candidate provenance path still need acceptance. [J][A][G] |
+| 26.7.6 | Personal Wisdom displays real relationships. | Verified | Signed local Chromium on `c7f2fa2db` displayed the stored reflection’s ownership and source relationship and a separately labeled concept mention. Keyboard interaction opened the node details and verified the conversation provenance link. Broader §11.3 and hosted acceptance remain open. [J][A][G] |
 | 26.7.7 | Voice behavior accurately reflects the actual transport and supported capabilities. | Partial | Capability, permissions and interruption checks pass with emulated transports. Live microphone, native STT/TTS and hosted transport checks remain. [H][J] |
 | 26.7.8 | Multilingual behavior has language-specific validation. | External approval | Locale checks and emulation pass. Native-speaker review and language-specific approved acceptance artifacts remain external. [H] |
 | 26.7.9 | Supported mobile journeys have been tested. | External approval | Desktop and mobile emulation have detailed evidence. Physical iOS and Android hardware sign-offs remain pending. [H] |
@@ -386,3 +386,9 @@ GitHub advertised main `ef4ab48b7` and PR #133 branch `845d3d26f` during this re
 | 26.7.5 / 26.7.6 | The signed post-reconciliation seeker rerun passed locally, with real ONNX and disposable services. The register also records interactive graph relationships and stored conversation provenance. Hosted acceptance with the candidate remains open. |
 
 Unowned parallel verification slice for Antigravity: reproduce passive editorial withdrawal in the existing disposable browser-to-worker journey while the affected project remains open and idle. Start from the published PR head and own a new editorial e2e spec only. Cover the already visible excerpt, rendered preview and caption/export actions, then verify an unaffected project still works. Return the base SHA, patch, exact disposable command, results, and any backend or UI gap separately. Use approved synthetic fixture rights and leave hosted settings unchanged.
+
+### Personal Wisdom acceptance on c7f2fa2db
+
+**Current §26 count: 24 verified, 41 partial, 0 open engineering, 8 external approvals.** Four additional expansions remain partial. This supersedes the count at `845d3d26f`.
+
+`bash backend/tests/integration/run_seeker_live_chat_e2e.sh` passed both Chromium cases in 45.6 seconds on the clean candidate `c7f2fa2db`. Local Auth, PostgreSQL/PostgREST, Qdrant, Memgraph, Redis and ONNX served synthetic evidence. The first test proved §26.7.6 by opening a real stored reflection with the keyboard and verifying its displayed relationship and conversation provenance. The concept mention comes from matching the stored text and is explicitly labeled as a mention. The broader §11.3 graph requirements and hosted acceptance retain their existing open status. The second case exercised signed memory erasure and its completed receipt.
