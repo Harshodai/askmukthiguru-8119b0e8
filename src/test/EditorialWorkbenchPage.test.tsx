@@ -222,13 +222,13 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
     expect(screen.queryByRole("button", { name: /render clip/i })).toBeNull();
   });
 
-  it.each(["mp4", "vtt", "srt", "json"])("discards a pending %s download after leaving the workbench", async (format) => {
+  it.each(["mp4", "vtt", "srt", "json"].flatMap((format) => ["unmount", "project change"].map((exit) => ({ format, exit }))))("discards a pending $format download after $exit", async ({ format, exit }) => {
     let resolveBlob!: (blob: Blob) => void;
     const blob = new Promise<Blob>((resolve) => { resolveBlob = resolve; });
     mockFetchWithAuthResponse.mockResolvedValue({ blob: () => blob });
     mockFetchWithAuth.mockImplementation(async (path: string) => {
       if (path === "/api/editorial/research") return { dossier_id: "d", topic: "Test", evidence_items: [{ evidence_id: "e", source_title: "Test source", source_type: "video", text: "Test" }], teacher_coverage: {}, source_type_coverage: {}, underexplored_angles: [] };
-      if (path === "/api/editorial/projects") return { projects: [{ project_id: "p", title: "Project", status: "approved", script_evidence_status: "eligible", approved_script_id: "s", script: { script_id: "s", blocks: [], verification: { passed: true } } }] };
+      if (path === "/api/editorial/projects") return { projects: [{ project_id: "p", title: "Project", status: "approved", script_evidence_status: "eligible", approved_script_id: "s", script: { script_id: "s", blocks: [], verification: { passed: true } } }, { project_id: "other", title: "Other project", status: "idea", script_evidence_status: "no_script" }] };
       if (path === "/api/editorial/projects/p/renders") return { renders: [{ id: "r", script_id: "s", evidence_id: "e", job_kind: "single", state: "completed", caption_status: "complete", caption_cue_count: 1 }] };
       return {};
     });
@@ -241,7 +241,12 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
     fireEvent.change(await screen.findByLabelText(/choose an editorial project/i), { target: { value: "p" } });
     fireEvent.click(screen.getByRole("button", { name: /refresh renders/i }));
     fireEvent.click(await screen.findByRole("button", { name: new RegExp(`download ${format}`, "i") }));
-    view.unmount();
+    if (exit === "unmount") {
+      view.unmount();
+    } else {
+      fireEvent.change(screen.getByLabelText(/choose an editorial project/i), { target: { value: "other" } });
+      expect(screen.getByRole("button", { name: /load projects/i })).toBeEnabled();
+    }
     await act(async () => { resolveBlob(new Blob(["data"])); await blob; });
     expect(create).not.toHaveBeenCalled();
     create.mockRestore();
