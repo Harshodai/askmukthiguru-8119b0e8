@@ -291,12 +291,12 @@ Deno.test('exportMyData populates all service-role sections and chunks >200 note
       user_profiles: [{ user_id: 'seeker-99', preferred_language: 'en' }],
       conversations: [{ id: 'conv-1', user_id: 'seeker-99' }],
       chat_messages: [{ id: 'msg-1', conversation_id: 'conv-1', content: 'Stillness' }],
-      canonical_memories: [{ id: 'cm-1', user_id: 'seeker-99', statement: 'Practice morning breath' }],
+      canonical_memories: [{ id: 'cm-1', user_id: 'seeker-99', tenant_id: 'default', statement: 'Practice morning breath' }],
       guru_memories: [{ id: 'gm-1', user_id: 'seeker-99', content: 'Quiet mind' }],
       meditation_sessions: [{ id: 'ms-1', user_id: 'seeker-99', duration_seconds: 600 }],
-      memory_consent_receipts: [{ id: 'mcr-1', user_id: 'seeker-99', granted: true }],
-      seeker_comprehension_signals: [{ id: 'scs-1', user_id: 'seeker-99', signal_type: 'needs_example' }],
-      learning_path_progress: [{ id: 'lpp-1', user_id: 'seeker-99', step: 'intro' }],
+      memory_consent_receipts: [{ id: 'mcr-1', user_id: 'seeker-99', tenant_id: 'default', granted: true }],
+      seeker_comprehension_signals: [{ id: 'scs-1', user_id: 'seeker-99', tenant_id: 'default', signal_type: 'needs_example' }],
+      learning_path_progress: [{ id: 'lpp-1', user_id: 'seeker-99', tenant_id: 'default', step: 'intro' }],
       study_notebooks: notebooks,
       user_episodes: [{ id: 'ep-1', user_id: 'seeker-99', query: 'What is stillness?' }],
     },
@@ -334,17 +334,17 @@ Deno.test('exportMyData populates all service-role sections and chunks >200 note
   );
   assertEquals(
     payload.memory_consent_receipts,
-    [{ id: 'mcr-1', user_id: 'seeker-99', granted: true }],
+    [{ id: 'mcr-1', user_id: 'seeker-99', tenant_id: 'default', granted: true }],
     'memory_consent_receipts populated',
   );
   assertEquals(
     payload.seeker_comprehension_signals,
-    [{ id: 'scs-1', user_id: 'seeker-99', signal_type: 'needs_example' }],
+    [{ id: 'scs-1', user_id: 'seeker-99', tenant_id: 'default', signal_type: 'needs_example' }],
     'seeker_comprehension_signals populated',
   );
   assertEquals(
     payload.learning_path_progress,
-    [{ id: 'lpp-1', user_id: 'seeker-99', step: 'intro' }],
+    [{ id: 'lpp-1', user_id: 'seeker-99', tenant_id: 'default', step: 'intro' }],
     'learning_path_progress populated',
   );
   assertEquals(
@@ -414,6 +414,9 @@ Deno.test('exportMyData includes owner-owned personal records with bounded owner
     tables[table] = [{ id: `${table}-own`, user_id: 'owner-1', tenant_id: 'oneness' },
       { id: `${table}-foreign`, user_id: 'owner-2', tenant_id: 'oneness' }];
   }
+  // Tenant-scoped section: the fake user has no app_metadata, so the handler
+  // falls back to tenant 'default'; give the fixture rows that tenant.
+  for (const row of tables.canonical_memory_events) row.tenant_id = 'default';
   tables.feedback_events[0].metadata_json = { sentinel_internal_metadata: true };
   tables.feedback_events[0].internal_review_notes = 'sentinel internal feedback field';
   tables.memory_deletion_receipts[0].store_counts = { sentinel_internal_counts: 99 };
