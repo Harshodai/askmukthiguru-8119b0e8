@@ -34,6 +34,10 @@ pytestmark = pytest.mark.skipif(
 
 PLAYLIST_URL = "https://www.youtube.com/playlist?list=PLScheduledFixture"
 PARTIAL_PLAYLIST_URL = "https://www.youtube.com/playlist?list=PLScheduledPartial"
+SCHEDULED_PARTIAL_PLAYLIST_URL = (
+    "https://www.youtube.com/playlist?list=PLScheduledPartial2"
+)
+SCHEDULED_PARTIAL_VIDEO_IDS = ("WeekOk00001", "WeekBad0001")
 TENANT_ID = "scheduled-playlist-fixture-tenant"
 CORPUS_ID = "scheduled-playlist-fixture"
 REPORT_KEY = "scheduled-playlist-fixture:worker-reports"
@@ -309,3 +313,88 @@ def test_admin_playlist_with_rejected_member_reports_partial_completion(monkeypa
     assert status.json()["status"] == "FAILURE", status.text
     assert status.json()["progress"] == 100
     redis.close()
+
+
+@pytest.mark.asyncio
+async def test_governed_scheduler_dispatches_partial_batch_and_preserves_rejection(monkeypatch):
+    """A scheduled playlist with one empty track stays explicitly partial.
+
+    This runs the real scheduler against the disposable Redis broker and worker,
+    then checks the real registry and rejection table. Only the source playlist
+    and caption transport are fixture-backed by the isolated worker.
+    """
+    _assert_disposable_endpoints()
+    from app.config import settings
+    from celery_config import celery_app
+    from infrastructure import scheduler
+
+    assert celery_app.conf.task_always_eager is False
+    assert settings.enable_scheduled_youtube_sync is True
+    assert settings.canonical_evidence_timed_caption_intake_enabled is True
+    _wait_for_worker(celery_app)
+    monkeypatch.setattr(
+        settings, "scheduled_youtube_sync_playlist_url", SCHEDULED_PARTIAL_PLAYLIST_URL
+    )
+    monkeypatch.setattr(settings, "scheduled_youtube_sync_tenant_id", TENANT_ID)
+    # Retain the production weekly-slot implementation while giving this test a
+    # unique disposable claim/task id, independent of the success-path test.
+    slot = f"{scheduler._schedule_slot()}-partial-{uuid4().hex}"
+    monkeypatch.setattr(scheduler, "_schedule_slot", lambda: slot)
+
+    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    claim_key = f"scheduler:youtube-sync:slot:{slot}"
+    redis.delete(claim_key)
+    try:
+        await scheduler.sync_youtube_playlist()
+        assert redis.get(claim_key) == f"queued:weekly-youtube-sync-{slot}"
+
+        with SyncPostgrestClient(POSTGREST_URL) as db:
+            def completion():
+                for raw in redis.lrange(COMPLETE_KEY, 0, -1):
+                    report = json.loads(raw)
+                    if report["playlist_url"] == SCHEDULED_PARTIAL_PLAYLIST_URL:
+                        return report
+                return None
+
+            report = _wait_for(completion, "scheduled partial playlist completion", 60)
+            assert report["status"] == "partial"
+            assert (report["total"], report["success"], report["failed"]) == (2, 1, 1)
+            assert report["rejected"] == 1
+
+            def scheduled_child_reports():
+                matches = [
+                    json.loads(raw)
+                    for raw in redis.lrange(REPORT_KEY, 0, -1)
+                    if json.loads(raw)["url"].endswith(SCHEDULED_PARTIAL_VIDEO_IDS)
+                ]
+                return matches if len(matches) == 2 else None
+
+            child_reports = _wait_for(
+                scheduled_child_reports, "both scheduled child tasks", 30
+            )
+            assert {item["kwargs"]["tenant_id"] for item in child_reports} == {TENANT_ID}
+            assert all(item["kwargs"]["require_governed"] is True for item in child_reports)
+
+            _wait_for(
+                lambda: _releases(db, SCHEDULED_PARTIAL_VIDEO_IDS[0]),
+                "accepted member registration",
+                45,
+            )
+            rejected_video_url = (
+                "https://www.youtube.com/watch?v=" + SCHEDULED_PARTIAL_VIDEO_IDS[1]
+            )
+            rejection = _wait_for(
+                lambda: (
+                    db.table("corpus_gate_rejections")
+                    .select("reason")
+                    .eq("source_url", rejected_video_url)
+                    .execute()
+                    .data
+                ),
+                "persisted rejection for the incomplete member",
+                45,
+            )
+            assert rejection[0]["reason"] == "timed_caption_intake:missing_timed_source_captions"
+            assert _releases(db, SCHEDULED_PARTIAL_VIDEO_IDS[1]) == []
+    finally:
+        redis.close()

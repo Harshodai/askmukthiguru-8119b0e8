@@ -6,7 +6,7 @@
  * server's isolation or withdrawal behavior (backend tests and the disposable-DB runs do).
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ResearchWorkspacePanel } from "@/admin/components/ResearchWorkspacePanel";
 import { ProgramPlanPanel } from "@/admin/components/ProgramPlanPanel";
 import EditorialWorkbenchPage from "@/admin/pages/EditorialWorkbenchPage";
@@ -28,6 +28,174 @@ const H = { "X-Organization-ID": ORG };
 
 describe("ResearchWorkspacePanel", () => {
   beforeEach(() => { fetchMock.mockReset(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const availableStatus = { statuses: [{ evidence_id: "e1", status: "available" }] };
+
+  it.each(["collection", "comparison"])("expires an idle %s view without repeating the full evidence request", async (kind) => {
+    const detail = { id: "c1", name: "One", description: "", item_count: 1, evidence_view_token: "view-token", items: [{ id: "i1", kind: "evidence", status: "available", evidence_id: "e1", evidence: { source_title: "Source", text: "Old excerpt" } }] };
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/research/views/revalidate") return availableStatus;
+      if (path === "/api/editorial/collections") return { collections: [
+        { id: "c1", name: "One", description: "", item_count: 1 }, { id: "c2", name: "Two", description: "", item_count: 1 }] };
+      if (path.endsWith("/c1")) return detail;
+      return { sets: [], agreement: ["e1"], potential_conflicts: [], evidence: { e1: { source_title: "Source", text: "Old excerpt" } }, evidence_view_token: "view-token" };
+    });
+    vi.useFakeTimers();
+    render(<ResearchWorkspacePanel organizationId={ORG} canWrite={false} />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /load collections/i })); });
+    if (kind === "collection") {
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "One" })); });
+    } else {
+      fireEvent.click(screen.getByLabelText("One"));
+      fireEvent.click(screen.getByLabelText("Two"));
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: /compare selected/i })); });
+    }
+    const requestsBeforeExpiry = fetchMock.mock.calls.length;
+    expect(screen.getByText(/Old excerpt/)).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.queryByText(/Old excerpt/)).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/view expired/i);
+    expect(fetchMock.mock.calls.slice(requestsBeforeExpiry).some(([path]) => path === "/api/editorial/research/views/revalidate")).toBe(true);
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/editorial/comparisons").length).toBe(kind === "comparison" ? 1 : 0);
+  });
+
+  it("expires the evidence view when returning to a backgrounded page", async () => {
+    fetchMock.mockImplementation(async (path: string) => path === "/api/editorial/research/views/revalidate"
+      ? availableStatus
+      : path.endsWith("/c1")
+        ? { id: "c1", name: "One", description: "", item_count: 1, evidence_view_token: "view-token", items: [{ id: "i", kind: "evidence", status: "available", evidence_id: "e1", evidence: { source_title: "S", text: "Old excerpt" } }] }
+        : { collections: [{ id: "c1", name: "One", description: "", item_count: 1 }] });
+    vi.useFakeTimers();
+    render(<ResearchWorkspacePanel organizationId={ORG} canWrite={false} />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /load collections/i })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "One" })); });
+    expect(screen.getByText(/Old excerpt/)).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); window.dispatchEvent(new Event("pageshow")); });
+    expect(screen.queryByText(/Old excerpt/)).not.toBeInTheDocument();
+  });
+
+  it.each(["changed", "unavailable"] as const)("clears excerpts when revalidation reports %s", async (status) => {
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/collections") return { collections: [{ id: "c1", name: "One", description: "", item_count: 1 }] };
+      if (path === "/api/editorial/collections/c1") return {
+        id: "c1", name: "One", description: "", item_count: 1, evidence_view_token: "view-token",
+        items: [{ id: "i1", kind: "evidence", status: "available", evidence_id: "e1", evidence: { source_title: "S", text: "Stale excerpt" } }],
+      };
+      if (path === "/api/editorial/research/views/revalidate") return { statuses: [{ evidence_id: "e1", status }] };
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<ResearchWorkspacePanel organizationId={ORG} canWrite={false} />);
+    fireEvent.click(screen.getByRole("button", { name: /load collections/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "One" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/reopen this research view/i);
+    expect(screen.queryByText(/Stale excerpt/)).not.toBeInTheDocument();
+  });
+
+  it("clears excerpts on revalidation failure and does not reload full evidence endpoints", async () => {
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/collections") return { collections: [{ id: "c1", name: "One", description: "", item_count: 1 }] };
+      if (path === "/api/editorial/collections/c1") return {
+        id: "c1", name: "One", description: "", item_count: 1, evidence_view_token: "view-token",
+        items: [{ id: "i1", kind: "evidence", status: "available", evidence_id: "e1", evidence: { source_title: "S", text: "Sensitive excerpt" } }],
+      };
+      if (path === "/api/editorial/research/views/revalidate") throw new Error("timeout");
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<ResearchWorkspacePanel organizationId={ORG} canWrite={false} />);
+    fireEvent.click(screen.getByRole("button", { name: /load collections/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "One" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/reopen this research view/i);
+    expect(screen.queryByText(/Sensitive excerpt/)).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/editorial/collections/c1")).toHaveLength(1);
+  });
+
+  it("refuses to retain excerpts when the view token is missing or the status list is malformed", async () => {
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/collections") return { collections: [{ id: "c1", name: "One", description: "", item_count: 1 }] };
+      if (path === "/api/editorial/collections/c1") return {
+        id: "c1", name: "One", description: "", item_count: 1,
+        items: [{ id: "i1", kind: "evidence", status: "available", evidence_id: "e1", evidence: { source_title: "S", text: "Protected excerpt" } }],
+      };
+      throw new Error(`unexpected ${path}`);
+    });
+    const { rerender } = render(<ResearchWorkspacePanel organizationId={ORG} canWrite={false} />);
+    fireEvent.click(screen.getByRole("button", { name: /load collections/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "One" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/reopen this research view/i);
+    expect(screen.queryByText(/Protected excerpt/)).not.toBeInTheDocument();
+
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/collections") return { collections: [{ id: "c1", name: "One", description: "", item_count: 1 }] };
+      if (path === "/api/editorial/collections/c1") return {
+        id: "c1", name: "One", description: "", item_count: 1, evidence_view_token: "view-token",
+        items: [{ id: "i1", kind: "evidence", status: "available", evidence_id: "e1", evidence: { source_title: "S", text: "Protected excerpt" } }],
+      };
+      if (path === "/api/editorial/research/views/revalidate") return { statuses: [
+        { evidence_id: "e1", status: "available" }, { evidence_id: "e1", status: "available" }] };
+      throw new Error(`unexpected ${path}`);
+    });
+    rerender(<ResearchWorkspacePanel organizationId={"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"} canWrite={false} />);
+    rerender(<ResearchWorkspacePanel organizationId={ORG} canWrite={false} />);
+    fireEvent.click(screen.getByRole("button", { name: /load collections/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "One" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/reopen this research view/i);
+    expect(screen.queryByText(/Protected excerpt/)).not.toBeInTheDocument();
+  });
+
+  it("revalidates immediately when a backgrounded page becomes visible", async () => {
+    let calls = 0;
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/collections") return { collections: [{ id: "c1", name: "One", description: "", item_count: 1 }] };
+      if (path === "/api/editorial/collections/c1") return {
+        id: "c1", name: "One", description: "", item_count: 1, evidence_view_token: "view-token",
+        items: [{ id: "i1", kind: "evidence", status: "available", evidence_id: "e1", evidence: { source_title: "S", text: "Current excerpt" } }],
+      };
+      if (path === "/api/editorial/research/views/revalidate") {
+        calls += 1;
+        return availableStatus;
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<ResearchWorkspacePanel organizationId={ORG} canWrite={false} />);
+    fireEvent.click(screen.getByRole("button", { name: /load collections/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "One" }));
+    await waitFor(() => expect(calls).toBeGreaterThan(0));
+    const beforeResume = calls;
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => { window.dispatchEvent(new Event("pageshow")); });
+    await waitFor(() => expect(calls).toBeGreaterThan(beforeResume));
+  });
+
+  it("keeps the excerpt deadline active while an evidence mutation is stalled", async () => {
+    let finishWrite!: () => void;
+    const pendingWrite = new Promise<void>((resolve) => { finishWrite = resolve; });
+    fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/editorial/collections") return { collections: [{ id: "c1", name: "One", description: "", item_count: 1 }] };
+      if (path === "/api/editorial/research/views/revalidate") return availableStatus;
+      if (path === "/api/editorial/collections/c1") return {
+        id: "c1", name: "One", description: "", item_count: 1,
+        evidence_view_token: "view-token", items: [{ id: "i1", kind: "evidence", status: "available", evidence_id: "e1", evidence: { source_title: "Source", text: "Old excerpt" } }],
+      };
+      if (init?.method === "POST") return pendingWrite;
+      return {};
+    });
+    vi.useFakeTimers();
+    render(<ResearchWorkspacePanel organizationId={ORG} canWrite />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /load collections/i })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "One" })); });
+    expect(screen.getByText(/Old excerpt/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Evidence ID"), { target: { value: "new-evidence" } });
+    fireEvent.click(screen.getByRole("button", { name: /add evidence/i }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections/c1/items", {
+      method: "POST", headers: H, body: JSON.stringify({ kind: "evidence", evidence_id: "new-evidence" }),
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.queryByText(/Old excerpt/)).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/view expired/i);
+    await act(async () => { finishWrite(); });
+    expect(screen.queryByText(/Old excerpt/)).not.toBeInTheDocument();
+  });
 
   it("read-only members can load and compare but see no write controls", async () => {
     fetchMock.mockImplementation(async (path: string) => {
@@ -36,7 +204,9 @@ describe("ResearchWorkspacePanel", () => {
       if (path === "/api/editorial/comparisons") return {
         sets: [{ label: "One", available: ["e1"], withdrawn: ["gone"], stale: [], only_here: [] }, { label: "Two", available: ["e1", "e2"], withdrawn: [], stale: [], only_here: ["e2"] }],
         agreement: ["e1"], potential_conflicts: [],
-        evidence: { e1: { source_title: "S1", text: "shared text" }, e2: { source_title: "S2", text: "only two" } } };
+        evidence: { e1: { source_title: "S1", text: "shared text" }, e2: { source_title: "S2", text: "only two" } }, evidence_view_token: "view-token" };
+      if (path === "/api/editorial/research/views/revalidate") return { statuses: [
+        { evidence_id: "e1", status: "available" }, { evidence_id: "e2", status: "available" }] };
       throw new Error("unexpected " + path);
     });
     render(<ResearchWorkspacePanel organizationId={ORG} canWrite={false} />);
@@ -49,7 +219,8 @@ describe("ResearchWorkspacePanel", () => {
     expect(screen.getByText(/only two/)).toBeInTheDocument();
     expect(screen.getByText(/Withdrawn or changed: 1/)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections", { headers: H });
-    expect(JSON.parse(fetchMock.mock.calls.at(-1)![1].body).sets).toEqual([
+    const comparisonCall = fetchMock.mock.calls.find(([path]) => path === "/api/editorial/comparisons")!;
+    expect(JSON.parse(comparisonCall[1].body).sets).toEqual([
       { label: "One", collection_id: "c1" }, { label: "Two", collection_id: "c2" }]);
   });
 
@@ -109,11 +280,12 @@ describe("ResearchWorkspacePanel", () => {
   it("clears previously opened evidence when the server refuses a write", async () => {
     const collection = { id: "one", name: "Private collection", description: "", item_count: 1 };
     fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/editorial/research/views/revalidate") return availableStatus;
       if (init?.method === "POST") throw new Error("Admin access denied");
       if (path.endsWith("/one")) return { ...collection, items: [{
-        id: "item", kind: "evidence", status: "available",
+        id: "item", kind: "evidence", status: "available", evidence_id: "e1",
         evidence: { source_title: "Source", text: "Private excerpt" },
-      }] };
+      }], evidence_view_token: "view-token" };
       return { collections: [collection] };
     });
     render(<ResearchWorkspacePanel organizationId={ORG} canWrite />);

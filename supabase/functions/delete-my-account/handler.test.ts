@@ -91,6 +91,7 @@ function makeFakeDeps(config: FakeAdminConfig = {}) {
       admin: {
         deleteUser(id: string) {
           deleteUserCalls.push(id);
+          queryLogs.push({ table: 'auth.users', op: 'delete', filterType: 'eq', filterCol: 'id', filterVal: id });
           return Promise.resolve({
             data: null,
             error: config.deleteUserError ?? null,
@@ -337,6 +338,57 @@ Deno.test('deleteMyAccount deletes children before parents across >200 ID batche
   );
   assertEquals(profilesDelete?.filterCol, 'id', 'profiles must filter by id');
   assertEquals(profilesDelete?.filterVal, 'seeker-42', 'profiles id value');
+
+  const accessDelete = deps.queryLogs.find(
+    (e) => e.table === 'assistant_access' && e.op === 'delete',
+  );
+  assertEquals(accessDelete?.filterCol, 'user_id', 'assistant grants must be scoped to deleting user');
+  assertEquals(accessDelete?.filterVal, 'seeker-42', 'assistant grants must use authenticated user ID');
+  const assistantsDelete = deps.queryLogs.find(
+    (e) => e.table === 'assistants' && e.op === 'delete',
+  );
+  assertEquals(assistantsDelete?.filterCol, 'created_by', 'assistant content must be scoped to owner');
+  assertEquals(assistantsDelete?.filterVal, 'seeker-42', 'only authenticated user owned assistants are removed');
+  assert(
+    deps.queryLogs.findIndex((e) => e.table === 'assistant_access' && e.op === 'delete') <
+      deps.queryLogs.findIndex((e) => e.table === 'assistants' && e.op === 'delete'),
+    'User grants must be removed before owned assistant rows',
+  );
+  assert(
+    deps.queryLogs.findIndex((e) => e.table === 'assistants' && e.op === 'delete') <
+      deps.queryLogs.findIndex((e) => e.table === 'auth.users' && e.op === 'delete'),
+    'Owned assistant cleanup must complete before auth deletion',
+  );
+});
+
+Deno.test('deleteMyAccount fails closed if assistant grants or owned assistant cleanup fails', async () => {
+  for (const table of ['assistant_access', 'assistants']) {
+    const deps = makeFakeDeps({
+      userId: 'owner-7',
+      tableErrors: { [table]: { code: '42501', message: 'permission denied' } },
+    });
+    const res = await deleteMyAccount(
+      new Request('https://edge.test/delete-my-account', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-token' },
+      }),
+      {
+        createClient: deps.createClient,
+        fetch: deps.makeFetch(200, { status: 'ok' }),
+        backendUrl: 'https://backend.test',
+        supabaseUrl: 'https://supabase.test',
+        supabaseAnonKey: 'anon-key',
+        serviceRoleKey: 'service-role-key',
+      },
+    );
+
+    assertEquals(res.status, 500, `${table} failure must stop deletion`);
+    assertEquals(deps.deleteUserCalls.length, 0, `auth owner key must remain until ${table} cleanup succeeds`);
+    assert(
+      deps.queryLogs.some((entry) => entry.table === table && entry.op === 'delete'),
+      `Expected attempted cleanup for ${table}`,
+    );
+  }
 });
 
 Deno.test('deleteMyAccount tolerates 42501/permission denied ONLY on CASCADE_LEDGER_TABLES before deleteUser', async () => {

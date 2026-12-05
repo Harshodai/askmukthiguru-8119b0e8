@@ -52,7 +52,7 @@ import { LiveLogisticsCards } from './LiveLogisticsCards';
 import type { OriginType } from '@/types/provenance';
 import { ProvenanceDrawer } from '@/components/compliance/ProvenanceDrawer';
 import { CitationBadge, DiscourseVideoModal, type DiscourseCitation } from './CitationCard';
-import { LinkSearchModal } from './LinkSearchModal';
+import { focusCitationInspectorTrigger, LinkSearchModal } from './LinkSearchModal';
 import { SacredPracticeWidget } from './SacredPracticeWidget';
 import RelatedTeachings from './RelatedTeachings';
 import { DiscourseAudioStrip } from './DiscourseAudioStrip';
@@ -1285,6 +1285,7 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
       <>
         <motion.div
           ref={ref}
+          tabIndex={-1}
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.18, delay: 0 }}
@@ -2095,6 +2096,19 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
               onClose={() => setActiveSearchCitation(null)}
               citation={activeSearchCitation}
               onPlayVideo={(c) => {
+                // LinkSearchModal's Play Video button is removed as the video
+                // opens. Move focus to the still-mounted passage control so the
+                // video dialog can restore to it after closing.
+                const messageRoot = Array.from(document.querySelectorAll<HTMLElement>('[data-message-id]'))
+                  .find((element) => element.dataset.messageId === message.id);
+                const inspectorTrigger = messageRoot && activeSearchCitation
+                  ? focusCitationInspectorTrigger(
+                    messageRoot,
+                    activeSearchCitation.index,
+                    activeSearchCitation.title,
+                  )
+                  : null;
+                if (!inspectorTrigger) messageRoot?.focus({ preventScroll: true });
                 setActiveSearchCitation(null);
                 setActiveVideoCitation(c as DiscourseCitation);
               }}

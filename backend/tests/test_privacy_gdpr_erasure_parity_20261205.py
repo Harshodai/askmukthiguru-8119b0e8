@@ -188,6 +188,127 @@ def test_cascade_erasure_fails_closed_when_second_brain_shred_fails():
     assert any(f.startswith("SecondBrain:") for f in receipt.failures)
 
 
+def test_cascade_erasure_removes_only_owned_assistants_and_access_idempotently():
+    """Account erasure removes the same assistant rows returned by DSAR export."""
+
+    class _Query:
+        def __init__(self, client, table):
+            self.client = client
+            self.table_name = table
+            self.operation = "select"
+            self.filters = []
+
+        def select(self, *_args, **_kwargs):
+            self.operation = "select"
+            return self
+
+        def delete(self):
+            self.operation = "delete"
+            return self
+
+        def eq(self, column, value):
+            self.filters.append((column, value))
+            return self
+
+        def in_(self, column, values):
+            self.filters.append((column, set(values)))
+            return self
+
+        def execute(self):
+            rows = self.client.rows.setdefault(self.table_name, [])
+
+            def matches(row):
+                return all(
+                    row.get(column) in value if isinstance(value, set) else row.get(column) == value
+                    for column, value in self.filters
+                )
+
+            if self.operation == "delete":
+                deleted = [row for row in rows if matches(row)]
+                self.client.rows[self.table_name] = [row for row in rows if not matches(row)]
+                return SimpleNamespace(data=deleted)
+            return SimpleNamespace(data=[row for row in rows if matches(row)])
+
+    class _Supabase:
+        def __init__(self):
+            self.rows = {
+                "assistant_access": [
+                    {"user_id": USER_ID, "assistant_id": "granted"},
+                    {"user_id": OTHER_USER_ID, "assistant_id": "other-grant"},
+                ],
+                "assistants": [
+                    {"id": "owned", "created_by": USER_ID},
+                    {"id": "other", "created_by": OTHER_USER_ID},
+                    {"id": "curated", "created_by": None},
+                ],
+            }
+
+        def table(self, name):
+            return _Query(self, name)
+
+    supabase = _Supabase()
+    order = cascade_erasure.CASCADE_DELETION_ORDER
+    assert order.index("assistant_access") < order.index("assistants")
+
+    first = asyncio.run(
+        cascade_erasure.hard_cascade_account_erasure(USER_ID, supabase_client=supabase)
+    )
+    second = asyncio.run(
+        cascade_erasure.hard_cascade_account_erasure(USER_ID, supabase_client=supabase)
+    )
+
+    assert first.status == second.status == "completed"
+    assert first.audit_verified and second.audit_verified
+    assert first.tables_wiped["assistant_access"] == 1
+    assert first.tables_wiped["assistants"] == 1
+    assert second.tables_wiped["assistant_access"] == 0
+    assert second.tables_wiped["assistants"] == 0
+    assert supabase.rows["assistant_access"] == [
+        {"user_id": OTHER_USER_ID, "assistant_id": "other-grant"}
+    ]
+    assert supabase.rows["assistants"] == [
+        {"id": "other", "created_by": OTHER_USER_ID},
+        {"id": "curated", "created_by": None},
+    ]
+
+
+def test_cascade_erasure_fails_closed_when_assistant_rows_cannot_be_verified():
+    class _UnavailableTable:
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def delete(self):
+            return self
+
+        def eq(self, *_args):
+            return self
+
+        def execute(self):
+            raise RuntimeError("permission denied")
+
+    class _Supabase:
+        def table(self, name):
+            if name in cascade_erasure.REQUIRED_ERASURE_TABLES:
+                return _UnavailableTable()
+            query = MagicMock()
+            query.select.return_value = query
+            query.eq.return_value = query
+            query.in_.return_value = query
+            query.delete.return_value = query
+            query.execute.return_value = SimpleNamespace(data=[])
+            return query
+
+    receipt = asyncio.run(
+        cascade_erasure.hard_cascade_account_erasure(USER_ID, supabase_client=_Supabase())
+    )
+    assert receipt.status == "partial_failure"
+    assert receipt.audit_verified is False
+    assert any(item.startswith("Postgres:assistant_access:") for item in receipt.failures)
+    assert any(item.startswith("Postgres:assistants:") for item in receipt.failures)
+    assert any(item.startswith("VerificationError:assistant_access:") for item in receipt.failures)
+    assert any(item.startswith("VerificationError:assistants:") for item in receipt.failures)
+
+
 def test_admin_deletion_erases_signals_shreds_vault_mirrors_receipt_and_pseudonymizes(
     tmp_path, monkeypatch
 ):

@@ -9,6 +9,13 @@ as the project routes. Reads need ``editorial.read``; writes need ``editorial.wr
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import re
+import time
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -17,6 +24,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, model_validator
 
+from app.config import settings
 from services.editorial.editorial_service import (
     EditorialIntelligenceService,
     EditorialProject,
@@ -33,6 +41,7 @@ from services.editorial.research_workspace import (
     resolve_in_batches,
 )
 from services.evidence_governance import EvidenceGovernanceUnavailable
+from services.tenant_context import TenantContext
 
 
 @dataclass(frozen=True)
@@ -91,6 +100,211 @@ class ProgramRequest(BaseModel):
         # Reuse the plan model's uniqueness rule so duplicates are a 422 here, not a 500 later.
         ProgramPlan(sessions=self.sessions)
         return self
+
+
+class EvidenceViewRevalidationRequest(BaseModel):
+    view_token: str = Field(min_length=1, max_length=262_144)
+
+
+_EVIDENCE_VIEW_TOKEN_VERSION = "rv1"
+_EVIDENCE_VIEW_TOKEN_TTL_SECONDS = 5 * 60
+_MAX_EVIDENCE_VIEW_ITEMS = 1_000  # 5 comparison sets x 200 evidence IDs each.
+_MAX_EVIDENCE_VIEW_TOKEN_BYTES = 262_144
+_MAX_EVIDENCE_VIEW_PAYLOAD_BYTES = 512_000
+_EVIDENCE_VIEW_DOMAIN = b"editorial-research-evidence-view\x00v1\x00"
+
+
+def _view_signing_key() -> bytes:
+    secret = getattr(settings, "anon_session_hmac_secret", None)
+    if not isinstance(secret, str) or len(secret.encode("utf-8")) < 32:
+        raise EvidenceGovernanceUnavailable("Evidence view signing is unavailable")
+    return secret.encode("utf-8")
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _view_scope_fingerprint(scope: WorkspaceScope) -> str:
+    identity = "\x00".join(
+        (
+            scope.actor,
+            TenantContext.get(),
+            str(scope.organization_id) if scope.organization_id else "",
+        )
+    )
+    return hmac.new(
+        _view_signing_key(),
+        b"editorial-research-view-scope\x00" + identity.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _issue_evidence_view_token(scope: WorkspaceScope, evidence: Any) -> str | None:
+    """Sign the exact evidence identities and versions returned in one research view."""
+    if isinstance(evidence, dict):
+        rows = list(evidence.values())
+    else:
+        rows = list(evidence)
+    by_id: dict[str, list[str]] = {}
+    for row in rows:
+        if hasattr(row, "model_dump"):
+            row = row.model_dump(mode="json")
+        if not isinstance(row, dict):
+            raise EvidenceGovernanceUnavailable("Evidence view returned malformed evidence")
+        evidence_id = row.get("evidence_id")
+        source_id = row.get("source_id")
+        source_version = row.get("source_version")
+        content_hash = row.get("content_hash")
+        if not all(
+            isinstance(v, str) and 0 < len(v) <= 256
+            for v in (evidence_id, source_id, source_version)
+        ):
+            raise EvidenceGovernanceUnavailable("Evidence view is missing stable identity")
+        if not isinstance(content_hash, str) or not 0 < len(content_hash) <= 128:
+            raise EvidenceGovernanceUnavailable("Evidence view is missing a content fingerprint")
+        identity = [source_id, source_version, content_hash]
+        previous = by_id.get(evidence_id)
+        if previous is not None and previous != identity:
+            raise EvidenceGovernanceUnavailable("Evidence view contains conflicting versions")
+        by_id[evidence_id] = identity
+    if not by_id:
+        return None
+    if len(by_id) > _MAX_EVIDENCE_VIEW_ITEMS:
+        raise EvidenceGovernanceUnavailable("Research evidence view exceeds the revalidation limit")
+
+    now = int(time.time())
+    payload = {
+        "v": 1,
+        "iat": now,
+        "exp": now + _EVIDENCE_VIEW_TOKEN_TTL_SECONDS,
+        "scope": _view_scope_fingerprint(scope),
+        "items": [[eid, *by_id[eid]] for eid in sorted(by_id)],
+    }
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    compressed = zlib.compress(raw, level=6)
+    encoded = _b64url(compressed)
+    signed = f"{_EVIDENCE_VIEW_TOKEN_VERSION}.{encoded}"
+    signature = hmac.new(
+        _view_signing_key(), _EVIDENCE_VIEW_DOMAIN + signed.encode("ascii"), hashlib.sha256
+    ).digest()
+    token = f"{signed}.{_b64url(signature)}"
+    if len(token) > _MAX_EVIDENCE_VIEW_TOKEN_BYTES:
+        raise EvidenceGovernanceUnavailable("Research evidence view token exceeds its size limit")
+    return token
+
+
+def _decode_evidence_view_token(
+    token: str, scope: WorkspaceScope
+) -> list[tuple[str, str, str, str]]:
+    """Verify signature, TTL, and actor/tenant binding before touching canonical evidence."""
+    if len(token) > _MAX_EVIDENCE_VIEW_TOKEN_BYTES or not re.fullmatch(
+        r"rv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid evidence view token",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    _, encoded, presented = token.split(".")
+    signed = f"{_EVIDENCE_VIEW_TOKEN_VERSION}.{encoded}"
+    expected = hmac.new(
+        _view_signing_key(), _EVIDENCE_VIEW_DOMAIN + signed.encode("ascii"), hashlib.sha256
+    ).digest()
+    try:
+        provided = base64.b64decode(
+            presented + "=" * (-len(presented) % 4), altchars=b"-_", validate=True
+        )
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid evidence view token",
+            headers={"Cache-Control": "private, no-store"},
+        ) from None
+    if not hmac.compare_digest(expected, provided):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid evidence view token",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    try:
+        compressed = base64.b64decode(
+            encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True
+        )
+        decompressor = zlib.decompressobj()
+        raw = decompressor.decompress(compressed, _MAX_EVIDENCE_VIEW_PAYLOAD_BYTES + 1)
+        if (
+            len(raw) > _MAX_EVIDENCE_VIEW_PAYLOAD_BYTES
+            or decompressor.unconsumed_tail
+            or decompressor.unused_data
+            or not decompressor.eof
+        ):
+            raise ValueError("oversized or incomplete token payload")
+        payload = json.loads(raw)
+    except (ValueError, TypeError, zlib.error, json.JSONDecodeError):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid evidence view token",
+            headers={"Cache-Control": "private, no-store"},
+        ) from None
+
+    if not isinstance(payload, dict) or payload.get("v") != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid evidence view token",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    now = int(time.time())
+    issued = payload.get("iat")
+    expires = payload.get("exp")
+    if (
+        type(issued) is not int
+        or type(expires) is not int
+        or issued > now + 30
+        or expires <= now
+        or expires - issued > _EVIDENCE_VIEW_TOKEN_TTL_SECONDS
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Expired evidence view token",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    presented_scope = payload.get("scope")
+    if not isinstance(presented_scope, str) or not hmac.compare_digest(
+        presented_scope, _view_scope_fingerprint(scope)
+    ):
+        # The same response is used for a token copied to another member/tenant.
+        raise HTTPException(
+            status_code=404,
+            detail="Evidence view not found",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    items = payload.get("items")
+    if not isinstance(items, list) or not 1 <= len(items) <= _MAX_EVIDENCE_VIEW_ITEMS:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid evidence view token",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    result: list[tuple[str, str, str, str]] = []
+    seen: set[str] = set()
+    for item in items:
+        if (
+            not isinstance(item, list)
+            or len(item) != 4
+            or any(not isinstance(part, str) or not 0 < len(part) <= 256 for part in item[:3])
+            or not isinstance(item[3], str)
+            or not 0 < len(item[3]) <= 128
+            or item[0] in seen
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid evidence view token",
+                headers={"Cache-Control": "private, no-store"},
+            )
+        seen.add(item[0])
+        result.append((item[0], item[1], item[2], item[3]))
+    return result
 
 
 def build_workspace_router(
@@ -180,7 +394,11 @@ def build_workspace_router(
                         "topic": project.topic if project else None,
                     }
                 )
-        return {**collection, "items": items}
+        return {
+            **collection,
+            "items": items,
+            "evidence_view_token": _issue_evidence_view_token(_scope, current),
+        }
 
     @router.delete("/collections/{collection_id}", status_code=204)
     async def delete_collection(
@@ -293,7 +511,46 @@ def build_workspace_router(
             sets = [await asyncio.to_thread(expand_set, svc, store, s) for s in body.sets]
         except LookupError as exc:
             raise not_found(str(exc)) from exc
-        return await asyncio.to_thread(compare_evidence_sets, sets, resolver(svc))
+        result = await asyncio.to_thread(compare_evidence_sets, sets, resolver(svc))
+        result["evidence_view_token"] = _issue_evidence_view_token(_scope, result["evidence"])
+        return result
+
+    @router.post("/research/views/revalidate")
+    async def revalidate_research_view(
+        body: EvidenceViewRevalidationRequest,
+        response: Response,
+        scope: WorkspaceScope = Depends(read_scope),
+        container: Any = Depends(get_container_async),
+    ) -> dict[str, Any]:
+        """Recheck a displayed excerpt set without returning or reloading its text."""
+        response.headers.update(no_store)
+        try:
+            bound = _decode_evidence_view_token(body.view_token, scope)
+            svc = get_service(container)
+            current = await asyncio.to_thread(
+                resolve_in_batches, resolver(svc), [evidence_id for evidence_id, *_ in bound]
+            )
+        except EvidenceGovernanceUnavailable as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Evidence verification unavailable",
+                headers=no_store,
+            ) from exc
+        statuses = []
+        for evidence_id, source_id, source_version, content_hash in bound:
+            candidate = current.get(evidence_id)
+            if candidate is None:
+                status = "unavailable"
+            elif (
+                candidate.source_id != source_id
+                or str(candidate.source_version) != source_version
+                or candidate.content_hash != content_hash
+            ):
+                status = "changed"
+            else:
+                status = "available"
+            statuses.append({"evidence_id": evidence_id, "status": status})
+        return {"statuses": statuses}
 
     # ---- program plan and retreat resume --------------------------------------------------
 

@@ -14,12 +14,14 @@ the disposable-Postgres verify script for that.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api import editorial
+from app.api import editorial, organization_workspace
+from app.api.organization_workspace import WorkspaceScope
 from app.dependencies import get_container_async
 from domain.evidence_contract import EvidenceCandidate
 from services.editorial.editorial_service import EditorialIntelligenceService
@@ -30,6 +32,7 @@ from services.editorial.research_workspace import (
     WorkspaceConflict,
     compare_evidence_sets,
 )
+from services.evidence_governance import EvidenceGovernanceUnavailable
 from services.tenant_context import TenantContext
 
 USER = "11111111-1111-4111-8111-111111111111"
@@ -71,7 +74,7 @@ class Members:
 
 @pytest.fixture
 def env(monkeypatch):
-    live = {e: ev(e, f"text {e}") for e in ("e1", "e2", "e3")}  # mutate to withdraw/change
+    live = {e: ev(e, f"text {e}") for e in ("e1", "e2", "e3", "e4")}  # mutate to withdraw/change
     store = InMemoryWorkspaceStore()
     svc = EditorialIntelligenceService(
         search_fn=lambda topic, scope, limit: [live[k] for k in ("e1", "e2")],
@@ -84,6 +87,11 @@ def env(monkeypatch):
     app.dependency_overrides[get_container_async] = lambda: object()
     app.include_router(editorial.router)
     monkeypatch.setattr("services.organization_access.telemetry_db._get_client", lambda: members)
+    monkeypatch.setattr(
+        organization_workspace.settings,
+        "anon_session_hmac_secret",
+        "research-view-test-signing-key-0123456789abcdef",
+    )
     monkeypatch.setattr(editorial, "get_editorial_service", lambda _: svc)
     monkeypatch.setattr(editorial, "_workspace_store", lambda _: store)
     return SimpleNamespace(
@@ -147,6 +155,7 @@ def test_collection_lifecycle_in_org_scope_resolves_current_evidence(env):
     got = c.get(base, headers=HA)
     assert got.headers["cache-control"] == "private, no-store"
     assert got.json()["items"][0]["evidence"]["text"] == "text e1"
+    assert got.json()["evidence_view_token"].startswith("rv1.")
     del env.live["e1"]  # withdrawn after saving: refresh drops the text
     item = c.get(base, headers=HA).json()["items"][0]
     assert item["status"] == "unavailable" and item["evidence"] is None
@@ -273,6 +282,7 @@ def test_compare_route_drops_withdrawn_evidence_on_refresh_and_is_scoped(env):
     first = c.post("/api/editorial/comparisons", headers=HA, json=body)
     assert first.status_code == 200 and first.headers["cache-control"] == "private, no-store"
     assert first.json()["agreement"] == ["e2"]
+    assert first.json()["evidence_view_token"].startswith("rv1.")
     del env.live["e2"]
     again = c.post("/api/editorial/comparisons", headers=HA, json=body).json()
     assert again["agreement"] == [] and "e2" not in again["evidence"]
@@ -292,6 +302,123 @@ def test_compare_route_drops_withdrawn_evidence_on_refresh_and_is_scoped(env):
         ).status_code
         == 422
     )
+
+
+def test_open_research_view_revalidation_detects_withdrawal_and_changed_content(env):
+    c = env.client
+    col = c.post("/api/editorial/collections", headers=HA, json={"name": "Revalidate"}).json()
+    for evidence_id in ("e1", "e2", "e3", "e4"):
+        assert (
+            c.post(
+                f"/api/editorial/collections/{col['id']}/items",
+                headers=HA,
+                json={"kind": "evidence", "evidence_id": evidence_id},
+            ).status_code
+            == 201
+        )
+    view = c.get(f"/api/editorial/collections/{col['id']}", headers=HA)
+    token = view.json()["evidence_view_token"]
+    assert "text e1" not in token and "text e2" not in token
+
+    env.live["e1"] = ev("e1", "corrected e1", version="2")
+    del env.live["e2"]
+    env.live["e3"] = env.live["e3"].model_copy(update={"content_hash": "corrected-hash-e3"})
+    checked = c.post(
+        "/api/editorial/research/views/revalidate",
+        headers=HA,
+        json={"view_token": token},
+    )
+    assert checked.status_code == 200, checked.text
+    assert checked.headers["cache-control"] == "private, no-store"
+    assert checked.json() == {
+        "statuses": [
+            {"evidence_id": "e1", "status": "changed"},
+            {"evidence_id": "e2", "status": "unavailable"},
+            {"evidence_id": "e3", "status": "changed"},
+            {"evidence_id": "e4", "status": "available"},
+        ]
+    }
+    assert "corrected e1" not in checked.text and "text e3" not in checked.text
+
+
+def test_revalidation_token_is_bound_to_actor_tenant_and_live_membership(env):
+    c = env.client
+    col = c.post("/api/editorial/collections", headers=HA, json={"name": "Scoped"}).json()
+    c.post(
+        f"/api/editorial/collections/{col['id']}/items",
+        headers=HA,
+        json={"kind": "evidence", "evidence_id": "e1"},
+    )
+    token = c.get(f"/api/editorial/collections/{col['id']}", headers=HA).json()[
+        "evidence_view_token"
+    ]
+    path = "/api/editorial/research/views/revalidate"
+    assert c.post(path, headers=HB, json={"view_token": token}).status_code == 404
+    env.user["id"] = "22222222-2222-4222-8222-222222222222"
+    assert c.post(path, headers=HA, json={"view_token": token}).status_code == 404
+    env.user["id"] = USER
+    env.members.perms.pop(ORG_A)
+    denied = c.post(path, headers=HA, json={"view_token": token})
+    assert denied.status_code == 403
+
+
+def test_revalidation_fails_closed_for_bad_expired_and_unavailable_views(env, monkeypatch):
+    c = env.client
+    col = c.post("/api/editorial/collections", headers=HA, json={"name": "Expiry"}).json()
+    c.post(
+        f"/api/editorial/collections/{col['id']}/items",
+        headers=HA,
+        json={"kind": "evidence", "evidence_id": "e1"},
+    )
+    token = c.get(f"/api/editorial/collections/{col['id']}", headers=HA).json()[
+        "evidence_view_token"
+    ]
+    path = "/api/editorial/research/views/revalidate"
+    assert c.post(path, headers=HA, json={"view_token": "not-a-token"}).status_code == 400
+
+    issued_at = organization_workspace.time.time()
+    monkeypatch.setattr(organization_workspace.time, "time", lambda: issued_at + 301)
+    expired = c.post(path, headers=HA, json={"view_token": token})
+    assert expired.status_code == 401
+    assert expired.headers["cache-control"] == "private, no-store"
+    monkeypatch.setattr(organization_workspace.time, "time", lambda: issued_at)
+
+    def unavailable(_ids):
+        raise EvidenceGovernanceUnavailable("fixture store offline")
+
+    env.svc._evidence_resolver = unavailable
+    failed = c.post(path, headers=HA, json={"view_token": token})
+    assert failed.status_code == 503
+    assert failed.headers["cache-control"] == "private, no-store"
+
+
+def test_revalidation_batches_the_maximum_bound_view_and_rejects_overflow(env):
+    c = env.client
+    ids = [f"evidence-{i}" for i in range(1_000)]
+    candidates = {evidence_id: ev(evidence_id) for evidence_id in ids}
+    with organization_workspace.TenantContext.scope(f"org_{ORG_A}"):
+        scope = WorkspaceScope(actor=USER, organization_id=UUID(ORG_A))
+        token = organization_workspace._issue_evidence_view_token(scope, candidates)
+        too_many = [*candidates.values(), ev("evidence-overflow")]
+        with pytest.raises(EvidenceGovernanceUnavailable):
+            organization_workspace._issue_evidence_view_token(scope, too_many)
+
+    batches = []
+
+    def resolve(batch):
+        batches.append(len(batch))
+        return {evidence_id: candidates[evidence_id] for evidence_id in batch}
+
+    env.svc._evidence_resolver = resolve
+    checked = c.post(
+        "/api/editorial/research/views/revalidate",
+        headers=HA,
+        json={"view_token": token},
+    )
+    assert checked.status_code == 200, checked.text
+    assert len(checked.json()["statuses"]) == 1_000
+    assert len(batches) == 4 and max(batches) <= 256
+    assert "Teaching" not in checked.text
 
 
 def test_compare_collection_set(env):

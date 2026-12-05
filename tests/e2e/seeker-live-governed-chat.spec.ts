@@ -204,6 +204,22 @@ test('non-mocked live chat: auth, real ONNX retrieval, consent feedback shift, w
   const clipA = liveFixture.clips.find((c) => cardText1.includes(c.verbatim_text.slice(0, 32)));
   expect(clipA, `Expected one of the 2 seeded clips, got: ${cardText1}`).toBeTruthy();
   const clipB = liveFixture.clips.find((c) => c.evidence_id !== clipA!.evidence_id)!;
+  await expect(firstCard).toContainText('Sri Preethaji');
+  const sourceLink = firstCard.getByRole('link', { name: /open source teaching/i });
+  await expect(sourceLink).toBeVisible();
+  const sourceLocation = new URL((await sourceLink.getAttribute('href'))!);
+  expect(sourceLocation.hostname).toMatch(/^(www\.)?youtube\.com$/);
+  expect(sourceLocation.searchParams.get('v')).toBe(clipA!.video_id);
+  expect(sourceLocation.searchParams.get('t')).toMatch(/^12s?$/);
+  const playClipButton = firstCard.getByRole('button', { name: /play clip/i });
+  await playClipButton.click();
+  const sourceDialog = page
+    .getByRole('dialog')
+    .filter({ has: page.getByRole('link', { name: /open youtube/i }) });
+  await expect(sourceDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sourceDialog).toBeHidden();
+  await expect(playClipButton).toBeFocused();
 
   // Turn 1 consent + real /api/memory/comprehension-feedback ('needs_example')
   const memBadge = page.getByTestId('personalization-badge');

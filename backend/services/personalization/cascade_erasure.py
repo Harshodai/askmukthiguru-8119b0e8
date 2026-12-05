@@ -84,8 +84,16 @@ EXTENDED_USER_TABLES: tuple[str, ...] = (
     "chat_messages",
     "meditation_sessions",
     "whatsapp_account_links",
+    # These are included in the user's DSAR export. Assistants use created_by
+    # as their ownership column, while access grants are keyed by user_id.
+    "assistant_access",
+    "assistants",
     "profiles",
 )
+
+# These exportable ownership records must be present in the active schema. A
+# schema/query error here must not be mistaken for a successful account erase.
+REQUIRED_ERASURE_TABLES: tuple[str, ...] = ("assistant_access", "assistants")
 
 # Foreign-key safe ordered execution sequence: children/items first, parent records last
 CASCADE_DELETION_ORDER: tuple[str, ...] = (
@@ -138,6 +146,10 @@ CASCADE_DELETION_ORDER: tuple[str, ...] = (
     "memory_outbox",
     "memory_deletion_receipts",
     "whatsapp_account_links",
+    # Remove the account's grants before owned assistants. Deleting an owned
+    # assistant also cascades its grants to other users by the FK contract.
+    "assistant_access",
+    "assistants",
     # 3. Root profile records
     "user_profiles",
     "profiles",
@@ -350,6 +362,16 @@ async def hard_cascade_account_erasure(
                     # Profiles table uses 'id' instead of 'user_id'
                     del_res = supabase_client.table("profiles").delete().eq("id", user_id).execute()
                     deleted_count = len(getattr(del_res, "data", []) or [])
+                elif table == "assistants":
+                    # The exported assistant rows are owned through created_by,
+                    # not user_id. Keep public/curated and other users' rows.
+                    del_res = (
+                        supabase_client.table("assistants")
+                        .delete()
+                        .eq("created_by", user_id)
+                        .execute()
+                    )
+                    deleted_count = len(getattr(del_res, "data", []) or [])
                 else:
                     del_res = supabase_client.table(table).delete().eq("user_id", user_id).execute()
                     deleted_count = len(getattr(del_res, "data", []) or [])
@@ -360,10 +382,13 @@ async def hard_cascade_account_erasure(
                 err_msg = str(exc)
                 err_low = err_msg.lower()
                 if (
-                    ("relation" in err_msg and "does not exist" in err_msg)
-                    or "pgrst205" in err_low
-                    or "42p01" in err_low
-                    or "could not find the table" in err_low
+                    table not in REQUIRED_ERASURE_TABLES
+                    and (
+                        ("relation" in err_msg and "does not exist" in err_msg)
+                        or "pgrst205" in err_low
+                        or "42p01" in err_low
+                        or "could not find the table" in err_low
+                    )
                 ):
                     tables_wiped[table] = 0
                 else:
@@ -526,7 +551,7 @@ async def hard_cascade_account_erasure(
     # 5. Post-Erasure Audit Verification Phase
     audit_verified = True
     if supabase_client is not None:
-        for table in PRIMARY_26_TABLES:
+        for table in (*PRIMARY_26_TABLES, *REQUIRED_ERASURE_TABLES):
             try:
                 if table == "study_notebook_items":
                     remaining = 0
@@ -540,7 +565,13 @@ async def hard_cascade_account_erasure(
                         )
                         remaining += len(getattr(verify_res, "data", []) or [])
                 else:
-                    col_name = "id" if table == "profiles" else "user_id"
+                    col_name = (
+                        "id"
+                        if table == "profiles"
+                        else "created_by"
+                        if table == "assistants"
+                        else "user_id"
+                    )
                     verify_res = (
                         supabase_client.table(table)
                         .select(col_name)
@@ -555,7 +586,7 @@ async def hard_cascade_account_erasure(
                 # If table does not exist in this environment, it's non-violating
                 err_msg = str(exc)
                 err_low = err_msg.lower()
-                if not (
+                if table in REQUIRED_ERASURE_TABLES or not (
                     ("relation" in err_msg and "does not exist" in err_msg)
                     or "pgrst205" in err_low
                     or "42p01" in err_low

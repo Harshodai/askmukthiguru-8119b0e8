@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from domain.evidence_contract import CanonicalEvidenceRecord, SourceType
 from services.evidence_governance import EvidenceGovernanceStore, EvidenceGovernanceUnavailable
 
 
@@ -71,3 +72,89 @@ def test_worker_records_failure_without_acknowledging():
         "claim_evidence_delivery",
         "fail_evidence_delivery",
     ]
+
+
+def _span(*, evidence_id: str, source_type: SourceType, text: str, **fields):
+    return CanonicalEvidenceRecord(
+        evidence_id=evidence_id,
+        source_id="fixture-source",
+        source_type=source_type,
+        source_title="Synthetic locator contract",
+        canonical_uri="https://example.invalid/locator",
+        original_text=text,
+        content_hash=hashlib.sha256(text.encode()).hexdigest(),
+        **fields,
+    )
+
+
+def test_register_source_preserves_supported_canonical_locators():
+    client = Mock()
+    char_span = _span(
+        evidence_id="char-span",
+        source_type=SourceType.DOCUMENT,
+        text="hello",
+        provenance={"start_char": 5, "end_char": 10, "tags": ["fixture"]},
+    )
+    timed_span = _span(
+        evidence_id="timed-span",
+        source_type=SourceType.VIDEO,
+        text="timed words",
+        start_time_ms=1250,
+        end_time_ms=2200,
+    )
+    page_span = _span(
+        evidence_id="page-span",
+        source_type=SourceType.BOOK,
+        text="page words",
+        page_number=7,
+    )
+
+    EvidenceGovernanceStore(client).register_source(
+        corpus_id="fixture-corpus",
+        source_identity="fixture-source",
+        tenant_id="fixture-tenant",
+        source_checksum=hashlib.sha256(b"whole source").hexdigest(),
+        spans=[char_span, timed_span, page_span],
+    )
+
+    spans = client.rpc.call_args.args[1]["p_spans"]
+    assert spans[0]["start_char"] == 5
+    assert spans[0]["end_char"] == 10
+    assert spans[0]["locator"] == "chars:5-10"
+    assert spans[0]["tags"] == ["fixture"]
+    assert spans[1]["start_time_ms"] == 1250
+    assert spans[1]["end_time_ms"] == 2200
+    assert spans[1]["locator"] == "t:1250-2200"
+    assert spans[2]["page_number"] == 7
+    assert spans[2]["locator"] == "p:7"
+
+
+@pytest.mark.parametrize(
+    "provenance",
+    [
+        {"start_char": 0},
+        {"start_char": True, "end_char": 5},
+        {"start_char": -1, "end_char": 4},
+        {"start_char": 5, "end_char": 4},
+        {"start_char": 0, "end_char": 4},
+        {"start_char": 0, "end_char": 2_000_001},
+    ],
+)
+def test_register_source_rejects_invalid_character_source_coordinates(provenance):
+    client = Mock()
+    span = _span(
+        evidence_id="bad-char-span",
+        source_type=SourceType.DOCUMENT,
+        text="hello",
+        provenance=provenance,
+    )
+
+    with pytest.raises(ValueError, match="Character source coordinates"):
+        EvidenceGovernanceStore(client).register_source(
+            corpus_id="fixture-corpus",
+            source_identity="fixture-source",
+            tenant_id="fixture-tenant",
+            source_checksum=hashlib.sha256(b"whole source").hexdigest(),
+            spans=[span],
+        )
+    client.rpc.assert_not_called()

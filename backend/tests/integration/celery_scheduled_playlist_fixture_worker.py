@@ -25,6 +25,11 @@ TENANT_ID = "scheduled-playlist-fixture-tenant"
 PARTIAL_PLAYLIST_URL = "https://www.youtube.com/playlist?list=PLScheduledPartial"
 PARTIAL_OK_ID = "PartialOk01"
 PARTIAL_BAD_ID = "PartialBad1"
+# Distinct scheduler-path fixture prevents its completion report from being
+# confused with the admin-route partial-batch integration case.
+SCHEDULED_PARTIAL_PLAYLIST_URL = "https://www.youtube.com/playlist?list=PLScheduledPartial2"
+SCHEDULED_PARTIAL_OK_ID = "WeekOk00001"
+SCHEDULED_PARTIAL_BAD_ID = "WeekBad0001"
 CHILD_REPORT_KEY_ENV = "SCHEDULED_PLAYLIST_REPORT_KEY"
 COMPLETE_REPORT_KEY = "scheduled-playlist-fixture:playlist-complete"
 VIDEO_URLS = (
@@ -94,6 +99,17 @@ def _install_synthetic_playlist_hook() -> None:
                     "title": "Partial bad",
                 },
             ]
+        if url == SCHEDULED_PARTIAL_PLAYLIST_URL:
+            return [
+                {
+                    "url": f"https://www.youtube.com/watch?v={SCHEDULED_PARTIAL_OK_ID}",
+                    "title": "Scheduled partial ok",
+                },
+                {
+                    "url": f"https://www.youtube.com/watch?v={SCHEDULED_PARTIAL_BAD_ID}",
+                    "title": "Scheduled partial bad",
+                },
+            ]
         raise RuntimeError("worker received an unexpected playlist URL")
 
     # ingest_playlist imports this loader function when the task runs.
@@ -115,6 +131,8 @@ def _install_caption_and_embedding_fixtures() -> None:
         "ZyXwVuTsRQP": ("Silence precedes insight.", "Insight needs no effort."),
         PARTIAL_OK_ID: ("Rest in the present.", "The present is enough."),
         PARTIAL_BAD_ID: (),  # empty track -> real intake rejects it
+        SCHEDULED_PARTIAL_OK_ID: ("A scheduled cue remains reviewable.",),
+        SCHEDULED_PARTIAL_BAD_ID: (),  # empty track -> real intake rejects it
     }
 
     def timed_captions(video_id: str, **_kwargs):

@@ -199,6 +199,31 @@ export async function deleteStudyNotebooks(
   if (notebookError) throw new Error(`failed to delete study_notebooks: ${notebookError.message}`);
 }
 
+/** Remove both grants held by the user and assistants whose content they own.
+ * The latter must be deleted before auth deletion because created_by uses
+ * ON DELETE SET NULL, which would otherwise orphan prompts and configuration.
+ */
+export async function deleteOwnedAssistants(
+  admin: SupabaseClient,
+  userId: string,
+): Promise<void> {
+  const { error: accessError } = await admin
+    .from('assistant_access')
+    .delete()
+    .eq('user_id', userId);
+  if (accessError) {
+    throw new Error(`failed to delete assistant_access: ${accessError.message}`);
+  }
+
+  const { error: assistantsError } = await admin
+    .from('assistants')
+    .delete()
+    .eq('created_by', userId);
+  if (assistantsError) {
+    throw new Error(`failed to delete assistants: ${assistantsError.message}`);
+  }
+}
+
 export async function deleteMyAccount(
   req: Request,
   maybeDeps?: DeleteAccountDeps,
@@ -266,6 +291,7 @@ export async function deleteMyAccount(
     await purgeBackendMemory(authHeader, deps?.backendUrl, fetchFn);
     await deleteConversations(admin, userId);
     await deleteStudyNotebooks(admin, userId);
+    await deleteOwnedAssistants(admin, userId);
     for (const table of [
       'seeker_comprehension_signals',
       'learning_path_progress',

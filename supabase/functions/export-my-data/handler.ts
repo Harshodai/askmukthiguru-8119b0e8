@@ -4,6 +4,26 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { resolveAllowOrigin } from "../_shared/cors.ts";
 import { readExportPages, requireExportResult } from "./pagination.ts";
 
+const NOT_EXPORTED_SECTIONS = [
+  { section: "push_subscriptions", reason: "Contains push delivery endpoints and authentication keys." },
+  { section: "push_devices", reason: "Contains device push tokens used as delivery credentials." },
+  { section: "assistant_invite_codes", reason: "Invitation codes grant access and are treated as credentials." },
+  { section: "chat_response_internal_scoring", reason: "Only caller-linked response text, citations, and timestamps are exported; internal evaluator scores, flags, confidence, and reasoning are excluded." },
+  { section: "memory_outbox", reason: "Transient queue payloads and worker state are not durable account records." },
+  { section: "pending_extractions", reason: "Transient extraction payloads are not durable account records." },
+  { section: "whatsapp_link_challenges", reason: "Contains short-lived account-link tokens and raw contact details." },
+];
+
+// Only keep user-token reads for relations whose authenticated SELECT grant
+// and owner RLS policy are established by repository migrations. Other
+// service-scoped sections are explicitly unavailable without the service key:
+// an RLS-filtered empty result cannot prove that the relation was empty.
+const AUTHENTICATED_OWNER_READ_EXPORT_SECTIONS = new Set([
+  "feedback_events",
+  "memory_deletion_receipts",
+  "notes",
+]);
+
 function readOptionalEnv(name: string): string {
   try {
     if (typeof Deno !== "undefined" && Deno.permissions?.querySync) {
@@ -27,6 +47,10 @@ async function readServiceScopedExportPages<T>(
 ): Promise<T[] | null> {
   if (hasServiceRoleKey) {
     return readExportPages(read);
+  }
+  if (!AUTHENTICATED_OWNER_READ_EXPORT_SECTIONS.has(sectionName)) {
+    omittedSections.push(sectionName);
+    return null;
   }
   const pageSize = 500;
   const output: T[] = [];
@@ -192,6 +216,32 @@ export async function exportMyData(
       learningPathProgress,
       studyNotebooks,
       userEpisodes,
+      notes,
+      feedbackEvents,
+      guruSessionSummaries,
+      chatSessions,
+      userHealingProgress,
+      userCourseProgress,
+      userStreaks,
+      userRetentionCards,
+      retentionEvents,
+      exitSurveys,
+      saveOffers,
+      cancellations,
+      guruCoreMemory,
+      conversationMemories,
+      userPersonas,
+      userSceneBlocks,
+      userSkills,
+      canonicalMemoryEvents,
+      memoryAuditEvents,
+      canonicalMemorySnapshots,
+      memoryCompactionSnapshots,
+      memoryDeletionReceipts,
+      whatsappAccountLinks,
+      chatQueries,
+      assistantAccess,
+      assistants,
     ] = await Promise.all([
       supabase.from("profiles").select("*").eq("id", userId).maybeSingle().then(
         requireExportResult,
@@ -278,7 +328,93 @@ export async function exportMyData(
             userId,
           ).order("id").range(start, end),
       ),
+      readServiceScopedExportPages("notes", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("notes").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("feedback_events", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("feedback_events").select("id,user_id,query_id,rating,comment,query_text,answer_text,feedback_text,created_at").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("guru_session_summaries", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("guru_session_summaries").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("chat_sessions", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("chat_sessions").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("user_healing_progress", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("user_healing_progress").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("user_course_progress", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("user_course_progress").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("user_streaks", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("user_streaks").select("*").eq("user_id", userId).order("user_id").range(start, end)),
+      readServiceScopedExportPages("user_retention_cards", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("user_retention_cards").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("retention_events", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("retention_events").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("exit_surveys", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("exit_surveys").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("save_offers", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("save_offers").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("cancellations", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("cancellations").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("guru_core_memory", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("guru_core_memory").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("conversation_memories", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("conversation_memories").select("*").eq("user_id", userId).order("session_id").range(start, end)),
+      readServiceScopedExportPages("user_personas", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("user_personas").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("user_scene_blocks", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("user_scene_blocks").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("user_skills", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("user_skills").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("canonical_memory_events", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("canonical_memory_events").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("memory_audit_events", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("memory_audit_events").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("canonical_memory_compaction_snapshots", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("canonical_memory_compaction_snapshots").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("memory_compaction_snapshots", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("memory_compaction_snapshots").select("*").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("memory_deletion_receipts", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("memory_deletion_receipts").select("id,user_id,deleted_at,status").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("whatsapp_account_links", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("whatsapp_account_links").select("id,user_id,tenant_id,phone_number_masked,status,sync_history_consent,memory_write_consent,linked_at,revoked_at,created_at,updated_at").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("chat_queries", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("chat_queries").select("id,user_id,query_text,created_at").eq("user_id", userId).order("id").range(start, end)),
+      readServiceScopedExportPages("assistant_access", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("assistant_access").select("user_id,assistant_id,granted_via,created_at").eq("user_id", userId).order("assistant_id").range(start, end)),
+      readServiceScopedExportPages("assistants", hasServiceRoleKey, omittedServiceRoleSections, (start, end) =>
+        ownerScopedClient.from("assistants").select("id,created_by,name,description,avatar_url,system_prompt,starter_questions,knowledge_tags,visibility,created_at,updated_at").eq("created_by", userId).order("id").range(start, end)),
     ]);
+
+    // chat_responses has no user_id column. Its owner scope is the set of
+    // query IDs just read from chat_queries for this authenticated user. Read
+    // only that set and project the user-facing response fields; never expose
+    // evaluator scores, confidence, flags, or judge reasoning.
+    let chatResponses: Array<Record<string, unknown>> | null = [];
+    if (!hasServiceRoleKey || chatQueries === null) {
+      omittedServiceRoleSections.push("chat_responses");
+      chatResponses = null;
+    } else {
+      const queryIds = Array.from(new Set(chatQueries
+        .map((row) => (row as { id?: unknown } | null)?.id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)));
+      for (let i = 0; i < queryIds.length; i += 200) {
+        const batch = queryIds.slice(i, i + 200);
+        const rows = await readServiceScopedExportPages(
+          "chat_responses",
+          hasServiceRoleKey,
+          omittedServiceRoleSections,
+          (start, end) => ownerScopedClient.from("chat_responses")
+            .select("id,query_id,response_text,citations,created_at")
+            .in("query_id", batch)
+            .order("query_id")
+            .order("created_at")
+            .order("id")
+            .range(start, end),
+        );
+        if (rows === null) {
+          chatResponses = null;
+          break;
+        }
+        chatResponses.push(...rows);
+      }
+    }
 
     let studyNotebookItems: unknown[] | null = [];
     if (studyNotebooks === null) {
@@ -335,6 +471,34 @@ export async function exportMyData(
       study_notebooks: studyNotebooks,
       study_notebook_items: studyNotebookItems,
       user_episodes: userEpisodes,
+      notes,
+      feedback_events: feedbackEvents,
+      guru_session_summaries: guruSessionSummaries,
+      chat_sessions: chatSessions,
+      user_healing_progress: userHealingProgress,
+      user_course_progress: userCourseProgress,
+      user_streaks: userStreaks,
+      user_retention_cards: userRetentionCards,
+      retention_events: retentionEvents,
+      exit_surveys: exitSurveys,
+      save_offers: saveOffers,
+      cancellations,
+      guru_core_memory: guruCoreMemory,
+      conversation_memories: conversationMemories,
+      user_personas: userPersonas,
+      user_scene_blocks: userSceneBlocks,
+      user_skills: userSkills,
+      canonical_memory_events: canonicalMemoryEvents,
+      memory_audit_events: memoryAuditEvents,
+      canonical_memory_compaction_snapshots: canonicalMemorySnapshots,
+      memory_compaction_snapshots: memoryCompactionSnapshots,
+      memory_deletion_receipts: memoryDeletionReceipts,
+      whatsapp_account_links: whatsappAccountLinks,
+      chat_queries: chatQueries,
+      chat_responses: chatResponses,
+      assistant_access: assistantAccess,
+      assistants,
+      not_exported_sections: NOT_EXPORTED_SECTIONS,
       ...(uniqueOmitted.length > 0
         ? { omitted_service_role_sections: uniqueOmitted }
         : {}),

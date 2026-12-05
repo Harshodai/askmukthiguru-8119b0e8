@@ -14,6 +14,9 @@ import { getAccessToken } from '@/lib/chat/auth';
 /** Neutral fallback shown only when the citation carries no real speaker —
  *  never a stand-in for an actual teacher's name. */
 const FALLBACK_SPEAKER_LABEL = 'Ekam teachings';
+// The controlled video dialog is rendered as a sibling of its trigger, so it
+// cannot rely on Radix DialogTrigger to remember which citation button opened it.
+const citationOpeners = new WeakMap<DiscourseCitation, HTMLElement>();
 
 export interface DiscourseCitation {
   index: number;
@@ -93,7 +96,13 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
         onClick={(event) => {
           if (openedByTouch.current && event.detail > 0) return;
           if (onOpenSearchModal) onOpenSearchModal(citation);
-          else onOpenVideoModal(citation);
+          else {
+            citationOpeners.set(citation, event.currentTarget);
+            // Safari can leave pointer-activated buttons unfocused; focusing the
+            // opener gives keyboard users a stable return point after dismissal.
+            event.currentTarget.focus({ preventScroll: true });
+            onOpenVideoModal(citation);
+          }
         }}
         aria-label={`Citation ${citation.index}: ${citation.title}`}
         className="mx-0.5 inline-flex h-9 min-w-9 sm:h-6 sm:min-w-6 items-center justify-center gap-0.5 rounded-md border border-saffron-gold/40 bg-saffron-gold/10 px-1 font-mono text-[10px] font-semibold text-ojas-ink touch-manipulation transition-colors hover:bg-saffron-gold/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
@@ -110,7 +119,11 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
       </button>}
       {onOpenSearchModal && <button
         type="button"
-        onClick={() => onOpenVideoModal(citation)}
+        onClick={(event) => {
+          citationOpeners.set(citation, event.currentTarget);
+          event.currentTarget.focus({ preventScroll: true });
+          onOpenVideoModal(citation);
+        }}
         aria-label={`Watch citation ${citation.index}: ${citation.title}`}
         className="inline-flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
@@ -180,6 +193,7 @@ export const DiscourseVideoModal: React.FC<{
   const [reportDetails, setReportDetails] = useState('');
   const [reportStatus, setReportStatus] = useState<'idle' | 'submitting' | 'submitted' | 'error'>('idle');
   const [reportErrorKey, setReportErrorKey] = useState<'chat.clipReport.failed' | 'chat.clipReport.signInRequired'>('chat.clipReport.failed');
+  const focusReturnTarget = useRef<HTMLElement | null>(null);
 
   const isDirectVideo = Boolean(
     citation?.url?.includes('/api/media/videos/') ||
@@ -297,7 +311,31 @@ export const DiscourseVideoModal: React.FC<{
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-2xl overflow-hidden rounded-3xl border-border/50 bg-card/95 p-0 shadow-2xl backdrop-blur-2xl">
+      <DialogContent
+        tabIndex={-1}
+        onOpenAutoFocus={(event) => {
+          // Prefer the exact citation control. The active-element fallback
+          // covers the other in-product video launchers.
+          const activeTarget = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+            ? document.activeElement
+            : null;
+          const citationOpener = citationOpeners.get(citation);
+          focusReturnTarget.current = citationOpener?.isConnected ? citationOpener : activeTarget;
+          citationOpeners.delete(citation);
+          event.preventDefault();
+          if (event.currentTarget instanceof HTMLElement) {
+            event.currentTarget.focus();
+          }
+        }}
+        onCloseAutoFocus={(event) => {
+          // This controlled dialog is opened by CitationBadge rather than a
+          // Radix DialogTrigger, so restore focus to the actual opener ourselves.
+          event.preventDefault();
+          focusReturnTarget.current?.focus();
+          focusReturnTarget.current = null;
+        }}
+        className="max-w-2xl overflow-hidden rounded-3xl border-border/50 bg-card/95 p-0 shadow-2xl backdrop-blur-2xl"
+      >
         {isDirectVideo ? (
           <div className="relative aspect-video w-full bg-black flex items-center justify-center">
             <video
@@ -333,6 +371,10 @@ export const DiscourseVideoModal: React.FC<{
             <iframe
               ref={iframeRef}
               className="h-full w-full"
+              // The cross-origin player cannot participate in the parent
+              // dialog's keyboard focus management. Keep it out of Tab order;
+              // the adjacent Open YouTube link remains the keyboard playback path.
+              tabIndex={-1}
               src={`https://www.youtube.com/embed/${videoId}?autoplay=1&cc_load_policy=1&start=${start}${endParam}&enablejsapi=1&origin=${encodeURIComponent(
                 typeof window !== 'undefined' ? window.location.origin : '',
               )}`}

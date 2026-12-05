@@ -60,6 +60,21 @@ interface LinkSearchModalProps {
   onPlayVideo?: (citation: Citation) => void;
 }
 
+/** Return focus to the persistent citation control after the inspector is
+ * replaced by the video dialog. The inspector's own Play Video button is
+ * removed during that transition, so it cannot serve as the return target. */
+export function focusCitationInspectorTrigger(
+  messageRoot: ParentNode,
+  index: number,
+  title?: string | null,
+): HTMLButtonElement | null {
+  const label = `Inspect passage ${index}: ${title}`;
+  const trigger = Array.from(messageRoot.querySelectorAll<HTMLButtonElement>('button[aria-label]'))
+    .find((button) => button.getAttribute('aria-label') === label);
+  trigger?.focus({ preventScroll: true });
+  return trigger ?? null;
+}
+
 function formatSeconds(sec: number): string {
   const mins = Math.floor(sec / 60);
   const remSec = Math.floor(sec % 60);

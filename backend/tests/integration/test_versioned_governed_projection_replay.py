@@ -25,7 +25,9 @@ from qdrant_client import QdrantClient, models
 
 from app import dependencies, telemetry_db
 from app.config import settings
+from domain.evidence_contract import CanonicalEvidenceRecord, SourceType, make_evidence_id
 from services.evidence_adapters.memgraph_projection import PROJECTION_CONSTRAINT
+from services.evidence_governance import EvidenceGovernanceStore
 
 TENANT = "versioned-replay-tenant"
 CORPUS = "versioned-replay-corpus"
@@ -50,24 +52,48 @@ def _clients():
     )
 
 
-def _register_reviewed_document(db, text: str, concept: str):
-    release = (
-        db.rpc(
-            "register_evidence_document",
-            {
-                "p_corpus_id": CORPUS,
-                "p_tenant_id": TENANT,
-                "p_source_url": SOURCE_URL,
-                "p_source_identity": SOURCE_IDENTITY,
-                "p_source_id": SOURCE_IDENTITY,
-                "p_title": "Synthetic versioned evidence",
-                "p_text": text,
-                "p_ranges": [[0, len(text)]],
-                "p_tags": ["versioned-replay"],
-            },
-        )
-        .execute()
-        .data
+def _register_reviewed_document(
+    db,
+    text: str,
+    concept: str,
+    *,
+    version: int = 1,
+    source_identity: str = SOURCE_IDENTITY,
+    source_url: str = SOURCE_URL,
+    teacher_id: str = "fixture-teacher",
+):
+    """Register through the production Postgres adapter, not a test-only RPC shortcut."""
+    checksum = hashlib.sha256(text.encode()).hexdigest()
+    span = CanonicalEvidenceRecord(
+        evidence_id=make_evidence_id(
+            source_id=source_identity,
+            source_version=str(version),
+            segment_version="1",
+            locator=f"chars:0-{len(text)}",
+            text_hash=checksum,
+        ),
+        source_id=source_identity,
+        source_type=SourceType.DOCUMENT,
+        source_title="Synthetic versioned evidence",
+        canonical_uri=source_url,
+        original_text=text,
+        source_version=str(version),
+        transcript_version=str(version),
+        segment_version="1",
+        chunker_version="boundary_v1:document_text_chars",
+        content_hash=checksum,
+        provenance={
+            "start_char": 0,
+            "end_char": len(text),
+            "tags": ["versioned-replay"],
+        },
+    )
+    release = EvidenceGovernanceStore(db).register_source(
+        corpus_id=CORPUS,
+        source_identity=source_identity,
+        tenant_id=TENANT,
+        source_checksum=checksum,
+        spans=[span],
     )
     [row] = (
         db.table("canonical_evidence")
@@ -83,7 +109,7 @@ def _register_reviewed_document(db, text: str, concept: str):
     db.table("evidence_speaker_reviews").insert(
         {
             "evidence_id": row["evidence_id"],
-            "teacher_id": "fixture-teacher",
+            "teacher_id": teacher_id,
             "reviewer_id": REVIEWER,
             "evidence_ref": "synthetic fixture attribution",
         }
@@ -115,7 +141,14 @@ def _register_reviewed_document(db, text: str, concept: str):
     return release, row
 
 
-def _assert_registry_coordinates(db, release: str, row: dict, text: str):
+def _assert_registry_coordinates(
+    db,
+    release: str,
+    row: dict,
+    text: str,
+    *,
+    source_identity: str = SOURCE_IDENTITY,
+):
     [source] = (
         db.table("source_releases")
         .select("release_version,content_checksum,source_identity,status")
@@ -123,12 +156,14 @@ def _assert_registry_coordinates(db, release: str, row: dict, text: str):
         .execute()
         .data
     )
-    assert source["source_identity"] == SOURCE_IDENTITY
+    assert source["source_identity"] == source_identity
     assert source["content_checksum"] == hashlib.sha256(text.encode()).hexdigest()
     assert row["source_version"] == str(source["release_version"])
     assert row["content_hash"] == hashlib.sha256(text.encode()).hexdigest()
     assert row["provenance"]["start_char"] == 0
     assert row["provenance"]["end_char"] == len(text)
+    assert row["provenance"]["locator"] == f"chars:0-{len(text)}"
+    assert row["provenance"]["tags"] == ["versioned-replay"]
     assert row["provenance"]["chunker_version"] == "boundary_v1:document_text_chars"
     return source
 
@@ -189,10 +224,19 @@ def test_canonical_commit_is_left_pending_for_a_new_projection_process(monkeypat
 
 def _attach_consumers(monkeypatch, db, qdrant, graph):
     monkeypatch.setattr(telemetry_db, "_get_client", lambda: db)
+
+    class FixtureEmbedding:
+        async def encode_single_full_async(self, _query):
+            return {"dense": VECTOR, "sparse": {}}
+
     monkeypatch.setattr(
         dependencies,
         "get_container",
-        lambda: SimpleNamespace(qdrant_client=qdrant, memgraph_driver=graph),
+        lambda: SimpleNamespace(
+            qdrant_client=qdrant,
+            memgraph_driver=graph,
+            embedding=FixtureEmbedding(),
+        ),
     )
     from services import embedding_service
 
@@ -243,9 +287,15 @@ def _active_projection_ids(db, qdrant, graph):
     return qdrant_active, graph_active, okf_active
 
 
-def _assert_all_active(db, qdrant, graph, evidence_id, release_id, version, checksum):
+def _assert_all_active(
+    db, qdrant, graph, evidence_id, release_id, version, checksum, *, expected_ids=None
+):
     qdrant_rows, graph_rows, okf_rows = _active_projection_ids(db, qdrant, graph)
-    assert set(qdrant_rows) == set(graph_rows) == set(okf_rows) == {evidence_id}
+    assert set(qdrant_rows) == set(graph_rows) == set(okf_rows)
+    if expected_ids is not None:
+        assert set(qdrant_rows) == expected_ids
+    else:
+        assert set(qdrant_rows) == {evidence_id}
     qpoint = qdrant_rows[evidence_id]
     assert qpoint["release_id"] == release_id
     assert qpoint["source_release_version"] == str(version)
@@ -254,7 +304,7 @@ def _assert_all_active(db, qdrant, graph, evidence_id, release_id, version, chec
     assert gpoint["release_id"] == release_id
     assert gpoint["source_version"] == str(version)
     assert gpoint["source_hash"] == checksum
-    [okf] = (
+    okf_rows = (
         db.rpc(
             "search_evidence_okf_projection",
             {
@@ -269,6 +319,7 @@ def _assert_all_active(db, qdrant, graph, evidence_id, release_id, version, chec
         .execute()
         .data
     )
+    okf = next(row for row in okf_rows if row["evidence_id"] == evidence_id)
     assert okf["evidence_id"] == evidence_id
     assert okf["source_version"] == str(version)
     assert okf["source_hash"] == checksum
@@ -278,7 +329,8 @@ def _assert_all_active(db, qdrant, graph, evidence_id, release_id, version, chec
     os.getenv("VERSIONED_EVIDENCE_REPLAY") != "1",
     reason="Requires the private disposable evidence Compose project",
 )
-def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotently(monkeypatch):
+@pytest.mark.asyncio
+async def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotently(monkeypatch):
     _enabled(monkeypatch)
     db, qdrant_context, graph = _clients()
     try:
@@ -286,6 +338,24 @@ def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotently(mon
         assert db.table("source_releases").select("id").eq("corpus_id", CORPUS).execute().data
         assert COLLECTION in {item.name for item in qdrant.get_collections().collections}
         assert qdrant.count(COLLECTION, exact=True).count == 0
+        reopened_store = EvidenceGovernanceStore(db)
+        [persisted_v1] = (
+            db.table("canonical_evidence")
+            .select("evidence_id,original_text")
+            .eq("source_id", SOURCE_IDENTITY)
+            .eq("source_version", "1")
+            .execute()
+            .data
+        )
+        assert reopened_store.get_original(persisted_v1["evidence_id"])["original_text"] == (
+            "Version one keeps its original governed wording."
+        )
+        assert (
+            reopened_store.resolve(
+                [persisted_v1["evidence_id"]], tenant_id=TENANT, corpus_id=CORPUS
+            )[persisted_v1["evidence_id"]].text
+            == persisted_v1["original_text"]
+        )
         task = _attach_consumers(monkeypatch, db, qdrant, graph)
         _drain(task)
         [v1] = (
@@ -308,17 +378,73 @@ def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotently(mon
         _assert_all_active(
             db, qdrant, graph, v1["evidence_id"], release1["id"], 1, release1["content_checksum"]
         )
+        from services.chat_evidence import retrieve_teaching_documents
+
+        scope = SimpleNamespace(tenant_id=TENANT, corpus_id=CORPUS, teacher_id=None)
+
+        async def normal_chat():
+            return await retrieve_teaching_documents(
+                "Which teaching explains attention?", scope, [], budget_s=8.0
+            )
+
+        # The real production chat retrieval function reads this disposable candidate collection.
+        docs, trace = await normal_chat()
+        assert {doc["evidence_id"] for doc in docs} == {v1["evidence_id"]}
+        assert trace["retrieved_count"] == 1
         # Replaying the actual worker is a no-op: no duplicate active canonical identities.
         _drain(task)
         assert _active_projection_ids(db, qdrant, graph)[0].keys() == {v1["evidence_id"]}
+
+        # A second reviewed teacher is independently discoverable in the same release set.
+        _teacher_b_release, teacher_b = _register_reviewed_document(
+            db,
+            "A second teacher offers a complementary reflection on attention.",
+            "attention",
+            source_identity="versioned-replay-source-teacher-b",
+            source_url="https://example.invalid/versioned-replay/teacher-b",
+            teacher_id="krishnaji",
+        )
+        _drain(task)
+        docs, _ = await normal_chat()
+        assert {doc["evidence_id"] for doc in docs} == {v1["evidence_id"], teacher_b["evidence_id"]}
+        assert {doc["teacher_id"] for doc in docs} == {"fixture-teacher", "krishnaji"}
+        _assert_all_active(
+            db,
+            qdrant,
+            graph,
+            teacher_b["evidence_id"],
+            _teacher_b_release,
+            1,
+            hashlib.sha256(teacher_b["original_text"].encode()).hexdigest(),
+            expected_ids={v1["evidence_id"], teacher_b["evidence_id"]},
+        )
 
         release2, v2 = _register_reviewed_document(
             db,
             "Version two corrects the wording and keeps its own source coordinates.",
             "listening",
+            version=2,
         )
         second_text = v2["original_text"]
         source2 = _assert_registry_coordinates(db, release2, v2, second_text)
+        # Activation updates Postgres before the outbox has replaced the old Qdrant point.
+        # The normal runtime resolver must exclude stale v1 even while it is still searchable.
+        stale_points, _ = qdrant.scroll(
+            COLLECTION,
+            scroll_filter=models.Filter(
+                must=[
+                    models.FieldCondition(
+                        key="evidence_id", match=models.MatchValue(value=v1["evidence_id"])
+                    )
+                ]
+            ),
+            with_payload=True,
+            with_vectors=True,
+            limit=10,
+        )
+        assert stale_points and stale_points[0].payload["domain_rights_status"] == "licensed"
+        docs_before_projection, _ = await normal_chat()
+        assert {doc["evidence_id"] for doc in docs_before_projection} == {teacher_b["evidence_id"]}
         _drain(task)
         assert source2["release_version"] == 2
         original = (
@@ -333,24 +459,42 @@ def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotently(mon
         assert original["source_version"] == "1"
         assert original["release_id"] == release1["id"]
         _assert_all_active(
-            db, qdrant, graph, v2["evidence_id"], release2, 2, source2["content_checksum"]
+            db,
+            qdrant,
+            graph,
+            v2["evidence_id"],
+            release2,
+            2,
+            source2["content_checksum"],
+            expected_ids={v2["evidence_id"], teacher_b["evidence_id"]},
         )
         assert not _active_projection_ids(db, qdrant, graph)[0].get(v1["evidence_id"])
+        docs_after_projection, _ = await normal_chat()
+        assert {doc["evidence_id"] for doc in docs_after_projection} == {
+            v2["evidence_id"],
+            teacher_b["evidence_id"],
+        }
 
         db.rpc(
             "withdraw_evidence_release",
             {"p_release_id": release2, "p_reason": "synthetic versioned replay withdrawal"},
         ).execute()
+        # Likewise, withdrawal is effective immediately through canonical DB resolution,
+        # before asynchronous projections have consumed the tombstone.
+        docs_before_withdrawal_projection, _ = await normal_chat()
+        assert {doc["evidence_id"] for doc in docs_before_withdrawal_projection} == {
+            teacher_b["evidence_id"]
+        }
         _drain(task)
         qdrant_rows, graph_rows, okf_rows = _active_projection_ids(db, qdrant, graph)
-        assert not qdrant_rows and not graph_rows and not okf_rows
+        assert set(qdrant_rows) == set(graph_rows) == set(okf_rows) == {teacher_b["evidence_id"]}
         points, _ = qdrant.scroll(COLLECTION, with_payload=True, with_vectors=True, limit=100)
         tombstones = {point.payload["evidence_id"]: point for point in points}
-        assert set(tombstones) == {v1["evidence_id"], v2["evidence_id"]}
-        assert all(
-            point.payload["domain_rights_status"] == "unverified" for point in tombstones.values()
-        )
-        assert all(not point.vector for point in tombstones.values())
+        assert {v1["evidence_id"], v2["evidence_id"], teacher_b["evidence_id"]} <= set(tombstones)
+        for evidence_id in (v1["evidence_id"], v2["evidence_id"]):
+            assert tombstones[evidence_id].payload["domain_rights_status"] == "unverified"
+            assert not tombstones[evidence_id].vector
+        assert tombstones[teacher_b["evidence_id"]].payload["domain_rights_status"] == "licensed"
         with graph.session() as session:
             remaining = list(
                 session.run(
@@ -359,8 +503,16 @@ def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotently(mon
                     tenant=TENANT,
                 )
             )
-        assert {row["evidence_id"] for row in remaining} == {v1["evidence_id"], v2["evidence_id"]}
-        assert all(row["release_status"] is None for row in remaining)
+        assert {row["evidence_id"] for row in remaining} == {
+            v1["evidence_id"],
+            v2["evidence_id"],
+            teacher_b["evidence_id"],
+        }
+        assert all(
+            row["release_status"] is None
+            for row in remaining
+            if row["evidence_id"] in {v1["evidence_id"], v2["evidence_id"]}
+        )
         history = (
             db.table("canonical_evidence")
             .select("evidence_id,release_id,source_version,original_text")
@@ -375,7 +527,7 @@ def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotently(mon
             (v2["evidence_id"], "2", second_text),
         }
         _drain(task)
-        assert not _active_projection_ids(db, qdrant, graph)[0]
+        assert _active_projection_ids(db, qdrant, graph)[0].keys() == {teacher_b["evidence_id"]}
     finally:
         graph.close()
         qdrant_context.__exit__(None, None, None)
