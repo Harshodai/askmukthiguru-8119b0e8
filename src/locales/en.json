@@ -3016,6 +3016,8 @@
       "projectsReadOnly": "Projects are read-only."
     },
     "workspace": {
+      "viewExpired": "This research view expired. Reopen it to check current evidence access.",
+      "viewNeedsReopen": "Evidence access changed. Reopen this research view to continue.",
       "error": "The request could not be completed.",
       "title": "Research collections",
       "description": "Group saved dossiers or evidence IDs and compare them. Evidence is re-checked on every view, and withdrawn sources disappear.",

@@ -2521,6 +2521,8 @@
   "editorial.organizations.projectError": "c56afd13044d",
   "editorial.organizations.discoveryError": "7361d5688b1b",
   "editorial.organizations.projectsReadOnly": "64cccec6bf6e",
+  "editorial.workspace.viewExpired": "dac2a1d80da9",
+  "editorial.workspace.viewNeedsReopen": "5263deb381e5",
   "editorial.workspace.error": "4c9681ac326d",
   "editorial.workspace.title": "828012cbfef5",
   "editorial.workspace.description": "b4ebbebf0710",
