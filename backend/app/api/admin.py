@@ -2919,6 +2919,18 @@ async def ingest_book_endpoint(
     (baked in via Dockerfile.railway's `COPY backend/ .`); runs in
     celery-worker so LightRAG can reach Neo4j over Railway's internal network.
     """
+    if (
+        settings.canonical_evidence_document_intake_enabled
+        or settings.canonical_evidence_timed_caption_intake_enabled
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Legacy book ingestion is unavailable while canonical evidence intake is enabled; "
+                "use the governed canonical evidence workflow."
+            ),
+        )
+
     from tasks.ingest_tasks import ingest_book_task
 
     task = ingest_book_task.apply_async(args=[json_path, collection])

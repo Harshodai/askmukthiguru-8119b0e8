@@ -1,5 +1,12 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 5, 2026 — Deletion receipt timestamps must be timezone-aware
+
+### L-ERASURE-RECEIPT-TIMEZONE-BEFORE-RESTORE-FENCE-1 (2026-12-05). Validate persisted receipt time before it can advance an external restore fence.
+- **What:** A persisted deletion receipt could contain a naïve ISO timestamp. Raising after assigning it still left a non-null value that reached the high-water mirror, where host-local timezone interpretation could advance the fence incorrectly.
+- **Fix:** Parse into a temporary value, require a timezone and offset, and only then pass it to the restore marker. Apply the same check to ordinary and admin erasure paths; tests assert naïve timestamps never call the mirror.
+- **Rule:** Treat timestamps crossing service boundaries as untrusted. Validate awareness before assigning state used by a later side effect, and test that rejected values do not reach that side effect.
+
 ## Dec 5, 2026 — Canonical first-person writes and governed uploads
 
 ### L-FIRST-PERSON-DB-GUARD-MUST-BIND-ALL-FIELDS-1 (2026-12-05). Validate the entire first-person evidence envelope at the shared database write boundary.
@@ -1484,6 +1491,18 @@ Report: `docs/analysis/ENGINEERING_READINESS_AUDIT_2026-11-13.md`.
 - **Fix:** healthcheck `timeout: 20s` (`backend/docker-compose.yml`). Deep check and autoheal unchanged. Pinned by `backend/tests/test_health_timeout_contract.py`, which fails if the timeout is not above the handler's bound.
 - **Rule:** a container healthcheck timeout must exceed every bound the probed endpoint can take. Put the number in one place and test the relation.
 - **Open:** the root cause of the long deep-check time under load is not yet measured. Sample `/api/health` latency during the next capture before calling the stall fixed.
+
+## Dec 5, 2026 — Account erasure and governed ingestion boundary review
+
+### L-ERASURE-STATUS-MUST-INCLUDE-EVERY-LOCAL-STORE-1. Account erasure is incomplete until each configured local data plane is scrubbed or its failure is reported.
+- **What:** ordinary account erasure reached database, vector, graph and cache paths but did not call the local compliance JSONL scrub. The logger also had append/rewrite, fallback-directory and retry-order edge cases; an unavailable directory could look like an empty file set.
+- **Fix:** account erasure now invokes log scrubbing and records its count. Logger append, rewrite and retention share a lock, directory enumeration errors fail closed, retries use internal pseudonym-aware metadata and event time, and raw caller session IDs are not stored.
+- **Rule:** deletion completion must be based on every configured store's verified result. A linkable hash is pseudonymization, not anonymization; record retention and all non-local processors/backups remain separate decisions and evidence.
+
+### L-GOVERNED-INGESTION-CHECKS-WRITERS-AND-QUEUED-JOBS-1. Route checks alone cannot stop already queued or direct writer calls.
+- **What:** client collection overrides, direct book/federated writers, and API/worker feature-flag mismatches could reach legacy paths outside the intended canonical source workflow.
+- **Fix:** governed/production boundaries now reject unsafe collection overrides and unsupported PDF/book/federated paths at routes, Celery tasks and direct writer entry points; policy refusals are terminal and update the correct queued job.
+- **Rule:** enforce governance at the final write boundary and bind queue intent to the worker's active configuration. This is a fail-closed guard, not proof that all source adapters share one canonical lifecycle.
 
 
 > **Older lessons are archived** (2026-11-07, "lessons.md archive"): everything below this line was moved, unchanged, to `docs/agent/lessons-archive/lessons-archive-2026-11-07.md` (with Nov 12 entries archived in `docs/agent/lessons-archive/lessons-archive-2026-11-30.md`). Look an ID up with

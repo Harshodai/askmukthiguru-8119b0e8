@@ -297,7 +297,24 @@ async def ingest_raw_text_endpoint(
 
     import unicodedata
 
-    governed = settings.canonical_evidence_document_intake_enabled and not body.qdrant_collection
+    governed = settings.canonical_evidence_document_intake_enabled
+    tenant_id = None
+    if body.qdrant_collection is not None and (settings.is_production or governed):
+        raise HTTPException(
+            status_code=400,
+            detail="Collection overrides are unavailable in production or governed document intake.",
+        )
+    if governed:
+        app_metadata = user.get("app_metadata")
+        tenant_id = user.get("tenant_id") or (
+            app_metadata.get("tenant_id") if isinstance(app_metadata, dict) else None
+        )
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Governed document ingestion requires an explicit tenant identity.",
+            )
+        tenant_id = tenant_id.strip()
     text = body.text or ""
     if not governed:
         text = unicodedata.normalize("NFC", text.replace("\x00", "")).strip()
@@ -393,9 +410,8 @@ async def ingest_raw_text_endpoint(
     dispatch_kwargs = {"task_id": job_id} if job_id else {}
     task_kwargs = {"qdrant_collection": body.qdrant_collection}
     if governed:
-        from services.tenant_context import get_tenant_id_from_user
-
-        task_kwargs["tenant_id"] = get_tenant_id_from_user(user)
+        task_kwargs["tenant_id"] = tenant_id
+        task_kwargs["require_governed"] = True
 
     ingest_document_task.apply_async(
         args=[text, source_url, title, tag_list, body.max_accuracy, job_id, speaker],
@@ -428,6 +444,12 @@ async def ingest_upload_endpoint(
     """Upload a PDF directly (no public URL required) and ingest it (Admin only)."""
     if not user.get("is_superuser", False):
         raise HTTPException(status_code=403, detail="Admin access required")
+
+    if settings.canonical_evidence_document_intake_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="PDF upload is unavailable while governed document intake is enabled.",
+        )
 
     filename = file.filename or "upload.pdf"
     if not filename.lower().endswith(".pdf"):
@@ -1075,6 +1097,20 @@ async def ingest_federated_endpoint(
         raise HTTPException(status_code=404, detail="Not found")
     if not user.get("is_superuser", False):
         raise HTTPException(status_code=403, detail="Admin access required")
+    if (
+        settings.canonical_evidence_document_intake_enabled
+        or settings.canonical_evidence_timed_caption_intake_enabled
+    ):
+        # This engine writes directly to Qdrant/Memgraph and has no canonical
+        # source identity, tenant, timed-coordinate, or rights lifecycle yet.
+        # Refuse before source inspection or engine construction.
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Federated ingestion is unavailable while canonical evidence intake is enabled; "
+                "use the governed canonical evidence workflow."
+            ),
+        )
 
     source_ref = _validate_federated_source(body.source_type, body.source_ref)
 

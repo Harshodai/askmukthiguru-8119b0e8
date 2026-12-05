@@ -1515,6 +1515,26 @@ async def erase_all_memory(
     else:
         _unavailable("second_brain")
 
+    # The account purge calls this same erasure path. Local compliance files
+    # can contain records from older releases, so completion requires the
+    # logger to confirm its scrub even when the other stores were already empty.
+    compliance_logger = getattr(container, "compliance_logger", None)
+    pseudonymize = getattr(compliance_logger, "pseudonymize_user", None)
+    if not callable(pseudonymize):
+        _unavailable("compliance_audit_logs")
+    else:
+        try:
+            scrubbed = await asyncio.to_thread(pseudonymize, user_id)
+            if type(scrubbed) is not int or scrubbed < 0:
+                raise ValueError("invalid audit scrub count")
+            counts["compliance_audit_logs"] = scrubbed
+        except Exception as exc:
+            counts["compliance_audit_logs"] = 0
+            failures.append("compliance_audit_logs: Operation failed")
+            # Neither the identity nor filesystem exception text belongs in a
+            # newly written log; the receipt gives the user a retryable result.
+            logger.error("Compliance audit erasure failed (%s)", type(exc).__name__)
+
     status = "completed" if not failures else "partial_failure"
     receipt: dict[str, Any] = {
         "user_id": user_id,
@@ -1522,31 +1542,51 @@ async def erase_all_memory(
         "store_counts": counts,
         "status": status,
     }
-    if outbox is not None and record_receipt:
-        receipt = await outbox.write_deletion_receipt(
-            user_id=user_id,
-            tenant_id=receipt_tenant_id,
-            store_counts=counts,
-            status=status,
-            error="; ".join(failures) if failures else None,
-        )
-        # Mirror the receipt time to the external ledger mark so a later
-        # Postgres rollback is detected at startup (restore_fence finding a).
-        # Logged, not raised: the erasure has already happened, and failing the
-        # request now would tell the user it did not.
+    receipt_timestamp = None
+    if record_receipt:
         try:
+            if outbox is None or not callable(getattr(outbox, "write_deletion_receipt", None)):
+                raise RuntimeError("deletion receipt adapter unavailable")
+            persisted = await outbox.write_deletion_receipt(
+                user_id=user_id,
+                tenant_id=receipt_tenant_id,
+                store_counts=counts,
+                status=status,
+                error="; ".join(failures) if failures else None,
+            )
+            if (
+                not isinstance(persisted, dict)
+                or not persisted.get("id")
+                or not persisted.get("deleted_at")
+                or persisted.get("status") != status
+            ):
+                raise ValueError("deletion receipt persistence was not confirmed")
             from datetime import datetime
 
+            parsed_timestamp = datetime.fromisoformat(
+                str(persisted["deleted_at"]).replace("Z", "+00:00")
+            )
+            if parsed_timestamp.tzinfo is None or parsed_timestamp.utcoffset() is None:
+                raise ValueError("deletion receipt timestamp is not timezone-aware")
+            receipt_timestamp = parsed_timestamp
+            receipt = persisted
+        except Exception as exc:
+            failures.append("deletion_receipt: Persistence not confirmed")
+            status = "partial_failure"
+            receipt["status"] = status
+            logger.error("Erasure receipt could not be verified (%s)", type(exc).__name__)
+    if receipt_timestamp is not None:
+        # Mirror the receipt time to the external ledger mark so a later
+        # Postgres rollback is detected at startup (restore_fence finding a).
+        # A failed mirror is degraded restore detection, but the database row
+        # itself is confirmed and remains the source of the high-water mark.
+        try:
             from services.personalization.restore_fence import record_ledger_high_water
 
-            raw_ts = receipt.get("deleted_at")
-            if not raw_ts:
-                # Never substitute the app clock: a skewed clock would push the
-                # external mark past the DB's own and falsely fence on restart.
-                raise ValueError("receipt row carried no deleted_at")
-            deleted_at = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
             await asyncio.to_thread(
-                record_ledger_high_water, getattr(settings, "redis_url", None), deleted_at
+                record_ledger_high_water,
+                getattr(settings, "redis_url", None),
+                receipt_timestamp,
             )
         except Exception as exc:
             logger.error(

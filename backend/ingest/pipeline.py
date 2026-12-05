@@ -1586,11 +1586,15 @@ class IngestionPipeline:
         testing against a non-default collection without affecting live traffic.
         """
 
-        if (
-            settings.canonical_evidence_document_intake_enabled
-            and not qdrant_collection
-            and content_type == "document"
+        if qdrant_collection is not None and (
+            settings.is_production or settings.canonical_evidence_document_intake_enabled
         ):
+            raise SafeIngestionAbort("Production or canonical intake forbids collection overrides")
+        if settings.canonical_evidence_document_intake_enabled:
+            if content_type != "document":
+                raise SafeIngestionAbort(
+                    "Canonical intake does not support this raw text content type"
+                )
             if not isinstance(tenant_id, str) or not tenant_id.strip():
                 raise SafeIngestionAbort("Canonical document intake requires an explicit tenant")
             tenant_id = tenant_id.strip()

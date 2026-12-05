@@ -56,6 +56,9 @@ def classify_ingest_error(error: BaseException) -> str:
     if "no speech detected" in msg:
         return "no_speech"
     permanent_signals = [
+        "ingestion is disabled while canonical evidence intake is enabled",
+        "document intake governance mismatch",
+        "governed document intake requires a tenant",
         "extraction failed",
         "no transcript",
         "private video",
@@ -84,11 +87,16 @@ class AsyncTask(Task):
             #   orchestrate_ingestion(video_url, language, metadata, job_id, tags, …) → args[3]
             #   ingest_playlist(playlist_url, language, tags, job_id)                → args[3]
             #   playlist_complete(results, playlist_url, parent_job_id, total_count) → args[2]
+            #   ingest_document_task(text, source_url, title, tags, max_accuracy, job_id) → args[5]
             #
             # Use self.name to avoid ambiguity; fall back to None rather than
             # scanning and risking a serialised metadata/tags string being used.
             task_name = self.name or ""
-            if "playlist_complete" in task_name:
+            if "ingest_document_task" in task_name:
+                candidate = args[5] if len(args) > 5 else None
+            elif "ingest_book_task" in task_name:
+                candidate = args[2] if len(args) > 2 else None
+            elif "playlist_complete" in task_name:
                 candidate = args[2] if len(args) > 2 else None
             else:
                 # orchestrate_ingestion and ingest_playlist both put job_id at index 3
@@ -141,6 +149,18 @@ def ingest_book_task(
     Railway network -- the host-side scripts/ingestion/bulk_ingest_async.py
     path can only reach the public Qdrant proxy, not Neo4j's bolt port.
     """
+    if (
+        settings.canonical_evidence_document_intake_enabled
+        or settings.canonical_evidence_timed_caption_intake_enabled
+    ):
+        # RuntimeError is deliberately outside RETRYABLE_INGEST_ERRORS: governed
+        # mode cannot safely replay this legacy writer until it has a canonical
+        # source/rights/timing contract.
+        raise RuntimeError(
+            "Legacy book ingestion is disabled while canonical evidence intake is enabled; "
+            "use the governed canonical evidence workflow."
+        )
+
     logger.info(f"Ingesting book: {json_path} -> {collection}")
     if job_id:
         update_job_progress(job_id, "running", progress_pct=10, worker_id=self.request.hostname)
@@ -367,12 +387,23 @@ def ingest_document_task(
     assistant_slug: Optional[str] = None,
     qdrant_collection: Optional[str] = None,
     tenant_id: Optional[str] = None,
+    require_governed: bool = False,
 ) -> dict[str, Any]:
     """Ingest already-extracted document text (e.g. an uploaded PDF or local transcript) through the
     full pipeline: hierarchical chunking, embed, Qdrant, RAPTOR, LightRAG, OKF.
 
     qdrant_collection: write to this collection instead of the live default —
     for isolated testing without touching what production chat retrieves from."""
+    governed = settings.canonical_evidence_document_intake_enabled
+    if require_governed != governed:
+        raise RuntimeError("Document intake governance mismatch between dispatch and worker")
+    if governed and (
+        qdrant_collection is not None or not isinstance(tenant_id, str) or not tenant_id.strip()
+    ):
+        raise RuntimeError(
+            "Governed document intake requires a tenant and forbids collection overrides"
+        )
+
     logger.info(f"Ingesting uploaded document: {source_url} (Speaker: {speaker})")
 
     if job_id:

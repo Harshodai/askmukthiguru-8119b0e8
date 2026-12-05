@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.api import compliance
 from services.tenant_context import set_tenant_from_request
@@ -27,6 +28,13 @@ def container(monkeypatch):
     lookup = c.supabase.table.return_value.select.return_value.eq.return_value
     lookup.order.return_value.range.return_value.execute.return_value.data = []
     c.memory_service.purge_all_user_data = AsyncMock(return_value={"qdrant": 3})
+    c.compliance_logger.pseudonymize_user.return_value = 0
+    c.compliance_logger.list_recent_failed_tenants_for_user.return_value = set()
+    c.memory_outbox.write_deletion_receipt.side_effect = lambda **kwargs: {
+        **kwargs,
+        "id": "receipt",
+        "deleted_at": "2026-12-05T00:00:00+00:00",
+    }
     monkeypatch.setattr(compliance, "get_container", lambda: c)
     return c
 
@@ -36,6 +44,95 @@ def test_purge_runs_and_completion_is_recorded(container):
     container.memory_service.purge_all_user_data.assert_awaited_once_with("u-1")
     assert out["status"] == "deletion_completed" and out["result"] == {"qdrant": 3}
     assert container.compliance_logger.write_record.call_args.args[0]["status"] == "completed"
+    container.compliance_logger.pseudonymize_user.assert_called_once_with("u-1")
+    assert container.memory_outbox.write_deletion_receipt.call_args.kwargs["status"] == "completed"
+    assert (
+        container.memory_outbox.write_deletion_receipt.call_args.kwargs["store_counts"][
+            "compliance_audit_logs"
+        ]
+        == 0
+    )
+
+
+def test_purge_does_not_start_without_audit_erasure_support(container):
+    container.compliance_logger.pseudonymize_user = None
+    with pytest.raises(HTTPException) as exc:
+        _call(container)
+    assert exc.value.status_code == 503
+    container.memory_service.purge_all_user_data.assert_not_awaited()
+    container.memory_outbox.write_deletion_receipt.assert_not_called()
+
+
+def test_audit_erasure_failure_is_recorded_as_incomplete_not_completed(container):
+    container.compliance_logger.pseudonymize_user.side_effect = OSError("private path")
+    with pytest.raises(HTTPException) as exc:
+        _call(container)
+    assert exc.value.status_code == 502
+    assert "private path" not in exc.value.detail
+    assert (
+        container.memory_outbox.write_deletion_receipt.call_args.kwargs["status"]
+        == "partial_failure"
+    )
+    record = container.compliance_logger.write_record.call_args.args[0]
+    assert record["status"] == "purge_incomplete"
+    assert record["failed_tenants"] == {"test-tenant": "audit_scrub_failed"}
+
+
+def test_missing_persisted_receipt_does_not_report_deletion_complete(container):
+    container.memory_outbox.write_deletion_receipt.side_effect = None
+    container.memory_outbox.write_deletion_receipt.return_value = {
+        "user_id": "u-1",
+        "tenant_id": "*",
+        "status": "completed",
+        "store_counts": {},
+    }
+    with pytest.raises(HTTPException) as exc:
+        _call(container)
+    assert exc.value.status_code == 502
+    assert "deletion receipt" not in str(exc.value.detail).lower()
+    record = container.compliance_logger.write_record.call_args.args[0]
+    assert record["status"] == "purge_incomplete"
+    assert record["failed_tenants"] == {"test-tenant": "deletion_receipt_failed"}
+
+
+def test_naive_receipt_timestamp_does_not_advance_restore_fence(container, monkeypatch):
+    container.memory_outbox.write_deletion_receipt.side_effect = None
+    container.memory_outbox.write_deletion_receipt.return_value = {
+        "id": "receipt",
+        "deleted_at": "2026-12-05T00:00:00",
+        "status": "completed",
+    }
+    ledger_calls = []
+    monkeypatch.setattr(
+        "services.personalization.restore_fence.record_ledger_high_water",
+        lambda *args: ledger_calls.append(args),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        _call(container)
+
+    assert exc.value.status_code == 502
+    assert ledger_calls == []
+    record = container.compliance_logger.write_record.call_args.args[0]
+    assert record["failed_tenants"] == {"test-tenant": "deletion_receipt_failed"}
+
+
+def test_restore_fence_connection_failure_is_recorded_as_incomplete(container, monkeypatch):
+    def fail_mirror(*_args):
+        raise RedisConnectionError("private Redis endpoint")
+
+    monkeypatch.setattr(
+        "services.personalization.restore_fence.record_ledger_high_water", fail_mirror
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        _call(container)
+
+    assert exc.value.status_code == 502
+    assert "private Redis endpoint" not in str(exc.value.detail)
+    record = container.compliance_logger.write_record.call_args.args[0]
+    assert record["status"] == "purge_incomplete"
+    assert record["failed_tenants"] == {"test-tenant": "deletion_receipt_failed"}
 
 
 def test_purge_failure_is_recorded_and_not_reported_as_done(container):
@@ -228,13 +325,7 @@ def test_tenant_override_can_retry_previously_failed_tenant(container):
         {"tenant_id": "tenant-a"}
     ]
     container.supabase = mock_client
-    container.compliance_logger.list_sessions_for_user.return_value = [
-        {
-            "action": "gdpr_deletion_request",
-            "status": "purge_incomplete",
-            "failed_tenants": {"tenant-b": "RuntimeError"},
-        }
-    ]
+    container.compliance_logger.list_recent_failed_tenants_for_user.return_value = {"tenant-b"}
 
     captured_tenants = []
 
@@ -264,15 +355,7 @@ def test_non_purge_records_do_not_shadow_last_failed_tenant(container):
         {"tenant_id": "tenant-a"}
     ]
     container.supabase = mock_client
-    container.compliance_logger.list_sessions_for_user.return_value = [
-        {
-            "action": "gdpr_deletion_request",
-            "status": "purge_incomplete",
-            "failed_tenants": {"tenant-b": "RuntimeError"},
-        },
-        {"action": "gdpr_deletion_request", "status": "pending"},
-        {"action": "gdpr_deletion_request", "status": "tenant_lookup_failed"},
-    ]
+    container.compliance_logger.list_recent_failed_tenants_for_user.return_value = {"tenant-b"}
 
     captured_tenants = []
 
@@ -300,14 +383,7 @@ def test_completed_purge_supersedes_older_failed_tenant(container):
         {"tenant_id": "tenant-a"}
     ]
     container.supabase = mock_client
-    container.compliance_logger.list_sessions_for_user.return_value = [
-        {
-            "action": "gdpr_deletion_request",
-            "status": "purge_incomplete",
-            "failed_tenants": {"tenant-b": "RuntimeError"},
-        },
-        {"action": "gdpr_deletion_request", "status": "completed"},
-    ]
+    container.compliance_logger.list_recent_failed_tenants_for_user.return_value = set()
 
     req = MagicMock()
     req.query_params = {"tenant_id": "tenant-b"}
@@ -328,13 +404,7 @@ def test_retry_after_purge_incomplete_without_override_includes_failed_tenants(c
         {"tenant_id": "tenant-a"}
     ]
     container.supabase = mock_client
-    container.compliance_logger.list_sessions_for_user.return_value = [
-        {
-            "action": "gdpr_deletion_request",
-            "status": "purge_incomplete",
-            "failed_tenants": {"tenant-b": "RuntimeError"},
-        }
-    ]
+    container.compliance_logger.list_recent_failed_tenants_for_user.return_value = {"tenant-b"}
 
     captured_tenants: list[str] = []
 

@@ -223,9 +223,19 @@ async def ingest_book(json_path: str, collection: str) -> dict[str, Any]:
 
     Returns a summary dict: {chunks_indexed, lightrag_chunks_ok, lightrag_chunks_failed}.
     """
+    from app.config import settings
+
+    if (
+        settings.canonical_evidence_document_intake_enabled
+        or settings.canonical_evidence_timed_caption_intake_enabled
+    ):
+        raise RuntimeError(
+            "Legacy book ingestion is disabled while canonical evidence intake is enabled; "
+            "use a governed intake path"
+        )
+
     import time as _time
 
-    from app.config import settings
     from app.dependencies import get_container
     from app.telemetry_db import log_ingestion_run
     from services.embedding_service import get_embedding_service

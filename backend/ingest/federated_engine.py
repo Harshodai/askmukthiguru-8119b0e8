@@ -11,6 +11,8 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any
 
+from app.config import settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -218,6 +220,17 @@ class FederatedDataSourceIngestionEngine:
         self.embedder = embedder
 
     def ingest_source(self, source_type: str, source_ref: str, **kwargs: Any) -> dict[str, Any]:
+        if (
+            settings.canonical_evidence_document_intake_enabled
+            or settings.canonical_evidence_timed_caption_intake_enabled
+        ):
+            # Protect direct callers too; fetching can itself access external or
+            # private source data, so refuse before adapter lookup or execution.
+            raise RuntimeError(
+                "Federated ingestion is disabled while canonical evidence intake is enabled; "
+                "use the governed canonical evidence workflow."
+            )
+
         adapter = self.adapters.get(source_type)
         if not adapter:
             raise ValueError(f"Unknown source type: {source_type}")

@@ -21,9 +21,7 @@ import inspect
 import logging
 from typing import Any, Optional
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from postgrest.exceptions import APIError
 
 from app.config import settings
 from app.core.limiter import limiter
@@ -198,7 +196,9 @@ async def get_audit_sessions(
     Prompts are returned as SHA-256 hashes only — no plaintext is exposed.
     """
     container = get_container()
-    records = container.compliance_logger.list_sessions_for_user(user_id, days=days)
+    records = await asyncio.to_thread(
+        container.compliance_logger.list_sessions_for_user, user_id, days=days
+    )
     return {
         "user_id": user_id,
         "days_queried": days,
@@ -232,7 +232,7 @@ async def get_audit_stats(
     return {"files": stats, "total_files": len(stats)}
 
 
-def _recent_failed_tenants(container: Any, user_id: str) -> set[str]:
+async def _recent_failed_tenants(container: Any, user_id: str) -> set[str]:
     """Tenants recorded as failed by this user's most recent deletion attempt.
 
     A partially failed purge can delete some tenant's rows while another tenant
@@ -240,31 +240,16 @@ def _recent_failed_tenants(container: Any, user_id: str) -> set[str]:
     allowed even though the lookup now sees only the surviving tenant.
     """
     logger_obj = getattr(container, "compliance_logger", None)
-    if logger_obj is None or not hasattr(logger_obj, "list_sessions_for_user"):
+    lookup = getattr(logger_obj, "list_recent_failed_tenants_for_user", None)
+    if not callable(lookup):
         return set()
     try:
-        records = logger_obj.list_sessions_for_user(user_id)
+        tenants = await asyncio.to_thread(lookup, user_id)
     except Exception:
         return set()
-    if not isinstance(records, list):
+    if not isinstance(tenants, (set, list, tuple)):
         return set()
-    # ``list_sessions_for_user`` reads append-only date files in ascending order,
-    # so reversing the list checks the newest record first.
-    eligible_statuses = {"completed", "purge_failed", "purge_incomplete"}
-    for record in reversed(records):
-        if not isinstance(record, dict) or record.get("action") != "gdpr_deletion_request":
-            continue
-        if record.get("status") not in eligible_statuses:
-            # A lookup/pending record says nothing about a purge outcome and must
-            # not shadow the latest completed or failed purge.
-            continue
-        failed = record.get("failed_tenants")
-        if isinstance(failed, dict):
-            return {str(tenant) for tenant in failed}
-        if isinstance(failed, list):
-            return {str(tenant) for tenant in failed}
-        return set()
-    return set()
+    return {tenant.strip() for tenant in tenants if isinstance(tenant, str) and tenant.strip()}
 
 
 async def _resolve_target_tenant(
@@ -343,7 +328,7 @@ async def _resolve_target_tenant(
             detail=f"Target tenant could not be resolved (tenant_lookup_failed:{last_exc_name})",
         )
 
-    recent_failed = _recent_failed_tenants(container, user_id)
+    recent_failed = await _recent_failed_tenants(container, user_id)
     candidate_tenants = found_tenants | recent_failed
 
     if candidate_tenants:
@@ -394,6 +379,14 @@ async def request_data_deletion(
     recorded and returned as a 502, never reported as done.
     """
     container = get_container()
+    compliance_logger = getattr(container, "compliance_logger", None)
+    write_audit_record = getattr(compliance_logger, "write_record", None)
+    pseudonymizer = getattr(compliance_logger, "pseudonymize_user", None)
+    if not callable(write_audit_record) or not callable(pseudonymizer):
+        raise HTTPException(
+            status_code=503,
+            detail="Purge is unavailable because audit erasure cannot be verified.",
+        )
     base = {
         "ts": _dt.datetime.now(_dt.UTC).isoformat(),
         "action": "gdpr_deletion_request",
@@ -402,8 +395,9 @@ async def request_data_deletion(
     try:
         target_tenants = await _resolve_target_tenant(container, user_id, request, _admin)
     except HTTPException as exc:
-        container.compliance_logger.write_record(
-            {**base, "status": "tenant_lookup_failed", "note": exc.detail}
+        await asyncio.to_thread(
+            write_audit_record,
+            {**base, "status": "tenant_lookup_failed", "note": exc.detail},
         )
         raise
 
@@ -411,8 +405,13 @@ async def request_data_deletion(
     base["tenant_ids"] = target_tenants
     memory_service = getattr(container, "memory_service", None)
     if memory_service is None:
-        container.compliance_logger.write_record(
-            {**base, "status": "pending", "note": "Memory service unavailable; purge not run."}
+        await asyncio.to_thread(
+            write_audit_record,
+            {
+                **base,
+                "status": "pending",
+                "note": "Memory service unavailable; purge not run.",
+            },
         )
         raise HTTPException(status_code=501, detail="Memory purge is not available right now.")
     combined_results: dict[str, Any] = {}
@@ -482,11 +481,27 @@ async def request_data_deletion(
     final_result = (
         combined_results[target_tenants[0]] if len(target_tenants) == 1 else combined_results
     )
+    audit_scrub_count = 0
+    if not (failed_tenants or all_errors):
+        try:
+            scrubbed_count = await asyncio.to_thread(pseudonymizer, user_id)
+            if type(scrubbed_count) is not int or scrubbed_count < 0:
+                raise ValueError("invalid compliance erasure count")
+            audit_scrub_count = scrubbed_count
+        except Exception as pseudo_exc:
+            logger.warning(
+                "Compliance audit pseudonymization failed (%s)",
+                type(pseudo_exc).__name__,
+            )
+            all_errors.append("compliance_audit_logs: Operation failed")
+            failed_tenants.update({tenant: "audit_scrub_failed" for tenant in target_tenants})
     erasure_status = "completed" if not (failed_tenants or all_errors) else "partial_failure"
     outbox = getattr(container, "memory_outbox", None)
     if outbox is not None and callable(getattr(outbox, "write_deletion_receipt", None)):
         try:
-            receipt_counts: dict[str, Any] = {}
+            receipt_counts: dict[str, Any] = {
+                "compliance_audit_logs": audit_scrub_count,
+            }
             dpdp_receipt = combined_results.get("dpdp_cascade_receipt")
             if isinstance(dpdp_receipt, dict):
                 receipt_counts["dpdp_tables_wiped"] = int(dpdp_receipt.get("tables_wiped", 0))
@@ -498,34 +513,40 @@ async def request_data_deletion(
                 tenant_id="*",
                 store_counts=receipt_counts,
                 status=erasure_status,
-                error="; ".join(str(err) for err in all_errors) if all_errors else None,
+                error="deletion_incomplete" if all_errors else None,
             )
             if inspect.isawaitable(receipt_res):
                 receipt_res = await receipt_res
-            if isinstance(receipt_res, dict) and receipt_res.get("deleted_at"):
+            if (
+                not isinstance(receipt_res, dict)
+                or not receipt_res.get("id")
+                or not receipt_res.get("deleted_at")
+                or receipt_res.get("status") != erasure_status
+            ):
+                raise RuntimeError("deletion receipt persistence was not confirmed")
+            if receipt_res.get("deleted_at"):
                 from services.personalization.restore_fence import record_ledger_high_water
 
                 deleted_at = _dt.datetime.fromisoformat(
                     str(receipt_res["deleted_at"]).replace("Z", "+00:00")
                 )
+                if deleted_at.tzinfo is None or deleted_at.utcoffset() is None:
+                    raise ValueError("deletion receipt timestamp is not timezone-aware")
                 await asyncio.to_thread(
                     record_ledger_high_water,
                     getattr(settings, "redis_url", None),
                     deleted_at,
                 )
-        except (
-            APIError,
-            httpx.HTTPError,
-            RuntimeError,
-            ValueError,
-            OSError,
-            KeyError,
-            TypeError,
-        ) as outbox_exc:
+        except Exception as outbox_exc:
             logger.error(
                 "Failed to mirror admin deletion receipt (%s)",
                 type(outbox_exc).__name__,
             )
+            all_errors.append("deletion_receipt: Operation failed")
+            failed_tenants.update({tenant: "deletion_receipt_failed" for tenant in target_tenants})
+    else:
+        all_errors.append("deletion_receipt: Storage adapter unavailable")
+        failed_tenants.update({tenant: "deletion_receipt_unavailable" for tenant in target_tenants})
 
     if failed_tenants or all_errors:
         audit_status = (
@@ -533,30 +554,22 @@ async def request_data_deletion(
             if (len(exception_tenants) == len(target_tenants))
             else "purge_incomplete"
         )
-        container.compliance_logger.write_record(
+        await asyncio.to_thread(
+            write_audit_record,
             {
                 **base,
                 "status": audit_status,
                 "result": final_result,
                 "failed_tenants": failed_tenants,
                 "errors": all_errors,
-            }
+            },
         )
         failed_tenant_ids = sorted(failed_tenants)
         detail = "Purge incomplete or failed; it was recorded for retry."
         if failed_tenant_ids:
             detail += f" Failed tenant_ids: {', '.join(failed_tenant_ids)}."
         raise HTTPException(status_code=502, detail=detail)
-    container.compliance_logger.write_record(
-        {**base, "status": "completed", "result": final_result}
+    await asyncio.to_thread(
+        write_audit_record, {**base, "status": "completed", "result": final_result}
     )
-    pseudonymizer = getattr(container.compliance_logger, "pseudonymize_user", None)
-    if callable(pseudonymizer):
-        try:
-            pseudonymizer(user_id)
-        except (RuntimeError, ValueError, OSError, KeyError, TypeError) as pseudo_exc:
-            logger.warning(
-                "Compliance audit pseudonymization failed (%s)",
-                type(pseudo_exc).__name__,
-            )
     return {"status": "deletion_completed", "user_id": user_id, "result": final_result}

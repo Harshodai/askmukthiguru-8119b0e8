@@ -94,7 +94,11 @@ def test_delete_all_erases_canonical_memory_and_profiles():
 
     outbox = AsyncMock()
     outbox.delete_user_rows.return_value = 4
-    outbox.write_deletion_receipt.return_value = {"id": "delete-receipt-1"}
+    outbox.write_deletion_receipt.return_value = {
+        "id": "delete-receipt-1",
+        "deleted_at": "2026-12-05T00:00:00+00:00",
+        "status": "completed",
+    }
 
     qdrant = MagicMock()
     qdrant.get_collections.return_value = SimpleNamespace(
@@ -120,6 +124,7 @@ def test_delete_all_erases_canonical_memory_and_profiles():
         memory_outbox=outbox,
         memory_service=memory_service,
         second_brain=second_brain,
+        compliance_logger=SimpleNamespace(pseudonymize_user=MagicMock(return_value=0)),
         canonical_memory_integration=SimpleNamespace(
             memory_retriever=SimpleNamespace(_vector_index=index)
         ),

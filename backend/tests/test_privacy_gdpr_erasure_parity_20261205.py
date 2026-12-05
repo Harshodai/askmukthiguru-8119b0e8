@@ -375,7 +375,11 @@ def test_admin_deletion_erases_signals_shreds_vault_mirrors_receipt_and_pseudony
 
     deleted_at = datetime(2026, 12, 5, 1, 0, tzinfo=UTC).isoformat()
     outbox = AsyncMock()
-    outbox.write_deletion_receipt.return_value = {"id": "rec-admin-1", "deleted_at": deleted_at}
+    outbox.write_deletion_receipt.return_value = {
+        "id": "rec-admin-1",
+        "deleted_at": deleted_at,
+        "status": "completed",
+    }
 
     second_brain = SimpleNamespace(crypto_shred=AsyncMock(return_value={"shredded": True}))
     memory_service = SimpleNamespace(purge_all_user_data=AsyncMock(return_value={"qdrant": 2}))
@@ -520,6 +524,7 @@ def test_delete_all_memory_erases_signals_learning_progress_and_seen_clips():
     outbox.write_deletion_receipt.return_value = {
         "id": "del-1",
         "deleted_at": datetime.now(UTC).isoformat(),
+        "status": "completed",
     }
     qdrant = MagicMock()
     qdrant.get_collections.return_value = SimpleNamespace(collections=[])
@@ -545,6 +550,7 @@ def test_delete_all_memory_erases_signals_learning_progress_and_seen_clips():
         memory_outbox=outbox,
         memory_service=memory_service,
         second_brain=second_brain,
+        compliance_logger=SimpleNamespace(pseudonymize_user=lambda _user_id: 0),
         redis_client=sync_redis,
         canonical_memory_integration=SimpleNamespace(
             memory_retriever=SimpleNamespace(_vector_index=canonical_index)
