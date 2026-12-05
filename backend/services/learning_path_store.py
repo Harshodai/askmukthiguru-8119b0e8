@@ -9,8 +9,6 @@ class ExportReadResult:
     rows: list[dict]
     total_count: int | None
     complete: bool | None
-    # Cursor for the next bounded page. Existing aggregate callers can ignore it.
-    next_cursor: str | None = None
 
 
 class LearningPathStore:
@@ -82,7 +80,6 @@ class LearningPathStore:
     ) -> list[dict]:
         rows = []
         cursor = None
-        offset = 0
         while True:
             query = (
                 self.client.table("learning_path_progress")
@@ -92,23 +89,14 @@ class LearningPathStore:
                 .eq("revision_id", revision_id)
                 .eq("consent_receipt_id", consent_receipt_id)
             )
-            paged_by_cursor = True
+            # Single keyset path: event_sequence is append-only, so `gt` is stable under inserts.
             if cursor is not None:
-                gt = getattr(query, "gt", None)
-                if callable(gt):
-                    query = gt("event_sequence", cursor)
-                else:  # compatibility for minimal test doubles; PostgREST has gt.
-                    query = query.range(offset, offset + 499)
-                    paged_by_cursor = False
-            page_query = query.order("event_sequence")
-            if paged_by_cursor:
-                page_query = page_query.limit(500)
-            page = page_query.execute().data or []
+                query = query.gt("event_sequence", cursor)
+            page = query.order("event_sequence").limit(500).execute().data or []
             rows.extend(page)
             if len(page) < 500:
                 break
             cursor = page[-1].get("event_sequence")
-            offset += len(page)
             if cursor is None:
                 raise ValueError("learning progress page is missing its event_sequence cursor")
         # Latest event per teaching wins (rows are ordered by event_sequence). This block had
@@ -119,53 +107,6 @@ class LearningPathStore:
             latest[row["evidence_id"]] = row
         return list(latest.values())
 
-    def export_progress_page(
-        self,
-        tenant: str,
-        user_id: str,
-        *,
-        limit: int = 500,
-        cursor: str | None = None,
-        offset: int = 0,
-    ) -> ExportReadResult:
-        """Read one bounded, tenant/user-scoped export page.
-
-        ``event_sequence`` is append-only and is therefore a stable keyset
-        cursor. ``offset`` exists only for small test doubles that do not
-        implement PostgREST's ``gt`` operator.
-        """
-        limit = max(1, min(int(limit), 1000))
-        query = (
-            self.client.table("learning_path_progress")
-            .select("event_sequence,revision_id,evidence_id,event_type,created_at", count="exact")
-            .eq("tenant_id", tenant)
-            .eq("user_id", user_id)
-        )
-        paged_by_cursor = True
-        if cursor is not None:
-            try:
-                sequence = int(cursor)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("invalid learning progress cursor") from exc
-            gt = getattr(query, "gt", None)
-            if callable(gt):
-                query = gt("event_sequence", sequence)
-            else:
-                query = query.range(offset, offset + limit - 1)
-                paged_by_cursor = False
-        page_query = query.order("event_sequence")
-        if paged_by_cursor:
-            page_query = page_query.limit(limit)
-        response = page_query.execute()
-        page = list(response.data or [])
-        if page and page[-1].get("event_sequence") is None:
-            raise ValueError("learning progress page is missing its event_sequence cursor")
-        next_cursor = str(page[-1]["event_sequence"]) if len(page) >= limit else None
-        total = getattr(response, "count", None)
-        if type(total) is not int or total < 0:
-            total = None
-        return ExportReadResult(page, total, next_cursor is None, next_cursor)
-
     # Append-only insert; the caller supplies tenant, user and consent receipt (checked in the API layer).
     def record_progress(self, row: dict) -> dict:
         return self.client.table("learning_path_progress").insert(row).execute().data[0]
@@ -175,22 +116,9 @@ class LearningPathStore:
     def export_progress(self, tenant: str, user_id: str) -> list[dict]:
         return self.export_progress_result(tenant, user_id).rows
 
-    def export_progress_result(
-        self,
-        tenant: str,
-        user_id: str,
-        *,
-        page_limit: int | None = None,
-        cursor: str | None = None,
-        offset: int = 0,
-    ) -> ExportReadResult:
-        if page_limit is not None:
-            return self.export_progress_page(
-                tenant, user_id, limit=page_limit, cursor=cursor, offset=offset
-            )
+    def export_progress_result(self, tenant: str, user_id: str) -> ExportReadResult:
         rows = []
         cursor = None
-        offset = 0
         page_size = 500
 
         def scoped_count() -> int | None:
@@ -217,18 +145,10 @@ class LearningPathStore:
                 .eq("tenant_id", tenant)
                 .eq("user_id", user_id)
             )
-            paged_by_cursor = True
+            # Single keyset path (test doubles implement `gt` too; no offset fallback).
             if cursor is not None:
-                gt = getattr(query, "gt", None)
-                if callable(gt):
-                    query = gt("event_sequence", cursor)
-                else:  # compatibility for minimal test doubles; PostgREST has gt.
-                    query = query.range(offset, offset + 499)
-                    paged_by_cursor = False
-            page_query = query.order("event_sequence")
-            if paged_by_cursor:
-                page_query = page_query.limit(500)
-            response = page_query.execute()
+                query = query.gt("event_sequence", cursor)
+            response = query.order("event_sequence").limit(500).execute()
             page = response.data or []
             next_cursor = page[-1].get("event_sequence") if page else None
             for row in page:
@@ -245,6 +165,5 @@ class LearningPathStore:
             if len(page) < page_size and expected_total is None:
                 return ExportReadResult(rows, None, None)
             cursor = next_cursor
-            offset += len(page)
             if cursor is None:
                 raise ValueError("learning progress page is missing its event_sequence cursor")

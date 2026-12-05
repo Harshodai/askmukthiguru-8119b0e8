@@ -123,6 +123,12 @@ class _FakeQuery:
         self._columns = "*"
         self._exact_count = False
         self._ordering: list[tuple[str, bool]] = []
+        self._greater_than: list[tuple[str, Any]] = []
+
+    def gt(self, column, value):
+        # PostgREST keyset operator; production export paging has no offset fallback.
+        self._greater_than.append((str(column), value))
+        return self
 
     def eq(self, *args, **kwargs):
         if len(args) >= 2:
@@ -167,6 +173,8 @@ class _FakeQuery:
                 rows = [row for row in rows if row.get(column) in expected]
             else:
                 rows = [row for row in rows if row.get(column) == expected]
+        for column, value in self._greater_than:
+            rows = [row for row in rows if row.get(column) is not None and row[column] > value]
         count = len(rows)
         for column, descending in reversed(self._ordering):
             rows.sort(
@@ -260,7 +268,9 @@ class _FakeSupabase:
         learning_progress: list[dict] | None = None,
         profiles: list[dict] | None = None,
         receipts: list[dict] | None = None,
+        signals: list[dict] | None = None,
     ):
+        self._signals = signals or []
         self._memories = memories or []
         self._events = events or []
         self._learning_progress = learning_progress or []
@@ -294,6 +304,8 @@ class _FakeSupabase:
             return _FakeTable(self._deletion_receipts)
         if name == "restore_serving_fence":
             return _FakeTable(self._restore_fence)
+        if name == "seeker_comprehension_signals":
+            return _FakeTable(self._signals)
         if name == "profiles":
             return _FakeTable(self._accounts)
         return _FakeTable()
@@ -1391,12 +1403,27 @@ class TestExportEndpoint:
             {"id": f"receipt-{index}", "user_id": "test-user-001", "tenant_id": "oneness"}
             for index in range(1001)
         ]
+        # 501 signals cross the 500-row page through the route (keyset on id).
+        signals = [
+            {
+                "id": f"signal-{index:04d}",
+                "user_id": "test-user-001",
+                "tenant_id": "oneness",
+                "concept_name": "c",
+            }
+            for index in range(501)
+        ]
+        signals.append({**signals[0], "id": "signal-9999", "user_id": "other-user"})
 
         app = FastAPI()
         app.include_router(router)
         container = _FakeContainer(
             supabase=_FakeSupabase(
-                memories=memories, events=events, learning_progress=progress, receipts=receipts
+                memories=memories,
+                events=events,
+                learning_progress=progress,
+                receipts=receipts,
+                signals=signals,
             ),
             memory_outbox=_GrantedConsentOutbox(),
         )
@@ -1423,15 +1450,102 @@ class TestExportEndpoint:
             set(row) == {"revision_id", "evidence_id", "event_type", "created_at"}
             for row in body["learning_path_progress"]
         )
-        assert len(body["memories"]) == 1000
+        assert len(body["comprehension_signals"]) == 501
+        assert body["comprehension_signals_total_count"] == 501
+        assert body["comprehension_signals_complete"] is True
+        # Past the old 1000-row cap: every row is paged in and reported complete.
+        assert len(body["memories"]) == 1001
         assert body["memories_total_count"] == 1001
-        assert body["memories_truncated"] is True
-        assert len(body["consent_receipts"]) == 1000
+        assert body["memories_truncated"] is False
+        assert len(body["consent_receipts"]) == 1001
         assert body["consent_receipts_total_count"] == 1001
-        assert body["consent_receipts_truncated"] is True
-        assert len(body["audit_events"]) == 1000
+        assert body["consent_receipts_truncated"] is False
+        assert len(body["audit_events"]) == 1001
         assert body["audit_events_total_count"] == 1001
-        assert body["audit_events_truncated"] is True
+        assert body["audit_events_truncated"] is False
+        assert body["export_complete"] is True
+        assert "next_cursor" not in body
+
+    @pytest.mark.anyio
+    async def test_export_hard_cap_reports_incomplete(self, monkeypatch):
+        """Hitting the per-section row cap is disclosed, never reported as complete."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        import app.api.canonical_memory as module
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+
+        monkeypatch.setattr(module, "_EXPORT_SECTION_ROW_CAP", 600)
+        memories = [_make_memory_row(memory_id=f"memory-{index:04d}") for index in range(700)]
+        app = FastAPI()
+        app.include_router(router)
+        container = _FakeContainer(
+            supabase=_FakeSupabase(memories=memories), memory_outbox=_GrantedConsentOutbox()
+        )
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+        body = TestClient(app).get("/memory/export").json()
+        assert len(body["memories"]) == 600
+        assert body["memories_total_count"] == 700
+        assert body["memories_truncated"] is True
+        assert body["export_complete"] is False
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("receipt", "aborts"),
+        [
+            ({"user_id": "test-user-001", "tenant_id": "*"}, True),
+            ({"user_id": "test-user-001", "tenant_id": "oneness"}, True),
+            ({"user_id": "other-user", "tenant_id": "oneness"}, False),
+            ({"user_id": "other-user", "tenant_id": "*"}, False),
+            ({"user_id": "test-user-001", "tenant_id": "other-tenant"}, False),
+        ],
+    )
+    async def test_export_aborts_only_for_own_user_and_tenant_erasure(
+        self, monkeypatch, receipt, aborts
+    ):
+        """A forget for this user+tenant (or whole account) during export aborts it; others don't."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+        from services.learning_path_store import ExportReadResult, LearningPathStore
+
+        app = FastAPI()
+        app.include_router(router)
+        database = _FakeSupabase()
+        container = _FakeContainer(supabase=database, memory_outbox=_GrantedConsentOutbox())
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        def erase_during_export(_store, _tenant, _user_id):
+            database._deletion_receipts.append(
+                {
+                    "id": "receipt-new",
+                    "status": "completed",
+                    "deleted_at": datetime.now(UTC).isoformat(),
+                    **receipt,
+                }
+            )
+            return ExportReadResult([], 0, True)
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+        monkeypatch.setattr(LearningPathStore, "export_progress_result", erase_during_export)
+
+        response = TestClient(app, raise_server_exceptions=False).get("/memory/export")
+        assert response.status_code == (503 if aborts else 200), response.text
 
     @pytest.mark.anyio
     @pytest.mark.parametrize("count", [None, -1, 0, "1", False])
@@ -1547,13 +1661,16 @@ class TestExportEndpoint:
         response = TestClient(app).get("/memory/export")
 
         assert response.status_code == 200
-        assert len(queries) == 1
-        query = queries[0]
-        assert query._filters == [("user_id", "test-user-001"), ("tenant_id", "oneness")]
-        assert query._exact_count is True
-        assert query._ordering == [("event_sequence", True), ("id", True)]
-        assert query._limit == 1000
-        assert query._columns == (
+        # count, one page, final count: all scoped to this user and tenant.
+        assert len(queries) == 3
+        assert all(
+            q._filters == [("user_id", "test-user-001"), ("tenant_id", "oneness")] for q in queries
+        )
+        assert [q._exact_count for q in queries] == [True, False, True]
+        page = queries[1]
+        assert page._ordering == [("id", False)]
+        assert page._limit == 500
+        assert page._columns == (
             "id,user_id,tenant_id,consent_version,granted,created_at,revoked_at,event_sequence"
         )
         body = response.json()
