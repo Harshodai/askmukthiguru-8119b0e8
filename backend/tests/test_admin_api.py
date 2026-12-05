@@ -468,7 +468,10 @@ def test_reingest_url_success(mock_validate, admin_user):
     mock_task.delay.return_value = _FakeTask()
     # The route imports tasks.web_ingest_tasks.ingest_url_task at runtime; patch
     # the import source so `ingest_url_task.delay()` returns our mock.
-    with patch("tasks.web_ingest_tasks.ingest_url_task", mock_task):
+    with (
+        patch("tasks.web_ingest_tasks.ingest_url_task", mock_task),
+        patch("ingestion.web_ingest_pipeline._require_isolated_egress"),
+    ):
         res = client.post(
             "/api/admin/reingest", json={"source": "https://example.com", "mode": "url"}
         )

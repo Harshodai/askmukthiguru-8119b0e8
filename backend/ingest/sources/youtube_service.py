@@ -63,6 +63,14 @@ class YouTubeIngestionService:
         Returns result dict from whichever tier succeeds, or
         all_strategies_exhausted dict when all fail.
         """
+        # This orchestration helper owns remote acquisition, including its
+        # fixed-origin managed-provider fallback. Refuse before any tier so a
+        # typed egress denial cannot be swallowed and converted into another
+        # outbound request by the fallback chain.
+        from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+        _require_isolated_egress()
+
         tier1 = self._try_tier1(video_id, max_accuracy)
         if tier1 is not None:
             return tier1

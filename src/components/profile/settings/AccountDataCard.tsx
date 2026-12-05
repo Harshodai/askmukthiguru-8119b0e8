@@ -244,6 +244,10 @@ export const AccountDataCard = () => {
                   </DialogHeader>
                   {cancelOpen && (
                     <CancelFlow
+                      onDeleteImmediately={async () => {
+                        const { error } = await supabase.functions.invoke('delete-my-account', { method: 'POST' });
+                        if (error) throw error;
+                      }}
                       onComplete={async ({ saved, retention }) => {
                         setCancelOpen(false);
                         if (saved) {
@@ -252,8 +256,6 @@ export const AccountDataCard = () => {
                         }
                         if (retention === 'delete_immediately') {
                           try {
-                            const { error } = await supabase.functions.invoke('delete-my-account', { method: 'POST' });
-                            if (error) throw error;
                             await clearLocalChatData();
                             deleteAllData();
                             resetProfile();

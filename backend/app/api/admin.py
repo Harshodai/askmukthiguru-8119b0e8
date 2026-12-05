@@ -2596,6 +2596,17 @@ def _governed_web_ingest_tenant(user: dict) -> str | None:
     return tenant_id.strip()
 
 
+def _require_web_ingest_egress() -> None:
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+
+    try:
+        _require_isolated_egress()
+    except WebFetchEgressUnavailable as exc:
+        raise HTTPException(
+            status_code=503, detail="Web ingestion is temporarily unavailable."
+        ) from exc
+
+
 @admin_router.post("/ingest-url")
 @admin_router.post("/admin/ingest-url", include_in_schema=False)
 async def admin_ingest_url(
@@ -2618,6 +2629,7 @@ async def admin_ingest_url(
         url = await _validate_and_normalize(url)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=f"Invalid URL: {e}")
+    _require_web_ingest_egress()
     from tasks.web_ingest_tasks import ingest_url_task
 
     task_kwargs = {"tenant_id": tenant_id} if tenant_id else {}
@@ -2681,6 +2693,7 @@ async def admin_reingest(
             normalized_url = await _validate_and_normalize(body.source)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=f"Invalid URL: {e}")
+        _require_web_ingest_egress()
         from tasks.web_ingest_tasks import ingest_url_task
 
         task_kwargs = {"tenant_id": tenant_id} if tenant_id else {}

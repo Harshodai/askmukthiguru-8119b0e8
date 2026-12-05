@@ -11,6 +11,12 @@ from app.api import ingest as ingest_api
 from app.config import settings
 
 
+@pytest.fixture(autouse=True)
+def synthetic_dispatch_without_network(monkeypatch):
+    # These dispatch-contract tests use fake tasks and do not establish egress safety.
+    monkeypatch.setattr("ingest.youtube_loader._require_youtube_egress", lambda: None)
+
+
 def _request() -> Request:
     return Request({"type": "http", "method": "POST", "path": "/api/ingest", "headers": []})
 

@@ -8,6 +8,7 @@ Federated Multi-DataSource Ingestion Engine (Phase 7)
 from __future__ import annotations
 
 import logging
+import re
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -36,11 +37,11 @@ class YouTubeAdapter(SourceAdapter):
     """Adapter for YouTube videos and subtitles."""
 
     def fetch(self, source_ref: str, **kwargs: Any) -> list[dict[str, Any]]:
-        from ingest.youtube_loader import fetch_transcript_hybrid
-
-        video_id = source_ref
-        result = fetch_transcript_hybrid(video_id, **kwargs)
-        return [result] if result else []
+        if not isinstance(source_ref, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", source_ref):
+            raise ValueError("YouTube source must be an 11-character video ID")
+        # The downstream caption and media loaders do not enforce destination
+        # policy at connection time, including redirects and caption URLs.
+        raise RuntimeError("Federated YouTube fetching is disabled pending isolated egress")
 
     def parse_and_chunk(
         self, raw_items: list[dict[str, Any]], **kwargs: Any

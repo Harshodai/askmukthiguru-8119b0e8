@@ -80,6 +80,9 @@ def test_api_playlist_reaches_real_celery_worker_and_governed_projection(monkeyp
         monkeypatch.setattr(settings, "canonical_evidence_timed_caption_intake_enabled", True)
         monkeypatch.setattr(settings, "canonical_evidence_collection", collection)
         monkeypatch.setattr(settings, "default_corpus_id", corpus)
+        # Only the API runs here. The isolated worker supplies synthetic
+        # captions and validates the fixture playlist and video identities.
+        monkeypatch.setattr("ingest.youtube_loader._require_youtube_egress", lambda: None)
         monkeypatch.setattr(ingest_api, "is_valid_youtube_url", lambda _url: True)
         monkeypatch.setattr("ingest.pipeline.is_url_safe", lambda _url: True)
         monkeypatch.setattr(

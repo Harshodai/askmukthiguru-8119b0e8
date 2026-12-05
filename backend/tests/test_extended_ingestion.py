@@ -6,7 +6,9 @@ from ingest.pipeline import IngestionPipeline
 
 
 @pytest.mark.asyncio
-async def test_pdf_ingestion_routing():
+async def test_pdf_ingestion_routing(monkeypatch):
+    # Synthetic parser/client fixture only; production fetch remains disabled.
+    monkeypatch.setattr("ingestion.web_ingest_pipeline._require_isolated_egress", lambda: None)
     mock_qdrant = MagicMock()
     mock_embed = MagicMock()
     mock_ollama = MagicMock()
@@ -33,7 +35,7 @@ async def test_pdf_ingestion_routing():
     mock_client.stream.return_value.__aenter__.return_value = mock_response
 
     with (
-        patch("services.http_client_pool.get_client", new=AsyncMock(return_value=mock_client)),
+        patch("ingest.pdf_parser.get_client", new=AsyncMock(return_value=mock_client)),
         patch("pypdf.PdfReader", return_value=mock_doc),
         patch.object(
             pipeline._auditor,
@@ -49,7 +51,9 @@ async def test_pdf_ingestion_routing():
 
 
 @pytest.mark.asyncio
-async def test_web_page_scraping_routing():
+async def test_web_page_scraping_routing(monkeypatch):
+    # Synthetic parser/client fixture only; production fetch remains disabled.
+    monkeypatch.setattr("ingestion.web_ingest_pipeline._require_isolated_egress", lambda: None)
     mock_qdrant = MagicMock()
     mock_embed = MagicMock()
     mock_ollama = MagicMock()

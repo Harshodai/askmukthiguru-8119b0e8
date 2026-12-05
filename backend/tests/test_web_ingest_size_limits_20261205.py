@@ -9,6 +9,12 @@ import pytest
 from ingestion import web_ingest_pipeline as web
 
 
+@pytest.fixture(autouse=True)
+def isolate_fetch_logic_from_unavailable_egress(monkeypatch):
+    # These mock-transport tests exercise fetch logic, not the production egress gate.
+    monkeypatch.setattr(web, "_require_isolated_egress", lambda: None)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("payload", "accepted"), [(b"12345", True), (b"123456", False)])
 async def test_static_fetch_does_not_register_a_truncated_response(monkeypatch, payload, accepted):

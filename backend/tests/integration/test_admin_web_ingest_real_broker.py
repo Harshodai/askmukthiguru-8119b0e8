@@ -47,6 +47,8 @@ def test_admin_website_url_retries_registers_correction_and_withdraws(monkeypatc
     attempt_key = os.environ["WEB_INGEST_FIXTURE_ATTEMPT_KEY"]
 
     monkeypatch.setattr(settings, "canonical_evidence_document_intake_enabled", True)
+    # The fixture worker returns synthetic documents; this bypass is not egress evidence.
+    monkeypatch.setattr("ingestion.web_ingest_pipeline._require_isolated_egress", lambda: None)
     app = FastAPI()
     app.include_router(admin.admin_router, prefix="/api/admin")
     app.dependency_overrides[admin._require_admin] = lambda: {

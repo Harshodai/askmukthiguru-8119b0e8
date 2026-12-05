@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import socket
 import sys
 import urllib.error
 import urllib.request
@@ -1012,65 +1011,20 @@ async def test_video_pipeline_whisper_none_and_speaker_spoof_fail_closed(monkeyp
 
 @pytest.mark.asyncio
 async def test_social_media_loader_whisper_none_empty_and_zero_byte_audio_fail_closed():
-    fake_addrinfo = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))]
-
-    class _FakeYDL:
-        def __init__(self, opts):
-            self.outtmpl = opts["outtmpl"]
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_a):
-            return False
-
-        def extract_info(self, _url, download=True):
-            wav = self.outtmpl.replace("%(ext)s", "wav")
-            with open(wav, "wb") as f:
-                f.write(b"RIFF0000WAVE")
-            return {"title": "Social Clip", "duration": 15, "uploader": "Channel"}
-
-    yt_dlp_mock = SimpleNamespace(YoutubeDL=_FakeYDL)
-    none_whisper = SimpleNamespace(transcribe=lambda _af: None)
-
+    download = MagicMock(side_effect=AssertionError("remote URL reached yt-dlp"))
     with (
-        patch("socket.getaddrinfo", return_value=fake_addrinfo),
-        patch.dict("sys.modules", {"yt_dlp": yt_dlp_mock, "faster_whisper": None}),
+        patch("socket.getaddrinfo") as getaddrinfo,
+        patch.dict("sys.modules", {"yt_dlp": SimpleNamespace(YoutubeDL=download)}),
     ):
-        res_none = await ingest_social_media(
-            "https://www.instagram.com/reel/abc/",
-            whisper_service=none_whisper,
-        )
-    assert res_none["text"] == ""
-    assert res_none["method"] == "whisper_failed"
-    assert "error" in res_none and res_none["error"]
-
-    # Empty local whisper result must also report whisper_failed + error
-    with (
-        patch("socket.getaddrinfo", return_value=fake_addrinfo),
-        patch("services.whisper_local_service.transcribe_with_whisper", return_value=None),
-        patch.dict("sys.modules", {"yt_dlp": yt_dlp_mock, "faster_whisper": None}),
-    ):
-        res_local = await ingest_social_media("https://www.instagram.com/reel/abc/")
-    assert res_local["text"] == ""
-    assert res_local["method"] == "whisper_failed"
-    assert "error" in res_local and res_local["error"]
-
-    # Zero-byte extracted audio file must fail closed as no_audio_file
-    class _ZeroByteYDL(_FakeYDL):
-        def extract_info(self, _url, download=True):
-            wav = self.outtmpl.replace("%(ext)s", "wav")
-            open(wav, "wb").close()
-            return {"title": "Empty Clip", "duration": 0, "uploader": "Channel"}
-
-    with (
-        patch("socket.getaddrinfo", return_value=fake_addrinfo),
-        patch.dict("sys.modules", {"yt_dlp": SimpleNamespace(YoutubeDL=_ZeroByteYDL)}),
-    ):
-        res_empty = await ingest_social_media("https://www.instagram.com/reel/empty/")
-    assert res_empty["text"] == ""
-    assert res_empty["method"] == "no_audio_file"
-    assert "error" in res_empty and res_empty["error"]
+        results = [
+            await ingest_social_media("https://www.instagram.com/reel/abc/"),
+            await ingest_social_media("https://www.instagram.com/reel/abc/"),
+            await ingest_social_media("https://www.instagram.com/reel/empty/"),
+        ]
+    assert [result["method"] for result in results] == ["blocked_egress"] * 3
+    assert all(result["text"] == "" and result["error"] for result in results)
+    getaddrinfo.assert_not_called()
+    download.assert_not_called()
 
 
 def test_inspect_source_fails_closed_on_qdrant_outage_and_revoked_canonical_evidence(

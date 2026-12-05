@@ -68,6 +68,14 @@ def chunk_youtube_transcript(
 def _fetch_segments(video_id: str, languages: list[str]) -> Optional[list[dict]]:
     """Fetch transcript segments via youtube-transcript-api."""
     try:
+        # This adapter performs its own remote HTTP calls and is also reachable
+        # directly from ingestion code.  Keep it fail-closed with the shared
+        # worker egress policy; callers can still use local/pre-extracted text
+        # through the normal splitter fallback.
+        from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+        _require_isolated_egress()
+
         from youtube_transcript_api import YouTubeTranscriptApi
 
         api = YouTubeTranscriptApi()

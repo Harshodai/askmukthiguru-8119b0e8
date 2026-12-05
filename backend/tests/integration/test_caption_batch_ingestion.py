@@ -46,7 +46,7 @@ async def test_batch_ingestion_registers_exact_timed_captions_for_review(monkeyp
         pipeline_module,
         "get_playlist_video_urls",
         lambda _: [
-            {"url": source_url, "title": "Synthetic caption source"},
+            {"url": f"https://youtu.be/{original_video}", "title": "Synthetic caption source"},
             {"url": f"https://www.youtube.com/watch?v={untimed_video}"},
         ],
     )
@@ -79,6 +79,19 @@ async def test_batch_ingestion_registers_exact_timed_captions_for_review(monkeyp
         assert await ingest() == release
         single = await pipeline.ingest_url(source_url, tenant_id=tenant)
         assert single["release_id"] == release
+        [release_row] = (
+            db.table("source_releases")
+            .select("status,rights_status,source_identity,source_url")
+            .eq("id", release)
+            .execute()
+            .data
+        )
+        assert release_row == {
+            "status": "pending",
+            "rights_status": "unverified",
+            "source_identity": original_video,
+            "source_url": source_url,
+        }
         [span] = (
             db.table("canonical_evidence")
             .select("evidence_id,original_text,start_time_ms,end_time_ms,provenance,source_version")
@@ -110,6 +123,13 @@ async def test_batch_ingestion_registers_exact_timed_captions_for_review(monkeyp
         )
         store = EvidenceGovernanceStore(db)
         assert store.resolve([span["evidence_id"]], tenant_id=tenant, corpus_id=corpus) == {}
+        assert not (
+            db.table("evidence_speaker_reviews")
+            .select("evidence_id")
+            .eq("evidence_id", span["evidence_id"])
+            .execute()
+            .data
+        )
         with pytest.raises(APIError, match="tenant identity differs"):
             await pipeline.ingest_url(playlist_url, tenant_id="caption-batch-other-tenant")
 
@@ -143,6 +163,7 @@ async def test_batch_ingestion_registers_exact_timed_captions_for_review(monkeyp
             db.table("corpus_gate_rejections")
             .select("reason,gate_layer,chunk_index,source_start_time_ms,source_end_time_ms")
             .eq("source_url", source_url)
+            .eq("reason", "timed_caption_intake:malformed_cue_fields")
             .execute()
             .data
         )
@@ -178,16 +199,18 @@ async def test_batch_ingestion_registers_exact_timed_captions_for_review(monkeyp
         monkeypatch.setattr(youtube_loader, "fetch_timed_youtube_captions", transport_timeout)
         with pytest.raises(TimeoutError, match="Synthetic caption transport timeout"):
             await pipeline.ingest_url(source_url, tenant_id=tenant)
-        assert (
-            len(
-                db.table("corpus_gate_rejections")
-                .select("id")
-                .eq("source_url", source_url)
-                .execute()
-                .data
-            )
-            == 2
+        source_rejections = (
+            db.table("corpus_gate_rejections")
+            .select("reason")
+            .eq("source_url", source_url)
+            .execute()
+            .data
         )
+        assert sorted(row["reason"] for row in source_rejections) == [
+            "missing_explicit_tenant",
+            "timed_caption_intake:malformed_cue_fields",
+            "timed_caption_intake:overlapping_or_out_of_order_cue",
+        ]
 
 
 @pytest.mark.asyncio
@@ -221,6 +244,9 @@ async def test_playlist_worker_retries_registers_correction_and_projects_withdra
     monkeypatch.setattr(settings, "supabase_url", "")
     monkeypatch.setattr(settings, "supabase_service_key", "")
     monkeypatch.setattr(settings, "supabase_key", "")
+    # The API and workers share this guard. All playlist/caption fetches below
+    # are synthetic and the Compose network is internal.
+    monkeypatch.setattr(youtube_loader, "_require_youtube_egress", lambda: None)
 
     def playlist_videos(_):
         return [

@@ -56,8 +56,10 @@ def test_is_safe_public_url_security(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_web_scraper_jina_fallback():
+async def test_web_scraper_jina_fallback(monkeypatch):
     """Verify web_scraper uses Jina Reader or falls back to BeautifulSoup."""
+    # Both sources are fakes in this test; production fetch remains disabled.
+    monkeypatch.setattr("ingestion.web_ingest_pipeline._require_isolated_egress", lambda: None)
 
     def mock_is_safe(url):
         return True
@@ -118,9 +120,13 @@ def test_compress_and_chunk_audio(tmp_path):
     assert all(c.exists() for c in chunks)
 
 
-def test_parse_rss_feed():
+def test_parse_rss_feed(monkeypatch):
     """Verify RSS feed parsing using feedparser."""
     import sys
+
+    # feedparser is a fake here; production RSS fetch stays disabled behind the egress gate
+    # (refusal is covered by test_search_rss_egress_containment_20261205.py).
+    monkeypatch.setattr("ingestion.web_ingest_pipeline._require_isolated_egress", lambda: None)
 
     mock_feedparser = MagicMock()
     mock_item = MagicMock()

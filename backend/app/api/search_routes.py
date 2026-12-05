@@ -601,6 +601,15 @@ async def web_discourse_search(
     """
     Search whitelisted spiritual discourses and external references using WebSearchService.
     """
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+
+    try:
+        _require_isolated_egress()
+    except WebFetchEgressUnavailable as exc:
+        raise HTTPException(
+            status_code=503, detail="Web search is temporarily unavailable"
+        ) from exc
+
     session_id = request.headers.get("X-Session-Id") or request.headers.get("X-Session-Token")
     user = resolve_anon_identity(user, session_id)
     uid = user.get("id") if user else "anonymous"

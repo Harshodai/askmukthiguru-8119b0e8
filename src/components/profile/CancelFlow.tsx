@@ -20,6 +20,7 @@ export interface CancelFlowResult {
 export interface CancelFlowProps {
   onComplete: (result: CancelFlowResult) => void;
   onClose: () => void;
+  onDeleteImmediately?: () => Promise<void>;
 }
 
 type Stage = 'intent' | 'survey' | 'offer' | 'confirm' | 'done';
@@ -105,7 +106,7 @@ async function cancelApi<TReq, TResp>(path: string, body: TReq): Promise<TResp> 
   return res.json() as Promise<TResp>;
 }
 
-export const CancelFlow = ({ onComplete, onClose }: CancelFlowProps) => {
+export const CancelFlow = ({ onComplete, onClose, onDeleteImmediately }: CancelFlowProps) => {
   const { t } = useTranslation();
 
   const [stage, setStage] = useState<Stage>('intent');
@@ -194,7 +195,14 @@ export const CancelFlow = ({ onComplete, onClose }: CancelFlowProps) => {
     if (!guard(retention !== '', 'Choose a data retention option.')) return;
     if (!guard(confirmChecked, 'Confirm the checkbox to proceed.')) return;
     setLoading(true);
+    setError(null);
     try {
+      if (retention === 'delete_immediately') {
+        if (!onDeleteImmediately) throw new Error('Account deletion is unavailable.');
+        await onDeleteImmediately();
+        onComplete({ saved: false, retention });
+        return;
+      }
       const resp = await cancelApi<CancelConfirmationRequest, CancelStatusResponse>('confirm-cancel', {
         confirm: true,
         data_retention: retention as Retention,

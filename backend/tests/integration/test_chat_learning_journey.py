@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import threading
 import time
 from contextlib import closing
 from types import SimpleNamespace
@@ -46,6 +47,7 @@ pytestmark = pytest.mark.skipif(
 
 OWNER = "81818181-1111-4111-8111-111111111111"
 OTHER_SEEKER = "81818181-2222-4222-8222-222222222222"
+RACE_SEEKER = "81818181-4444-4444-8444-444444444444"
 LEGACY_CONVERSATION = "82828282-1111-4111-8111-111111111111"
 QUESTION = "What do the teachings say about stillness during daily meditation?"
 PASSAGES = (
@@ -242,6 +244,34 @@ async def test_chat_feedback_reorders_an_authenticated_followup(monkeypatch):
             deep_graph=graph,
             telemetry_sink=SimpleNamespace(log_query_trace=AsyncMock()),
         )
+        db.table("user_profiles").upsert(
+            [
+                {
+                    "user_id": OWNER,
+                    "tenant_id": tenant,
+                    "preferred_language": "en",
+                    "spiritual_level": "seeker",
+                    "topics_of_interest": ["stillness"],
+                },
+                {
+                    "user_id": OTHER_SEEKER,
+                    "tenant_id": "foreign-profile-tenant",
+                    "preferred_language": "te",
+                },
+                {
+                    "user_id": RACE_SEEKER,
+                    "tenant_id": tenant,
+                    "preferred_language": "en",
+                },
+            ],
+            on_conflict="user_id",
+        ).execute()
+        # Seed receipt history without granting the owner before the journey's
+        # explicit consent action; the foreign account has an independent grant.
+        await container.memory_outbox.record_consent(user_id=OWNER, tenant_id=tenant, granted=False)
+        await container.memory_outbox.record_consent(
+            user_id=OTHER_SEEKER, tenant_id=tenant, granted=True
+        )
         monkeypatch.setattr(dependencies, "get_container", lambda: container)
         app = FastAPI()
         app.state.limiter = chat.limiter
@@ -356,6 +386,8 @@ async def test_chat_feedback_reorders_an_authenticated_followup(monkeypatch):
                 assert_stream(await asyncio.wait_for(http.get(stream_path), 10))
                 exported = await http.get("/api/memory/export")
                 assert exported.status_code == 200, exported.text
+                assert exported.json()["user_profile"]["user_id"] == OWNER
+                assert exported.json()["user_profile"]["tenant_id"] == tenant
                 assert any(
                     row["evidence_id"] == citation["evidence_id"]
                     for row in exported.json()["comprehension_signals"]
@@ -377,6 +409,63 @@ async def test_chat_feedback_reorders_an_authenticated_followup(monkeypatch):
                 ).execute()
                 stale = await asyncio.wait_for(http.get(stream_path), 10)
                 assert "event: error" in stale.text and PASSAGES[1] not in stale.text
+
+                # Pause a signed export after it has read this user's rows,
+                # complete real account erasure across the disposable stores,
+                # then prove the delivery-boundary receipt check withholds the
+                # stale in-flight snapshot.
+                progress_read = threading.Event()
+                release_export = threading.Event()
+                from services.learning_path_store import LearningPathStore
+
+                original_export_progress = LearningPathStore.export_progress_result
+
+                def pause_after_owned_rows(store, export_tenant, export_user):
+                    progress_read.set()
+                    if not release_export.wait(timeout=15):
+                        raise TimeoutError("test did not release paused export")
+                    return original_export_progress(store, export_tenant, export_user)
+
+                monkeypatch.setattr(
+                    LearningPathStore,
+                    "export_progress_result",
+                    pause_after_owned_rows,
+                )
+                raced_export_task = asyncio.create_task(
+                    http.get("/api/memory/export", headers=authorization(RACE_SEEKER))
+                )
+                try:
+                    assert await asyncio.to_thread(progress_read.wait, 10)
+                    erasure = await memory.erase_all_memory(
+                        user_id=RACE_SEEKER, container=container
+                    )
+                    # This disposable graph does not provision every hosted
+                    # erasure adapter, so it may record partial_failure; the
+                    # persisted receipt still proves rows were deleted during
+                    # the paused export and must invalidate its stale payload.
+                    assert erasure["status"] in {"completed", "partial_failure"}, erasure
+                    assert erasure["receipt_id"]
+                    assert erasure["deleted"].get("user_profiles", 0) >= 1, erasure
+                    assert (
+                        db.table("user_profiles")
+                        .select("user_id")
+                        .eq("user_id", RACE_SEEKER)
+                        .execute()
+                        .data
+                        == []
+                    )
+                    # Match the account-cleanup tail in the signed Edge path:
+                    # it removes the receipt ledger and account profile before
+                    # deleting the Auth user, so receipt comparison alone is
+                    # insufficient when no prior receipt existed.
+                    db.table("memory_deletion_receipts").delete().eq("user_id", RACE_SEEKER).eq(
+                        "tenant_id", "*"
+                    ).execute()
+                    db.table("profiles").delete().eq("id", RACE_SEEKER).execute()
+                finally:
+                    release_export.set()
+                raced_export = await raced_export_task
+                assert raced_export.status_code == 503, raced_export.text
             finally:
                 await queue.stop()
                 container.job_queue = None

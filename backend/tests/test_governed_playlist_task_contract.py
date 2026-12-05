@@ -7,6 +7,18 @@ from unittest.mock import Mock
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def synthetic_playlist_without_network(monkeypatch):
+    # These chord-contract tests use fake fetches; they do not establish egress safety.
+    monkeypatch.setattr("ingest.youtube_loader._require_youtube_egress", lambda: None)
+    # Unit tests call Celery task bodies directly with no request id; do not let
+    # the real Redis result backend turn a synthetic invocation into a network test.
+    from tasks import ingest_tasks
+
+    monkeypatch.setattr(ingest_tasks.orchestrate_ingestion, "update_state", Mock())
+    monkeypatch.setattr(ingest_tasks.ingest_playlist, "update_state", Mock())
+
+
 def test_playlist_task_refuses_worker_flag_mismatch_before_fetch(monkeypatch):
     from ingest import youtube_loader
     from tasks import ingest_tasks

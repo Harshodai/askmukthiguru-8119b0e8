@@ -15,6 +15,9 @@ INSERT INTO auth.users(id) VALUES
     ('81818181-1111-4111-8111-111111111111'), ('81818181-2222-4222-8222-222222222222'),
     ('81818181-3333-4333-8333-333333333333'), ('81818181-4444-4444-8444-444444444444');
 CREATE TABLE public.profiles (id uuid PRIMARY KEY REFERENCES auth.users(id));
+-- AuthPage calls ensure_profile_and_role for every signed-in account; mirror
+-- that production account-presence invariant for these SQL-seeded users.
+INSERT INTO public.profiles(id) SELECT id FROM auth.users ON CONFLICT DO NOTHING;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 GRANT SELECT ON public.profiles TO authenticated;
 GRANT SELECT, INSERT, DELETE ON public.profiles TO service_role;
@@ -96,7 +99,7 @@ BEGIN
     FOREACH table_name IN ARRAY ARRAY[
         'user_episodes', 'memory_compaction_snapshots', 'user_scene_blocks',
         'user_skills', 'memory_audit_events', 'conversation_memories',
-        'user_profiles', 'user_personas', 'pending_extractions'
+        'user_personas', 'pending_extractions'
     ] LOOP
         EXECUTE format(
             'CREATE TABLE IF NOT EXISTS public.%I '
@@ -105,6 +108,26 @@ BEGIN
         );
     END LOOP;
 END $$;
+
+-- Keep the disposable export fixture aligned with the production profile
+-- contract (supabase/schema_snapshot.sql). The earlier generic shell exposed
+-- only id/user_id/tenant_id/content, so the real PostgREST export projection
+-- failed at schema resolution instead of exercising tenant filtering.
+CREATE TABLE IF NOT EXISTS public.user_profiles (
+    id uuid DEFAULT gen_random_uuid(),
+    user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    tenant_id text NOT NULL DEFAULT 'oneness',
+    preferred_language text DEFAULT 'en',
+    spiritual_level text DEFAULT 'beginner',
+    topics_of_interest text[] DEFAULT '{}',
+    last_distress_assessment jsonb DEFAULT '{}',
+    total_conversations integer DEFAULT 0,
+    total_meditations_completed integer DEFAULT 0,
+    favorite_teachings text[] DEFAULT '{}',
+    codemix_preference boolean DEFAULT false,
+    created_at double precision NOT NULL DEFAULT extract(epoch FROM now()),
+    updated_at double precision NOT NULL DEFAULT extract(epoch FROM now())
+);
 
 ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
 GRANT SELECT ON public.user_profiles TO authenticated;

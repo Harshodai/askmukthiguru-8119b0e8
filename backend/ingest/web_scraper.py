@@ -22,6 +22,9 @@ async def fetch_web_article_jina(
 
     Returns Markdown string if successful, or None if Jina Reader fails/times out.
     """
+    from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+    _require_isolated_egress()
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
 
@@ -77,6 +80,9 @@ async def scrape_and_clean_web_article(
       Tier 1: Jina Reader (https://r.jina.ai/{url}) for clean Markdown
       Tier 2: BeautifulSoup extraction fallback
     """
+    from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+    _require_isolated_egress()
     if not is_url_safe_func(url):
         raise ValueError("URL resolves to a private or prohibited IP address")
 
@@ -141,6 +147,9 @@ def parse_rss_feed(
 
     Returns list of entry dicts containing title, link, published, summary.
     """
+    from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+    _require_isolated_egress()
     try:
         import feedparser
     except ImportError:

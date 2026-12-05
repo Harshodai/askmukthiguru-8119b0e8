@@ -99,6 +99,8 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
   const [webQuery, setWebQuery] = useState('');
   const [webResults, setWebResults] = useState<Array<{ title: string; text: string; source_url: string }>>([]);
   const [webSearching, setWebSearching] = useState(false);
+  const [webError, setWebError] = useState<string | null>(null);
+  const [webSearched, setWebSearched] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -146,6 +148,9 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
     if (e) e.preventDefault();
     if (!webQuery.trim()) return;
     setWebSearching(true);
+    setWebError(null);
+    setWebResults([]);
+    setWebSearched(false);
     try {
       const res = await fetch(`${BACKEND_URL}/api/search/web-discourse`, {
         method: 'POST',
@@ -155,9 +160,15 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
       if (res.ok) {
         const data = await res.json();
         setWebResults(data.results || []);
+        setWebSearched(true);
+      } else {
+        setWebError(res.status === 503
+          ? 'Related teachings search is temporarily unavailable. Please try again later.'
+          : 'Unable to search related teachings right now. Please try again.');
       }
     } catch (err) {
       console.error('Web search error', err);
+      setWebError('Unable to search related teachings right now. Please try again.');
     } finally {
       setWebSearching(false);
     }
@@ -407,6 +418,10 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
                   </button>
                 </form>
 
+                {webError && <p role="alert" className="text-sm text-white/80">{webError}</p>}
+                {webSearched && webResults.length === 0 && (
+                  <p role="status" className="text-sm text-white/70">No related teachings found.</p>
+                )}
                 {webResults.length > 0 && (
                   <div className="space-y-3 mt-4">
                     {webResults.map((r, idx) => (

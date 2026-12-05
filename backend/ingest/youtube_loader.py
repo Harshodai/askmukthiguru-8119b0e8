@@ -40,8 +40,16 @@ PRE_EXTRACTED_MAX_AGE_SKIP = getattr(
 )  # 30 days — skip, re-fetch from YouTube
 
 
+def _require_youtube_egress() -> None:
+    # Only an enforced connection-level boundary can re-enable fetches.
+    from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+    _require_isolated_egress()
+
+
 def fetch_youtube_title(video_id: str) -> Optional[str]:
     """Fetch YouTube video title via oEmbed API."""
+    _require_youtube_egress()
     import httpx
 
     url = (
@@ -192,6 +200,7 @@ def get_playlist_video_urls(playlist_url: str) -> list[dict]:
     Returns list of dicts with 'url', 'title', 'video_id'.
     Uses flat extraction (no download) for speed.
     """
+    _require_youtube_egress()
     import yt_dlp
 
     ydl_opts = {
@@ -260,6 +269,7 @@ def _fetch_watch_page_captions(
     Filters tracks by language (preferring the configured languages list) and
     excludes ASR (auto-generated) tracks when allow_auto is False.
     """
+    _require_youtube_egress()
     import html as html_module
 
     import defusedxml.ElementTree as ElementTree
@@ -351,6 +361,7 @@ def _fetch_youtube_captions_api(
     The v1.x API uses instance methods (not static), which fixes the
     XML parsing bug present in v0.6.3.
     """
+    _require_youtube_egress()
     try:
         from youtube_transcript_api import YouTubeTranscriptApi
     except ImportError:
@@ -424,6 +435,7 @@ def _fetch_youtube_captions_api(
 
 def fetch_timed_youtube_captions(video_id: str, *, allow_auto: bool) -> tuple[str, list[dict]]:
     """Fetch source timing from the captions API before any transcript cleaning."""
+    _require_youtube_egress()
     from decimal import ROUND_HALF_UP, Decimal
 
     from youtube_transcript_api import NoTranscriptFound, TranscriptsDisabled, YouTubeTranscriptApi
@@ -496,6 +508,7 @@ def _tier3_ytdlp_subtitles(video_id: str, languages: list[str]) -> Optional[str]
     Used as fallback when youtube-transcript-api is rate-limited.
     yt-dlp uses a different HTTP path and is less likely to 429.
     """
+    _require_youtube_egress()
     import glob
 
     import yt_dlp
@@ -658,6 +671,7 @@ def _fetch_youtube_captions(
     Backend 2: yt-dlp subtitle download (7-client rotation)
     Backend 3: youtube-transcript-api (last resort)
     """
+    _require_youtube_egress()
     text = _fetch_watch_page_captions(video_id, languages, allow_auto=allow_auto)
     if text:
         return text
@@ -695,14 +709,9 @@ def fetch_transcript_hybrid(
         Dict with 'text', 'source_url', 'title', 'speaker', 'topic', 'method', optionally 'error'
         and 'council' info (youtube_score, sarvam_score, winner)
     """
-    _apply_proxy()
     import json
     import os
     import time
-
-    # Helper to check if a title looks like a YouTube video ID
-    def _is_video_id_title(t: str) -> bool:
-        return len(t) == 11 and all(c.isalnum() or c in "_-" for c in t)
 
     # Helper: check pre-extracted file staleness
     def _check_staleness(path: str, source: str) -> tuple[bool, bool]:
@@ -757,14 +766,6 @@ def fetch_transcript_hybrid(
                         json_title = (
                             data[video_id].get("title") or data[video_id].get("videoId") or title
                         )
-                        # If title looks like a video ID, fetch real YouTube title via oEmbed
-                        if _is_video_id_title(json_title):
-                            yt_title = fetch_youtube_title(video_id)
-                            if yt_title:
-                                json_title = yt_title
-                                logger.info(
-                                    f"[{video_id}] Fetched real YouTube title via oEmbed: {yt_title}"
-                                )
                         return {
                             "text": data[video_id]["captions"],
                             "source_url": source_url,
@@ -823,12 +824,6 @@ def fetch_transcript_hybrid(
                     parsed_transcript_hash = (
                         line.split("**Transcript Hash:**", 1)[1].strip().strip("`")
                     )
-            # If parsed title looks like a video ID, fetch real YouTube title via oEmbed
-            if _is_video_id_title(parsed_title):
-                yt_title = fetch_youtube_title(video_id)
-                if yt_title:
-                    parsed_title = yt_title
-                    logger.info(f"[{video_id}] Fetched real YouTube title via oEmbed: {yt_title}")
             return {
                 "text": transcript_text,
                 "source_url": source_url,
@@ -848,6 +843,11 @@ def fetch_transcript_hybrid(
         except Exception as e:
             logger.warning(f"[{video_id}] Error reading {transcript_md_path}: {e}")
 
+    # Local transcript paths above remain usable without network access.
+    _require_youtube_egress()
+    # Do not mutate process-wide proxy state until a remote path has passed the
+    # enforced egress policy. Local transcript reads must remain side-effect free.
+    _apply_proxy()
     # ── Step 1: YouTube Captions (Tier 1 + Tier 2) ──
     youtube_text = None
 
@@ -966,6 +966,7 @@ def fetch_transcript_hybrid(
 
 def _run_whisper_stt(video_id: str) -> Optional[str]:
     """Download audio and transcribe via local Whisper STT. Returns text or None."""
+    _require_youtube_egress()
     try:
         from services.whisper_local_service import (
             download_audio,

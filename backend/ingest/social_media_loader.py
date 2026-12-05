@@ -89,6 +89,66 @@ DIRECT_VIDEO_PATTERN = re.compile(
 )
 
 
+class SocialMediaFetchEgressUnavailable(RuntimeError):
+    """Remote social-media fetching is disabled without enforced egress isolation."""
+
+
+def _blocked_result(url: str, *, method: str, reason: str) -> dict[str, str]:
+    """Return the stable error projection used by the ingestion pipeline."""
+    return {
+        "text": "",
+        "source_url": url,
+        "title": "",
+        "content_type": "social_video",
+        "method": method,
+        "error": reason,
+    }
+
+
+def _syntactic_url_error(url: str) -> str | None:
+    """Reject malformed/private literals without performing DNS resolution.
+
+    Hostname resolution is intentionally not attempted here: remote fetching is
+    disabled below until a connection-enforced egress boundary exists.
+    """
+    if not isinstance(url, str) or not url:
+        return "Empty or non-string URL"
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except Exception as exc:
+        return f"Malformed URL: {exc}"
+    if parsed.scheme.lower() not in ALLOWED_SCHEMES:
+        return f"Disallowed scheme: '{parsed.scheme}'"
+    if not parsed.netloc:
+        return "URL is missing network location (hostname)"
+    if parsed.username or parsed.password:
+        return "URL contains embedded credentials"
+    hostname = parsed.hostname
+    if not hostname:
+        return "URL is missing hostname"
+    hostname = hostname.strip().lower()
+    if hostname in {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+    } or any(
+        hostname.endswith(suffix)
+        for suffix in (".local", ".internal", ".localhost", ".lan", ".corp", ".home")
+    ):
+        return f"Blocked internal hostname: {hostname}"
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        return f"Invalid port: {exc}"
+    if port is not None and not (1 <= port <= 65535):
+        return f"Invalid port: {port}"
+    ip_literal = _parse_ip_literal(hostname)
+    if ip_literal is not None and _is_prohibited_ip(ip_literal):
+        return f"Blocked prohibited IP address literal: {ip_literal}"
+    return None
+
+
 def _is_prohibited_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True if IP is private, loopback, link-local, reserved, multicast, or unspecified."""
     if (
@@ -316,6 +376,9 @@ async def download_streaming_file(
     Aborts immediately and cleans up dest_path if max_bytes is exceeded or validation fails.
     Returns total bytes downloaded.
     """
+    from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+    _require_isolated_egress()
     import httpx
 
     current_url = url
@@ -411,18 +474,33 @@ async def ingest_social_media(
         Dict with keys: text, source_url, title, content_type, method, duration_seconds
         On failure: error key is set, text is empty string.
     """
-    # Security Gate: SSRF & URL validation
-    is_safe, error_reason = validate_safe_url(url)
-    if not is_safe:
-        logger.warning("SSRF / URL validation blocked URL '%s': %s", url, error_reason)
-        return {
-            "text": "",
-            "source_url": url,
-            "title": "",
-            "content_type": "social_video",
-            "method": "blocked_ssrf",
-            "error": f"Security validation failed: {error_reason}",
-        }
+    # yt-dlp controls its own DNS, redirects, extractor requests, cookies and
+    # media URLs. A one-time preflight cannot enforce the destination at the
+    # connection boundary, so refuse before any filesystem probe, cookie helper,
+    # temporary directory or downloader is touched. Local paths are not part of
+    # this URL adapter's trusted upload contract.
+    syntax_error = _syntactic_url_error(url)
+    if syntax_error:
+        logger.warning("Social-media URL validation blocked '%s': %s", url, syntax_error)
+        return _blocked_result(
+            url,
+            method="blocked_ssrf",
+            reason=f"Security validation failed: {syntax_error}",
+        )
+
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+
+    try:
+        _require_isolated_egress()
+    except WebFetchEgressUnavailable:
+        return _blocked_result(
+            url,
+            method="blocked_egress",
+            reason=(
+                "Remote social-media fetching is temporarily unavailable: "
+                "an enforced isolated egress boundary is required"
+            ),
+        )
 
     with tempfile.TemporaryDirectory() as tmpdir:
         audio_outtmpl = os.path.join(tmpdir, "audio.%(ext)s")

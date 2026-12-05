@@ -199,9 +199,8 @@ export async function deleteStudyNotebooks(
   if (notebookError) throw new Error(`failed to delete study_notebooks: ${notebookError.message}`);
 }
 
-/** Remove both grants held by the user and assistants whose content they own.
- * The latter must be deleted before auth deletion because created_by uses
- * ON DELETE SET NULL, which would otherwise orphan prompts and configuration.
+/** Remove the user's grants and owned assistant content before Auth deletion.
+ * The ownership FK also cascades during hard deletion to catch concurrent inserts.
  */
 export async function deleteOwnedAssistants(
   admin: SupabaseClient,
@@ -347,7 +346,7 @@ export async function deleteMyAccount(
     const { error: profileError } = await admin.from('profiles').delete().eq('id', userId);
     if (profileError) throw new Error(`failed to delete profiles: ${profileError.message}`);
 
-    const { error: delErr } = await admin.auth.admin.deleteUser(userId);
+    const { error: delErr } = await admin.auth.admin.deleteUser(userId, false);
     if (delErr) throw delErr;
 
     return new Response(

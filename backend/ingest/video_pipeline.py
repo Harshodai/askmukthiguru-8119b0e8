@@ -19,10 +19,14 @@ from services.teacher_attribution import resolve_teacher_attribution
 
 logger = logging.getLogger(__name__)
 
-try:
-    import ffmpeg
-except ImportError:
-    ffmpeg = None  # type: ignore
+
+class UnsafeMediaProcessingUnavailable(RuntimeError):
+    """Media processing has no enforced filesystem and network isolation."""
+
+
+def require_isolated_media_processing() -> None:
+    """Refuse until a resource-bounded, isolated media worker is available."""
+    raise UnsafeMediaProcessingUnavailable("Secure media processing is unavailable")
 
 
 @dataclass
@@ -159,83 +163,13 @@ class VideoPipeline:
 
     async def _probe_duration(self, video_path: str) -> float:
         """Duration in seconds via ffprobe; 0.0 when unknown."""
-        import subprocess
-
-        try:
-            result = subprocess.run(
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    video_path,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            return float(result.stdout.strip()) if result.returncode == 0 else 0.0
-        except Exception:
-            return 0.0
+        require_isolated_media_processing()
+        raise UnsafeMediaProcessingUnavailable("Secure duration probing is unavailable")
 
     async def _extract_audio(self, video_path: str, output_path: str) -> float:
         """Extract audio from video using ffmpeg. Returns estimated duration."""
-        import subprocess
-
-        try:
-            if ffmpeg is not None:
-                # ponytail: use ffmpeg-python when available for cleaner syntax
-                (
-                    ffmpeg.input(video_path)
-                    .output(output_path, ac=1, ar=16000)
-                    .overwrite_output()
-                    .run(quiet=True)
-                )
-            else:
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-i",
-                        video_path,
-                        "-vn",
-                        "-acodec",
-                        "pcm_s16le",
-                        "-ac",
-                        "1",
-                        "-ar",
-                        "16000",
-                        "-y",
-                        output_path,
-                    ],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
-        except Exception:
-            logger.error("ffmpeg audio extraction failed for %s", video_path)
-            raise
-
-        # Estimate duration via ffprobe
-        try:
-            result = subprocess.run(
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    video_path,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            return float(result.stdout.strip()) if result.returncode == 0 else 0.0
-        except Exception:
-            return 0.0
+        require_isolated_media_processing()
+        raise UnsafeMediaProcessingUnavailable("Secure audio extraction is unavailable")
 
     async def _transcribe(self, audio_path: str, video_id: str = "") -> str:
         """Transcribe audio using local Whisper.

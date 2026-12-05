@@ -80,6 +80,9 @@ def _install_caption_fixtures() -> None:
     youtube_loader.get_playlist_video_urls = playlist_videos
     pipeline.get_playlist_video_urls = playlist_videos
     youtube_loader.fetch_timed_youtube_captions = timed_captions
+    # The worker's internal Compose network and validated endpoints isolate
+    # the synthetic transport above from external services.
+    youtube_loader._require_youtube_egress = lambda: None
 
     class FixtureEmbeddingService:
         def encode_single(self, _text: str) -> list[float]:

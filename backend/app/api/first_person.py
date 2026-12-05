@@ -683,6 +683,17 @@ async def enqueue_first_person_video_ingest(
             detail="Only the configured first-person collection is permitted",
         )
 
+    # The request does not select an archive-only source and the worker may run
+    # on another host, so the API cannot establish that a local archive exists.
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+
+    try:
+        _require_isolated_egress()
+    except WebFetchEgressUnavailable as exc:
+        raise HTTPException(
+            status_code=503, detail="Source fetching is temporarily unavailable"
+        ) from exc
+
     job_id = str(uuid.uuid4())
     redis_client = _build_redis_client()
     target_coll = req.collection or settings.first_person_collection

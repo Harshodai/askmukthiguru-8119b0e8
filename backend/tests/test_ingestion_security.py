@@ -113,7 +113,10 @@ async def test_redirect_to_private_ip_aborts_download():
     """Verify that a redirect to a private IP (e.g. 169.254.169.254) is blocked during streaming."""
     fake_addrinfo = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))]
 
-    with patch("socket.getaddrinfo", return_value=fake_addrinfo):
+    with (
+        patch("socket.getaddrinfo", return_value=fake_addrinfo),
+        patch("ingestion.web_ingest_pipeline._require_isolated_egress", lambda: None),
+    ):
         # Mock httpx response that redirects to 169.254.169.254
         mock_resp = MagicMock()
         mock_resp.status_code = 302
@@ -150,7 +153,10 @@ async def test_oversized_streaming_download_aborts_and_cleans_up():
     """Verify that a streaming download exceeding max_bytes aborts immediately and cleans up file."""
     fake_addrinfo = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))]
 
-    with patch("socket.getaddrinfo", return_value=fake_addrinfo):
+    with (
+        patch("socket.getaddrinfo", return_value=fake_addrinfo),
+        patch("ingestion.web_ingest_pipeline._require_isolated_egress", lambda: None),
+    ):
 
         async def fake_aiter_bytes(chunk_size=65536):
             # Yield 2MB chunks up to 10MB (when limit is 5MB)
@@ -206,33 +212,22 @@ async def test_ingest_social_media_ssrf_blocked_returns_dict():
 
 @pytest.mark.asyncio
 async def test_ingest_social_media_tempdir_cleanup_on_exception():
-    """Verify temporary files are cleaned up when download or transcription raises exception."""
-    fake_addrinfo = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))]
+    """Remote source refusal must precede scratch allocation and yt-dlp startup."""
+    from types import SimpleNamespace
 
-    created_dirs = []
-    real_temp_dir = tempfile.TemporaryDirectory
-
-    class TrackedTempDir(real_temp_dir):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            created_dirs.append(self.name)
-
+    download = MagicMock(side_effect=AssertionError("yt-dlp must not start"))
     with (
-        patch("socket.getaddrinfo", return_value=fake_addrinfo),
-        patch("tempfile.TemporaryDirectory", new=TrackedTempDir),
+        patch("socket.getaddrinfo") as getaddrinfo,
+        patch("tempfile.TemporaryDirectory") as temp_dir,
+        patch.dict("sys.modules", {"yt_dlp": SimpleNamespace(YoutubeDL=download)}),
     ):
-        # Mock yt_dlp so YoutubeDL raises an error
-        yt_dlp_mock = MagicMock()
-        yt_dlp_mock.YoutubeDL.side_effect = RuntimeError("yt-dlp failed")
-        with patch.dict("sys.modules", {"yt_dlp": yt_dlp_mock}):
-            res = await ingest_social_media("https://www.instagram.com/reel/test/")
-            assert res["text"] == ""
-            assert "error" in res
+        res = await ingest_social_media("https://www.instagram.com/reel/test/")
 
-        # Ensure any created temp directories were fully deleted
-        assert created_dirs
-        for d in created_dirs:
-            assert not os.path.exists(d), f"Temporary directory {d} was not cleaned up!"
+    assert res["method"] == "blocked_egress"
+    assert res["text"] == ""
+    getaddrinfo.assert_not_called()
+    temp_dir.assert_not_called()
+    download.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

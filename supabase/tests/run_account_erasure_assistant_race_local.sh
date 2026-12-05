@@ -101,6 +101,9 @@ INSERT INTO public.assistants (slug, name, created_by) VALUES
     ('race-other-owner', 'Other owner', 'a2000000-0000-4000-8000-000000000003');
 INSERT INTO public.assistant_scope_metadata (assistant_id)
 SELECT id FROM public.assistants WHERE slug = 'race-other-owner';
+INSERT INTO public.assistant_access (user_id, assistant_id)
+SELECT 'a2000000-0000-4000-8000-000000000004', id
+FROM public.assistants WHERE slug = 'race-other-owner';
 INSERT INTO public.conversations (user_id, assistant_id)
 SELECT 'a2000000-0000-4000-8000-000000000004', id
 FROM public.assistants WHERE slug = 'race-other-owner';
@@ -109,16 +112,32 @@ SQL
 psql_db -f "$repo_root/supabase/migrations/20261205180000_account_erasure_assistant_race_guard.sql" >/dev/null
 
 # Ordering A: child INSERT obtains the parent key-share lock first. The Auth
-# DELETE waits, then its FK cascade removes the committed assistant.
-PGAPPNAME=assistant_insert_first rtk proxy psql -X -v ON_ERROR_STOP=1 \
-    -h "$socket_dir" -p 5432 -U "$db_user" -d postgres \
-    -c "BEGIN; INSERT INTO public.assistants (slug, name, created_by) VALUES ('race-insert-first', 'insert wins', 'a2000000-0000-4000-8000-000000000001'); SELECT pg_sleep(1); COMMIT" \
-    >"$work_dir/insert-first.log" 2>&1 &
+# DELETE waits, then cascades the committed assistant and both access grants.
+psql_db_app assistant_insert_first >"$work_dir/insert-first.log" 2>&1 <<'SQL' &
+BEGIN;
+INSERT INTO public.assistants (slug, name, created_by)
+VALUES ('race-insert-first', 'insert wins', 'a2000000-0000-4000-8000-000000000001');
+INSERT INTO public.assistant_access (user_id, assistant_id)
+SELECT 'a2000000-0000-4000-8000-000000000001', id
+FROM public.assistants WHERE slug = 'race-other-owner';
+INSERT INTO public.assistant_access (user_id, assistant_id)
+SELECT 'a2000000-0000-4000-8000-000000000004', id
+FROM public.assistants WHERE slug = 'race-insert-first';
+SELECT pg_sleep(2);
+COMMIT;
+SQL
 insert_pid=$!
 wait_for_activity assistant_insert_first "wait_event = 'PgSleep'"
-psql_db -c "DELETE FROM auth.users WHERE id = 'a2000000-0000-4000-8000-000000000001'" >/dev/null
+psql_db_app assistant_delete_blocked \
+    -c "DELETE FROM auth.users WHERE id = 'a2000000-0000-4000-8000-000000000001'" \
+    >"$work_dir/delete-blocked.log" 2>&1 &
+blocked_delete_pid=$!
+wait_for_activity assistant_delete_blocked "wait_event_type = 'Lock'"
 wait "$insert_pid"
+wait "$blocked_delete_pid"
 assert_query 0 "SELECT count(*) FROM public.assistants WHERE slug = 'race-insert-first'"
+assert_query 1 "SELECT count(*) FROM public.assistant_access"
+assert_query 1 "SELECT count(*) FROM public.assistant_access acl JOIN public.assistants a ON a.id = acl.assistant_id WHERE a.slug = 'race-other-owner' AND acl.user_id = 'a2000000-0000-4000-8000-000000000004'"
 
 # Ordering B: Auth DELETE locks the parent first and pauses in a test-only
 # BEFORE DELETE trigger. The concurrent child INSERT blocks on FK validation,

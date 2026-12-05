@@ -38,6 +38,7 @@ function makeFakeDeps(config: FakeAdminConfig = {}) {
   const userId = config.userId ?? 'user-123';
   const queryLogs: QueryLog[] = [];
   const deleteUserCalls: string[] = [];
+  const softDeleteFlags: Array<boolean | undefined> = [];
   const fetchCalls: Array<{ url: string; method?: string; auth?: string | null }> = [];
   const createClientCalls: Array<{ url: string; key: string }> = [];
 
@@ -89,8 +90,9 @@ function makeFakeDeps(config: FakeAdminConfig = {}) {
     },
     auth: {
       admin: {
-        deleteUser(id: string) {
+        deleteUser(id: string, shouldSoftDelete?: boolean) {
           deleteUserCalls.push(id);
+          softDeleteFlags.push(shouldSoftDelete);
           queryLogs.push({ table: 'auth.users', op: 'delete', filterType: 'eq', filterCol: 'id', filterVal: id });
           return Promise.resolve({
             data: null,
@@ -144,6 +146,7 @@ function makeFakeDeps(config: FakeAdminConfig = {}) {
     makeFetch,
     queryLogs,
     deleteUserCalls,
+    softDeleteFlags,
     fetchCalls,
     createClientCalls,
   };
@@ -340,6 +343,11 @@ Deno.test('deleteMyAccount deletes children before parents across >200 ID batche
   );
   assertEquals(profilesDelete?.filterCol, 'id', 'profiles must filter by id');
   assertEquals(profilesDelete?.filterVal, 'seeker-42', 'profiles id value');
+  for (const table of ['memory_consent_receipts', 'user_profiles']) {
+    const deletion = deps.queryLogs.find((entry) => entry.table === table && entry.op === 'delete');
+    assertEquals(deletion?.filterCol, 'user_id', `${table} must be deleted by user_id`);
+    assertEquals(deletion?.filterVal, 'seeker-42', `${table} deletion must be scoped to the account`);
+  }
 
   const accessDelete = deps.queryLogs.find(
     (e) => e.table === 'assistant_access' && e.op === 'delete',
@@ -470,22 +478,36 @@ Deno.test('deleteMyAccount fails closed (500) on 42501 for non-cascade tables or
   }
 });
 
-Deno.test('deleteMyAccount fails closed (500) if auth.admin.deleteUser returns an error', async () => {
-  const deps = makeFakeDeps({ deleteUserError: { message: 'auth deletion failed' } });
-  const res = await deleteMyAccount(
-    new Request('https://edge.test/delete-my-account', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer valid-token' },
-    }),
-    {
-      createClient: deps.createClient,
-      fetch: deps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
-      backendUrl: 'https://backend.test',
-      supabaseUrl: 'https://supabase.test',
-      supabaseAnonKey: 'anon-key',
-      serviceRoleKey: 'service-role-key',
-    },
-  );
-  assertEquals(res.status, 500, 'deleteUser error must fail closed');
-  assertEquals(deps.deleteUserCalls.length, 1, 'Expected deleteUser attempt');
+Deno.test('deleteMyAccount fails closed and repeats scoped cleanup on retry after Auth failure', async () => {
+  const config: FakeAdminConfig = { deleteUserError: { message: 'auth deletion failed' } };
+  const deps = makeFakeDeps(config);
+  const options = {
+    createClient: deps.createClient,
+    fetch: deps.makeFetch(),
+    backendUrl: 'https://backend.test',
+    supabaseUrl: 'https://supabase.test',
+    supabaseAnonKey: 'anon-key',
+    serviceRoleKey: 'service-role-key',
+  };
+  const request = () => new Request('https://edge.test/delete-my-account', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer valid-token' },
+  });
+
+  const failed = await deleteMyAccount(request(), options);
+  assertEquals(failed.status, 500, 'deleteUser error must fail closed');
+  assertEquals(deps.deleteUserCalls, ['user-123'], 'Expected one Auth deletion attempt');
+
+  config.deleteUserError = null;
+  const retried = await deleteMyAccount(request(), options);
+  assertEquals(retried.status, 200, 'Current owner must be able to retry after an Auth error');
+  assertEquals(deps.deleteUserCalls, ['user-123', 'user-123'], 'Both attempts must use the same owner');
+  assertEquals(deps.softDeleteFlags, [false, false], 'Both attempts must trigger Auth FK cascades');
+  for (const [table, column] of [['assistants', 'created_by'], ['assistant_access', 'user_id']]) {
+    const deletes = deps.queryLogs.filter((log) => log.table === table && log.op === 'delete');
+    assertEquals(deletes.map(({ filterCol, filterVal }) => [filterCol, filterVal]), [
+      [column, 'user-123'],
+      [column, 'user-123'],
+    ], `Both attempts must scope ${table} cleanup to the same owner`);
+  }
 });

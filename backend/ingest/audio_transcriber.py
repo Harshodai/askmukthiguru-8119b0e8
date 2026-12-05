@@ -114,6 +114,13 @@ def _run_subprocess(cmd: list[str], timeout: int = 1200) -> subprocess.Completed
 
 def download_audio_stream(url: str, out_dir: Path, timeout: int = 1800) -> Path:
     """Download audio from YouTube or media URL using yt-dlp into out_dir."""
+    # yt-dlp resolves DNS, follows extractor redirects and fetches media URLs
+    # outside Python's HTTP client. A one-time URL check cannot bind the final
+    # socket destination, so remote downloads stay disabled until this worker
+    # has an enforced network egress boundary.
+    from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+    _require_isolated_egress()
     if not is_safe_public_url(url):
         raise ValueError("URL fails SSRF public security check")
 

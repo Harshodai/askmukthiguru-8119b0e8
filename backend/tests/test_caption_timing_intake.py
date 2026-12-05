@@ -26,6 +26,8 @@ from services.evidence_governance import EvidenceGovernanceStore
 def test_source_loader_preserves_manual_caption_timing(monkeypatch):
     from ingest import youtube_loader
 
+    monkeypatch.setattr(youtube_loader, "_require_youtube_egress", lambda: None)
+
     track = Mock(language_code="en")
     track.fetch.return_value = [
         SimpleNamespace(start=0.172, duration=0.778, text="Attention begins."),
@@ -69,6 +71,8 @@ def test_source_loader_rejections_keep_recoverable_rounded_coordinates(
     monkeypatch, snippet, reason, expected_start, expected_end
 ):
     from ingest import youtube_loader
+
+    monkeypatch.setattr(youtube_loader, "_require_youtube_egress", lambda: None)
 
     track = Mock(language_code="en")
     track.fetch.return_value = [snippet]

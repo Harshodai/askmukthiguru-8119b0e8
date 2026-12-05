@@ -1,6 +1,23 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 5, 2026 (Claude lead) — Keyset rewrites can strand a function's tail
+
+### L-KEYSET-REWRITE-DROPPED-RETURN-1 (2026-12-05). A paging rewrite moved `progress_events`' reduction below another method's `return`.
+- **What:** While `LearningPathStore` gained keyset export paging, the "latest event per teaching" block of `progress_events` ended up as dead code after `export_progress_page`'s `return`. `progress_events` then returned `None`, so the seeker progress route (`app/api/learning_paths.py:228`) would fail. The earlier "409 passed" figure was recorded on a prior tree and never ran on this one; the first rerun on the exact tree caught it (1 of 421 failing).
+- **Fix:** Restored the reduction and return inside `progress_events`; the existing paging test pins it. Ruff 0.15.13 (CI pin) also flagged 22 unformatted files and a loop-variable closure (B023) in consent export paging, now fixed.
+- **Rule:** Never carry a test count across edits. Rerun the changed-file set on the exact tree before recording a number, and run the CI-pinned Ruff, not a newer host Ruff. Canonical offline command: `docker run --rm --network none -v "$PWD:/repo:ro" --entrypoint sh backend-backend:latest -c "cd /repo/backend && python -m pytest -q -p no:cacheprovider <files>"` (mount the whole repo: some tests read root `scripts/ops/`; `-w` with `--entrypoint python` does not take effect in this image).
+
 ## Dec 5, 2026 — Deletion receipt timestamps must be timezone-aware
+
+### L-WEB-INGEST-URL-CHECKS-NEED-ENFORCED-EGRESS-1 (2026-12-05). URL preflight and redirect checks do not prevent SSRF without a connection-enforced boundary.
+- **What:** The static fetch path checked redirect strings, while Playwright could follow redirects and subresources before the final URL check; separately queued article and PDF tasks used other helpers. A route-level URL allowlist therefore did not cover every fetcher or prevent DNS rebinding.
+- **Fix:** Keep affected fetches fail-closed before DNS, HTTP client, or browser startup until an isolated egress worker/gateway can bind every connection to approved public IPs and deny direct bypass. Retain separate behavioral tests for admin 503/no enqueue, each direct helper, and queued terminal no-retry/no-index outcomes. Synthetic fixture tests may bypass only inside their isolated test process and must say this is not egress evidence.
+- **Rule:** Inventory every URL-fetch entry point and retry path. Resolve and enforce policy at the actual connection boundary for every redirect, browser subresource, and media fetch; post-fetch validation and hostname allowlists alone are insufficient. Do not call the egress policy complete while any fetcher remains uncovered.
+
+### L-ACCOUNT-ERASURE-RACE-REQUIRES-DATABASE-OWNERSHIP-1 (2026-12-05). Pre-delete cleanup alone cannot close a concurrent child-insert window.
+- **What:** An assistant or access grant could be created after the Edge function's owner-scoped cleanup but before Auth deletion, leaving personal data behind.
+- **Fix:** Enforce Auth deletion with ownership foreign keys that cascade for user-created assistants and grants; retain scoped pre-delete cleanup for retries and verify both insert-first and delete-first lock orderings.
+- **Rule:** Put a deletion invariant at the database boundary and test rollback/retry plus unrelated and NULL-owned content preservation. An Edge sequence by itself is not atomic with concurrent writers.
 
 ### L-ERASURE-RECEIPT-TIMEZONE-BEFORE-RESTORE-FENCE-1 (2026-12-05). Validate persisted receipt time before it can advance an external restore fence.
 - **What:** A persisted deletion receipt could contain a naïve ISO timestamp. Raising after assigning it still left a non-null value that reached the high-water mirror, where host-local timezone interpretation could advance the fence incorrectly.

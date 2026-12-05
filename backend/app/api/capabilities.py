@@ -46,6 +46,13 @@ def build_capability_manifest(container: Any) -> dict[str, Any]:
         logger.debug("OCR capability probe failed: %s", exc)
         ocr_available = False
     media_runtime_available = shutil.which("ffmpeg") is not None
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+
+    try:
+        _require_isolated_egress()
+        search_egress_available = True
+    except WebFetchEgressUnavailable:
+        search_egress_available = False
 
     return {
         "schema_version": 1,
@@ -60,11 +67,14 @@ def build_capability_manifest(container: Any) -> dict[str, Any]:
             ),
             "memory_write": _state(settings.feature_memory_write),
             "live_information": _state(
-                settings.web_search_enabled, getattr(container, "web_search", None) is not None
+                settings.web_search_enabled,
+                search_egress_available and getattr(container, "web_search", None) is not None,
             ),
             "live_logistics": _state(
                 settings.live_logistics_enabled,
-                settings.web_search_enabled and getattr(container, "web_search", None) is not None,
+                settings.web_search_enabled
+                and search_egress_available
+                and getattr(container, "web_search", None) is not None,
             ),
             "request_queue": _state(chat_queue_enabled, chat_queue_available),
             "teacher_voice": _state(True),

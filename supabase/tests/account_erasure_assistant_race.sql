@@ -67,6 +67,27 @@ SELECT
 FROM public.assistants AS a
 WHERE a.slug = 'erasure-other-owner-a10000000002';
 
+-- An aborted Auth transaction must leave the late rows available for a retry.
+SAVEPOINT auth_delete_attempt;
+DELETE FROM auth.users
+WHERE id = 'a1000000-0000-4000-8000-000000000001';
+ROLLBACK TO SAVEPOINT auth_delete_attempt;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.assistants
+        WHERE slug = 'erasure-in-race-window-a10000000001'
+          AND created_by = 'a1000000-0000-4000-8000-000000000001'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM public.assistant_access
+        WHERE user_id = 'a1000000-0000-4000-8000-000000000001'
+    ) THEN
+        RAISE EXCEPTION 'a rolled back Auth deletion removed late assistant data';
+    END IF;
+END;
+$$;
+
 DELETE FROM auth.users
 WHERE id = 'a1000000-0000-4000-8000-000000000001';
 

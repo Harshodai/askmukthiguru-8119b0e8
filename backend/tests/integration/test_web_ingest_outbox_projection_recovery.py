@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import time
+from unittest.mock import patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -145,7 +146,8 @@ def _register_url_and_wait(*, actor: str) -> dict:
         "tenant_id": TENANT,
         "is_superuser": True,
     }
-    with TestClient(app) as client:
+    # Fixture worker returns synthetic text; bypassing the API gate is not egress evidence.
+    with patch("ingestion.web_ingest_pipeline._require_isolated_egress"), TestClient(app) as client:
         response = client.post("/api/admin/ingest-url", json={"url": URL, "mode": "static"})
     assert response.status_code == 200, response.text
     queued = response.json()

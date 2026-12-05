@@ -18,6 +18,9 @@ async def download_and_parse_pdf(
     max_bytes: int = 5 * 1024 * 1024,
 ) -> str:
     """Download and extract raw text from a PDF URL non-blockingly."""
+    from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+    _require_isolated_egress()
     if not is_url_safe_func(url):
         raise ValueError("URL resolves to a private or prohibited IP address")
 

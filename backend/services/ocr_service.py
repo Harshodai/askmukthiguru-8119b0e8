@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 # Mirror speech.py's 25MB upload cap: images larger than this are rejected
 # to prevent disk-exhaustion DoS via an unbounded download stream.
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
+OCR_OPERATION_TIMEOUT_SECONDS = 30.0
 
 
 def _resolve_public_ip(hostname: str) -> str | None:
@@ -50,8 +51,14 @@ def _resolve_public_ip(hostname: str) -> str | None:
     public_ip = None
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_reserved or ip.is_link_local:
-            raise ValueError(f"URL resolves to a private/internal address: {ip}")
+        if (
+            getattr(ip, "ipv4_mapped", None) is not None
+            or not ip.is_global
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            raise ValueError(f"URL resolves to a non-public/private/internal address: {ip}")
         if public_ip is None:
             public_ip = str(ip)
     return public_ip
@@ -82,7 +89,10 @@ class SSRFBlockingNetworkBackend(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         if not host:
             raise ValueError("URL has no hostname")
-        ip = _resolve_public_ip(host)
+        # getaddrinfo is synchronous on some platforms. Run it off the event
+        # loop so a slow resolver cannot occupy the worker indefinitely; the
+        # caller's operation deadline can then cancel the await promptly.
+        ip = await asyncio.to_thread(_resolve_public_ip, host)
         if ip is None:
             raise ValueError(f"Cannot resolve hostname: {host}")
         return await self._parent.connect_tcp(
@@ -196,48 +206,61 @@ class OCRService:
         tmp_path = None
 
         try:
-            async with httpx.AsyncClient(transport=SSRFBlockingTransport(), timeout=30.0) as client:
-                response = await client.get(image_url, timeout=30.0)
-                response.raise_for_status()
+            async with asyncio.timeout(OCR_OPERATION_TIMEOUT_SECONDS):
+                async with httpx.AsyncClient(
+                    transport=SSRFBlockingTransport(), timeout=30.0
+                ) as client:
+                    # Stream with redirects explicitly disabled. A redirect target
+                    # must never bypass the connection-time SSRF policy or turn a
+                    # bounded image fetch into an unbounded chain of requests.
+                    async with client.stream(
+                        "GET", image_url, follow_redirects=False, timeout=30.0
+                    ) as response:
+                        response.raise_for_status()
 
-                # Validate content type
-                content_type = response.headers.get("content-type", "")
-                base_type = content_type.split(";")[0].strip().lower()
-                if not base_type.startswith("image/") and not (
-                    allow_octet_stream and base_type == "application/octet-stream"
-                ):
-                    raise ValueError(f"URL does not point to an image: {content_type}")
+                        # Validate content type
+                        content_type = response.headers.get("content-type", "")
+                        base_type = content_type.split(";")[0].strip().lower()
+                        if not base_type.startswith("image/") and not (
+                            allow_octet_stream and base_type == "application/octet-stream"
+                        ):
+                            raise ValueError(f"URL does not point to an image: {content_type}")
 
-                # Reject oversized downloads before streaming begins
-                content_length = response.headers.get("content-length", "")
-                if content_length.isdigit() and int(content_length) > MAX_IMAGE_BYTES:
-                    raise ValueError(
-                        f"Image too large. Maximum size is {MAX_IMAGE_BYTES // (1024 * 1024)}MB."
-                    )
-
-                # Save to temp file for EasyOCR, enforcing the cap mid-stream too
-                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-                    tmp_path = tmp.name
-                    total = 0
-                    async for chunk in response.aiter_bytes(chunk_size=8192):
-                        total += len(chunk)
-                        if total > MAX_IMAGE_BYTES:
+                        # Reject oversized downloads before streaming begins
+                        content_length = response.headers.get("content-length", "")
+                        if content_length.isdigit() and int(content_length) > MAX_IMAGE_BYTES:
                             raise ValueError(
                                 f"Image too large. Maximum size is {MAX_IMAGE_BYTES // (1024 * 1024)}MB."
                             )
-                        tmp.write(chunk)
+
+                        # Save to temp file for EasyOCR, enforcing the cap mid-stream too
+                        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                            tmp_path = tmp.name
+                            total = 0
+                            async for chunk in response.aiter_bytes(chunk_size=8192):
+                                total += len(chunk)
+                                if total > MAX_IMAGE_BYTES:
+                                    raise ValueError(
+                                        f"Image too large. Maximum size is {MAX_IMAGE_BYTES // (1024 * 1024)}MB."
+                                    )
+                                tmp.write(chunk)
 
             # Run ML inference in a separate thread so we don't block the asyncio event loop
             return await asyncio.to_thread(self._extract_from_file, tmp_path, image_url)
 
-        except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as e:
-            logger.error(f"Failed to download/validate image: {e}")
+        except (httpx.RequestError, httpx.HTTPStatusError, TimeoutError, ValueError) as e:
+            error_message = str(e) or (
+                "OCR image fetch timed out"
+                if isinstance(e, TimeoutError)
+                else "OCR image fetch failed"
+            )
+            logger.error("Failed to download/validate image: %s", error_message)
             return {
                 "text": "",
                 "source_url": image_url,
                 "content_type": "image",
                 "confidence": 0.0,
-                "error": str(e),
+                "error": error_message,
             }
         finally:
             # Clean up temp file regardless of success/failure

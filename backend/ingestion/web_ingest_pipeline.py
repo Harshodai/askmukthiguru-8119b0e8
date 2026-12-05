@@ -45,6 +45,15 @@ class UnsafeSourceTargetError(ValueError):
     """A redirect target does not satisfy the source URL policy."""
 
 
+class WebFetchEgressUnavailable(UnsafeSourceTargetError):
+    """Web fetching is disabled until an enforced egress boundary is available."""
+
+
+def _require_isolated_egress() -> None:
+    """Fail closed; proxy configuration alone cannot enforce browser egress isolation."""
+    raise WebFetchEgressUnavailable("Web fetching requires an enforced isolated egress boundary")
+
+
 # Approved source domains and YouTube channels
 _ALLOWED_DOMAINS = {
     "youtube.com",
@@ -180,6 +189,7 @@ async def fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
 
 
 async def _fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
+    _require_isolated_egress()
     import httpx
 
     from app.config import settings as app_settings
@@ -220,6 +230,7 @@ async def _fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
 
 
 async def fetch_dynamic(url: str, *, wait_ms: int = 4000) -> IngestedDoc:
+    _require_isolated_egress()
     from playwright.async_api import async_playwright
 
     from app.config import settings as app_settings
@@ -257,6 +268,7 @@ window.chrome = { runtime: {} };
 
 
 async def fetch_stealth(url: str, *, wait_ms: int = 6000) -> IngestedDoc:
+    _require_isolated_egress()
     from playwright.async_api import async_playwright
 
     from app.config import settings as app_settings

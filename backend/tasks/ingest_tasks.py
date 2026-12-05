@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from celery import Task
 from httpx import HTTPError
@@ -33,6 +32,40 @@ RETRYABLE_INGEST_ERRORS = (
     OSError,
     HTTPError,
 )
+
+
+def _youtube_ingestion_refusal(job_id: str | None) -> dict[str, Any] | None:
+    from ingest.youtube_loader import _require_youtube_egress
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
+    try:
+        _require_youtube_egress()
+    except WebFetchEgressUnavailable:
+        if job_id:
+            update_job_progress(job_id, "failed", error_message="Source fetching is unavailable")
+        return {
+            "status": "rejected",
+            "classification": "source_egress_unavailable",
+            "chunks_indexed": 0,
+        }
+    return None
+
+
+def _is_youtube_or_video_route(url: str) -> bool:
+    from ingest.youtube_loader import extract_video_id, is_channel_url, is_playlist_url
+
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return True
+    return bool(
+        host in {"youtube.com", "youtu.be"}
+        or host.endswith(".youtube.com")
+        or host.endswith(".youtu.be")
+        or extract_video_id(url)
+        or is_channel_url(url)
+        or is_playlist_url(url)
+    )
 
 
 def _invalidate_ingest_caches(container) -> None:
@@ -220,6 +253,26 @@ def orchestrate_ingestion(
     """Orchestrate the full ingestion pipeline using the unified IngestionPipeline."""
     # Governed (scheduled) runs refuse to start on a worker with legacy settings or no tenant.
     _require_governed_caption_worker(require_governed, tenant_id)
+    if require_governed:
+        from ingest.pipeline import canonical_governed_video_id
+
+        video_id = canonical_governed_video_id(video_url)
+        if video_id is None:
+            message = "Governed caption intake requires a single YouTube video"
+            if job_id:
+                update_job_progress(job_id, "failed", error_message=message)
+            return {
+                "status": "rejected",
+                "reason": message,
+                "classification": "invalid_source_video_identifier",
+                "publication_state": None,
+                "chunks_indexed": 0,
+            }
+        video_url = f"https://www.youtube.com/watch?v={video_id}"
+    if _is_youtube_or_video_route(video_url):
+        refusal = _youtube_ingestion_refusal(job_id)
+        if refusal is not None:
+            return refusal
     logger.info(f"Orchestrating ingestion for: {video_url}")
 
     if job_id:
@@ -549,6 +602,9 @@ def ingest_playlist(
 ) -> dict[str, Any]:
     """Process a playlist: extract video URLs, create ingest_jobs for each, and chain them as a Celery chord."""
     _require_governed_caption_worker(require_governed, tenant_id)
+    refusal = _youtube_ingestion_refusal(job_id)
+    if refusal is not None:
+        return refusal
     from celery import chord
 
     from ingest.youtube_loader import get_playlist_video_urls
@@ -571,19 +627,21 @@ def ingest_playlist(
     # Governed playlists accept only strict single YouTube videos; any other URL rejects the whole
     # batch up front so no playlist/channel routing input reaches the child tasks.
     if require_governed:
-        from ingest.youtube_loader import extract_video_id
+        from ingest.pipeline import canonical_governed_video_id
 
         normalized_videos = []
         for video in videos:
             video_url = video.get("url") if isinstance(video, dict) else None
-            normalized_url = _canonical_governed_video_url(video_url, extract_video_id)
-            if normalized_url is None:
+            video_id = canonical_governed_video_id(video_url)
+            if video_id is None:
                 message = "Governed playlist contained a non-video or invalid YouTube URL"
                 logger.error(message)
                 if job_id:
                     update_job_progress(job_id, "failed", error_message=message)
                 return {"status": "rejected", "error": message, "processed": 0}
-            normalized_videos.append({**video, "url": normalized_url})
+            normalized_videos.append(
+                {**video, "url": f"https://www.youtube.com/watch?v={video_id}"}
+            )
         videos = normalized_videos
 
     child_tasks = []
@@ -803,42 +861,6 @@ def _require_governed_caption_worker(require_governed: bool, tenant_id: str | No
         )
     if not isinstance(tenant_id, str) or not tenant_id.strip():
         raise RuntimeError("Governed playlist task refused: explicit tenant_id is required")
-
-
-def _canonical_governed_video_url(url: Any, extract_video_id) -> str | None:
-    """Allow one strict YouTube video only; remove playlist/channel routing inputs."""
-    if not isinstance(url, str) or not url or len(url) > 250:
-        return None
-    from app.security_utils import is_valid_youtube_url
-
-    try:
-        parsed = urlsplit(url)
-        if (
-            parsed.scheme != "https"
-            or parsed.hostname
-            not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.port not in (None, 443)
-            or parsed.fragment
-            or not is_valid_youtube_url(url)
-        ):
-            return None
-        video_id = extract_video_id(url)
-    except (TypeError, ValueError):
-        return None
-    if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
-        return None
-    query = parse_qs(parsed.query, keep_blank_values=True)
-    if parsed.hostname == "youtu.be":
-        valid_path = bool(re.fullmatch(rf"/{re.escape(video_id)}/?", parsed.path))
-    elif parsed.path == "/watch":
-        valid_path = query.get("v") == [video_id]
-    else:
-        valid_path = bool(re.fullmatch(rf"/(?:shorts|embed)/{re.escape(video_id)}/?", parsed.path))
-    if not valid_path:
-        return None
-    return f"https://www.youtube.com/watch?v={video_id}"
 
 
 @celery_app.task(

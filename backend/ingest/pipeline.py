@@ -39,6 +39,7 @@ from ingest.handlers.checkpoint import IngestionCheckpoint
 from ingest.hyper_extract_adapter import enrich_text, is_eligible
 from ingest.image_loader import is_image_url, process_image_url
 from ingest.raptor import RaptorIndexer
+from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
 
 _INGESTION_NEO4J_DRIVER = None
 _INGESTION_NEO4J_DRIVER_LOCK = threading.Lock()
@@ -68,6 +69,39 @@ from services.whisper_local_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def canonical_governed_video_id(url: object) -> str | None:
+    """Resolve a single YouTube video identity for governed caption intake."""
+    from app.security_utils import is_valid_youtube_url
+
+    if not isinstance(url, str) or not is_valid_youtube_url(url):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname
+            not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+            or parsed.fragment
+        ):
+            return None
+    except ValueError:
+        return None
+    video_pattern = r"[A-Za-z0-9_-]{11}"
+    if parsed.hostname == "youtu.be":
+        path_match = re.fullmatch(rf"/({video_pattern})/?", parsed.path)
+    elif parsed.path == "/watch":
+        video_ids = urllib.parse.parse_qs(parsed.query, keep_blank_values=True).get("v", [])
+        if len(video_ids) == 1 and re.fullmatch(video_pattern, video_ids[0]):
+            return video_ids[0]
+        return None
+    else:
+        path_match = re.fullmatch(rf"/(?:shorts|embed)/({video_pattern})/?", parsed.path)
+    return path_match.group(1) if path_match else None
 
 
 def _caption_rejection_coordinates(error: Any) -> dict[str, int]:
@@ -1099,7 +1133,8 @@ class IngestionPipeline:
                     return {"status": "error", "message": "No videos found in playlist/channel"}
                 results = []
                 for video in videos:
-                    video_id = extract_video_id(video["url"])
+                    member_url = video.get("url") if isinstance(video, dict) else None
+                    video_id = canonical_governed_video_id(member_url)
                     if video_id:
                         results.append(
                             await self._ingest_timed_youtube(
@@ -1111,29 +1146,10 @@ class IngestionPipeline:
                             )
                         )
                     else:
-                        from app.telemetry_db import _get_client
-
-                        client = await asyncio.to_thread(_get_client)
-                        reason = "invalid_source_video_identifier"
-                        await asyncio.to_thread(
-                            _persist_ingestion_rejection,
-                            client,
-                            {
-                                "source_url": video["url"],
-                                "chunk_index": None,
-                                "gate_layer": "quality_gate_tier_1",
-                                "gate_verdict": "rejected",
-                                "reason": reason,
-                                "gate_reason": reason,
-                            },
-                        )
                         results.append(
-                            {
-                                "status": "rejected",
-                                "message": "Could not extract video ID from URL",
-                                "source_url": video["url"],
-                                "chunks_indexed": 0,
-                            }
+                            await self._reject_invalid_timed_youtube_source(
+                                member_url if isinstance(member_url, str) else url
+                            )
                         )
                 successes = [result for result in results if result.get("status") == "success"]
                 failures = [result for result in results if result.get("status") != "success"]
@@ -1156,10 +1172,11 @@ class IngestionPipeline:
                         else {}
                     ),
                 }
-            if video_id := extract_video_id(url):
+            if video_id := canonical_governed_video_id(url):
                 return await self._ingest_timed_youtube(
                     video_id, tenant_id, tags, on_progress, allow_auto=not max_accuracy
                 )
+            return await self._reject_invalid_timed_youtube_source(url)
 
         if is_playlist_url(url) or is_channel_url(url):
             return await self._ingest_playlist(
@@ -1220,6 +1237,14 @@ class IngestionPipeline:
                         on_progress=on_progress,
                         tags=tags,
                     )
+                except WebFetchEgressUnavailable:
+                    return {
+                        "status": "rejected",
+                        "classification": "source_egress_unavailable",
+                        "message": "Source fetching is temporarily unavailable.",
+                        "chunks_indexed": 0,
+                        "summaries_created": 0,
+                    }
                 except Exception as e:
                     logger.error(f"PDF Ingestion failed for {url}: {e}")
                     return {
@@ -1272,6 +1297,14 @@ class IngestionPipeline:
                         on_progress=on_progress,
                         tags=tags,
                     )
+                except WebFetchEgressUnavailable:
+                    return {
+                        "status": "rejected",
+                        "classification": "source_egress_unavailable",
+                        "message": "Source fetching is temporarily unavailable.",
+                        "chunks_indexed": 0,
+                        "summaries_created": 0,
+                    }
                 except Exception as e:
                     logger.error(f"Web scraping failed for {url}: {e}")
                     return {
@@ -1287,6 +1320,31 @@ class IngestionPipeline:
                     "chunks_indexed": 0,
                     "summaries_created": 0,
                 }
+
+    @staticmethod
+    async def _reject_invalid_timed_youtube_source(source_url: str) -> dict:
+        from app.telemetry_db import _get_client
+
+        client = await asyncio.to_thread(_get_client)
+        reason = "invalid_source_video_identifier"
+        await asyncio.to_thread(
+            _persist_ingestion_rejection,
+            client,
+            {
+                "source_url": source_url,
+                "chunk_index": None,
+                "gate_layer": "quality_gate_tier_1",
+                "gate_verdict": "rejected",
+                "reason": reason,
+                "gate_reason": reason,
+            },
+        )
+        return {
+            "status": "rejected",
+            "message": "Could not extract video ID from URL",
+            "source_url": source_url,
+            "chunks_indexed": 0,
+        }
 
     async def _ingest_timed_youtube(
         self,

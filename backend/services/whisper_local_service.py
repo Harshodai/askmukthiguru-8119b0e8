@@ -90,6 +90,12 @@ def download_audio(video_id: str, output_dir: str) -> Optional[str]:
     Download YouTube audio as mono 16kHz MP3 using yt-dlp.
     Returns the path to the downloaded file, or None on failure.
     """
+    # This is a public leaf helper as well as a dependency of higher-level
+    # ingestion paths. Keep direct callers behind the same enforced egress gate.
+    from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+    _require_isolated_egress()
+
     from services.cookie_helper import ensure_cookies_file
 
     url = f"https://www.youtube.com/watch?v={video_id}"

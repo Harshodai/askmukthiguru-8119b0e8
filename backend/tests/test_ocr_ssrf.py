@@ -6,7 +6,9 @@ are mocked; the SSRF-guarding network backend is exercised directly so the
 connection-time pinning behavior is verified against real code.
 """
 
+import asyncio
 import socket
+import time
 from unittest.mock import patch
 
 import httpx
@@ -19,6 +21,42 @@ from services.ocr_service import SSRFBlockingNetworkBackend
 # getaddrinfo returns 5-tuples: (family, type, proto, canonname, sockaddr)
 def _addrinfo(ip: str) -> list:
     return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, 443))]
+
+
+@pytest.mark.parametrize(
+    "ip",
+    [
+        "10.0.0.1",
+        "169.254.169.254",
+        "::ffff:127.0.0.1",
+        "::ffff:8.8.8.8",
+        "224.0.0.1",
+        "0.0.0.0",
+    ],
+)
+def test_dns_resolver_rejects_every_non_global_address(ip):
+    with patch("services.ocr_service.socket.getaddrinfo", return_value=_addrinfo(ip)):
+        with pytest.raises(ValueError, match="non-public"):
+            ocr_service._resolve_public_ip("fixture.example")
+
+
+def test_dns_resolver_rejects_reserved_even_if_runtime_marks_it_global():
+    class ReservedGlobalAddress:
+        is_global = True
+        is_reserved = True
+        is_multicast = False
+        is_unspecified = False
+        ipv4_mapped = None
+
+        def __str__(self):
+            return "2001:db8::1"
+
+    with (
+        patch("services.ocr_service.socket.getaddrinfo", return_value=_addrinfo("8.8.8.8")),
+        patch("services.ocr_service.ipaddress.ip_address", return_value=ReservedGlobalAddress()),
+        pytest.raises(ValueError, match="non-public"),
+    ):
+        ocr_service._resolve_public_ip("fixture.example")
 
 
 class _RecordingBackend:
@@ -44,8 +82,20 @@ class _FakeClient:
     async def __aexit__(self, *_exc):
         return False
 
-    async def get(self, url, **kwargs):
-        return self._response
+    class _Stream:
+        def __init__(self, response, kwargs):
+            self.response = response
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self.response
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    def stream(self, method, url, **kwargs):
+        self.stream_call = (method, url, kwargs)
+        return self._Stream(self._response, kwargs)
 
 
 def _image_response(url: str, headers: dict, content: bytes) -> httpx.Response:
@@ -59,6 +109,21 @@ async def test_private_ip_rejected():
     with patch("services.ocr_service.socket.getaddrinfo", return_value=_addrinfo("127.0.0.1")):
         with pytest.raises(ValueError, match="private/internal"):
             await backend.connect_tcp("evil.example.com", 443)
+
+
+@pytest.mark.asyncio
+async def test_slow_dns_does_not_hold_event_loop():
+    backend = SSRFBlockingNetworkBackend(parent=_RecordingBackend())
+
+    def slow_resolve(*_args, **_kwargs):
+        time.sleep(0.2)
+        return _addrinfo("93.184.216.34")
+
+    with patch("services.ocr_service.socket.getaddrinfo", side_effect=slow_resolve):
+        started = time.monotonic()
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(backend.connect_tcp("example.com", 443), timeout=0.03)
+    assert time.monotonic() - started < 0.15
 
 
 @pytest.mark.asyncio
@@ -133,6 +198,104 @@ async def test_stream_cap_enforced():
         )
     assert result["error"]
     assert "too large" in result["error"].lower()
+
+
+@pytest.mark.asyncio
+async def test_redirect_response_is_not_followed():
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(
+            302,
+            headers={"location": "http://169.254.169.254/latest/meta-data/"},
+            request=request,
+        )
+
+    transport = httpx.MockTransport(respond)
+    with (
+        patch("services.ocr_service.SSRFBlockingTransport", return_value=transport),
+        patch.object(ocr_service.OCRService, "_extract_from_file") as infer,
+    ):
+        result = await ocr_service.OCRService().extract_text_from_url(
+            "https://example.com/image.png"
+        )
+
+    assert result["error"]
+    assert len(requests) == 1
+    assert requests[0].url.host == "example.com"
+    infer.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_oversized_stream_stops_before_consuming_tail():
+    yielded = []
+
+    class StreamingResponse:
+        status_code = 200
+        headers = {"content-type": "image/png"}
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_bytes(self, chunk_size=8192):
+            for index in range(4):
+                yielded.append(index)
+                yield b"x" * 4096
+
+    response = StreamingResponse()
+    with (
+        patch("services.ocr_service.httpx.AsyncClient", return_value=_FakeClient(response)),
+        patch("services.ocr_service.MAX_IMAGE_BYTES", 4096),
+    ):
+        result = await ocr_service.OCRService().extract_text_from_url(
+            "https://example.com/image.png"
+        )
+
+    assert "too large" in result["error"].lower()
+    assert yielded == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_redirects_are_explicitly_disabled():
+    response = _image_response(
+        "https://example.com/image.png",
+        {"Location": "http://127.0.0.1/internal", "Content-Type": "text/html"},
+        b"redirect",
+    )
+    fake = _FakeClient(response)
+    with patch("services.ocr_service.httpx.AsyncClient", return_value=fake):
+        result = await ocr_service.OCRService().extract_text_from_url(
+            "https://example.com/image.png"
+        )
+    assert result["error"]
+    assert fake.stream_call[0] == "GET"
+    assert fake.stream_call[2]["follow_redirects"] is False
+
+
+@pytest.mark.asyncio
+async def test_stalled_body_hits_overall_deadline_and_skips_ocr(monkeypatch):
+    class StalledResponse:
+        headers = {"content-type": "image/png"}
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_bytes(self, chunk_size=8192):
+            await asyncio.sleep(1)
+            yield b"never reached"
+
+    fake = _FakeClient(StalledResponse())
+    monkeypatch.setattr(ocr_service, "OCR_OPERATION_TIMEOUT_SECONDS", 0.03)
+    with (
+        patch("services.ocr_service.httpx.AsyncClient", return_value=fake),
+        patch.object(ocr_service.OCRService, "_extract_from_file") as extract,
+    ):
+        result = await ocr_service.OCRService().extract_text_from_url(
+            "https://example.com/image.png"
+        )
+    assert "timed out" in result["error"].lower()
+    extract.assert_not_called()
 
 
 @pytest.mark.asyncio

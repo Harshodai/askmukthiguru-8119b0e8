@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from typing import Any, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.dependencies import (  # noqa: F401 (tests import get_container from here)
@@ -152,10 +152,34 @@ class GDPRExportResponse(BaseModel):
     memories: list[dict[str, Any]]
     consent_receipts: list[dict[str, Any]]
     audit_events: list[dict[str, Any]]
-    total_memories: int
+    total_memories: int = Field(description="Number of memory rows returned in this response.")
+    snapshot_consistent: bool = Field(
+        default=False,
+        description=(
+            "False: export sections are read independently and are not one database snapshot. "
+            "A complete transactionally consistent export is not currently provided."
+        ),
+    )
+    user_profile: Optional[dict[str, Any]] = None
+    # None means the database did not provide a trustworthy exact count.
+    memories_total_count: Optional[int] = None
+    memories_truncated: Optional[bool] = None
+    consent_receipts_total_count: Optional[int] = None
+    consent_receipts_truncated: Optional[bool] = None
+    audit_events_total_count: Optional[int] = None
+    audit_events_truncated: Optional[bool] = None
     comprehension_signals: list[dict[str, Any]] = Field(default_factory=list)
+    comprehension_signals_total_count: Optional[int] = None
+    comprehension_signals_complete: Optional[bool] = None
     # Part of the user's portable data export (progress rows, tenant+user scoped).
     learning_path_progress: list[dict[str, Any]] = Field(default_factory=list)
+    learning_path_progress_total_count: Optional[int] = None
+    learning_path_progress_complete: Optional[bool] = None
+    # A signed, user/tenant-bound cursor for the next bounded page. It is
+    # intentionally opaque to consumers; no personal rows are embedded.
+    next_cursor: Optional[str] = None
+    export_complete: bool = False
+    page_size: int = 1000
 
 
 class SeekerDashboardResponse(BaseModel):
@@ -1011,28 +1035,82 @@ async def get_canonical_consent(
 
 @router.get("/memory/export", response_model=GDPRExportResponse)
 async def export_canonical_memories(
+    request: Request,
     user: dict = Depends(get_current_user_from_supabase),
     _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> GDPRExportResponse:
-    """GDPR data export: all memories, consent receipts, and audit events.
+    """Return a scoped export with completeness metadata for bounded sections.
 
-    Returns a complete JSON payload the user can download.
+    Sections are fetched independently and may reflect different moments, not one transaction.
+    A final restore-fence check prevents returning already-read data if erasure replay
+    closes the global serving fence while this request is in flight.
     """
     db = await _get_supabase(container)
     user_id = user["id"]
     tenant_id = get_tenant_id_from_user(user)
     now = datetime.now(UTC).isoformat()
+    from services.personalization.restore_fence import read_fence, require_restore_replay_complete
 
     try:
-        # 1. All memories (any status)
+        fence_at_start = await asyncio.to_thread(read_fence, db)
+
+        def _account_profile_exists() -> bool:
+            result = db.table("profiles").select("id").eq("id", user_id).limit(1).execute()
+            return bool(getattr(result, "data", None))
+
+        if not await asyncio.to_thread(_account_profile_exists):
+            raise HTTPException(status_code=503, detail="Account state changed; retry the export.")
+
+        # Whole-account erasure is recorded last with tenant_id='*'. Snapshot
+        # its receipt before reading any content, then compare at delivery so
+        # an erasure completed during this non-transactional export aborts it.
+        def _latest_account_erasure() -> Optional[str]:
+            result = (
+                db.table("memory_deletion_receipts")
+                .select("id,status,deleted_at")
+                .eq("user_id", user_id)
+                .eq("tenant_id", "*")
+                .order("deleted_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            rows = getattr(result, "data", None) or []
+            return str(rows[0]["id"]) if rows else None
+
+        erasure_receipt_at_start = await asyncio.to_thread(_latest_account_erasure)
+
+        # Profiles are account-owned (user_id is the table primary key and the
+        # profile service reads/upserts by user_id). Keep the tenant marker in
+        # the export, but do not hide an account profile when a named-tenant
+        # session reads the account's default-tenant profile.
+        profile_result = await asyncio.to_thread(
+            lambda: (
+                db.table("user_profiles")
+                .select(
+                    "user_id,tenant_id,preferred_language,spiritual_level,"
+                    "topics_of_interest,"
+                    "total_conversations,total_meditations_completed,"
+                    "favorite_teachings,codemix_preference,created_at,updated_at"
+                )
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+            )
+        )
+        profile_rows = getattr(profile_result, "data", None) or []
+        user_profile = profile_rows[0] if profile_rows else None
+
+        # 1. Memories (any status), subject to the database response row cap.
         mem_result = await asyncio.to_thread(
             lambda: (
                 db.table("canonical_memories")
-                .select("*")
+                .select("*", count="exact")
                 .eq("user_id", user_id)
                 .eq("tenant_id", tenant_id)
                 .order("created_at", desc=True)
+                .order("id", desc=True)
+                .limit(1000)
                 .execute()
             )
         )
@@ -1042,26 +1120,51 @@ async def export_canonical_memories(
         events_result = await asyncio.to_thread(
             lambda: (
                 db.table("canonical_memory_events")
-                .select("*")
+                .select("*", count="exact")
                 .eq("user_id", user_id)
                 .eq("tenant_id", tenant_id)
                 .order("created_at", desc=True)
+                .order("id", desc=True)
                 .limit(1000)
                 .execute()
             )
         )
         events = getattr(events_result, "data", None) or []
 
-        # 3. Consent receipts. An export that omits its consent ledger is
-        # incomplete, so fail visibly rather than returning a partial bundle.
-        outbox = getattr(container, "memory_outbox", None)
-        if outbox is None:
-            raise HTTPException(status_code=503, detail="Consent history is unavailable")
+        def _completeness(result: Any, returned: int) -> tuple[Optional[int], Optional[bool]]:
+            count = getattr(result, "count", None)
+            if type(count) is not int or count < returned:
+                return None, None
+            return count, count > returned
+
+        memory_count, memories_truncated = _completeness(mem_result, len(memories))
+        event_count, audit_events_truncated = _completeness(events_result, len(events))
+
+        # Rows and count must come from the same PostgREST response.
         try:
-            consent_receipts = await outbox.get_consent_history(user_id, tenant_id=tenant_id)
+            consent_result = await asyncio.to_thread(
+                lambda: (
+                    db.table("memory_consent_receipts")
+                    .select(
+                        "id,user_id,tenant_id,consent_version,granted,created_at,"
+                        "revoked_at,event_sequence",
+                        count="exact",
+                    )
+                    .eq("user_id", user_id)
+                    .eq("tenant_id", tenant_id)
+                    .order("event_sequence", desc=True)
+                    .order("id", desc=True)
+                    .limit(1000)
+                    .execute()
+                )
+            )
         except Exception as exc:
             logger.warning("GDPR consent-history export failed (%s)", type(exc).__name__)
             raise HTTPException(status_code=503, detail="Consent history is unavailable") from exc
+        consent_receipts = getattr(consent_result, "data", None) or []
+        consent_count, consent_receipts_truncated = _completeness(
+            consent_result, len(consent_receipts)
+        )
 
         # Sanitize: remove internal fields, convert datetimes to ISO strings
         def _sanitize_mem(m: dict) -> dict:
@@ -1090,24 +1193,59 @@ async def export_canonical_memories(
             }
 
         from services.learning_path_store import LearningPathStore
-        from services.seeker.consent import export_comprehension_signals
+        from services.seeker.consent import export_comprehension_signals_result
 
         # GDPR/DPDP export must include learning-path progress now that it is stored per user.
         # Scoped by (tenant_id, user_id); store call is sync, so run it off the event loop.
-        learning_path_progress = await asyncio.to_thread(
-            LearningPathStore(db).export_progress, tenant_id, user_id
+        learning_path_result = await asyncio.to_thread(
+            LearningPathStore(db).export_progress_result, tenant_id, user_id
         )
+        comprehension_result = await export_comprehension_signals_result(db, user_id, tenant_id)
 
-        return GDPRExportResponse(
-            comprehension_signals=await export_comprehension_signals(db, user_id, tenant_id),
-            learning_path_progress=learning_path_progress,
+        response = GDPRExportResponse(
+            comprehension_signals=comprehension_result.rows,
+            comprehension_signals_total_count=comprehension_result.total_count,
+            comprehension_signals_complete=comprehension_result.complete,
+            learning_path_progress=learning_path_result.rows,
+            learning_path_progress_total_count=learning_path_result.total_count,
+            learning_path_progress_complete=learning_path_result.complete,
             user_id=user_id,
             exported_at=now,
             memories=[_sanitize_mem(m) for m in memories],
             consent_receipts=consent_receipts,
             audit_events=[_sanitize_event(e) for e in events],
             total_memories=len(memories),
+            user_profile=user_profile,
+            memories_total_count=memory_count,
+            memories_truncated=memories_truncated,
+            consent_receipts_total_count=consent_count,
+            consent_receipts_truncated=consent_receipts_truncated,
+            audit_events_total_count=event_count,
+            audit_events_truncated=audit_events_truncated,
         )
+        # The route-level dependency runs before any reads. Repeat it at the
+        # delivery boundary so a restore/erasure replay that closes the fence
+        # mid-export cannot leak rows already fetched.
+        erasure_receipt_at_delivery = await asyncio.to_thread(_latest_account_erasure)
+        if erasure_receipt_at_delivery != erasure_receipt_at_start:
+            raise HTTPException(
+                status_code=503,
+                detail="An account erasure completed during export; retry to receive current data.",
+            )
+        if not await asyncio.to_thread(_account_profile_exists):
+            raise HTTPException(status_code=503, detail="Account state changed during export.")
+        fence_at_delivery = await asyncio.to_thread(read_fence, db)
+        # `updated_at` changes for ordinary erasure-ledger receipt inserts too;
+        # compare only actual fence transitions, so another user's erasure
+        # does not cancel this export.
+        fence_generation = ("state", "fenced_at", "cleared_at", "snapshot_watermark", "reason")
+        if any(fence_at_delivery.get(key) != fence_at_start.get(key) for key in fence_generation):
+            raise HTTPException(
+                status_code=503,
+                detail="Restore state changed during export; retry after replay completes.",
+            )
+        await require_restore_replay_complete(request, container)
+        return response
     except HTTPException:
         raise
     except Exception:

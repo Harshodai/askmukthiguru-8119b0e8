@@ -50,6 +50,13 @@ _YOUTUBE_URL_PATTERNS = [
 ]
 
 
+def _require_transcript_egress() -> None:
+    """Refuse yt-dlp network access unless the worker has isolated egress."""
+    from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+    _require_isolated_egress()
+
+
 def extract_video_id(url: str) -> str:
     """Extract 11-character YouTube video ID from various URL formats."""
     if not url or not isinstance(url, str):
@@ -179,6 +186,10 @@ def classify_ytdlp_error(stderr: str, returncode: int = 1) -> Exception:
 
 def list_subtitles(url: str, custom_runner: Optional[Callable] = None) -> SubtitleListResult:
     """Discover available subtitles using `yt-dlp --list-subs`."""
+    # This entrypoint is also exposed by the standalone operator CLI.  Gate it
+    # before preflight, custom runners, or subprocess construction so callers
+    # cannot bypass the worker's connection-level egress policy.
+    _require_transcript_egress()
     if not check_ytdlp_installed() and custom_runner is None:
         raise YtDlpNotFoundError("yt-dlp binary is not installed or not found on PATH.")
 
@@ -312,6 +323,7 @@ def download_transcript(
     whisper_transcriber: Optional[Callable[[str, Path, str], dict]] = None,
 ) -> TranscriptDownloadResult:
     """Execute complete transcript workflow according to capability contract."""
+    _require_transcript_egress()
     if not check_ytdlp_installed() and custom_runner is None:
         raise YtDlpNotFoundError("yt-dlp is not installed on the system.")
 

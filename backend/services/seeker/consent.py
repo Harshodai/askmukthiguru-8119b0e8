@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -26,6 +27,14 @@ from services.tenant_context import TenantContext
 from services.user_profile_service import _is_persistable_user_id
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ExportReadResult:
+    rows: list[dict]
+    total_count: int | None
+    complete: bool | None
+
 
 SIGNALS_TABLE = "seeker_comprehension_signals"
 SIGNAL_ERRORS = (
@@ -460,22 +469,111 @@ async def comprehension_diversity_signals(ctx: Any, container: Any) -> list[str]
 
 
 async def export_comprehension_signals(db: Any, user_id: str, tenant_id: str) -> list[dict]:
+    result = await export_comprehension_signals_result(db, user_id, tenant_id)
+    return result.rows
+
+
+async def export_comprehension_signals_result(
+    db: Any, user_id: str, tenant_id: str
+) -> ExportReadResult:
     rows = []
+    cursor = None
+    page_size = 500
+
+    def scoped_count() -> int | None:
+        response = (
+            db.table(SIGNALS_TABLE)
+            .select("id", count="exact")
+            .eq("user_id", user_id)
+            .eq("tenant_id", tenant_id)
+            .limit(1)
+            .execute()
+        )
+        count = getattr(response, "count", None)
+        return (
+            count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+        )
+
+    expected_total = await asyncio.to_thread(scoped_count)
     while True:
-        page = await asyncio.to_thread(
-            lambda: (
+        # Bind the cursor at definition time (B023); the closure runs once per loop turn.
+        def read_page(after=cursor):
+            query = (
                 db.table(SIGNALS_TABLE)
                 .select(
                     "id,concept_name,evidence_id,signal_type,strategy_used,confidence,created_at"
                 )
                 .eq("user_id", user_id)
                 .eq("tenant_id", tenant_id)
-                .order("id")
-                .range(len(rows), len(rows) + 499)
-                .execute()
-                .data
             )
-        )
+            if after is not None:
+                query = query.gt("id", after)
+            return query.order("id").limit(page_size).execute()
+
+        response = await asyncio.to_thread(read_page)
+        page = response.data or []
         rows.extend(page)
-        if len(page) < 500:
-            return rows
+        if expected_total is not None and len(rows) >= expected_total:
+            final_total = await asyncio.to_thread(scoped_count)
+            complete = len(rows) == expected_total and final_total == expected_total
+            return ExportReadResult(rows, expected_total, complete)
+        if not page:
+            return ExportReadResult(
+                rows, expected_total, False if expected_total is not None else None
+            )
+        if len(page) < page_size and expected_total is None:
+            return ExportReadResult(rows, None, None)
+        cursor = page[-1].get("id")
+        if not cursor:
+            raise ValueError("comprehension signal page is missing its id cursor")
+
+
+async def export_comprehension_signals_page(
+    db: Any,
+    user_id: str,
+    tenant_id: str,
+    *,
+    limit: int = 500,
+    cursor: str | None = None,
+    offset: int = 0,
+) -> ExportReadResult:
+    """Read one bounded comprehension export page.
+
+    IDs are monotonic UUIDs in the production table and are used as a stable
+    keyset cursor. ``offset`` is only a compatibility fallback for tiny fakes
+    that lack ``gt``; real PostgREST requests always use the keyset path.
+    """
+    limit = max(1, min(int(limit), 1000))
+
+    def read_page():
+        query = (
+            db.table(SIGNALS_TABLE)
+            .select(
+                "id,concept_name,evidence_id,signal_type,strategy_used,confidence,created_at",
+                count="exact",
+            )
+            .eq("user_id", user_id)
+            .eq("tenant_id", tenant_id)
+        )
+        paged_by_cursor = True
+        if cursor is not None:
+            gt = getattr(query, "gt", None)
+            if callable(gt):
+                query = gt("id", cursor)
+            else:
+                query = query.range(offset, offset + limit - 1)
+                paged_by_cursor = False
+        page_query = query.order("id")
+        if paged_by_cursor:
+            page_query = page_query.limit(limit)
+        return page_query.execute()
+
+    response = await asyncio.to_thread(read_page)
+    page = list(response.data or [])
+    if page and not page[-1].get("id"):
+        raise ValueError("comprehension signal page is missing its id cursor")
+    next_cursor = str(page[-1]["id"]) if len(page) >= limit else None
+    total = getattr(response, "count", None)
+    if type(total) is not int or total < 0:
+        total = None
+    return ExportReadResult(page, total, next_cursor is None, next_cursor)

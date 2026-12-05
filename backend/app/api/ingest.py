@@ -111,16 +111,6 @@ async def ingest_endpoint(
     if not url:
         raise HTTPException(status_code=400, detail="URL cannot be empty")
 
-    from ingest.pipeline import is_url_safe
-    from services.web_search_guardrails import check_url_safety
-
-    url_safe, url_reason = check_url_safety(url)
-    if not url_safe or not is_url_safe(url):
-        reason = url_reason or "Blocked private or loopback IP address"
-        raise HTTPException(
-            status_code=400, detail=f"URL rejected by security guardrails: {reason}"
-        )
-
     try:
         parsed_url = urlparse(url)
         host = (parsed_url.hostname or "").lower()
@@ -132,6 +122,27 @@ async def ingest_endpoint(
         )
     except Exception:
         is_yt = False
+    if is_yt:
+        from ingest.youtube_loader import _require_youtube_egress
+        from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
+        try:
+            _require_youtube_egress()
+        except WebFetchEgressUnavailable as exc:
+            raise HTTPException(
+                status_code=503, detail="YouTube ingestion is temporarily unavailable."
+            ) from exc
+
+    from ingest.pipeline import is_url_safe
+    from services.web_search_guardrails import check_url_safety
+
+    url_safe, url_reason = check_url_safety(url)
+    if not url_safe or not is_url_safe(url):
+        reason = url_reason or "Blocked private or loopback IP address"
+        raise HTTPException(
+            status_code=400, detail=f"URL rejected by security guardrails: {reason}"
+        )
+
     if is_yt:
         if not is_valid_youtube_url(url):
             raise HTTPException(status_code=400, detail="Invalid YouTube URL format.")
@@ -716,6 +727,19 @@ async def ingest_upload_video_endpoint(
             status_code=503,
             detail="Direct video upload is unavailable while governed video intake is enabled",
         )
+
+    from ingest.video_pipeline import (
+        UnsafeMediaProcessingUnavailable,
+        require_isolated_media_processing,
+    )
+
+    try:
+        require_isolated_media_processing()
+    except UnsafeMediaProcessingUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Direct video upload is temporarily unavailable pending secure media processing",
+        ) from exc
 
     from services.first_person_serving_contract import is_protected_upload_target
 
