@@ -12,9 +12,8 @@ Restore runbook order:
   3. restore_fence.py set --watermark <snapshot time> --reason "<why>"
   4. start the API (personal routes now answer 503 "restore replay pending")
   5. restore_fence.py replay      # replays each pending receipt, records markers
-  6. restore_fence.py clear --ledger-through <a time at or after the replay>
-     (the replay writes its own receipts, so the attested ledger must cover
-     them; an earlier time is refused by the database guard)
+  6. restore_fence.py clear --ledger-through <verified source ledger watermark>
+     (replay does not extend the ledger or its external watermark)
 Apply migration 20261204100000 BEFORE deploying code that reads the fence:
 without the table every personal-data route answers 503 by design.
 Run `set` BEFORE the API serves: until it runs, a restored DB that still says
@@ -52,7 +51,7 @@ async def _replay(client, container) -> int:
     Why the shared core: a second erasure implementation would be a second thing
     to keep correct; the receipt only proves WHO was erased, the core does it.
     """
-    from app.api.memory import delete_all_memory_endpoint
+    from app.api.memory import erase_all_memory
 
     pending = rf.pending_receipts(client)
     replayed = 0
@@ -69,18 +68,10 @@ async def _replay(client, container) -> int:
             # stays closed until a human resolves them.
             print(f"SKIP {receipt_id}: not a completed receipt; fence stays closed")
             continue
-        result = await delete_all_memory_endpoint(
-            user={"id": rows[0]["user_id"]}, _tenant=None, container=container
+        result = await erase_all_memory(
+            user_id=rows[0]["user_id"], container=container, record_receipt=False
         )
         rf.record_verified_replay(client, receipt_id, dict(result))
-        # Why a second marker: the replay writes its OWN completed receipt dated
-        # after the watermark. The DB clear-guard counts every receipt in the
-        # window, so without this the fence could never clear (review blocker
-        # 2026-12-04). It is the output of the verified replay just recorded.
-        own_receipt = result.get("receipt_id")
-        if not own_receipt:
-            raise rf.RestoreFenceError("Erasure core returned no receipt id for the replay")
-        rf.record_verified_replay(client, str(own_receipt), dict(result))
         replayed += 1
     return replayed
 

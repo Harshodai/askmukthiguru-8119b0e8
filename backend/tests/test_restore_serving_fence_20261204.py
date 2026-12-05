@@ -400,9 +400,10 @@ def test_consistent_ledger_or_no_mirror_leaves_fence_alone(fake_redis: _FakeRedi
     assert rf.read_fence(db)["state"] == "clear"
 
 
-def test_ops_replay_marks_its_own_new_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Review blocker: the replay writes its own receipt, which must get a marker
-    or the DB clear-guard would refuse forever."""
+def test_ops_replay_marks_original_without_creating_another_receipt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restore replay must not mint a later receipt that masks a missing one."""
     import asyncio
     import sys
     from pathlib import Path
@@ -413,21 +414,75 @@ def test_ops_replay_marks_its_own_new_receipt(monkeypatch: pytest.MonkeyPatch) -
     ops = importlib.import_module("restore_fence")
     db = FakeDB("fenced")
     db.tables[rf.RECEIPT_TABLE][0]["user_id"] = "user-1"
-    own = "33333333-3333-4333-8333-333333333333"
 
-    async def fake_delete_all(**_kw: Any) -> dict:
-        db.tables[rf.RECEIPT_TABLE].append(
-            {"id": own, "deleted_at": "2026-04-01T00:00:00+00:00", "status": "completed"}
-        )
-        return {"status": "completed", "receipt_id": own, "deleted": {}, "failures": []}
+    async def fake_erase_all_memory(*, user_id: str, container: Any, record_receipt: bool) -> dict:
+        assert user_id == "user-1"
+        assert record_receipt is False
+        return {"status": "completed", "deleted": {}, "failures": []}
 
     import app.api.memory as memory_api
 
-    monkeypatch.setattr(memory_api, "delete_all_memory_endpoint", fake_delete_all)
+    monkeypatch.setattr(memory_api, "erase_all_memory", fake_erase_all_memory)
     assert asyncio.run(ops._replay(db, SimpleNamespace())) == 1
     marked = {m["receipt_id"] for m in db.tables[rf.MARKER_TABLE]}
-    assert {RECEIPT, own} <= marked
+    assert marked == {RECEIPT}
+    assert [r["id"] for r in db.tables[rf.RECEIPT_TABLE]] == [RECEIPT]
     assert rf.pending_receipts(db) == []
+
+
+def test_ops_replay_failure_does_not_mark_original_receipt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed shared erasure core must leave the restored fence pending."""
+    import asyncio
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "ops"))
+    import importlib
+
+    ops = importlib.import_module("restore_fence")
+    db = FakeDB("fenced")
+    db.tables[rf.RECEIPT_TABLE][0]["user_id"] = "user-1"
+
+    async def fake_erase_all_memory(**_kw: Any) -> dict:
+        return {
+            "status": "partial_failure",
+            "deleted": {},
+            "failures": ["qdrant unavailable"],
+        }
+
+    import app.api.memory as memory_api
+
+    monkeypatch.setattr(memory_api, "erase_all_memory", fake_erase_all_memory)
+    with pytest.raises(rf.RestoreFenceError, match="Replay is not verified"):
+        asyncio.run(ops._replay(db, SimpleNamespace()))
+    assert db.tables[rf.MARKER_TABLE] == []
+    assert rf.pending_receipts(db) == [RECEIPT]
+
+
+def test_restore_with_cascade_removed_receipt_stays_fenced_against_external_mark(
+    fake_redis: _FakeRedis,
+) -> None:
+    """A timestamp-only external mark cannot replace a receipt deleted by Auth cascade."""
+    db = FakeDB("clear")
+    pre_delete_mark = "2026-01-01T00:00:00+00:00"
+    db.tables[rf.FENCE_TABLE][0]["ledger_last_receipt_at"] = pre_delete_mark
+    # Snapshot predates the memory purge. The live full-account delete later
+    # removes its user-scoped receipt through the FK cascade; no subject row is
+    # present in this restored snapshot to drive replay.
+    db.tables[rf.RECEIPT_TABLE].clear()
+    rf.record_ledger_high_water("redis://x", datetime(2026, 2, 1, tzinfo=UTC))
+
+    assert rf.auto_fence_if_ledger_behind(db, "redis://x") == "fenced"
+    assert rf.pending_receipts(db) == []
+    with pytest.raises(rf.RestoreFenceError, match="behind the external"):
+        rf.clear_fence(
+            db,
+            ledger_high_water=datetime(2026, 2, 1, tzinfo=UTC),
+            redis_url="redis://x",
+        )
+    assert rf.read_fence(db)["state"] == "fenced"
 
 
 def test_receipt_deletion_on_healthy_db_does_not_fence(fake_redis: _FakeRedis) -> None:

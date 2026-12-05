@@ -222,44 +222,20 @@ async def test_real_receipt_drives_offline_erasure_core_after_restore(monkeypatc
                 restored_db, source_receipt_id, snapshot_watermark
             )
             await _assert_pending_route_refuses(restored_db)
+            ledger_before = restored_db.table(fence.RECEIPT_TABLE).select("id,deleted_at").execute()
+            mark_before = fence.read_fence(restored_db)["ledger_last_receipt_at"]
             replay_result = await replay_receipt_and_clear_fence(
                 restored_db, source_receipt_id, restored_container
             )
             _assert_fence_cleared_after_replay(restored_db, source_receipt_id)
-            replay_receipt_id = str(replay_result["receipt_id"])
-            # Real-Postgres proof of the monotonic ledger mark (third review
-            # 2026-12-04): the replay inserted a receipt while the fence row was
-            # being guarded, and the AFTER INSERT trigger advanced the mark to
-            # it without tripping the guard.
-            fence_row = _read_one(
-                restored_db,
-                "restore_serving_fence",
-                "singleton,ledger_last_receipt_at",
-                "singleton",
-                True,
-            )
-            replay_row = _read_one(
-                restored_db, "memory_deletion_receipts", "id,deleted_at", "id", replay_receipt_id
-            )
-
-            def _ts(value: str) -> datetime:
-                return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-
-            if not fence_row.get("ledger_last_receipt_at") or (
-                _ts(fence_row["ledger_last_receipt_at"]) < _ts(replay_row["deleted_at"])
-            ):
-                raise AssertionError("Receipt insert did not advance the fence ledger mark")
+            assert replay_result["receipt_id"] is None
+            assert mark_before is not None
+            assert fence.read_fence(restored_db)["ledger_last_receipt_at"] == mark_before
+            ledger_after = restored_db.table(fence.RECEIPT_TABLE).select("id,deleted_at").execute()
+            assert ledger_after.data == ledger_before.data
             replay_deleted = replay_result["deleted"]
             if replay_deleted.get("user_profiles") != 1:
                 raise AssertionError("Receipt replay did not purge the restored synthetic profile")
-            replay_receipt = _read_one(
-                restored_db,
-                "memory_deletion_receipts",
-                "id,user_id,tenant_id,status,store_counts",
-                "id",
-                replay_receipt_id,
-            )
-            _require_receipt(replay_receipt, replay_receipt_id, replay_deleted)
             _assert_erased(
                 restored_db,
                 target_qdrant,

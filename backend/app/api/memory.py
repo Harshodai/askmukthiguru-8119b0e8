@@ -1281,10 +1281,16 @@ async def delete_all_memory_endpoint(
     endpoint never reports a full erasure when any known store could not be
     reached.
     """
+    return await erase_all_memory(user_id=user["id"], container=container)
+
+
+async def erase_all_memory(
+    *, user_id: str, container: ServiceContainer, record_receipt: bool = True
+) -> dict:
+    """Apply the same erasure operations to live requests and restore replays."""
     # The endpoint means whole-account erasure, not deletion in the currently
     # selected tenant. User IDs are globally unique; all derived stores must be
     # purged for this identity across every tenant namespace.
-    user_id = user["id"]
     receipt_tenant_id = "*"
     counts: dict[str, int] = {}
     failures: list[str] = []
@@ -1516,7 +1522,7 @@ async def delete_all_memory_endpoint(
         "store_counts": counts,
         "status": status,
     }
-    if outbox is not None:
+    if outbox is not None and record_receipt:
         receipt = await outbox.write_deletion_receipt(
             user_id=user_id,
             tenant_id=receipt_tenant_id,

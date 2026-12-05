@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from app.api.memory import delete_all_memory_endpoint
+from scripts.ops.restore_fence import _replay
 
 
 def read_completed_receipt(db: Any, receipt_id: str, expected_user_id: str) -> dict[str, Any]:
@@ -57,19 +57,21 @@ async def replay_completed_receipt(db: Any, receipt_id: str, container: Any) -> 
     must provide the synthetic identity expected by the fixture and an offline
     container connected only to the disposable restore Compose project.
     """
-    receipt = read_completed_receipt(
+    read_completed_receipt(
         db,
         receipt_id,
         expected_user_id="81818181-3333-4333-8333-333333333333",
     )
-    result = await delete_all_memory_endpoint(
-        user={"id": receipt["user_id"]},
-        _tenant=None,
-        container=container,
-    )
-    if result.get("status") != "completed" or result.get("failures") != []:
-        raise RuntimeError("The shared erasure core did not complete receipt replay")
-    return result
+    from services.personalization import restore_fence as fence
+
+    if fence.pending_receipts(db) != [receipt_id] or await _replay(db, container) != 1:
+        raise RuntimeError("The recovery command did not replay the isolated receipt")
+    rows = (
+        db.table(fence.MARKER_TABLE).select("verification").eq("receipt_id", receipt_id).execute()
+    ).data
+    if len(rows) != 1:
+        raise RuntimeError("The recovery command did not record exactly one marker")
+    return rows[0]["verification"]
 
 
 async def replay_receipt_and_clear_fence(
@@ -88,12 +90,6 @@ async def replay_receipt_and_clear_fence(
     if fence.is_serving_allowed(db):
         raise RuntimeError("Restore DB must be fenced before replay")
     result = await replay_completed_receipt(db, receipt_id, container)
-    fence.record_verified_replay(db, receipt_id, dict(result))
-    # Why a second marker: the replay itself writes a NEW completed receipt dated
-    # after the watermark. The DB guard counts every receipt in the window, so
-    # without a marker for it the fence could never clear. It is the output of
-    # the verified replay above, so marking it is honest, not a bypass.
-    fence.record_verified_replay(db, str(result["receipt_id"]), dict(result))
     fence.clear_fence(db, ledger_high_water=datetime.now(UTC))
     if not fence.is_serving_allowed(db):
         raise RuntimeError("Fence did not clear after verified replay")
