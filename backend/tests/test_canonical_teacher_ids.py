@@ -61,7 +61,10 @@ def test_first_person_context_store_normalizes_filter():
     """Context store normalizes teacher filter argument before building Qdrant condition."""
     mock_qdrant = MagicMock()
     mock_qdrant.query_points_groups.return_value = MagicMock(groups=[])
-    store = FirstPersonContextStore(mock_qdrant, collection="test_col")
+    # Non-frozen collection: ADR G8 requires an explicit tenant/corpus scope on reads.
+    store = FirstPersonContextStore(
+        mock_qdrant, collection="test_col", tenant_id="oneness", corpus_id="askmukthiguru"
+    )
 
     # Call with non-canonical teacher id 'sri-krishnaji'
     store.retrieve(

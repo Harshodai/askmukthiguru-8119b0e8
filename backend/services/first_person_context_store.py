@@ -28,8 +28,10 @@ from qdrant_client.http.models import (
     Filter,
     Fusion,
     FusionQuery,
+    IsEmptyCondition,
     MatchAny,
     MatchValue,
+    PayloadField,
     PointStruct,
     Prefetch,
     SparseVector,
@@ -55,6 +57,7 @@ from domain.speaker_provenance import (
 )
 from ingest.verbatim.boundaries import boundary_defects
 from services.first_person_rights import source_is_authoritatively_licensed
+from services.first_person_scope import default_scope, span_in_scope
 from services.first_person_video_decisions import blocked_video_ids_or_none, video_is_blocked
 from services.guru_registry import canonical_guru_id, shared_attribution
 from services.text_quality_filter import find_artifact
@@ -593,6 +596,7 @@ class FirstPersonContextStore:
         for span in span_list:
             self._assert_belongs(parent, span)
             self._assert_verified_has_method(span)
+            self._assert_span_scope_writable(span)
 
         # Stamp canonical rights from the curated register; a SourceSpan's
         # caller-provided status is descriptive input, never the authority.
@@ -621,6 +625,30 @@ class FirstPersonContextStore:
         )
         self._client.upsert(collection_name=self._collection, points=points, wait=True)
         return len(points)
+
+    def _assert_span_scope_writable(self, span: SourceSpan) -> None:
+        """ADR G8 write fence: a scoped span goes only where its scope may live.
+
+        Non-frozen collection: tenant, corpus and source_id are all mandatory (a
+        span nobody can scope would be unreadable under I1 anyway, so fail at write,
+        not as a silent empty read). Frozen legacy collection: a span that names a
+        scope must name the default one; an unscoped span stays legal there.
+        """
+        payload = span.to_payload()
+        frozen = self._is_frozen_legacy_pnk_collection()
+        tenant, corpus = default_scope()
+        if not frozen and not all(payload.get(k) for k in ("tenant_id", "corpus_id", "source_id")):
+            raise FirstPersonContextStoreError(
+                f"collection {self._collection!r} requires tenant_id, corpus_id and source_id "
+                f"on every span: {span.source_span_id}"
+            )
+        if frozen and not span_in_scope(
+            payload, tenant_id=tenant, corpus_id=corpus, frozen_legacy=True
+        ):
+            raise FirstPersonContextStoreError(
+                f"Frozen P&K collection {self._collection!r} refuses a span outside the default "
+                f"tenant/corpus: {span.source_span_id}"
+            )
 
     @staticmethod
     def _assert_verified_has_method(span: SourceSpan) -> None:
@@ -708,6 +736,28 @@ class FirstPersonContextStore:
             else self._corpus_id
         )
         self._assert_collection_scope(eff_tenant, eff_corpus)
+        # ADR G8: resolve ONE effective scope and enforce it twice (Qdrant filter
+        # now, per-span payload check after hydration). Frozen legacy collection:
+        # the default scope, and unscoped legacy points still match (they are
+        # default-scope by the freeze). Any other collection: explicit scope or raise.
+        frozen = self._is_frozen_legacy_pnk_collection()
+        if frozen:
+            default_tenant, default_corpus = default_scope()
+            scope_tenant = eff_tenant or default_tenant
+            scope_corpus = eff_corpus or default_corpus
+        elif eff_tenant and eff_corpus:
+            scope_tenant, scope_corpus = eff_tenant, eff_corpus
+        else:
+            raise ValueError(
+                f"Collection {self._collection!r} requires an explicit tenant_id and corpus_id"
+            )
+        for key, wanted in (("tenant_id", scope_tenant), ("corpus_id", scope_corpus)):
+            exact = FieldCondition(key=key, match=MatchValue(value=wanted))
+            conditions.append(
+                Filter(should=[IsEmptyCondition(is_empty=PayloadField(key=key)), exact])
+                if frozen
+                else exact
+            )
 
         require_speaker_verified = getattr(settings, "first_person_require_speaker_verified", False)
         if require_speaker_verified:
@@ -798,6 +848,23 @@ class FirstPersonContextStore:
                     and (span.speaker_verified is True if require_speaker_verified else True)
                 )
                 if not teacher_spans:
+                    continue
+                if not all(
+                    span_in_scope(
+                        span.to_payload(),
+                        tenant_id=scope_tenant,
+                        corpus_id=scope_corpus,
+                        frozen_legacy=frozen,
+                    )
+                    for span in teacher_spans
+                ):
+                    # Defence in depth behind the Qdrant filter: a span whose payload
+                    # scope differs (or is missing on a non-frozen collection) is
+                    # never served, and the whole parent is dropped with it.
+                    logger.warning(
+                        "[ContextStore] dropping parent %s: span outside requested scope",
+                        parent_unit_id,
+                    )
                     continue
                 context = context.model_copy(update={"spans": teacher_spans})
                 hit_ids = set(hits)

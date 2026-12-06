@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import json
 import os
@@ -39,6 +40,9 @@ from tasks.evidence_outbox_tasks import drain_evidence_outbox
     reason="Requires the private evidence Compose project",
 )
 async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path):
+    # Fixture teachers are deliberately not the registered P&K teachers: the registry binds
+    # preethaji/krishnaji to the default tenant, so using them here would be a cross-tenant
+    # attribution that the speaker-review trigger now (correctly) refuses.
     tenant, corpus = "corpus-journey-tenant", "corpus-journey"
     source_url = "https://example.invalid/synthetic/reflection"
     collection = "governed_evidence_corpus_journey"
@@ -144,7 +148,7 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
                     {
                         "evidence_id": evidence_id,
                         "reviewer_id": actor,
-                        "teacher_id": teacher_id or "preethaji",
+                        "teacher_id": teacher_id or "journey_alpha_guru",
                         "evidence_ref": "synthetic fixture attribution",
                     }
                 ).execute()
@@ -192,11 +196,18 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
         vector = QdrantEvidenceAdapter(qdrant, collection, tenant_id=tenant, corpus_id=corpus)
         concepts = MemgraphEvidenceAdapter(graph, tenant_id=tenant)
         okf = GovernedOKFEvidenceAdapter(db, tenant_id=tenant, corpus_id=corpus)
+        journey_config = HarnessConfig(
+            store_timeout_s=10, allow_unattributed=True, tenant_scoped_teachers=True
+        )
         harness = UnifiedEvidenceHarness(
             qdrant_adapter=vector,
             memgraph_adapter=concepts,
             okf_adapter=okf,
-            config=HarnessConfig(store_timeout_s=10),
+            # This journey ingests a teacher-less document; M4 (G13) makes the harness refuse
+            # unattributed evidence unless a caller opts in, and an unscoped query is bounded to
+            # the P&K registry unless the tenant opts out (tenant_scoped_teachers): this fixture
+            # is a non-P&K tenant, so it sets both explicitly.
+            config=journey_config,
             resolve_candidates=resolve,
         )
 
@@ -231,7 +242,7 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
                 qdrant_adapter=vector,
                 memgraph_adapter=MemgraphEvidenceAdapter(offline_graph, tenant_id=tenant),
                 okf_adapter=okf,
-                config=HarnessConfig(store_timeout_s=5),
+                config=dataclasses.replace(journey_config, store_timeout_s=5),
                 resolve_candidates=resolve,
             )
             degraded = degraded_harness.retrieve_and_verify(
@@ -335,13 +346,18 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
         )
         other_reviewer = str(uuid4())
         approve(alpha_release)
-        review(alpha_id, teacher_id="preethaji")
+        review(alpha_id, teacher_id="journey_alpha_guru")
         approve(beta_release, actor=other_reviewer)
-        review(beta_id, actor=other_reviewer, teacher_id="krishnaji")
+        review(beta_id, actor=other_reviewer, teacher_id="journey_beta_guru")
         approve(gamma_release, actor=other_reviewer)
-        review(gamma_id, actor=other_reviewer, teacher_id="preethaji")
+        review(gamma_id, actor=other_reviewer, teacher_id="journey_alpha_guru")
         approve(outside_release, actor=other_reviewer)
-        review(outside_id, tenant_id=outside_tenant, actor=other_reviewer, teacher_id="preethaji")
+        review(
+            outside_id,
+            tenant_id=outside_tenant,
+            actor=other_reviewer,
+            teacher_id="journey_alpha_guru",
+        )
         drain()
 
         assert set(resolve([alpha_id, beta_id, gamma_id, outside_id, pending_id])) == {
@@ -369,7 +385,7 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             claim_id="quote",
             claim_text="quiet attention",
             epistemic_category=EpistemicCategory.VERBATIM_EVIDENCE,
-            teacher_attributed="preethaji",
+            teacher_attributed="journey_alpha_guru",
             evidence_ids=[alpha_id, alpha_id, beta_id, gamma_id],
         )
         all_sources = harness.retrieve_and_verify(
@@ -396,7 +412,10 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
         assert len(mapping.supporting_source_ids) == 2
         assert set(mapping.supporting_source_ids) == {sources[alpha_id], sources[gamma_id]}
         scoped = harness.retrieve_and_verify(
-            query="Reflection", query_dense=embedding, teacher_scope="krishnaji", research_mode=True
+            query="Reflection",
+            query_dense=embedding,
+            teacher_scope="journey_beta_guru",
+            research_mode=True,
         )
         assert [item.evidence_id for item in scoped.evidence_items] == [beta_id]
 

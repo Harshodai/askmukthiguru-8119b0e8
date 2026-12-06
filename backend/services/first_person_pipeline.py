@@ -2801,6 +2801,9 @@ def _build_related_clip(clip: dict[str, Any], score: float) -> Optional[dict[str
             for key in (
                 "evidence_id",
                 "source_version",
+                "source_id",
+                "tenant_id",
+                "corpus_id",
                 "teacher_id",
                 "start_ms",
                 "end_ms",
@@ -3966,6 +3969,13 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 if span.evidence_id
                 else {}
             ),
+            # ADR G8: a scoped span's scope travels with the citation so the delivery
+            # fence (chat_evidence) can refuse it outside that scope. Absent = legacy.
+            **{
+                key: getattr(span, key)
+                for key in ("source_id", "tenant_id", "corpus_id")
+                if getattr(span, key, None)
+            },
             "source_asset_id": span.source_asset_id,
             "parent_unit_id": span.parent_unit_id,
             "source_span_index": span.source_span_index,

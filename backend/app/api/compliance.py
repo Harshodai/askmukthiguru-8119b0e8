@@ -143,7 +143,12 @@ async def search_provenance(
     if content_id:
         matching = [r for r in records if r.get("artifact_id") == content_id]
         if matching:
-            records = matching
+            # Why: a content_id search asks for that artifact's provenance, which is
+            # the W3C PROV-O JSON-LD manifest (what the no-match branch below and
+            # /provenance/manifest/{id} already return), not the flat search-summary
+            # row. The summary only served to apply the origin/model/date filters.
+            manifests = [prov_service.get_provenance_manifest(r["artifact_id"]) for r in matching]
+            records = [m for m in manifests if m]
         else:
             direct_ld = prov_service.get_provenance_manifest(content_id)
             records = [direct_ld] if direct_ld else []

@@ -8,6 +8,7 @@ import pytest
 from qdrant_client.http.models import FieldCondition, PointStruct
 
 from app.config import settings
+from domain.evidence_contract import make_source_id
 from domain.first_person_context import (
     BoundaryStatus,
     CompletenessStatus,
@@ -83,8 +84,15 @@ def span(n=0, **overrides):
         "caption_status": "auto",
         "provenance_kind": ProvenanceKind.SPEECH_TURN_SPAN,
         "source_url": "https://www.youtube.com/watch?v=vidA",
+        # ADR G8: this fixture collection is not a frozen legacy one, so its spans
+        # carry the canonical scope the store now requires (default tenant/corpus).
+        "tenant_id": "oneness",
+        "corpus_id": "askmukthiguru",
     }
     data.update(overrides)
+    # The registry names a source by make_source_id(URL); derive it so the store's
+    # payload-vs-URL consistency check holds for every URL a test overrides.
+    data.setdefault("source_id", make_source_id(data["source_url"]))
     return SourceSpan(**data)
 
 
@@ -218,7 +226,9 @@ class FakeClient:
 
 
 def store(client=None, collection="fp_context_test"):
-    return FirstPersonContextStore(client or FakeClient(), collection)
+    return FirstPersonContextStore(
+        client or FakeClient(), collection, tenant_id="oneness", corpus_id="askmukthiguru"
+    )
 
 
 @pytest.fixture(autouse=True)

@@ -38,6 +38,10 @@ def _current(citation: dict, record: EvidenceCandidate, *, verbatim: bool) -> bo
     # a matching version number on a different source is not the same evidence.
     if citation.get("source_id") is not None and citation["source_id"] != record.source_id:
         return False
+    # ADR G8: a citation that names its tenant/corpus must name the registry row's.
+    for key in ("tenant_id", "corpus_id"):
+        if citation.get(key) is not None and citation[key] != record.provenance.get(key):
+            return False
     if (
         record.rights_status != "licensed"
         or citation.get("source_version") != record.source_version
@@ -122,6 +126,122 @@ def _canonical_evidence_enforced(items: list) -> bool:
     return False
 
 
+def _legacy_scope() -> tuple[str, str]:
+    """Tenant/corpus the legacy (evidence_id-less) path is serving for right now."""
+    from services.first_person_scope import default_scope
+    from services.tenant_context import TenantContext
+
+    default_tenant, default_corpus = default_scope()
+    tenant = TenantContext.get().strip().lower() if TenantContext.is_explicit() else ""
+    return tenant or default_tenant, default_corpus
+
+
+def _governed_posture() -> bool:
+    """True under the repo's governed/production triggers (same ones used for scope guards).
+
+    ``multitenancy_guard_mode=enforce`` is the production tenancy posture; a configured
+    governed collection or local canonical chat likewise mean the registry is mandatory.
+    ``is_production`` is deliberately not used: it defaults True, which would make every
+    offline run fail closed.
+    """
+    from services.evidence_adapters.qdrant_projection import governed_collection_name
+
+    mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+    return (
+        mode == "enforce"
+        or bool(governed_collection_name())
+        or bool(settings.canonical_chat_local_enabled)
+    )
+
+
+def _bare_watch_url(clip: dict) -> str | None:
+    video_id = clip.get("video_id")
+    if isinstance(video_id, str) and video_id.strip():
+        return f"https://www.youtube.com/watch?v={video_id.strip()}"
+    return None
+
+
+def _fence_legacy_clips(clips: list[dict]) -> list[dict]:
+    """Canonical fence for clips WITHOUT an ``evidence_id`` (ADR G14, OPEN-ENG-35).
+
+    Why: these clips come from the frozen legacy P&K store, which has no per-span
+    registry row to resolve. Passing them through unexamined meant a source the
+    registry had since withdrawn or un-licensed kept being served. Two checks now
+    apply to every such clip, using the same tenant/corpus/rights/withdrawal facts
+    the canonical resolver uses:
+
+    1. Scope: a clip that names a tenant/corpus (G8) must name the active one.
+    2. Source: if the registry holds a release for the clip's source in the active
+       tenant+corpus, a live (active, not withdrawn, licensed) release must exist;
+       otherwise the clip is refused. A source the registry has never released is
+       still served under the legacy freeze (documented residual, see ADR 4.5): it
+       cannot be checked until the P&K corpus is registered.
+
+    Raises ``CanonicalRegistryUnavailable`` when the registry lookup itself fails,
+    so the caller can fail closed. With no registry client configured (dev, unit
+    tests) only the scope check applies, unless the governed/production posture is
+    on (``_governed_posture``), where a missing client fails closed too.
+    """
+    tenant, corpus = _legacy_scope()
+    in_scope: list[dict] = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            continue  # a non-dict candidate cannot be fenced, so it is never served
+        clip_tenant = str(clip.get("tenant_id") or "").strip().lower()
+        clip_corpus = str(clip.get("corpus_id") or "").strip()
+        if (clip_tenant and clip_tenant != tenant) or (clip_corpus and clip_corpus != corpus):
+            logger.warning("Legacy clip refused: outside the active tenant/corpus scope")
+            continue
+        in_scope.append(clip)
+    urls = sorted({u for u in (_bare_watch_url(c) for c in in_scope) if u})
+    if not urls:
+        return in_scope
+
+    from app.telemetry_db import _get_client
+
+    client = _get_client()
+    if client is None:
+        if _governed_posture():
+            # Production/governed posture: "no registry to ask" is an outage, not a pass.
+            _count_registry_unavailable("legacy_fence")
+            raise CanonicalRegistryUnavailable("canonical registry client not configured")
+        # Dev/offline only: nothing to consult, so only the scope check above applies.
+        logger.warning("Legacy source fence skipped: canonical registry client not configured")
+        return in_scope
+    try:
+        rows = (
+            client.table("source_releases")
+            .select("source_url,status,withdrawn_at,rights_status,tenant_id")
+            .in_("source_url", urls)
+            .eq("corpus_id", corpus)
+            .execute()
+            .data
+        )
+    except Exception as exc:  # noqa: BLE001 - re-raised as a typed, counted outage below
+        logger.warning("Legacy source fence lookup failed: %s", type(exc).__name__)
+        _count_registry_unavailable("legacy_fence")
+        raise CanonicalRegistryUnavailable("legacy source fence unavailable") from None
+    if not isinstance(rows, list):
+        _count_registry_unavailable("legacy_fence")
+        raise CanonicalRegistryUnavailable("malformed legacy source fence response")
+    registered: set[str] = set()
+    live: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("tenant_id") not in (None, tenant):
+            continue  # another tenant's release never decides this tenant's serving (I7)
+        if row.get("status") not in ("active", "superseded") and not row.get("withdrawn_at"):
+            continue  # pending/approved/rejected: not yet (or never) a serving decision
+        registered.add(row["source_url"])
+        if (
+            row.get("status") == "active"
+            and not row.get("withdrawn_at")
+            and row.get("rights_status") == "licensed"
+        ):
+            live.add(row["source_url"])
+    blocked = registered - live
+    return [c for c in in_scope if _bare_watch_url(c) not in blocked]
+
+
 CURRENT = "current"
 STALE_OR_WITHDRAWN = "stale_or_withdrawn"
 REGISTRY_UNAVAILABLE = "registry_unavailable"
@@ -147,8 +267,21 @@ async def citations_verdict(citations: list, *, verbatim: bool = False) -> str:
     if not citations:
         return CURRENT
     if not _canonical_evidence_enforced(citations):
-        ok = all(isinstance(c, (dict, str)) for c in citations)
-        return CURRENT if ok else STALE_OR_WITHDRAWN
+        if not all(isinstance(c, (dict, str)) for c in citations):
+            return STALE_OR_WITHDRAWN
+        # ADR G14: legacy teaching citations (video-shaped, no evidence_id) get the
+        # same scope/withdrawal fence as freshly retrieved legacy clips, so a stale
+        # exact-cache hit cannot outlive a withdrawal. Other lanes (web, string
+        # citations) are not teaching evidence and are not fenced here.
+        legacy = [c for c in citations if isinstance(c, dict) and c.get("video_id")]
+        if legacy:
+            try:
+                kept = await asyncio.to_thread(_fence_legacy_clips, legacy)
+            except CanonicalRegistryUnavailable:
+                return REGISTRY_UNAVAILABLE
+            if len(kept) != len(legacy):
+                return STALE_OR_WITHDRAWN
+        return CURRENT
     if not all(isinstance(c, dict) for c in citations):
         return STALE_OR_WITHDRAWN
     ids = [c.get("evidence_id") for c in citations]
@@ -196,7 +329,12 @@ async def filter_current_verbatim_clips(
     if not clips:
         return []
     if not _canonical_evidence_enforced(clips):
-        return list(clips)
+        try:
+            return await asyncio.to_thread(_fence_legacy_clips, list(clips))
+        except CanonicalRegistryUnavailable:
+            if raise_on_unavailable:
+                raise
+            return []
     ids: list[str] = []
     for clip in clips:
         if not isinstance(clip, dict):
@@ -237,7 +375,14 @@ def filter_current_verbatim_clips_sync(
     if not clips:
         return []
     if not _canonical_evidence_enforced(clips):
-        return list(clips)
+        # The legacy fence is a plain blocking read, so it is valid on or off an
+        # event loop (unlike the enforced path below, which needs one).
+        try:
+            return _fence_legacy_clips(list(clips))
+        except CanonicalRegistryUnavailable:
+            if raise_on_unavailable:
+                raise
+            return []
     try:
         asyncio.get_running_loop()
     except RuntimeError:

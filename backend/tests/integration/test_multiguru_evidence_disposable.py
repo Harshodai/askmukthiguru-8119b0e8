@@ -28,6 +28,7 @@ from domain.evidence_contract import (
     make_source_id,
 )
 from domain.first_person_context import clip_text_hash
+from services import chat_evidence
 from services.evidence_adapters import MemgraphEvidenceAdapter
 from services.evidence_adapters.memgraph_projection import (
     PROJECTION_CONSTRAINT,
@@ -46,7 +47,12 @@ from services.evidence_governance import (
     EvidenceGovernanceStore,
     resolve_active_candidates,
 )
-from services.first_person_context_store import FirstPersonContextStore
+from services.first_person_context_store import (
+    FirstPersonContextStore,
+    FirstPersonContextStoreError,
+    parent_point_id,
+    point_id_for_record,
+)
 from services.guru_registry import neutral_voice_id
 from services.memory.okf_store import _matches_teacher
 from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID, resolve_teacher_attribution
@@ -61,6 +67,8 @@ from services.unified_evidence_harness import (
     UnifiedEvidenceHarness,
     build_governed_evidence_harness,
 )
+from tests.test_first_person_context_store import parent as fp_parent
+from tests.test_first_person_context_store import span as fp_span
 
 
 @pytest.mark.skipif(
@@ -344,6 +352,7 @@ def test_unrelated_gurus_fuse_without_rights_or_tenant_leakage(monkeypatch):
             scope_corpus: str,
             *,
             allowed_teachers: tuple[str, ...] = (),
+            tenant_scoped_teachers: bool = False,
         ) -> UnifiedEvidenceHarness:
             return build_governed_evidence_harness(
                 qdrant_client=qdrant,
@@ -359,6 +368,7 @@ def test_unrelated_gurus_fuse_without_rights_or_tenant_leakage(monkeypatch):
                     store_timeout_s=10,
                     min_coverage_candidates=1,
                     allowed_teachers=allowed_teachers,
+                    tenant_scoped_teachers=tenant_scoped_teachers,
                 ),
                 expected_embedding_model="fixture-bge-m3",
                 expected_embedding_dimension=len(dense),
@@ -418,6 +428,44 @@ def test_unrelated_gurus_fuse_without_rights_or_tenant_leakage(monkeypatch):
         }
         assert not (expected & {item.evidence_id for item in outside.evidence_items})
         assert {item.teacher_id for item in outside.evidence_items} == {guru_c}
+
+        # Review follow-up (HarnessConfig.tenant_scoped_teachers=True): the path chat uses for a
+        # non-default tenant. No teacher allow-list at all, so isolation rests on tenant+corpus
+        # alone. A tenant gets its own licensed span, sees no other tenant's span, and an
+        # explicit both/all scope still abstains instead of widening.
+        scoped_c = make_harness(other_tenant, other_corpus, tenant_scoped_teachers=True)
+        own = scoped_c.retrieve_and_verify(
+            query="Reflection", query_dense=dense, teacher_scope=None, research_mode=True
+        )
+        assert own.status == "answered"
+        assert {item.evidence_id for item in own.evidence_items} == {
+            item.evidence_id for item in outsider_records
+        }
+        assert {item.teacher_id for item in own.evidence_items} == {guru_c}
+        assert not (expected & {item.evidence_id for item in own.evidence_items})
+        assert all(item.rights_status == "licensed" for item in own.evidence_items)
+        for wildcard in ("both", "all"):
+            widened = scoped_c.retrieve_and_verify(
+                query="Reflection", query_dense=dense, teacher_scope=wildcard, research_mode=True
+            )
+            assert widened.status == "abstained"
+            assert widened.abstain_reason == "ambiguous_teacher_scope"
+            assert widened.evidence_items == []
+        # Naming a teacher that only exists in the other tenant yields nothing from that tenant.
+        foreign_named = scoped_c.retrieve_and_verify(
+            query="Reflection", query_dense=dense, teacher_scope=guru_a, research_mode=True
+        )
+        assert not (expected & {item.evidence_id for item in foreign_named.evidence_items})
+        # And the default tenant's own harness never sees tenant C's span either.
+        scoped_a = make_harness(tenant, corpus, tenant_scoped_teachers=True)
+        mine = scoped_a.retrieve_and_verify(
+            query="Reflection", query_dense=dense, teacher_scope=None, research_mode=True
+        )
+        assert {item.evidence_id for item in mine.evidence_items} == expected
+        assert not (
+            {item.evidence_id for item in outsider_records}
+            & {i.evidence_id for i in mine.evidence_items}
+        )
 
         # Test 3: Unscoped caller fails closed in enforce mode.
         monkeypatch.setattr(settings, "multitenancy_guard_mode", "enforce")
@@ -510,6 +558,308 @@ def test_unrelated_gurus_fuse_without_rights_or_tenant_leakage(monkeypatch):
             get_tenant_collection(collection, "oneness")
         with pytest.raises(TenantScopeError):
             get_tenant_collection("spiritual_wisdom_contextual", other_tenant)
+
+        # ADR G14 / OPEN-ENG-35: the legacy (evidence_id-less) chat path goes through the same
+        # withdrawal / rights / tenant fence, against REAL Postgres (PostgREST) release rows.
+        default_tenant = settings.default_tenant_id
+        default_corpus = settings.default_corpus_id
+        monkeypatch.setattr("app.telemetry_db._get_client", lambda: db)
+        # Test 8 above pointed canonical_evidence_collection at the governed fixture, which turns
+        # full canonical enforcement ON. The legacy fence under test is the path that applies
+        # while it is OFF, so restore the default (unset) for this block.
+        monkeypatch.setattr(settings, "canonical_evidence_collection", "")
+        TenantContext.clear()
+
+        def watch(video: str) -> str:
+            return f"https://www.youtube.com/watch?v={video}"
+
+        def legacy_clip(video: str) -> dict:
+            return {"video_id": video, "verbatim_text": "legacy fixture span", "start_ms": 0}
+
+        def served(*videos: str) -> list[str]:
+            return [
+                c["video_id"]
+                for c in chat_evidence.filter_current_verbatim_clips_sync(
+                    [legacy_clip(v) for v in videos], raise_on_unavailable=True
+                )
+            ]
+
+        vids = {
+            name: f"legacy-{name}-{uuid4().hex[:6]}" for name in ("live", "withdrawn", "revoked")
+        }
+        legacy_releases = {}
+        for name, vid in vids.items():
+            legacy_releases[name], _ = register_source(
+                tenant_id=default_tenant,
+                corpus_id=default_corpus,
+                # The default tenant's registry holds the individual P&K teachers, not fixtures.
+                guru_id="krishnaji",
+                uri=watch(vid),
+                passages=[("reflection", f"Legacy fixture passage {name}")],
+            )
+        never_released = f"legacy-unregistered-{uuid4().hex[:6]}"
+        assert served(vids["live"], vids["withdrawn"], vids["revoked"], never_released) == [
+            vids["live"],
+            vids["withdrawn"],
+            vids["revoked"],
+            never_released,
+        ]
+        store.withdraw(legacy_releases["withdrawn"], "legacy fence drill: withdrawal")
+        db.table("source_releases").update({"rights_status": "revoked"}).eq(
+            "id", legacy_releases["revoked"]
+        ).execute()
+        # Withdrawn and un-licensed sources are never served; live and never-released
+        # (legacy freeze, ADR 4.5) still are.
+        assert served(vids["live"], vids["withdrawn"], vids["revoked"], never_released) == [
+            vids["live"],
+            never_released,
+        ]
+        # A cached exact-hit citation is judged by the same fence.
+        assert (
+            asyncio.run(chat_evidence.citations_verdict([legacy_clip(vids["withdrawn"])]))
+            == chat_evidence.STALE_OR_WITHDRAWN
+        )
+        assert (
+            asyncio.run(chat_evidence.citations_verdict([legacy_clip(vids["live"])]))
+            == chat_evidence.CURRENT
+        )
+        # I7: another tenant withdrawing ITS release of a source never blocks the default tenant.
+        foreign_vid = f"legacy-foreign-{uuid4().hex[:6]}"
+        foreign_release, _ = register_source(
+            tenant_id=other_tenant,
+            corpus_id=default_corpus,
+            guru_id=guru_c,
+            uri=watch(foreign_vid),
+            passages=[("reflection", "Foreign tenant legacy-url passage")],
+        )
+        store.withdraw(foreign_release, "legacy fence drill: foreign withdrawal")
+        assert served(foreign_vid) == [foreign_vid]
+        # A non-default tenant cannot read default-tenant legacy clips at all.
+        with TenantContext.scope(other_tenant):
+            assert (
+                chat_evidence.filter_current_verbatim_clips_sync([legacy_clip(vids["live"])]) == []
+            )
+        # A real transport failure fails closed and is labelled, never "no clip".
+        with SyncPostgrestClient("http://registry-unreachable.invalid:3000") as dead:
+            monkeypatch.setattr("app.telemetry_db._get_client", lambda: dead)
+            assert (
+                chat_evidence.filter_current_verbatim_clips_sync([legacy_clip(vids["live"])]) == []
+            )
+            with pytest.raises(chat_evidence.CanonicalRegistryUnavailable):
+                chat_evidence.filter_current_verbatim_clips_sync(
+                    [legacy_clip(vids["live"])], raise_on_unavailable=True
+                )
+        monkeypatch.setattr("app.telemetry_db._get_client", lambda: db)
+
+        # ADR G8 / OPEN-ENG-29: first-person spans carry source_id + tenant_id + corpus_id and are
+        # read only inside exactly that scope (real Qdrant, non-frozen collection).
+        fp_coll = f"fp_scope_fixture_{uuid4().hex[:8]}"
+        qdrant.create_collection(
+            fp_coll,
+            vectors_config={
+                "passage_dense": models.VectorParams(
+                    size=len(dense), distance=models.Distance.COSINE
+                )
+            },
+            sparse_vectors_config={"passage_sparse": models.SparseVectorParams()},
+        )
+        fixture_rights = {}
+        import services.qdrant.indexer as _indexer
+
+        real_rights = _indexer.resolve_source_rights_status
+        # Fixture-only stand-in for the curated P&K rights register: the synthetic videos are
+        # licensed, everything else still resolves through the real register. (The store, not
+        # this stub, is what is under test.)
+        monkeypatch.setattr(
+            _indexer,
+            "resolve_source_rights_status",
+            lambda source_url=None, video_id=None, *a, **k: (
+                "licensed"
+                if video_id in fixture_rights
+                else real_rights(source_url, video_id, *a, **k)
+            ),
+        )
+
+        def write_scoped(store_obj, name, scope_tenant, scope_corpus, *, scoped=True):
+            video = f"fpscope{name}"
+            fixture_rights[video] = True
+            url = watch(video)
+            extra = (
+                {
+                    "tenant_id": scope_tenant,
+                    "corpus_id": scope_corpus,
+                    "source_id": make_source_id(url),
+                }
+                if scoped
+                # The shared fp_span fixture defaults to the default scope, so an unscoped
+                # span has to null the three fields explicitly.
+                else {"tenant_id": None, "corpus_id": None, "source_id": None}
+            )
+            sp = fp_span(
+                0,
+                video_id=video,
+                source_url=url,
+                parent_unit_id=f"parent-{name}",
+                verbatim_text=f"Scoped first-person fixture passage {name}.",
+                **extra,
+            )
+            store_obj.upsert(
+                fp_parent([sp], parent_unit_id=f"parent-{name}"),
+                [sp],
+                vectors={sp.source_span_id: {"passage_dense": dense}},
+            )
+            return sp.source_span_id
+
+        def fp_store(t, c):
+            return FirstPersonContextStore(qdrant, fp_coll, tenant_id=t, corpus_id=c)
+
+        span_a = write_scoped(fp_store(tenant, corpus), "A", tenant, corpus)
+        span_b = write_scoped(fp_store(other_tenant, other_corpus), "B", other_tenant, other_corpus)
+        span_d = write_scoped(
+            fp_store(default_tenant, default_corpus), "D", default_tenant, default_corpus
+        )
+
+        def read(t, c):
+            return {
+                s.source_span_id
+                for ctx in fp_store(t, c).retrieve(dense, guru_id=None)
+                for s in ctx.spans
+            }
+
+        # Positive hit for every tenant, and no tenant sees another's span (both directions,
+        # including default <-> non-default).
+        assert read(tenant, corpus) == {span_a}
+        assert read(other_tenant, other_corpus) == {span_b}
+        assert read(default_tenant, default_corpus) == {span_d}
+        # Right tenant, wrong corpus reads nothing.
+        assert read(tenant, other_corpus) == set()
+        # A scope-less span cannot be written here, and an unscoped read raises.
+        with pytest.raises(FirstPersonContextStoreError, match="requires tenant_id"):
+            write_scoped(fp_store(tenant, corpus), "U", tenant, corpus, scoped=False)
+        TenantContext.clear()
+        with pytest.raises(ValueError, match="explicit tenant_id and corpus_id"):
+            FirstPersonContextStore(qdrant, fp_coll).retrieve(dense, guru_id=None)
+        # Defence in depth: a payload written around the store with no scope is never served.
+        stray_video = "fpscopeSTRAY"
+        fixture_rights[stray_video] = True
+        stray = fp_span(
+            0,
+            video_id=stray_video,
+            source_url=watch(stray_video),
+            parent_unit_id="parent-stray",
+            verbatim_text="Unscoped stray passage written around the store.",
+            tenant_id=None,
+            corpus_id=None,
+            source_id=None,
+        )
+        stray_parent = fp_parent([stray], parent_unit_id="parent-stray")
+        qdrant.upsert(
+            collection_name=fp_coll,
+            points=[
+                models.PointStruct(
+                    id=point_id,
+                    vector=vec,
+                    payload=payload,
+                )
+                for point_id, vec, payload in (
+                    (
+                        point_id_for_record(stray.source_span_id),
+                        {"passage_dense": dense},
+                        {**stray.to_payload(), "domain_rights_status": "licensed"},
+                    ),
+                    (parent_point_id("parent-stray"), {}, stray_parent.to_payload()),
+                )
+            ],
+            wait=True,
+        )
+        assert read(tenant, corpus) == {span_a}
+        assert read(default_tenant, default_corpus) == {span_d}
+        qdrant.delete_collection(fp_coll)
+
+        # Frozen-contract collection holding REAL-shaped legacy points: the payload is exactly
+        # SourceSpan.to_payload() of an unscoped span (what v13 points are), i.e. the
+        # tenant_id/corpus_id/source_id KEYS ARE ABSENT. The "empty OR default" read filter must
+        # match them (IsEmptyCondition is true for an absent key; MatchValue("") would not).
+        frozen_coll = f"first_person_scope_fixture_{uuid4().hex[:8]}"
+        qdrant.create_collection(
+            frozen_coll,
+            vectors_config={
+                "passage_dense": models.VectorParams(
+                    size=len(dense), distance=models.Distance.COSINE
+                )
+            },
+            sparse_vectors_config={"passage_sparse": models.SparseVectorParams()},
+        )
+        legacy_store = FirstPersonContextStore(qdrant, frozen_coll)
+        assert legacy_store._is_frozen_legacy_pnk_collection()
+        legacy_vectors = {"L1": [1.0, 0.0, 0.0], "L2": [0.9, 0.3, 0.0], "L3": [0.4, 0.9, 0.0]}
+        legacy_ids = {}
+        for name, vec in legacy_vectors.items():
+            video = f"fpfrozen{name}"
+            fixture_rights[video] = True
+            sp = fp_span(
+                0,
+                video_id=video,
+                source_url=watch(video),
+                parent_unit_id=f"parent-{name}",
+                verbatim_text=f"Legacy-shaped first-person passage {name}.",
+                tenant_id=None,
+                corpus_id=None,
+                source_id=None,
+            )
+            legacy_store.upsert(
+                fp_parent([sp], parent_unit_id=f"parent-{name}"),
+                [sp],
+                vectors={sp.source_span_id: {"passage_dense": vec}},
+            )
+            legacy_ids[name] = sp.source_span_id
+        stored, _ = qdrant.scroll(frozen_coll, limit=20, with_payload=True)
+        assert len(stored) == 2 * len(legacy_vectors)  # child + parent per passage
+        assert all(
+            not {"tenant_id", "corpus_id", "source_id"} & set(point.payload) for point in stored
+        )
+        # Baseline order straight from Qdrant with NO scope filter at all.
+        raw = qdrant.query_points(
+            frozen_coll,
+            query=[1.0, 0.0, 0.0],
+            using="passage_dense",
+            query_filter=models.Filter(
+                must=[
+                    models.FieldCondition(
+                        key="record_type", match=models.MatchValue(value="retrieval_child")
+                    )
+                ]
+            ),
+            limit=10,
+            with_payload=True,
+        ).points
+        baseline = [point.payload["source_span_id"] for point in raw]
+        assert baseline == [legacy_ids[n] for n in ("L1", "L2", "L3")]
+        TenantContext.clear()
+        served_legacy = [
+            s_.source_span_id
+            for ctx in legacy_store.retrieve([1.0, 0.0, 0.0], guru_id=None)
+            for s_ in ctx.spans
+        ]
+        assert served_legacy == baseline  # same ids, same order, scope-less points matched
+        # Explicit default scope (what chat passes for the default tenant) reads the same.
+        explicit = FirstPersonContextStore(
+            qdrant, frozen_coll, tenant_id=default_tenant, corpus_id=default_corpus
+        )
+        assert [
+            s_.source_span_id
+            for ctx in explicit.retrieve([1.0, 0.0, 0.0], guru_id=None)
+            for s_ in ctx.spans
+        ] == baseline
+        # A non-default tenant gets none: constructing for it is refused, and a per-call or
+        # ambient tenant override on the default store is refused too.
+        with pytest.raises(ValueError, match="Frozen P&K collection"):
+            FirstPersonContextStore(qdrant, frozen_coll, tenant_id=other_tenant)
+        with pytest.raises(ValueError, match="Frozen P&K collection"):
+            legacy_store.retrieve([1.0, 0.0, 0.0], guru_id=None, tenant_id=other_tenant)
+        with TenantContext.scope(other_tenant), pytest.raises(ValueError, match="Frozen P&K"):
+            legacy_store.retrieve([1.0, 0.0, 0.0], guru_id=None)
+        qdrant.delete_collection(frozen_coll)
 
         # Test 9: First-person span path for a non-P&K teacher registered in teacher_registry.
         fp_guru = f"guru_fp_{uuid4().hex[:8]}"

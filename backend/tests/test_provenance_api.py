@@ -23,9 +23,31 @@ from app.schemas import (
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     """Create test client with compliance router attached."""
+    import services.provenance_ontology_service as prov_module
     from app.api.compliance import _get_container_safely, _require_admin
+
+    # Why: these endpoints read recorded provenance. The old fixture handed the
+    # service a MagicMock Neo4j driver, so every graph query returned mock rows
+    # that failed validation, and the two content_id tests asserted a manifest
+    # for IDs nothing ever recorded. The service must not invent provenance for
+    # an unknown ID, so the fix is to the fixture: a fresh service with no
+    # driver (in-memory path) and the two artifacts the tests ask for recorded
+    # through the real record_provenance API. Not a fallback added to the service.
+    service = prov_module.ProvenanceOntologyService(neo4j_driver=None)
+    service.record_provenance(
+        AIProvenanceManifest(
+            artifact_id="msg-response-789",
+            origin_type=OriginType.AI_GENERATED,
+            model_name="meta-llama/llama-3.1-8b-instruct",
+            model_provider="OpenRouter",
+        )
+    )
+    service.record_provenance(
+        AIProvenanceManifest(artifact_id="discourse-33", origin_type=OriginType.HUMAN_GENERATED)
+    )
+    monkeypatch.setattr(prov_module, "_provenance_ontology_service", service)
 
     app = FastAPI()
     app.dependency_overrides[_require_admin] = lambda: {
