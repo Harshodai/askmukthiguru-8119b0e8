@@ -93,6 +93,7 @@ services:
     entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
     command:
       - tests/integration/test_scheduled_playlist_real_broker.py
+      - tests/integration/test_bulk_cli_real_stack.py
       - tests/test_scheduler_safety.py
       - tests/test_scheduler_governed_ingestion.py
       - tests/test_governed_playlist_task_contract.py

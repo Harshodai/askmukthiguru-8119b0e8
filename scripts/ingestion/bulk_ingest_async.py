@@ -1598,6 +1598,11 @@ async def main():
     except Exception as e:
         logger.warning(f"Could not write summary file: {e}")
 
+    # §26.4.5: never exit 0 when a video failed. 1 = nothing succeeded, 3 = mixed
+    # (same codes as backend/scripts/ingestion/bulk_ingest_video.py). State is saved, re-run resumes.
+    if failed_vids:
+        sys.exit(3 if success_vids else 1)
+
 
 if __name__ == "__main__":
     asyncio.run(main())

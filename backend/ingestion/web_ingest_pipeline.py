@@ -25,16 +25,17 @@ Run headless in your ingestion worker (Celery), not in the request path.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import random
-import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse, urlsplit
 
+from ingestion.html_extract_isolated import parse_html_isolated
 from services.egress_policy import is_allowed_ip, parse_host
 
 logger = logging.getLogger("web_ingest")
@@ -208,7 +209,7 @@ async def _fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
     if len(gw_resp.content) > max_bytes:
         raise SourceTooLargeError("Web response exceeds configured size limit")
     content = _complete_dom(gw_resp.content.decode("utf-8", errors="replace"), max_chars)
-    title, text = extract_clean_text(content)
+    title, text = await asyncio.to_thread(extract_clean_text, content)
     return IngestedDoc(url=effective_url, title=title, text=text, method="static")
 
 
@@ -337,7 +338,7 @@ async def fetch_dynamic(url: str, *, wait_ms: int = 4000) -> IngestedDoc:
                 raise UnsafeSourceTargetError("Source URL changed during document extraction")
         finally:
             await browser.close()
-    title, text = extract_clean_text(html)
+    title, text = await asyncio.to_thread(extract_clean_text, html)
     return IngestedDoc(url=effective_url, title=title, text=text, method="dynamic")
 
 
@@ -415,7 +416,7 @@ async def fetch_stealth(url: str, *, wait_ms: int = 6000) -> IngestedDoc:
                 raise UnsafeSourceTargetError("Source URL changed during document extraction")
         finally:
             await browser.close()
-    title, text = extract_clean_text(html)
+    title, text = await asyncio.to_thread(extract_clean_text, html)
     return IngestedDoc(url=effective_url, title=title, text=text, method="stealth")
 
 
@@ -429,33 +430,15 @@ def _complete_dom(html: str, max_chars: int) -> str:
 # Clean-text extraction (readability-lite)
 # ---------------------------------------------------------------------------
 
-_BLOCK_TAGS = (
-    "script",
-    "style",
-    "noscript",
-    "nav",
-    "header",
-    "footer",
-    "aside",
-    "form",
-    "iframe",
-    "svg",
-)
-
 
 def extract_clean_text(html: str) -> tuple[str, str]:
-    from bs4 import BeautifulSoup
+    """Untrusted-markup parse, run in a resource-limited child (OPEN-ENG-04).
 
-    soup = BeautifulSoup(html, "html.parser")
-    title = (soup.title.string if soup.title and soup.title.string else "").strip()
-    for tag in soup(_BLOCK_TAGS):
-        tag.decompose()
-    main = soup.find("main") or soup.find("article") or soup.body or soup
-    text = main.get_text(separator="\n")
-    # collapse whitespace
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    text = re.sub(r"[ \t]{2,}", " ", text)
-    return title, text.strip()
+    Fail closed: a timeout/limit/malformed result raises HTMLParseIsolationError (a ValueError),
+    never falls back to parsing in this process.
+    """
+    result = parse_html_isolated(html)
+    return result.title, result.text
 
 
 # ---------------------------------------------------------------------------

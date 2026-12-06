@@ -53,13 +53,33 @@ services:
     environment:
       EGRESS_GATEWAY_URL: http://gateway:3128
       DRILL_CA_PEM: "${DRILL_CA_PEM:?}"
-    networks: [gwnet]  # the only network: stands in for the isolated ingest-worker
+    # Pinned: the gateway pins gwnet .2; an auto-assigned sibling can grab .2 first when several
+    # containers start in parallel ("Address already in use"), so every gwnet member is pinned.
+    networks:
+      gwnet: { ipv4_address: 172.29.99.3 }  # the only network: stands in for the isolated ingest-worker
+
+  # D10: same isolation as `client` (gwnet only), plus Chromium. Own image (apt+pip at BUILD time
+  # only); it stays on the internal gwnet at run time. tmpfs /tmp doubles as HOME (NSS db, profile)
+  # and /dev/shm is sized for Chromium.
+  browser:
+    build: { context: "${DRILL_STAGE:?}/tools", dockerfile: Dockerfile.browser }
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs: [/tmp]
+    shm_size: 256m
+    command: ["sleep", "infinity"]
+    environment:
+      DRILL_CA_PEM: "${DRILL_CA_PEM:?}"
+    networks:
+      gwnet: { ipv4_address: 172.29.99.4 }
 
   client-leaky:  # positive control for D7 only: same client WITH a direct path to the fixture net
     <<: *tools
     profiles: [control]
     command: ["sleep", "infinity"]
-    networks: [gwnet, pubnet]
+    networks:
+      gwnet: { ipv4_address: 172.29.99.5 }
+      pubnet: {}
 
   dns:
     <<: *tools

@@ -468,7 +468,17 @@ async def bulk_ingest_async(
     logger.info("   OKF Queued         : %d", stats["okf_queued"])
     logger.info("=================================================================")
 
-    status = "partial" if truncated_scan else "complete"
+    # §26.4.5 (no silent partial success): any failed source makes the run non-"complete".
+    # "failed" = nothing succeeded; "partial_failure" = mixed. Truncated scans stay "partial"
+    # (main() loops on that one) and the failure counts are still reported in stats.
+    if truncated_scan:
+        status = "partial"
+    elif stats["failed"] and not stats["succeeded"]:
+        status = "failed"
+    elif stats["failed"]:
+        status = "partial_failure"
+    else:
+        status = "complete"
     if truncated_scan:
         logger.warning(
             "⚠ Source scan stopped at batch_size=%d — %d source(s) after '%s' "
@@ -489,7 +499,12 @@ async def bulk_ingest_async(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="SOTA Bulk Asynchronous Video & Document Ingestion"
+        description="SOTA Bulk Asynchronous Video & Document Ingestion",
+        epilog=(
+            "Exit codes: 0 all sources ingested/skipped; 1 every source failed, or the batch "
+            "was incomplete; 2 missing tenant/usage error; 3 mixed (some sources succeeded, "
+            "some failed)."
+        ),
     )
     parser.add_argument("--input", help="Directory or text file containing URLs/files")
     parser.add_argument("--url", help="Single video or article URL to ingest")
@@ -530,6 +545,7 @@ if __name__ == "__main__":
     max_rounds = max(1, -(-len(sources) // args.batch_size) + 1)
     result: dict[str, Any] = {}
     final_status = "unknown"
+    ok_total = failed_total = 0  # across rounds: a failure in round 1 must not vanish in round 2
     for _round in range(1, max_rounds + 1):
         result = asyncio.run(
             bulk_ingest_async(
@@ -542,6 +558,9 @@ if __name__ == "__main__":
             )
         )
         final_status = str(result.get("status", "unknown"))
+        round_stats = result.get("stats", {})
+        ok_total += round_stats.get("succeeded", 0)
+        failed_total += round_stats.get("failed", 0)
         if final_status != "partial":
             break
     else:
@@ -549,6 +568,8 @@ if __name__ == "__main__":
         # handled (e.g. sources that keep failing re-queue every round).
         pass
 
+    if failed_total and final_status in ("complete", "partial", "partial_failure", "failed"):
+        final_status = "partial_failure" if ok_total else "failed"
     if final_status not in ("complete", "dry_run", "empty"):
         stats = result.get("stats", {})
         print(
@@ -557,6 +578,7 @@ if __name__ == "__main__":
             f"({stats.get('succeeded', 0)} succeeded, "
             f"{stats.get('failed', 0)} failed, "
             f"{stats.get('skipped', 0)} skipped); "
+            f"totals over all rounds: {ok_total} succeeded, {failed_total} failed; "
             f"re-run to process the remainder."
         )
-        sys.exit(1)
+        sys.exit(3 if final_status == "partial_failure" else 1)

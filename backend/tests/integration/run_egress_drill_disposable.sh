@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Runs the egress drill against a throwaway compose project, then tears it down.
 # Touches no existing container/volume/network; needs no internet (all images are
-# built FROM the local python:3.12-slim and every drill network is internal).
+# built FROM the local python:3.12-slim and every drill network is internal). Exception:
+# the D10 `browser` image apt/pip-installs Chromium + Playwright at BUILD time (needs the
+# internet once, then it is cached); at run time it is on the internal gwnet only.
 # Usage: backend/tests/integration/run_egress_drill_disposable.sh [pytest args]
 set -euo pipefail
 export PATH="$HOME/.docker/bin:$PATH"
@@ -18,7 +20,7 @@ trap cleanup EXIT
 mkdir -p "$STAGE/gateway" "$STAGE/tools"
 cp "$ROOT/infrastructure/egress-gateway/Dockerfile" "$ROOT/infrastructure/egress-gateway/gateway.py" "$STAGE/gateway/"
 cp "$ROOT/backend/services/egress_policy.py" "$STAGE/gateway/"
-cp "$ROOT/infrastructure/egress-gateway/drill/"{Dockerfile,fixtures.py,dnsd.py} "$STAGE/tools/"
+cp "$ROOT/infrastructure/egress-gateway/drill/"{Dockerfile,Dockerfile.browser,fixtures.py,dnsd.py} "$STAGE/tools/"
 cp "$ROOT/backend/services/egress_gateway_client.py" "$STAGE/tools/"
 
 # Throwaway CA + leaf for pub.drill.test (lives only in this process's env and the staged dir).
@@ -30,7 +32,7 @@ printf 'subjectAltName=DNS:pub.drill.test\nbasicConstraints=CA:FALSE\n' > "$C/ex
 openssl x509 -req -in "$C/leaf.csr" -CA "$C/ca.pem" -CAkey "$C/ca.key" -CAcreateserial -out "$C/leaf.pem" -days 2 -extfile "$C/ext" 2>/dev/null
 export DRILL_STAGE="$STAGE" DRILL_CA_PEM="$(cat "$C/ca.pem")" DRILL_CERT_PEM="$(cat "$C/leaf.pem")" DRILL_KEY_PEM="$(cat "$C/leaf.key")"
 
-dc up -d --build dns pub canary-private canary-meta gateway client
+dc up -d --build dns pub canary-private canary-meta gateway client browser
 dc up -d client-leaky
 for i in $(seq 1 30); do
   dc exec -T client python -c "import urllib.request as u;print(u.urlopen('http://gateway:3128/healthz',timeout=2).read().decode())" 2>/dev/null && break

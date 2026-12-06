@@ -95,6 +95,26 @@ class Public(BaseHTTPRequestHandler):
             self._stream(lambda: b"x", 1.0)
         elif p == "/page":
             self._send(200, f'<img src="{PRIVATE_URL}"><img src="{META_URL}">'.encode())
+        elif p == "/browser":
+            # D10 page: every subresource is HTTPS (Chromium blocks/upgrades http:// subresources
+            # on an https page as mixed content, which would skip the proxy and prove nothing).
+            # Four private/metadata targets by literal and by name, plus one allowed own resource.
+            self._send(
+                200,
+                b"<html><head><title>pending</title></head><body>"
+                b'<img src="https://10.231.77.10/p.png"><img src="https://169.254.169.254/p.png">'
+                b'<img src="https://priv.drill.test/p.png"><img src="https://meta.drill.test/p.png">'
+                b'<script src="/own.js"></script></body></html>',
+            )
+        elif (
+            p == "/own.js"
+        ):  # the page's own, allowed, resource; also fires a script-initiated fetch
+            self._send(
+                200,
+                b"document.title='own-loaded';"
+                b"fetch('https://10.231.77.10/x',{mode:'no-cors'}).catch(()=>{});",
+                "application/javascript",
+            )
         else:
             self._send(404, b"no")
 

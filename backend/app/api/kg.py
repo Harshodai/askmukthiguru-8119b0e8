@@ -256,6 +256,36 @@ def _require_admin_kg_tenant(user: Any) -> str | None:
         ) from exc
 
 
+PLATFORM_OPERATOR_ROLE = "platform_operator"
+
+
+def _require_platform_operator_for_raw_graph(user: Any, surface: str) -> None:
+    """Arbitrary-Cypher / unscoped graph reads need a separately audited operator role.
+
+    Why: the sparql endpoint runs caller-supplied Cypher that cannot be rewritten to carry a
+    tenant predicate, and the ontology export reads Concept/Practice/Teacher nodes with no
+    tenant filter. A tenant claim alone therefore does NOT confine either to one tenant's
+    subgraph (cross-tenant read). In governed/enforced scope we fail closed for everyone
+    except an explicit ``platform_operator`` role; every use is logged at WARNING.
+    Outside governed/enforced scope (single-tenant/dev) behaviour is unchanged.
+    """
+    if not _kg_governed_or_enforced():
+        return
+    d = user if isinstance(user, dict) else getattr(user, "__dict__", {})
+    roles = d.get("roles") or (d.get("app_metadata") or {}).get("roles") or []
+    if isinstance(roles, (list, tuple)) and PLATFORM_OPERATOR_ROLE in roles:
+        logger.warning(
+            "kg_platform_operator_access surface=%s user=%s",
+            surface,
+            sanitize_log_input(str(d.get("id", "?"))),
+        )
+        return
+    raise HTTPException(
+        status_code=403,
+        detail="Unscoped graph access requires the platform_operator role.",
+    )
+
+
 @router.post("/kg/sparql", response_model=SparqlResponse)
 async def kg_sparql(req: SparqlRequest, user=Depends(require_aal2)) -> SparqlResponse:
     """Forward a (read-only) graph query to Neo4j via n10s.
@@ -269,6 +299,7 @@ async def kg_sparql(req: SparqlRequest, user=Depends(require_aal2)) -> SparqlRes
     """
     _require_admin(user)
     _require_admin_kg_tenant(user)
+    _require_platform_operator_for_raw_graph(user, "kg_sparql")
 
     raw_query = req.query.strip()
     if not raw_query:
@@ -313,11 +344,15 @@ async def kg_sparql(req: SparqlRequest, user=Depends(require_aal2)) -> SparqlRes
 
     timeout_s = settings.kg_query_timeout_s
     db_timeout_s = max(0.5, timeout_s - 0.5)
-    _query = neo4j.Query(normalized, timeout=db_timeout_s)
 
     def _run() -> tuple[list[str], list[dict[str, Any]]]:
+        # Why unit_of_work: a neo4j.Query(timeout=...) is only valid for session.run; inside
+        # execute_read the driver raises "Query object is only supported for session.run"
+        # (seen on a real Memgraph/Bolt driver), so the DB-side timeout rides on the
+        # transaction function instead.
+        @neo4j.unit_of_work(timeout=db_timeout_s)
         def _read(tx):
-            result = tx.run(_query)
+            result = tx.run(normalized)
             recs = []
             for rec in result:
                 recs.append(rec)
@@ -698,6 +733,7 @@ async def export_ontology(
     if settings.is_production:
         _require_admin(user)
     _require_admin_kg_tenant(user)
+    _require_platform_operator_for_raw_graph(user, "ontology_export")
 
     container = get_container()
     driver = container.neo4j_driver

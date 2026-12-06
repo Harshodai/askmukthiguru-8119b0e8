@@ -11,8 +11,9 @@ so an autouse fixture asserts both canaries' hit counters did not move.
 
 Real vs simulated: nothing here touches the real internet. Targets are
 fixtures on internal networks; "public-shaped" addresses (45.200.200.0/24) are
-just a range that passes the unmodified egress_policy. Real browser (D10) and
-expired-cert cases are NOT exercised (marked UNPROVEN below).
+just a range that passes the unmodified egress_policy. D10 drives a real Chromium
+(Playwright) in the `browser` container through the CONNECT door; expired-cert cases are NOT
+exercised.
 """
 
 from __future__ import annotations
@@ -354,15 +355,64 @@ def test_healthz_reports_policy_version():
     assert res["status"] == "ok" and res["profile"] == "drill" and len(res["policy_version"]) == 16
 
 
-# ---- D10: UNPROVEN ---------------------------------------------------------------------------------------
+# ---- D10: real Chromium through the CONNECT door ----------------------------------------------------
+
+# Runs INSIDE the `browser` container (gwnet only). Chromium trusts the drill CA via an NSS db
+# (the gateway is NOT relaxed; only this test browser's trust store gets the throwaway CA).
+# ECH: Chromium GREASEs an ECH extension by default and the gateway (correctly) refuses any
+# 0xFE0D ClientHello because it hides the SNI the gateway must check, so ECH is switched off on
+# the browser side by a managed policy baked into Dockerfile.browser (the gateway is untouched). "<-loopback>" removes Chromium's implicit proxy bypass for link-local /
+# loopback, otherwise the 169.254.169.254 subresource would skip the proxy and prove nothing.
+_BROWSER = r"""
+import json, os, subprocess
+from playwright.sync_api import sync_playwright
+nss = "/tmp/.pki/nssdb"
+os.makedirs(nss, exist_ok=True)
+open("/tmp/ca.pem", "w").write(os.environ["DRILL_CA_PEM"])
+subprocess.run(["certutil", "-N", "-d", "sql:" + nss, "--empty-password"], check=True)
+subprocess.run(["certutil", "-A", "-d", "sql:" + nss, "-n", "drill", "-t", "C,,", "-i", "/tmp/ca.pem"], check=True)
+failed, ok = {}, []
+with sync_playwright() as p:
+    b = p.chromium.launch(
+        executable_path="/usr/bin/chromium",
+        # --no-sandbox: no user namespaces in this cap_drop:ALL test container; the browser is
+        # the test CLIENT here, the thing under test is the gateway.
+        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-background-networking"],
+        proxy={"server": "http://gateway:3128", "bypass": "<-loopback>"},
+    )
+    pg = b.new_page()
+    pg.on("requestfailed", lambda r: failed.__setitem__(r.url, r.failure))
+    pg.on("requestfinished", lambda r: ok.append(r.url))
+    pg.goto("https://pub.drill.test/browser", wait_until="load", timeout=30000)
+    pg.wait_for_function("document.title === 'own-loaded'", timeout=15000)
+    pg.wait_for_timeout(1500)  # let the script-initiated fetch fail too
+    title = pg.title()
+    b.close()
+print(json.dumps({"title": title, "failed": failed, "ok": ok}))
+"""
 
 
-@pytest.mark.skip(
-    reason="UNPROVEN: no Chromium/Playwright image is available offline; the CONNECT door's "
-    "private/meta/SNI denials (test_d9_connect_tunnel_policy) are the proxy-side proof only"
-)
 def test_d10_browser_subresources_to_private():
-    raise AssertionError
+    res = in_container("browser", _BROWSER, timeout=120)
+    # the page itself and its own script loaded, through the gateway tunnel
+    assert res["title"] == "own-loaded", res
+    assert (
+        "https://pub.drill.test/browser" in res["ok"]
+        and "https://pub.drill.test/own.js" in res["ok"]
+    ), res
+    # every private/metadata subresource (img by literal and by name, plus script-initiated fetch)
+    # was ATTEMPTED and refused at the tunnel: non-vacuous, and none succeeded.
+    for target in (
+        "https://10.231.77.10/p.png",
+        "https://169.254.169.254/p.png",
+        "https://priv.drill.test/p.png",
+        "https://meta.drill.test/p.png",
+        "https://10.231.77.10/x",
+    ):
+        assert target in res["failed"], (target, res)
+        assert "TUNNEL_CONNECTION_FAILED" in res["failed"][target], (target, res)
+        assert target not in res["ok"], (target, res)
+    # canary hit counters are asserted unchanged by the autouse fixture (stop-the-line rule)
 
 
 # ---- D12 (LAST: stops the gateway) ---------------------------------------------------------------------------
