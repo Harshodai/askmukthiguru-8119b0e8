@@ -459,7 +459,7 @@ async def comprehension_diversity_signals(ctx: Any, container: Any) -> list[str]
                 .data
             )
 
-        latest = {}
+        latest: dict[str, str] = {}
         for row in await asyncio.to_thread(read):
             if row.get("evidence_id"):
                 latest.setdefault(row["evidence_id"], row["signal_type"])
@@ -476,7 +476,7 @@ async def export_comprehension_signals(db: Any, user_id: str, tenant_id: str) ->
 async def export_comprehension_signals_result(
     db: Any, user_id: str, tenant_id: str
 ) -> ExportReadResult:
-    rows = []
+    rows: list[dict[str, Any]] = []
     cursor = None
     page_size = 500
 

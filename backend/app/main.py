@@ -544,7 +544,7 @@ async def _background_startup_body(container, fastapi_app) -> None:
                 settings.redis_url, socket_timeout=3, socket_connect_timeout=3
             )
             _stored_raw = _r.get(_fp_redis_key)
-            if _stored_raw:
+            if isinstance(_stored_raw, (bytes, bytearray, str)) and _stored_raw:
                 _stored_contract = _json.loads(_stored_raw)
         except Exception as _e:
             logger.debug(
@@ -1162,9 +1162,27 @@ async def lifespan(app: FastAPI):
         from scripts.warm_cache import run_in_process
 
         warm_task = asyncio.create_task(run_in_process(), name="warm_cache")
+    restore_mirror_sweeper = None
+    try:
+        from services.personalization.restore_fence import RestoreMirrorSweeper
+
+        restore_mirror_sweeper = RestoreMirrorSweeper(
+            client_getter=lambda: getattr(container, "supabase_client", None),
+            redis_url_getter=lambda: getattr(settings, "redis_url", None),
+        )
+        restore_mirror_sweeper.start()
+        app.state.restore_mirror_sweeper = restore_mirror_sweeper
+        logger.info("Lifespan: restore mirror sweeper started")
+    except Exception as exc:
+        logger.warning("Lifespan: restore mirror sweeper failed to start (%s)", type(exc).__name__)
     yield
     if warm_task is not None and not warm_task.done():
         warm_task.cancel()
+    if restore_mirror_sweeper is not None:
+        try:
+            await restore_mirror_sweeper.stop()
+        except Exception as exc:
+            logger.warning("Restore mirror sweeper shutdown error: %s", type(exc).__name__)
 
     logger.info("Shutting down — waiting for in-flight requests (R3 graceful drain)...")
     drain_waited = 0.0

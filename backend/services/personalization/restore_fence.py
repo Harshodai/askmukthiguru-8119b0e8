@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -188,6 +189,164 @@ def retry_user_mirrors(client: Any, redis_url: str | None, user_id: str) -> None
             return
         for row in rows:
             mirror_receipt(client, redis_url, str(row["receipt_id"]))
+
+
+def sweep_pending_mirrors(
+    client: Any,
+    redis_url: str | None,
+    *,
+    max_batches: int = 10,
+    batch_size: int = 500,
+) -> dict[str, Any]:
+    """Bounded background sweeper for pending ``restore_fence_mirror_receipts``.
+
+    Drains un-mirrored receipt rows across all users using keyset pagination on
+    ``receipt_id`` so a Redis outage during an individual erasure does not leave
+    pending mirror rows orphaned if the user never issues another purge.
+    """
+    if client is None:
+        raise RestoreFenceError("No database client for receipt mirror")
+    if batch_size < 1 or batch_size > 500:
+        raise ValueError("batch_size must be between 1 and 500")
+    if max_batches < 1:
+        raise ValueError("max_batches must be >= 1")
+
+    attempted = 0
+    mirrored = 0
+    failed = 0
+    batches = 0
+    cursor: str | None = None
+    has_more = False
+
+    while batches < max_batches:
+        query = (
+            client.table(MIRROR_TABLE)
+            .select("receipt_id")
+            .is_("mirrored_at", "null")
+            .order("receipt_id")
+        )
+        if cursor is not None:
+            query = query.gt("receipt_id", cursor)
+        rows = _rows(query.limit(batch_size).execute())
+        if not rows:
+            has_more = False
+            break
+        batches += 1
+        for row in rows:
+            receipt_id = str(row["receipt_id"])
+            attempted += 1
+            try:
+                mirror_receipt(client, redis_url, receipt_id)
+                mirrored += 1
+            except Exception as exc:
+                failed += 1
+                logger.warning(
+                    "Restore mirror sweep stopped on %s after %d mirrored",
+                    type(exc).__name__,
+                    mirrored,
+                )
+                return {
+                    "attempted": attempted,
+                    "mirrored": mirrored,
+                    "failed": failed,
+                    "batches": batches,
+                    "has_more": True,
+                }
+        next_cursor = str(rows[-1]["receipt_id"])
+        if cursor is not None and next_cursor <= cursor:
+            raise RestoreFenceError("Restore mirror sweep cursor did not advance")
+        cursor = next_cursor
+        if len(rows) < batch_size:
+            has_more = False
+            break
+    else:
+        peek = _rows(
+            client.table(MIRROR_TABLE)
+            .select("receipt_id")
+            .is_("mirrored_at", "null")
+            .gt("receipt_id", cursor)
+            .order("receipt_id")
+            .limit(1)
+            .execute()
+        )
+        has_more = bool(peek)
+
+    return {
+        "attempted": attempted,
+        "mirrored": mirrored,
+        "failed": failed,
+        "batches": batches,
+        "has_more": has_more,
+    }
+
+
+class RestoreMirrorSweeper:
+    """Periodic bounded sweeper that schedules ``sweep_pending_mirrors``."""
+
+    def __init__(
+        self,
+        client_getter: Callable[[], Any],
+        redis_url_getter: Callable[[], str | None],
+        *,
+        interval_seconds: float = 300.0,
+        max_batches: int = 10,
+        batch_size: int = 500,
+    ) -> None:
+        if interval_seconds <= 0:
+            raise ValueError("interval_seconds must be > 0")
+        if batch_size < 1 or batch_size > 500:
+            raise ValueError("batch_size must be between 1 and 500")
+        if max_batches < 1:
+            raise ValueError("max_batches must be >= 1")
+        self._client_getter = client_getter
+        self._redis_url_getter = redis_url_getter
+        self._interval_seconds = interval_seconds
+        self._max_batches = max_batches
+        self._batch_size = batch_size
+        self._stop_event: asyncio.Event | None = None
+        self._task: asyncio.Task[None] | None = None
+
+    async def run_once(self) -> dict[str, Any] | None:
+        client = self._client_getter()
+        redis_url = self._redis_url_getter()
+        if client is None or not redis_url:
+            return None
+        try:
+            return await asyncio.to_thread(
+                sweep_pending_mirrors,
+                client,
+                redis_url,
+                max_batches=self._max_batches,
+                batch_size=self._batch_size,
+            )
+        except Exception as exc:
+            logger.warning("Restore mirror sweeper pass failed (%s)", type(exc).__name__)
+            return None
+
+    async def _loop(self) -> None:
+        assert self._stop_event is not None
+        while not self._stop_event.is_set():
+            await self.run_once()
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=self._interval_seconds)
+            except TimeoutError:
+                continue
+
+    def start(self) -> asyncio.Task[None] | None:
+        if self._task is not None and not self._task.done():
+            return self._task
+        self._stop_event = asyncio.Event()
+        self._task = asyncio.create_task(self._loop(), name="restore_mirror_sweeper")
+        return self._task
+
+    async def stop(self) -> None:
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if self._task is not None:
+            if not self._task.done():
+                self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
 
 
 def _external_ledger_mark(redis_url: str | None) -> float | None:

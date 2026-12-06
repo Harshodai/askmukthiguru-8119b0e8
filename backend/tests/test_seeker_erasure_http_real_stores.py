@@ -23,6 +23,7 @@ from app.dependencies import get_container_async
 from services.auth_service import SupabaseAuthStrategy
 from services.cache.memory_adapter import InMemoryCacheAdapter
 from services.canonical_memory.vector_index import CanonicalMemoryVectorIndex
+from services.compliance_logger import ComplianceLogger
 from services.memory_outbox import MemoryOutbox
 from services.memory_service_v2 import MemoryServiceV2
 from services.second_brain.second_brain_service import SecondBrainService
@@ -35,7 +36,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.asyncio
-async def test_http_account_erasure_removes_owned_rows_and_store_residuals(monkeypatch):
+async def test_http_account_erasure_removes_owned_rows_and_store_residuals(monkeypatch, tmp_path):
     """Run DELETE /memory/all with disposable Postgres, Redis, Qdrant and Memgraph.
 
     The second synthetic account is seeded in each supported store to prove the
@@ -59,6 +60,7 @@ async def test_http_account_erasure_removes_owned_rows_and_store_residuals(monke
     monkeypatch.setattr(settings, "embedding_dimension", 1024)
     monkeypatch.setattr("services.memory_service_v2.REDIS_URL", redis_url)
     monkeypatch.setattr(SupabaseAuthStrategy, "_check_admin_role", _ordinary_user)
+    monkeypatch.chdir(tmp_path)
 
     def authorization(uid, tenant):
         token = jwt.encode(
@@ -140,8 +142,18 @@ async def test_http_account_erasure_removes_owned_rows_and_store_residuals(monke
 
         db.table("user_profiles").insert(
             [
-                {"user_id": user_id, "tenant_id": tenant_a, "content": "synthetic private profile"},
-                {"user_id": other_id, "tenant_id": other_tenant, "content": "other profile"},
+                {
+                    "user_id": user_id,
+                    "tenant_id": tenant_a,
+                    "preferred_language": "en",
+                    "spiritual_level": "seeker",
+                },
+                {
+                    "user_id": other_id,
+                    "tenant_id": other_tenant,
+                    "preferred_language": "te",
+                    "spiritual_level": "beginner",
+                },
             ]
         ).execute()
         db.table("memory_outbox").insert(
@@ -223,6 +235,7 @@ async def test_http_account_erasure_removes_owned_rows_and_store_residuals(monke
                 memory_retriever=SimpleNamespace(_vector_index=canonical_index)
             ),
             second_brain=second_brain,
+            compliance_logger=ComplianceLogger(audit_dir=tmp_path),
             exact_cache=InMemoryCacheAdapter(),
             redis_client=None,
         )

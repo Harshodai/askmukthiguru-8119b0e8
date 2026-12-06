@@ -78,7 +78,7 @@ class LearningPathStore:
     def progress_events(
         self, tenant: str, user_id: str, revision_id: str, consent_receipt_id: str
     ) -> list[dict]:
-        rows = []
+        rows: list[dict[str, Any]] = []
         cursor = None
         while True:
             query = (
@@ -117,7 +117,7 @@ class LearningPathStore:
         return self.export_progress_result(tenant, user_id).rows
 
     def export_progress_result(self, tenant: str, user_id: str) -> ExportReadResult:
-        rows = []
+        rows: list[dict[str, Any]] = []
         cursor = None
         page_size = 500
 

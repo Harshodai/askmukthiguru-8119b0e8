@@ -379,8 +379,18 @@ async def _seed_private_state(
     )
     db.table("user_profiles").insert(
         [
-            {"user_id": user_id, "tenant_id": TENANT, "content": "synthetic private profile"},
-            {"user_id": other_id, "tenant_id": OTHER_TENANT, "content": "preserved profile"},
+            {
+                "user_id": user_id,
+                "tenant_id": TENANT,
+                "preferred_language": "en",
+                "spiritual_level": "seeker",
+            },
+            {
+                "user_id": other_id,
+                "tenant_id": OTHER_TENANT,
+                "preferred_language": "te",
+                "spiritual_level": "beginner",
+            },
         ]
     ).execute()
     db.table("memory_outbox").insert(

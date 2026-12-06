@@ -116,3 +116,74 @@ def test_pending_mirror_survives_client_restart_and_retries_original_receipt(mon
             restarted_client.table("memory_deletion_receipts").delete().eq(
                 "id", receipt_id
             ).execute()
+
+
+@pytest.mark.skipif(
+    os.getenv("RESTORE_MIRROR_DISPOSABLE") != "1",
+    reason="Requires the private disposable PostgreSQL/PostgREST/Redis project",
+)
+def test_sweep_pending_mirrors_drains_multi_user_receipts_on_real_postgrest(monkeypatch):
+    user_a = "81818181-1111-4111-8111-111111111111"
+    user_b = "81818181-2222-4222-8222-222222222222"
+    receipt_ids = sorted(str(uuid.uuid4()) for _ in range(5))
+    deleted_at = datetime(2026, 12, 5, 13, 45, tzinfo=UTC).isoformat()
+    redis_url = os.environ["REDIS_URL"]
+    redis_client = redis.Redis.from_url(redis_url, decode_responses=True)
+    ledger_key = restore_fence._ledger_key()
+    monkeypatch.setattr(restore_fence, "record_ledger_high_water", _REAL_RECORD_LEDGER_HIGH_WATER)
+    redis_client.delete(ledger_key)
+
+    with SyncPostgrestClient("http://editorial-integration-rest:3000") as client:
+        try:
+            client.table("memory_deletion_receipts").insert(
+                [
+                    {
+                        "id": rid,
+                        "user_id": user_a if idx % 2 == 0 else user_b,
+                        "tenant_id": "*",
+                        "deleted_at": deleted_at,
+                        "store_counts": {"synthetic": 1},
+                        "status": "completed",
+                    }
+                    for idx, rid in enumerate(receipt_ids)
+                ]
+            ).execute()
+            first = restore_fence.sweep_pending_mirrors(
+                client, redis_url, max_batches=1, batch_size=2
+            )
+            assert first == {
+                "attempted": 2,
+                "mirrored": 2,
+                "failed": 0,
+                "batches": 1,
+                "has_more": True,
+            }
+            second = restore_fence.sweep_pending_mirrors(
+                client, redis_url, max_batches=5, batch_size=2
+            )
+            assert second == {
+                "attempted": 3,
+                "mirrored": 3,
+                "failed": 0,
+                "batches": 2,
+                "has_more": False,
+            }
+            rows = (
+                client.table(restore_fence.MIRROR_TABLE)
+                .select("receipt_id,mirrored_at")
+                .in_("receipt_id", receipt_ids)
+                .execute()
+                .data
+            )
+            assert len(rows) == 5
+            assert all(row["mirrored_at"] is not None for row in rows)
+            assert (
+                float(redis_client.get(ledger_key))
+                == datetime.fromisoformat(deleted_at).timestamp()
+            )
+        finally:
+            for rid in receipt_ids:
+                client.table(restore_fence.MIRROR_TABLE).update(
+                    {"mirrored_at": datetime.now(UTC).isoformat()}
+                ).eq("receipt_id", rid).is_("mirrored_at", "null").execute()
+                client.table("memory_deletion_receipts").delete().eq("id", rid).execute()

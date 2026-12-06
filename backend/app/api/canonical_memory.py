@@ -1069,12 +1069,16 @@ def _read_export_section(
         if cursor is not None:
             query = query.gt("id", cursor)
         page = list(query.order("id").limit(_EXPORT_PAGE_SIZE).execute().data or [])
+        if not page:
+            break
         rows.extend(page)
         if len(rows) >= _EXPORT_SECTION_ROW_CAP:
             # Cap hit: stop reading. rows != expected below then reports the section incomplete.
             rows = rows[:_EXPORT_SECTION_ROW_CAP]
             break
-        if len(page) < _EXPORT_PAGE_SIZE:
+        if expected is not None and len(rows) >= expected:
+            break
+        if expected is None and len(page) < _EXPORT_PAGE_SIZE:
             break
         cursor = page[-1].get("id")
         if cursor is None:
@@ -1129,6 +1133,7 @@ async def export_canonical_memories(
                 .eq("user_id", user_id)
                 .in_("tenant_id", ["*", tenant_id])
                 .order("deleted_at", desc=True)
+                .order("id", desc=True)
                 .limit(1)
                 .execute()
             )
