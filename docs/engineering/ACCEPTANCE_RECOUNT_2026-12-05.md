@@ -1,6 +1,6 @@
 # Acceptance recount, 2026-12-05
 
-**Current state (2026-12-06, HEAD `210863587` plus uncommitted reviewed fixes):** this file mirrors the audit matrix and was refreshed in place on 2026-12-06. **No §26 row was promoted or demoted**: 24 Verified / 41 Partial / 8 External across 73 (24 / 45 / 8 across 77 with the four expansions). Today's REAL disposable drills (all 23 `run_*.sh` pass) and the Edge runs on a REAL local Supabase strengthen Partial rows but each keeps a hosted, approved-corpus or human remainder; see the audit "Current state (2026-12-06)" and `GOAL_CLOSURE_TABLE_2026-12-06.md` (147 rows, one status class per ID). The deduplicated open total is now **69** (was 82): 13 standalone ADR engineering items closed. The rest of this file keeps the 2026-12-05 table text with Dec 6 notes added to the affected rows.
+**Current state (2026-12-06, HEAD `210863587` plus uncommitted reviewed fixes):** this file mirrors the audit matrix and was refreshed in place on 2026-12-06. **No §26 row was promoted or demoted**: 24 Verified / 41 Partial / 8 External across 73 (24 / 45 / 8 across 77 with the four expansions). Today's REAL disposable drills (all 23 `run_*.sh` pass) and the Edge runs on a REAL local Supabase strengthen Partial rows but each keeps a hosted, approved-corpus or human remainder; see the audit "Current state (2026-12-06)" and `GOAL_CLOSURE_TABLE_2026-12-06.md` (147 rows, one status class per ID). The deduplicated open total is now **67** (was 82): 15 standalone ADR engineering items closed (G1-G15). The rest of this file keeps the 2026-12-05 table text with Dec 6 notes added to the affected rows.
 
 Sources: `docs/engineering/GOAL_ACCEPTANCE_AUDIT_2026-11-28.md` (§26 matrix, four expansions, §27 mapping, GDPR/DPDP overlay) and `docs/engineering/IMPLEMENTATION_MASTER_REGISTER.md` (partial/external ID lists, checkpoints, lane notes). Statuses are copied as recorded. Evidence and remaining-scope text is shortened. Owners were assigned in the 2026-12-05 pass (engineering lanes run on Claude Sonnet; independent review is Claude Opus; human owners are named).
 
@@ -210,7 +210,7 @@ Dec 6 contradictions found while reconciling (status kept, text corrected in pla
 - **ADR status vs code:** the multi-guru ADR is "proposed" (OPEN-HUM-06) while its engineering fixes are committed; the 13 closed items are engineering-only and say so.
 - **OPEN-ENG-29/35 (G8, G14):** M4 froze those paths to the default tenant; that is containment, so they stay open and 26.1.2/26.3.1 stay Partial.
 - **Label difference:** the closure table calls 26.9.8, OPEN-ENG-02, 15-19 and OPEN-HUM-07/08 "Open-needs-release-authorization"; the audit gate column still reads ENG/HUM. Open totals are identical.
-- **Closure-table row total (147) vs 69 open:** 104 open rows minus 35 rows counted inside another row (10 phases, 5 S27 sub-rows, 4 overlapping privacy controls, 16 open sub-items) = 69; no unexplained delta.
+- **Closure-table row total (147) vs 67 open:** 100 open rows minus 33 rows counted inside another row (10 phases, 5 S27 sub-rows, 4 overlapping privacy controls, 14 open sub-items) = 67; no unexplained delta.
 
 Owners:
 - Owners are now recorded per row in the audit matrix (2026-12-05 pass); older Terra/Luna lane notes are history (those GPT lanes are retired).
@@ -225,8 +225,8 @@ Owners:
 | Expansions X1-X4 | 4 | no |
 | Privacy overlay non-overlapping, engineering (PV2, PV3, PV9) | 3 | yes |
 | Privacy overlay non-overlapping, human/legal (PV1, PV6, PV7) | 3 | yes |
-| Outside-matrix engineering, standalone (OPEN-ENG-02, 04, 14, 21, 29, 35; 13 ADR items closed 2026-12-06) | 6 | yes |
+| Outside-matrix engineering, standalone (OPEN-ENG-02, 04, 14, 21; 15 ADR items closed 2026-12-06) | 4 | yes |
 | Outside-matrix human, standalone (OPEN-HUM-04, 06, 08) | 3 | yes |
-| **Total** | **69** | 53 earlier + 16 new (was 82 with 29 new) |
+| **Total** | **67** | 53 earlier + 14 new (was 82 with 29 new) |
 
-Not added: overlapping privacy controls PV4, PV5, PV8, PV10; 16 open sub-items (OPEN-ENG-01, 03, 05, 07, 12, 15-20; OPEN-HUM-01, 02, 03, 05, 07) inside counted rows; closed sub-items OPEN-ENG-06, 08, 09, 10, 11, 13. Closed 2026-12-06 and removed from the total: OPEN-ENG-22..28, 30..34, 36. By gate the 69 are 55 engineering and 14 human/legal. Item definitions and owners are in the audit table "Open items outside the matrix".
+Not added: overlapping privacy controls PV4, PV5, PV8, PV10; 14 open sub-items (OPEN-ENG-01, 03, 05, 12, 15-19; OPEN-HUM-01, 02, 03, 05, 07) inside counted rows; closed sub-items OPEN-ENG-06, 07, 08, 09, 10, 11, 13, 20. Closed 2026-12-06 and removed from the total: OPEN-ENG-22..36. By gate the 67 are 53 engineering and 14 human/legal. Item definitions and owners are in the audit table "Open items outside the matrix".

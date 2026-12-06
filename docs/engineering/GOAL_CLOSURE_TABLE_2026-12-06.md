@@ -146,18 +146,18 @@ Owners: "Eng lane" names are Claude Sonnet lanes; "Claude independent review" is
 
 | ID | Requirement | Status | Evidence | Remaining proof | Owner |
 |---|---|---|---|---|---|
-| OPEN-ENG-01 | Connection-enforced egress gateway | Open-engineering | Gateway, client, attestation, call-site wiring (365a76520); REAL egress drill 46 passed / 1 skipped; security review PASS, mediums fixed | D10 browser-subresource proof (skipped); production egress deploy (OPEN-HUM-02/03/05) | Eng: ingestion lane |
+| OPEN-ENG-01 | Connection-enforced egress gateway | Open-needs-release-authorization | Gateway, client, attestation, call-site wiring (365a76520); REAL egress drill 47 passed / 0 skipped incl. D10 real Chromium through CONNECT proxy, private/metadata subresources refused (d00cab70a); security review PASS | Production egress deploy (OPEN-HUM-02/03/05); hosted work approved 2026-12-06, awaiting target confirmation | Eng: ingestion lane |
 | OPEN-ENG-02 | Isolated bounded media decoder | Open-needs-release-authorization | Sandbox and supervisor; routed behind default-off flag (11b278c03); REAL media sandbox drill (20 passed: valid-media equals plain ffmpeg, hostile playlists, no network, upload route end to end) | Owner limits and Chromium decision (OPEN-HUM-04); flag enablement; hosted deploy | Eng: ingestion/media lanes |
 | OPEN-ENG-03 | Real PDF ingestion | Open-engineering | Governed upload, 25 MiB cap, child-process parse, content-addressed per-tenant bytes, single-transaction RPC (6076da205, flag off); REAL PDF registration and page-locator drills | Upload route to registration journey with flag on in a real stack; shared object storage for PDFs (hosted, OPEN-ENG-15) | Eng: ingestion lane |
-| OPEN-ENG-04 | Resource isolation for untrusted PDF/HTML parsing | Open-engineering | PDF parse in resource-limited child process (FIXTURE and one REAL registration drill) | HTML parser isolation; container-level sandbox | Eng: ingestion lane |
-| OPEN-ENG-05 | Tenant wiring for Colab and bulk CLI | Open-engineering | Code and offline tests in 365a76520 (FIXTURE) | Real broker/worker proof | Eng: ingestion lane |
+| OPEN-ENG-04 | Resource isolation for untrusted PDF/HTML parsing | Open-engineering | PDF and HTML parse each in a resource-limited child process with timeout, parent-side hash recompute, no in-process fallback (6076da205, d00cab70a; REAL registration drill) | Container-level (no-network, read-only) sandbox for PDF/HTML like the media sandbox | Eng: ingestion lane |
+| OPEN-ENG-05 | Tenant wiring for Colab and bulk CLI | Open-engineering | Bulk CLI REAL-stack drill: per-tenant writes, missing-tenant refusal (exit 2), all-failed exit 1, mixed exit 3 (d00cab70a) | Colab notebook path real proof (needs a Colab runtime) | Eng: ingestion lane |
 | OPEN-ENG-06 | Restore-mirror background sweeper | Closed | Sweeper with lifespan wiring (35a729b11); REAL PostgREST/Redis sweep drill; failure reported as degraded in `/api/health` | None for stated scope; hosted run is OPEN-ENG-16 | Eng: seeker/privacy lane |
-| OPEN-ENG-07 | Global-admin graph tenant behaviour | Open-engineering | Fails closed without tenant claim (offline test only, FIXTURE) | Real-store proof | Eng: graph/ontology lane |
+| OPEN-ENG-07 | Global-admin graph tenant behaviour | Closed | REAL Memgraph drill 6 passed: fails closed without tenant claim; `/kg/sparql` and `/ontology/export` need an audited `platform_operator` role in governed scope; Bolt timeout fixed (d00cab70a) | None in code. Deploy note: no identity provider mints `platform_operator` yet, so those two routes stay closed in governed scope | Eng: graph/ontology lane |
 | OPEN-ENG-08 | Export keyset paging | Closed | REAL real-DB DSAR export (505-row paging, scope, truncation) | None for stated scope | Eng: seeker/privacy lane |
 | OPEN-ENG-09 | Tenant-scoped forget abort | Closed | REAL real-DB export/erasure/receipt race test; Edge delete on REAL local Supabase | None for stated scope | Eng: seeker/privacy lane |
 | OPEN-ENG-10 | Honest export completeness flag | Closed | REAL DSAR test; Edge export 200 with completeness disclosed | None for stated scope | Eng: seeker/privacy lane |
 | OPEN-ENG-11 | Remove offset paging fallback | Closed | Keyset-only paths exercised by REAL DSAR and learning-path pagination tests | None for stated scope | Eng: seeker/privacy lane |
-| OPEN-ENG-12 | Signed Settings deletion browser journey; hosted migration | Open-engineering | REAL signed browser journey passes 2/2 (run_settings_account_deletion.sh); Edge delete on REAL local Supabase; mocked component tests | Hosted migration (OPEN-HUM-07) | Eng: seeker/privacy lane |
+| OPEN-ENG-12 | Signed Settings deletion browser journey; hosted migration | Open-needs-release-authorization | REAL signed browser journey passes 2/2 (run_settings_account_deletion.sh); Edge delete on REAL local Supabase; mocked component tests | Hosted migration (OPEN-HUM-07) | Eng: seeker/privacy lane |
 | OPEN-ENG-13 | Research-view expiry strings | Closed | Translations in six locales; i18n check passes | Native review is OPEN-HUM-01 | Eng: frontend/UX lane |
 | OPEN-ENG-14 | Local full stack on this candidate | Open-engineering | 23 disposable drills pass on this tree (REAL); persistent local stack not rebuilt | Persistent candidate stack; real-DB first-person parity run | Eng: reliability/ops lane |
 | OPEN-ENG-15 | Shared artifact storage on Railway | Open-needs-release-authorization | Read-only inspection | Provision and prove worker-to-app delivery | Eng: reliability/ops lane; Harsha |
@@ -165,7 +165,7 @@ Owners: "Eng lane" names are Claude Sonnet lanes; "Claude independent review" is
 | OPEN-ENG-17 | Worker cadence | Open-needs-release-authorization | One scheduled drain verified (read-only) | Decide cadence and verify | Eng: reliability/ops lane; Harsha |
 | OPEN-ENG-18 | Rollback rehearsal, stale patch, tracing off | Open-needs-release-authorization | Read-only inspection | Rehearsal; owner-approved tracing | Eng: reliability/ops lane; Harsha |
 | OPEN-ENG-19 | Governed collection cutover | Open-needs-release-authorization | Collection modes and admin replay (offline, FIXTURE); REAL versioned projection replay (3) | Hosted cutover on an approved corpus | Eng: evidence/lifecycle lane; Harsha |
-| OPEN-ENG-20 | Idle withdrawal for remaining consumers | Closed in browser (device suspend/wake remains human) | M5 code (210863587) with Vitest (FIXTURE); REAL idle editorial preview withdrawal; REAL `editorial-idle-withdrawal-live.spec.ts` passes for research excerpts, Program Plan, Workbench evidence | Physical-device suspend/wake | Eng: editorial/media lane |
+| OPEN-ENG-20 | Idle withdrawal for remaining consumers | Closed | M5 code (210863587) with Vitest (FIXTURE); REAL idle editorial preview withdrawal; REAL `editorial-idle-withdrawal-live.spec.ts` passes for research excerpts, Program Plan, Workbench evidence | Physical-device suspend/wake is tracked under 26.7.9 (device testers) | Eng: editorial/media lane |
 | OPEN-ENG-21 | Claude independent final whole-goal review | Open-engineering | Security reviews of gateway/sandbox: PASS | Final verdict on exact diff | Claude independent review |
 | OPEN-ENG-22 | ADR G1 neutral-bucket widening | Closed | Fix in 301e67036; REAL multi-guru drill (neutral decoy excluded); ADR test 2 | None for stated scope | Eng: evidence/lifecycle lane |
 | OPEN-ENG-23 | ADR G2 `both` scope | Closed | REAL drill: `both` without allowed teachers abstains (`ambiguous_teacher_scope`) | None for stated scope | Eng: evidence/lifecycle lane |
@@ -174,13 +174,13 @@ Owners: "Eng lane" names are Claude Sonnet lanes; "Claude independent review" is
 | OPEN-ENG-26 | ADR G5 rights basis names no holder | Closed | Migration `20261206000000`; ADR test 4; REAL drill | Rights decisions themselves stay 26.1.3 (human) | Eng: evidence/lifecycle lane |
 | OPEN-ENG-27 | ADR G6 scope fails open | Closed | Unscoped callers fail closed (ADR test 3); REAL drill | None for stated scope | Eng: evidence/lifecycle lane |
 | OPEN-ENG-28 | ADR G7 tenant index and embedding profile | Closed | Embedding-profile guard (ADR test 6); REAL drill | None for stated scope | Eng: evidence/lifecycle lane |
-| OPEN-ENG-29 | ADR G8 first-person store lacks scope | Open-engineering | Frozen to the default tenant (ADR test 8); span `teacher_id` persisted | Canonical `source_id`/scope for first-person spans (26.1.2) | Eng: evidence/lifecycle lane |
+| OPEN-ENG-29 | ADR G8 first-person store lacks scope | Closed | Spans carry `source_id`/`tenant_id`/`corpus_id`; frozen collections serve unscoped points to the default tenant only (REAL disposable Qdrant: same ids, same order); other collections need full scope on read and write; hydrated parents re-checked (5e9e3d98a; Sonnet review PASS) | Adjacency stays inside one parent unit, which is not separately scope-checked per sibling (low risk; parent written under one scope) | Eng: evidence/lifecycle lane |
 | OPEN-ENG-30 | ADR G9 OKF `both` | Closed | OKF teacher/tenant scope, no substring match (ADR test 7); REAL drill | None for stated scope | Eng: graph/ontology lane |
 | OPEN-ENG-31 | ADR G10 Memgraph corpus scope | Closed | REAL drill Memgraph raw hits scoped | None for stated scope | Eng: graph/ontology lane |
 | OPEN-ENG-32 | ADR G11 OKF similarity vector check | Closed | Rank-only fusion and profile guard (ADR tests 6, 7); REAL drill | None for stated scope | Eng: graph/ontology lane |
 | OPEN-ENG-33 | ADR G12 two isolation mechanisms | Closed | Legacy collection path frozen (ADR test 8); REAL drill | Retiring the legacy path is an ADR option, not required here | Eng: evidence/lifecycle lane |
 | OPEN-ENG-34 | ADR G13 unattributed evidence passes harness | Closed | Harness rejects unattributed (ADR test 12); REAL drill | None for stated scope | Eng: evidence/lifecycle lane |
-| OPEN-ENG-35 | ADR G14 legacy chat bypasses fence | Open-engineering | Legacy chat evidence frozen to the default tenant (ADR test 8) | Canonical fence on the legacy path; real-DB parity (26.3.1) | Eng: evidence/lifecycle lane |
+| OPEN-ENG-35 | ADR G14 legacy chat bypasses fence | Closed | Legacy clips without `evidence_id` pass the tenant, withdrawal and rights fence via `source_releases`; registry error and missing client in governed posture fail closed; exact-cache re-check uses the same fence (5e9e3d98a; REAL drill refusal on withdrawal/rights) | Never-registered legacy sources still serve to the default tenant, as ADR 4.5 allows | Eng: evidence/lifecycle lane |
 | OPEN-ENG-36 | ADR G15 ingestion defaults to P&K | Closed | Unmatched sources `unattributed` (a594b6598); ADR test 12; REAL drill | None for stated scope | Eng: evidence/lifecycle lane |
 
 Closure of OPEN-ENG-22..28, 30..34, 36 is engineering-only: the ADR is still "proposed" (OPEN-HUM-06), the migration is not applied to any hosted database, and the item-to-test mapping follows the drill and test titles. Claude independent review should confirm it on the final diff.
@@ -202,30 +202,30 @@ Closure of OPEN-ENG-22..28, 30..34, 36 is engineering-only: the ADR is still "pr
 
 | Status | Rows |
 |---|---:|
-| Closed | 43 |
-| Open-engineering | 77 |
+| Closed | 47 |
+| Open-engineering | 71 |
 | Open-human-legal | 18 |
-| Open-needs-release-authorization | 9 |
+| Open-needs-release-authorization | 11 |
 | **Total rows** | **147** |
 
-Breakdown of Closed (43): 24 §26 rows (26.1.1, 1.6, 1.8, 2.5, 3.2, 3.4, 5.1, 5.2, 5.3, 5.4, 5.7, 6.1, 6.2, 6.4, 6.5, 6.6, 6.7, 7.3, 7.4, 7.6, 8.5, 8.6, 9.2, 9.7) and 19 outside-matrix engineering items (OPEN-ENG-06, 08, 09, 10, 11, 13, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32, 33, 34, 36).
+Breakdown of Closed (47): 24 §26 rows (26.1.1, 1.6, 1.8, 2.5, 3.2, 3.4, 5.1, 5.2, 5.3, 5.4, 5.7, 6.1, 6.2, 6.4, 6.5, 6.6, 6.7, 7.3, 7.4, 7.6, 8.5, 8.6, 9.2, 9.7) and 23 outside-matrix engineering items (OPEN-ENG-06, 07, 08, 09, 10, 11, 13, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36).
 
-Per section: phases 10 Open-engineering; §26 24 Closed / 40 Open-engineering / 1 Open-needs-release-authorization (26.9.8) / 8 Open-human-legal; §27 5 Open-engineering / 1 Open-human-legal; expansions 4 Open-engineering; privacy 7 Open-engineering / 3 Open-human-legal; OPEN-ENG 19 Closed / 11 Open-engineering / 6 Open-needs-release-authorization; OPEN-HUM 6 Open-human-legal / 2 Open-needs-release-authorization.
+Per section: phases 10 Open-engineering; §26 24 Closed / 40 Open-engineering / 1 Open-needs-release-authorization (26.9.8) / 8 Open-human-legal; §27 5 Open-engineering / 1 Open-human-legal; expansions 4 Open-engineering; privacy 7 Open-engineering / 3 Open-human-legal; OPEN-ENG 23 Closed / 5 Open-engineering / 8 Open-needs-release-authorization; OPEN-HUM 6 Open-human-legal / 2 Open-needs-release-authorization.
 
 ## Reconciliation to the deduplicated open total
 
-The earlier total was 82 (2026-12-05). Thirteen standalone, counted engineering items closed today (OPEN-ENG-22..28, 30..34, 36), so the total is now 69 (55 engineering, 14 human/legal). Rows open in this table: 147 - 43 = 104. The 35-row difference to 69 is items counted once inside another row:
+The earlier total was 82 (2026-12-05). Thirteen standalone, counted engineering items closed on 2026-12-06 (OPEN-ENG-22..28, 30..34, 36), then OPEN-ENG-29 and OPEN-ENG-35 (5e9e3d98a), so the total is now 67 (53 engineering, 14 human/legal). OPEN-ENG-07 and OPEN-ENG-20 also closed, but they were sub-items, so the total does not move for them. Rows open in this table: 147 - 47 = 100. The 33-row difference to 67 is items counted once inside another row:
 
 | Not counted separately | Rows |
 |---|---:|
 | Ten phase rows (coverage map) | 10 |
 | S27.2-S27.6 (S27 counts as one) | 5 |
 | Overlapping privacy controls PV4, PV5, PV8, PV10 | 4 |
-| Open engineering sub-items (OPEN-ENG-01, 03, 05, 07, 12, 15, 16, 17, 18, 19, 20) | 11 |
+| Open engineering sub-items (OPEN-ENG-01, 03, 05, 12, 15, 16, 17, 18, 19) | 9 |
 | Open human sub-items (OPEN-HUM-01, 02, 03, 05, 07) | 5 |
-| **Total** | **35** |
+| **Total** | **33** |
 
-104 - 35 = 69. The 69 = 41 §26 Partial + 8 §26 External + 1 S27 + 4 expansions + 6 non-overlapping privacy controls (PV2, PV3, PV9; PV1, PV6, PV7) + 6 standalone engineering (OPEN-ENG-02, 04, 14, 21, 29, 35) + 3 standalone human (OPEN-HUM-04, 06, 08). Status-class labels differ from the audit's gate labels: 26.9.8 is Partial in the audit and Open-needs-release-authorization here, and OPEN-ENG-02, OPEN-HUM-07 and OPEN-HUM-08 are re-labelled the same way; none of this changes the open total. No §26 row was promoted today: 24 Verified / 41 Partial / 8 External (24 / 45 / 8 across 77) is unchanged.
+100 - 33 = 67. The 67 = 41 §26 Partial + 8 §26 External + 1 S27 + 4 expansions + 6 non-overlapping privacy controls (PV2, PV3, PV9; PV1, PV6, PV7) + 4 standalone engineering (OPEN-ENG-02, 04, 14, 21) + 3 standalone human (OPEN-HUM-04, 06, 08). Status-class labels differ from the audit's gate labels: 26.9.8 is Partial in the audit and Open-needs-release-authorization here, and OPEN-ENG-02, OPEN-HUM-07 and OPEN-HUM-08 are re-labelled the same way; none of this changes the open total. No §26 row was promoted: 24 Verified / 41 Partial / 8 External (24 / 45 / 8 across 77) is unchanged.
 
 ## Every open row with owner
 
@@ -241,9 +241,9 @@ The earlier total was 82 (2026-12-05). Thirteen standalone, counted engineering 
 
 **Privacy:** PV1 (Harsha; qualified privacy/legal reviewer), PV2, PV3, PV4, PV5, PV8 (Eng: seeker/privacy lane with graph and reliability lanes where named), PV6 (Harsha; legal reviewer), PV7 (Harsha; legal reviewer), PV9 (Eng: frontend/UX lane; legal and native-speaker reviewers), PV10 (Harsha on-call; Eng: reliability/ops lane).
 
-**Outside-matrix engineering, Open-engineering (11):** OPEN-ENG-01, 03, 04, 05, 07, 12, 14, 20 (their lanes as named above), OPEN-ENG-21 (Claude independent review), OPEN-ENG-29, 35 (Eng: evidence/lifecycle lane).
+**Outside-matrix engineering, Open-engineering (5):** OPEN-ENG-03, 04, 05, 14 (their lanes as named above), OPEN-ENG-21 (Claude independent review).
 
-**Outside-matrix engineering, Open-needs-release-authorization (6):** OPEN-ENG-02, 15, 16, 17, 18, 19 (Eng lanes; Harsha authorizes).
+**Outside-matrix engineering, Open-needs-release-authorization (8):** OPEN-ENG-01, 02, 12, 15, 16, 17, 18, 19 (Eng lanes; Harsha approved hosted work 2026-12-06, execution waits on target confirmation).
 
 **Outside-matrix human (8):** OPEN-HUM-01 (native-speaker reviewers), 02, 03, 04, 05, 06 (Harsha; rights holder for 03), 07 and 08 (Harsha, release authorization).
 
