@@ -291,5 +291,146 @@ def test_fetch_content_type_rejected(local_gateway):
         local_gateway("/ok", accept=["application/pdf"])
 
 
+def test_max_concurrent_config_validation():
+    assert gateway.load_config({}).max_concurrent == 64
+    assert gateway.load_config({"EGRESS_GATEWAY_MAX_CONCURRENT": "12"}).max_concurrent == 12
+    for bad in ("0", "-1"):
+        with pytest.raises(gateway.ConfigError):
+            gateway.load_config({"EGRESS_GATEWAY_MAX_CONCURRENT": bad})
+
+
+def test_client_maps_over_capacity_to_unavailable(stub):
+    _Stub.reply = (
+        503,
+        json.dumps({"error": {"code": "over_capacity", "detail": "busy"}}).encode(),
+    )
+    with pytest.raises(client.EgressGatewayUnavailable) as info:
+        client.fetch("https://a/", gateway_url=stub)
+    assert info.value.code == "over_capacity"
+
+
+def test_client_proxy_url_formats_credentials(monkeypatch):
+    monkeypatch.setenv("EGRESS_GATEWAY_URL", "http://egress-gateway:3128/")
+    assert client.proxy_url() == "http://egress-gateway:3128"
+    assert (
+        client.proxy_url(job_id="job1", secret="sec/1") == "http://job1:sec%2F1@egress-gateway:3128"
+    )
+    assert client.httpx_proxy_kwargs()["trust_env"] is False
+
+
+def test_global_concurrency_limit_and_healthz_exempt(monkeypatch):
+    async def _run():
+        cfg = gateway.load_config(
+            {"EGRESS_HOST_ALLOWLIST": "up.test", "EGRESS_GATEWAY_MAX_CONCURRENT": "1"}
+        )
+        gate = gateway._ConcurrencyGate(cfg.max_concurrent)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_fetch(_req, _cfg):
+            entered.set()
+            await release.wait()
+            return {
+                "final_url": "https://up.test/",
+                "status": 200,
+                "chain": [],
+                "bytes": 0,
+                "sha256": hashlib.sha256(b"").hexdigest(),
+                "content_type": "text/html",
+                "body_b64": "",
+            }
+
+        monkeypatch.setattr(gateway, "fetch", slow_fetch)
+        srv = await asyncio.start_server(
+            lambda r, w: gateway.handle(r, w, cfg, gate=gate), "127.0.0.1", 0
+        )
+        port = srv.sockets[0].getsockname()[1]
+
+        async def raw_req(raw: bytes) -> tuple[int, bytes]:
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            w.write(raw)
+            await w.drain()
+            data = await r.read()
+            w.close()
+            head, _, body = data.partition(b"\r\n\r\n")
+            status = int(head.split(b" ", 2)[1])
+            return status, body
+
+        async with srv:
+            body_bytes = json.dumps({"url": "https://up.test/"}).encode()
+            fetch_req = (
+                b"POST /v1/fetch HTTP/1.1\r\nHost: localhost\r\n"
+                + f"Content-Length: {len(body_bytes)}\r\n\r\n".encode()
+                + body_bytes
+            )
+            in_flight = asyncio.create_task(raw_req(fetch_req))
+            await entered.wait()
+
+            # Saturated: second fetch and CONNECT both receive deterministic 503 immediately.
+            st2, b2 = await raw_req(fetch_req)
+            assert st2 == 503
+            assert json.loads(b2)["error"]["code"] == "over_capacity"
+
+            st_conn, b_conn = await raw_req(
+                b"CONNECT up.test:443 HTTP/1.1\r\nHost: up.test:443\r\n\r\n"
+            )
+            assert st_conn == 503
+            assert json.loads(b_conn)["error"]["code"] == "over_capacity"
+
+            # /healthz is exempt from the concurrency limit and returns 200 immediately.
+            st_hz, b_hz = await raw_req(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            assert st_hz == 200
+            assert json.loads(b_hz)["status"] == "ok"
+
+            release.set()
+            st1, _ = await in_flight
+            assert st1 == 200
+            assert gate.active == 0
+
+            # Slot released: next request succeeds.
+            st3, _ = await raw_req(fetch_req)
+            assert st3 == 200
+
+    asyncio.run(_run())
+
+
+def test_connect_tunnel_pops_zeroed_jobs_conns(monkeypatch):
+    async def _run():
+        cfg = gateway.load_config({"EGRESS_HOST_ALLOWLIST": "up.test"})
+        gateway.JOBS.conns.clear()
+
+        async def fake_validate(_host, _cfg):
+            return "up.test", ["93.184.216.34"]
+
+        monkeypatch.setattr(gateway, "validate_target", fake_validate)
+
+        class FakeReader:
+            async def readexactly(self, _n):
+                raise asyncio.IncompleteReadError(b"", 5)
+
+        class FakeWriter:
+            def write(self, _d):
+                pass
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+
+        with pytest.raises(asyncio.IncompleteReadError):
+            await gateway.connect_tunnel(
+                "up.test:443",
+                {"proxy-authorization": "Basic " + base64.b64encode(b"job-x:sec").decode()},
+                FakeReader(),
+                FakeWriter(),
+                cfg,
+            )
+        assert "job-x" not in gateway.JOBS.conns
+        assert gateway.JOBS.conns == {}
+
+    asyncio.run(_run())
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import time
@@ -22,6 +23,7 @@ from pathlib import Path
 
 HEARTBEAT_MAX_AGE_S = 30.0
 POLL_S = 0.1
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 class MediaSandboxError(Exception):
@@ -46,6 +48,20 @@ class MediaRejected(MediaSandboxError):
 
 class MediaOutputInvalid(MediaSandboxError):
     """Sandbox reported success but the output failed the client's own checks."""
+
+
+def validate_job_id(job_id: str) -> str:
+    if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+        raise ValueError(f"invalid media sandbox job_id: {job_id!r}")
+    return job_id
+
+
+def _resolve_inside(base: Path, *parts: str) -> Path:
+    base_resolved = base.resolve()
+    candidate = base_resolved.joinpath(*parts).resolve()
+    if candidate == base_resolved or not candidate.is_relative_to(base_resolved):
+        raise ValueError(f"media sandbox path escapes base directory: {parts!r}")
+    return candidate
 
 
 @dataclass(frozen=True)
@@ -80,21 +96,21 @@ class MediaSandboxClient:
             raise MediaSandboxUnavailable("stale heartbeat")
 
     def _submit(self, src: Path, op: str, max_duration_s: float, max_out_bytes: int) -> str:
-        job_id = uuid.uuid4().hex
-        d = self.inbox / job_id
+        job_id = validate_job_id(uuid.uuid4().hex)
+        d = _resolve_inside(self.inbox, job_id)
         d.mkdir()
-        shutil.copyfile(src, d / "input.bin")
+        shutil.copyfile(src, _resolve_inside(d, "input.bin"))
         job = {"op": op, "max_duration_s": max_duration_s, "max_out_bytes": max_out_bytes}
-        tmp = self.inbox / f"{job_id}.job.tmp"
+        tmp = _resolve_inside(self.inbox, f"{job_id}.job.tmp")
+        final_job = _resolve_inside(self.inbox, f"{job_id}.job.json")
         tmp.write_text(json.dumps(job))
-        os.replace(
-            tmp, self.inbox / f"{job_id}.job.json"
-        )  # atomic: supervisor never sees a half-written job
+        os.replace(tmp, final_job)  # atomic: supervisor never sees a half-written job
         return job_id
 
     def _wait(self, job_id: str) -> dict:
+        validate_job_id(job_id)
         end = time.monotonic() + self.deadline_s
-        rj = self.outbox / job_id / "result.json"
+        rj = _resolve_inside(self.outbox, job_id, "result.json")
         while time.monotonic() < end:
             if rj.exists():
                 return json.loads(rj.read_text())
@@ -108,10 +124,11 @@ class MediaSandboxClient:
         then the outbox dir and the claim marker. The outbox may be mounted read-only for the
         backend in some topologies; then the sandbox side must reap it and these are no-ops.
         """
-        (self.inbox / f"{job_id}.job.json").unlink(missing_ok=True)
-        shutil.rmtree(self.inbox / job_id, ignore_errors=True)
-        shutil.rmtree(self.outbox / job_id, ignore_errors=True)
-        (self.outbox / f"{job_id}.claimed").unlink(missing_ok=True)
+        validate_job_id(job_id)
+        _resolve_inside(self.inbox, f"{job_id}.job.json").unlink(missing_ok=True)
+        shutil.rmtree(_resolve_inside(self.inbox, job_id), ignore_errors=True)
+        shutil.rmtree(_resolve_inside(self.outbox, job_id), ignore_errors=True)
+        _resolve_inside(self.outbox, f"{job_id}.claimed").unlink(missing_ok=True)
 
     def _run(self, src: Path, op: str, max_duration_s: float, max_out_bytes: int, consume=None):
         """Submit, wait, and (always) clean up. ``consume(job_id, result)`` runs BEFORE cleanup."""
@@ -133,7 +150,11 @@ class MediaSandboxClient:
     ) -> ExtractResult:
         def consume(job_id: str, res: dict) -> ExtractResult:
             return self._copy_out(
-                self.outbox / job_id / "out.wav", Path(dest), res, max_duration_s, max_out_bytes
+                _resolve_inside(self.outbox, job_id, "out.wav"),
+                Path(dest),
+                res,
+                max_duration_s,
+                max_out_bytes,
             )
 
         return self._run(src, "extract_wav", max_duration_s, max_out_bytes, consume)
@@ -216,8 +237,8 @@ if __name__ == "__main__":  # self-check with a fake sandbox dir
             + b"\0" * n
         )
 
-    with tempfile.TemporaryDirectory() as t:
-        t = Path(t)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        t = Path(tmpdir)
         (t / "in").mkdir()
         (t / "out").mkdir()
         (t / "out" / "heartbeat.json").write_text(json.dumps({"ts": time.time()}))

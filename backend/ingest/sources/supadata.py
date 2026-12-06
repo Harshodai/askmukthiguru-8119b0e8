@@ -38,6 +38,11 @@ def fetch_transcript_supadata(video_id: str, language: str = "en") -> Optional[d
         logger.debug("SUPADATA_API_KEY not set — skipping Supadata")
         return None
 
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+    from services.egress_gateway_client import EgressGatewayUnavailable, httpx_proxy_kwargs
+
+    gateway_url = _require_isolated_egress()
+
     import httpx
 
     url = f"{SUPADATA_BASE}?videoId={video_id}&language={language}"
@@ -45,10 +50,13 @@ def fetch_transcript_supadata(video_id: str, language: str = "en") -> Optional[d
     source_url = f"https://www.youtube.com/watch?v={video_id}"
 
     try:
-        with httpx.Client(timeout=DEFAULT_TIMEOUT) as client:
+        proxy_kw = httpx_proxy_kwargs(gateway_url, job_id=f"sup_{video_id[:16]}")
+        with httpx.Client(**proxy_kw, timeout=DEFAULT_TIMEOUT, follow_redirects=False) as client:
             resp = client.get(url, headers=headers)
             resp.raise_for_status()
             data = resp.json()
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
 
     except httpx.HTTPStatusError as e:
         logger.warning(

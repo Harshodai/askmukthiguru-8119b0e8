@@ -174,6 +174,13 @@ class TestDomainAllowlisting:
 
 
 class TestDuckDuckGoProvider:
+    @pytest.fixture(autouse=True)
+    def _mock_isolated_egress(self, monkeypatch):
+        monkeypatch.setattr(
+            "ingestion.web_ingest_pipeline._require_isolated_egress",
+            lambda: "http://egress-gateway:3128",
+        )
+
     @pytest.mark.skipif(not _duckduckgo_search_available, reason="duckduckgo_search not installed")
     @patch("duckduckgo_search.DDGS")
     @patch("ddgs.DDGS", create=True)
@@ -230,6 +237,21 @@ class TestSearXNGProvider:
 # ─── WebSearchService Tests ───
 
 
+@pytest.fixture
+def _offline_public_dns(monkeypatch):
+    """Resolve official test domains deterministically in --network none test containers."""
+    import socket
+
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host in {"ekam.org", "www.ekam.org", "theonenessmovement.org"}:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", port or 443))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
+
 class TestWebSearchService:
     def test_init_default_provider(self):
         service = WebSearchService(
@@ -250,6 +272,7 @@ class TestWebSearchService:
         )
         assert service.provider_name == "searxng"
 
+    @pytest.mark.usefixtures("_offline_public_dns")
     @patch.object(DuckDuckGoProvider, "search", new_callable=AsyncMock)
     def test_search_filters_non_whitelisted(self, mock_search):
         mock_search.return_value = [
@@ -286,6 +309,7 @@ class TestWebSearchService:
 
         assert results == []
 
+    @pytest.mark.usefixtures("_offline_public_dns")
     @patch.object(DuckDuckGoProvider, "search", new_callable=AsyncMock)
     def test_search_limits_results(self, mock_search):
         mock_search.return_value = [
@@ -396,6 +420,7 @@ class TestResultGuardrails:
         allowed, _, flags = apply_result_guardrails(result)
         assert allowed is False
 
+    @pytest.mark.usefixtures("_offline_public_dns")
     def test_allows_safe_url(self):
         from services.web_search_guardrails import apply_result_guardrails
 
@@ -404,6 +429,7 @@ class TestResultGuardrails:
         assert allowed is True
         assert sanitized["title"] == "Ekam Events"
 
+    @pytest.mark.usefixtures("_offline_public_dns")
     def test_strips_html_from_title(self):
         from services.web_search_guardrails import apply_result_guardrails
 

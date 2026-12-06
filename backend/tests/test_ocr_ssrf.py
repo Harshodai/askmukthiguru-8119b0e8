@@ -31,7 +31,11 @@ def _addrinfo(ip: str) -> list:
         "10.0.0.1",
         "169.254.169.254",
         "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
         "::ffff:8.8.8.8",
+        "fc00::1",
+        "fe80::1",
+        "2001:db8::1",
         "224.0.0.1",
         "0.0.0.0",
     ],
@@ -40,6 +44,29 @@ def test_dns_resolver_rejects_every_non_global_address(ip):
     with patch("services.egress_policy.socket.getaddrinfo", return_value=_addrinfo(ip)):
         with pytest.raises(ValueError, match="non-public"):
             resolve_pinned("fixture.example")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[fc00::1]/image.png",
+        "http://[fe80::1]/image.png",
+        "http://[::ffff:169.254.169.254]/image.png",
+        "http://[2001:db8::1]/image.png",
+    ],
+)
+async def test_extract_text_from_url_rejects_reserved_and_mapped_ipv6_literals(url):
+    with (
+        patch("services.ocr_service.httpx.AsyncClient") as client,
+        patch.object(ocr_service.OCRService, "_extract_from_file") as infer,
+    ):
+        result = await ocr_service.OCRService().extract_text_from_url(url)
+
+    assert result["error"]
+    assert "non-public" in result["error"].lower()
+    client.assert_not_called()
+    infer.assert_not_called()
 
 
 def test_dns_resolver_rejects_reserved_even_if_runtime_marks_it_global():

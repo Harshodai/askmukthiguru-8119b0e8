@@ -50,11 +50,23 @@ _YOUTUBE_URL_PATTERNS = [
 ]
 
 
-def _require_transcript_egress() -> None:
+def _require_transcript_egress() -> str:
     """Refuse yt-dlp network access unless the worker has isolated egress."""
     from ingestion.web_ingest_pipeline import _require_isolated_egress
 
-    _require_isolated_egress()
+    return _require_isolated_egress()
+
+
+def _ytdlp_proxy_args(gateway_url: str | None, *, job_id: str) -> list[str]:
+    if not gateway_url:
+        return []
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+    from services.egress_gateway_client import EgressGatewayUnavailable, proxy_url
+
+    try:
+        return ["--proxy", proxy_url(gateway_url, job_id=job_id)]
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
 
 
 def extract_video_id(url: str) -> str:
@@ -189,12 +201,13 @@ def list_subtitles(url: str, custom_runner: Optional[Callable] = None) -> Subtit
     # This entrypoint is also exposed by the standalone operator CLI.  Gate it
     # before preflight, custom runners, or subprocess construction so callers
     # cannot bypass the worker's connection-level egress policy.
-    _require_transcript_egress()
+    gateway_url = _require_transcript_egress()
     if not check_ytdlp_installed() and custom_runner is None:
         raise YtDlpNotFoundError("yt-dlp binary is not installed or not found on PATH.")
 
     video_id = extract_video_id(url)
-    cmd = ["yt-dlp", "--list-subs", url]
+    proxy_args = _ytdlp_proxy_args(gateway_url, job_id=f"ytls_{video_id}")
+    cmd = ["yt-dlp", *proxy_args, "--list-subs", url]
 
     if custom_runner:
         res = custom_runner(cmd)
@@ -323,11 +336,12 @@ def download_transcript(
     whisper_transcriber: Optional[Callable[[str, Path, str], dict]] = None,
 ) -> TranscriptDownloadResult:
     """Execute complete transcript workflow according to capability contract."""
-    _require_transcript_egress()
+    gateway_url = _require_transcript_egress()
     if not check_ytdlp_installed() and custom_runner is None:
         raise YtDlpNotFoundError("yt-dlp is not installed on the system.")
 
     video_id = extract_video_id(request.url)
+    proxy_args = _ytdlp_proxy_args(gateway_url, job_id=f"ytdl_{video_id}")
     output_dir = Path(request.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -345,6 +359,7 @@ def download_transcript(
         source_type = CaptionSourceType.MANUAL
         download_cmd = [
             "yt-dlp",
+            *proxy_args,
             "--write-sub",
             "--sub-lang",
             selected_track.language_code,
@@ -359,6 +374,7 @@ def download_transcript(
         source_type = CaptionSourceType.AUTO
         download_cmd = [
             "yt-dlp",
+            *proxy_args,
             "--write-auto-sub",
             "--sub-lang",
             selected_track.language_code,
@@ -377,7 +393,7 @@ def download_transcript(
             )
 
         # Estimate audio duration and size before proceeding with Whisper
-        meta_cmd = ["yt-dlp", "--dump-json", "--skip-download", request.url]
+        meta_cmd = ["yt-dlp", *proxy_args, "--dump-json", "--skip-download", request.url]
         duration = 0.0
         size_mb = 0.0
 
@@ -429,6 +445,23 @@ def download_transcript(
 
         if code != 0:
             raise classify_ytdlp_error(stderr, returncode=code)
+
+        if custom_runner is None and gateway_url:
+            from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+            from services.egress_gateway_client import (
+                EgressDenied,
+                EgressGatewayUnavailable,
+                verify_job_final_url,
+            )
+
+            try:
+                verify_job_final_url(f"ytdl_{video_id}", request.url, gateway_url=gateway_url)
+            except EgressGatewayUnavailable as exc:
+                raise WebFetchEgressUnavailable(str(exc)) from exc
+            except EgressDenied as exc:
+                raise TranscriptError(
+                    f"Gateway provenance rejected transcript download: {exc}"
+                ) from exc
 
         # Locate downloaded VTT if not directly supplied by runner
         if not vtt_content:

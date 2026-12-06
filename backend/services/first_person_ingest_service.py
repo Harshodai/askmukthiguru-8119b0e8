@@ -322,6 +322,13 @@ def execute_first_person_video_ingestion(
     _update_stage(FPJobStage.DOWNLOADING, 10)
 
     # 1. Acquire audio: check local archives first, else download via yt-dlp
+    from ingest.audio_guard import validate_audio_pcm
+    from ingest.video_pipeline import (
+        MEDIA_MAX_DURATION_S,
+        MEDIA_MAX_WAV_BYTES,
+        run_in_sandbox_sync,
+    )
+
     archive_candidates = [
         Path(f"/app/data/videos/{video_id}.wav"),
         Path(f"backend/data/videos/{video_id}.wav"),
@@ -329,7 +336,16 @@ def execute_first_person_video_ingestion(
     ]
     resolved_wav = None
     for cand in archive_candidates:
-        if cand.exists() and cand.stat().st_size > 1024:
+        if cand.exists():
+            try:
+                validate_audio_pcm(cand)
+                if getattr(settings, "media_sandbox_enabled", False):
+                    run_in_sandbox_sync("probe", cand, max_duration_s=MEDIA_MAX_DURATION_S)
+            except Exception as arch_exc:
+                error_msg = f"Local archive WAV validation failed for {video_id}: {arch_exc}"
+                logger.error(error_msg)
+                _update_stage(FPJobStage.FAILED, 0, error=error_msg)
+                raise RuntimeError(error_msg) from arch_exc
             resolved_wav = str(cand.resolve())
             break
 
@@ -345,30 +361,41 @@ def execute_first_person_video_ingestion(
 
             logger.info("Downloading audio for first-person video %s", video_id)
             raw_audio = download_audio_stream(video_url, tmp_path)
-            # Re-sample to 16kHz mono 16-bit PCM WAV for Whisper / ECAPA
-            conv = subprocess.run(
-                [
-                    "ffmpeg",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-i",
-                    str(raw_audio),
-                    "-vn",
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "16000",
-                    "-c:a",
-                    "pcm_s16le",
-                    str(download_target),
-                ],
-                capture_output=True,
-                timeout=120,
-            )
-            if conv.returncode != 0 or not download_target.exists():
-                err = conv.stderr.decode("utf-8", errors="replace")[:300]
-                raise RuntimeError(f"ffmpeg WAV conversion failed: {err}")
+            validate_audio_pcm(raw_audio)
+            if getattr(settings, "media_sandbox_enabled", False):
+                run_in_sandbox_sync(
+                    "extract_wav",
+                    Path(raw_audio),
+                    download_target,
+                    max_duration_s=MEDIA_MAX_DURATION_S,
+                    max_out_bytes=MEDIA_MAX_WAV_BYTES,
+                )
+            else:
+                # Re-sample to 16kHz mono 16-bit PCM WAV for Whisper / ECAPA
+                conv = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-i",
+                        str(raw_audio),
+                        "-vn",
+                        "-ac",
+                        "1",
+                        "-ar",
+                        "16000",
+                        "-c:a",
+                        "pcm_s16le",
+                        str(download_target),
+                    ],
+                    capture_output=True,
+                    timeout=120,
+                )
+                if conv.returncode != 0 or not download_target.exists():
+                    err = conv.stderr.decode("utf-8", errors="replace")[:300]
+                    raise RuntimeError(f"ffmpeg WAV conversion failed: {err}")
+                validate_audio_pcm(download_target)
             resolved_wav = str(download_target)
         except Exception as dl_exc:
             error_msg = f"Audio download failed for {video_id}: {dl_exc}"

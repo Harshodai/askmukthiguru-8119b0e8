@@ -1433,7 +1433,24 @@ async def _relevance_select_jev_async(
             "HTTP-Referer": settings.openrouter_http_referer,
             "X-Title": settings.openrouter_x_title,
         }
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
+        client_kwargs: dict[str, Any] = {}
+        egress_role = os.environ.get("EGRESS_ROLE", "").strip()
+        gateway_url = os.environ.get("EGRESS_GATEWAY_URL", "").strip()
+        if egress_role or gateway_url:
+            from services.egress_attestation import EgressAttestationError, require_gateway_url
+            from services.egress_gateway_client import EgressGatewayUnavailable, httpx_proxy_kwargs
+
+            try:
+                if egress_role:
+                    gateway_url = await asyncio.to_thread(require_gateway_url)
+                client_kwargs.update(httpx_proxy_kwargs(gateway_url, job_id="fp_jev"))
+            except (EgressAttestationError, EgressGatewayUnavailable) as exc:
+                logger.info("Jev clip selection blocked by egress gate: %s", type(exc).__name__)
+                return _RELEVANCE_INDETERMINATE
+
+        async with httpx.AsyncClient(
+            timeout=timeout_s, follow_redirects=False, **client_kwargs
+        ) as client:
             resp = await client.post(
                 endpoint_url,
                 json=payload,

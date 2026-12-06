@@ -81,6 +81,23 @@ def _guarded_sandbox_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
         raise MediaProcessingRejected(f"sandbox_error:{type(exc).__name__}", 503) from exc
 
 
+def run_in_sandbox_sync(op: str, *args: Any, **kwargs: Any) -> Any:
+    """Synchronous variant of ``run_in_sandbox``; NEVER falls back to in-process ffmpeg."""
+    require_isolated_media_processing()
+    from services.media_sandbox_client import MediaSandboxUnavailable, client_from_env
+
+    try:
+        client = client_from_env()
+    except MediaSandboxUnavailable as exc:
+        logger.warning("media sandbox rejected %s: sandbox_unavailable", op)
+        raise MediaProcessingRejected("sandbox_unavailable", 503) from exc
+    try:
+        return _guarded_sandbox_call(getattr(client, op), *args, **kwargs)
+    except MediaProcessingRejected as exc:
+        logger.warning("media sandbox rejected %s: %s", op, exc.reason)
+        raise
+
+
 async def run_in_sandbox(op: str, *args: Any, **kwargs: Any) -> Any:
     """Run ``MediaSandboxClient.<op>`` off the event loop; NEVER falls back to in-process ffmpeg."""
     require_isolated_media_processing()

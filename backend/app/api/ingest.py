@@ -9,8 +9,9 @@ import os
 import re
 import unicodedata
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 from fastapi import (
@@ -134,6 +135,7 @@ async def ingest_endpoint(
             ) from exc
 
     from ingest.pipeline import is_url_safe
+    from services.egress_policy import EgressPolicyError, is_allowed_ip, parse_host
     from services.web_search_guardrails import check_url_safety
 
     url_safe, url_reason = check_url_safety(url)
@@ -142,6 +144,24 @@ async def ingest_endpoint(
         raise HTTPException(
             status_code=400, detail=f"URL rejected by security guardrails: {reason}"
         )
+
+    try:
+        parsed_check = urlparse(url)
+        if parsed_check.scheme.lower() not in ("http", "https"):
+            raise ValueError(f"Unsupported scheme: {parsed_check.scheme!r}")
+        if parsed_check.username is not None or parsed_check.password is not None:
+            raise ValueError("Embedded credentials are not allowed in URL")
+        port_check = parsed_check.port
+        expected_port = 443 if parsed_check.scheme.lower() == "https" else 80
+        if port_check is not None and port_check != expected_port:
+            raise ValueError(f"Non-standard port {port_check} is not allowed")
+        host_obj = parse_host(parsed_check.hostname or "")
+        if not isinstance(host_obj, str) and not is_allowed_ip(host_obj):
+            raise ValueError(f"Blocked non-public address literal: {host_obj}")
+    except (EgressPolicyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400, detail=f"URL rejected by security guardrails: {exc}"
+        ) from exc
 
     if is_yt:
         if not is_valid_youtube_url(url):
@@ -199,15 +219,16 @@ async def ingest_endpoint(
                     )
                     .execute()
                 )
-                if resp.data:
-                    job_id = resp.data[0]["id"]
+                if resp.data and isinstance(resp.data[0], Mapping):
+                    raw_id = resp.data[0].get("id")
+                    job_id = str(raw_id) if raw_id is not None else None
             except Exception as e:
                 logger.warning(f"Failed to create parent job in Supabase: {e}")
 
         from tasks.ingest_tasks import ingest_playlist
 
         # Pass job_id as Celery task_id so /ingest/status/{task_id} can match ingest_jobs.id
-        dispatch_kwargs = {"task_id": job_id} if job_id else {}
+        dispatch_kwargs: dict[str, Any] = {"task_id": job_id} if job_id else {}
         if tenant_kwargs:
             dispatch_kwargs["kwargs"] = tenant_kwargs
         ingest_playlist.apply_async(
@@ -236,8 +257,9 @@ async def ingest_endpoint(
                 )
                 .execute()
             )
-            if resp.data:
-                job_id = resp.data[0]["id"]
+            if resp.data and isinstance(resp.data[0], Mapping):
+                raw_id = resp.data[0].get("id")
+                job_id = str(raw_id) if raw_id is not None else None
         except Exception as e:
             logger.warning(f"Failed to create job in Supabase: {e}")
 
@@ -407,7 +429,7 @@ async def ingest_raw_text_endpoint(
                     logger.warning(f"Idempotency check failed entirely: {e2}")
 
         try:
-            insert_payload = {
+            insert_payload: dict[str, Any] = {
                 "source_url": source_url,
                 "status": "pending",
                 "progress_pct": 0,
@@ -422,15 +444,16 @@ async def ingest_raw_text_endpoint(
                 resp = (
                     container.supabase_client.table("ingest_jobs").insert(insert_payload).execute()
                 )
-            if resp.data:
-                job_id = resp.data[0]["id"]
+            if resp.data and isinstance(resp.data[0], Mapping):
+                raw_id = resp.data[0].get("id")
+                job_id = str(raw_id) if raw_id is not None else None
         except Exception as e:
             logger.warning(f"Failed to create job in Supabase: {e}")
 
     from tasks.ingest_tasks import ingest_document_task
 
     dispatch_kwargs = {"task_id": job_id} if job_id else {}
-    task_kwargs = {"qdrant_collection": body.qdrant_collection}
+    task_kwargs: dict[str, Any] = {"qdrant_collection": body.qdrant_collection}
     if governed:
         task_kwargs["tenant_id"] = tenant_id
         task_kwargs["require_governed"] = True
@@ -536,8 +559,9 @@ async def ingest_upload_endpoint(
                 )
                 .execute()
             )
-            if resp.data:
-                job_id = resp.data[0]["id"]
+            if resp.data and isinstance(resp.data[0], Mapping):
+                raw_id = resp.data[0].get("id")
+                job_id = str(raw_id) if raw_id is not None else None
         except Exception as e:
             logger.warning(f"Failed to create job in Supabase: {e}")
 
@@ -980,8 +1004,9 @@ async def ingest_upload_video_endpoint(
                 )
                 .execute()
             )
-            if resp.data:
-                job_id = resp.data[0]["id"]
+            if resp.data and isinstance(resp.data[0], Mapping):
+                raw_id = resp.data[0].get("id")
+                job_id = str(raw_id) if raw_id is not None else None
         except Exception as e:
             logger.warning(f"Failed to create job in Supabase: {e}")
 
@@ -1187,20 +1212,35 @@ async def ingest_task_status_endpoint(
                 .eq("id", task_id)
                 .execute()
             )
-            if db.data:
+            if db.data and isinstance(db.data[0], Mapping):
                 row = db.data[0]
-                resp.job_id = row.get("id")
+                raw_id = row.get("id")
+                resp.job_id = str(raw_id) if raw_id is not None else resp.job_id
                 if resp.progress is None:
-                    resp.progress = row.get("progress_pct")
-                resp.stage = row.get("stage") or resp.stage
-                resp.error = row.get("error_message") or resp.error
+                    raw_prog = row.get("progress_pct")
+                    if isinstance(raw_prog, int) and not isinstance(raw_prog, bool):
+                        resp.progress = raw_prog
+                raw_stage = row.get("stage")
+                if isinstance(raw_stage, str) and raw_stage:
+                    resp.stage = raw_stage
+                raw_err = row.get("error_message")
+                if isinstance(raw_err, str) and raw_err:
+                    resp.error = raw_err
                 db_status = row.get("status")
                 # Only let the DB override Celery when Celery is still non-terminal.
                 # Never downgrade a resolved SUCCESS or FAILURE to a stale DB state.
                 _CELERY_TERMINAL = {"SUCCESS", "FAILURE"}
-                if awaiting_children and db_status in {"completed", "failed"}:
+                if (
+                    awaiting_children
+                    and isinstance(db_status, str)
+                    and db_status in {"completed", "failed"}
+                ):
                     resp.status = _DB_STATUS_MAP[db_status]
-                elif db_status and result.state not in _CELERY_TERMINAL:
+                elif (
+                    isinstance(db_status, str)
+                    and db_status
+                    and result.state not in _CELERY_TERMINAL
+                ):
                     resp.status = _DB_STATUS_MAP.get(db_status, resp.status)
     except Exception as e:
         logger.debug(

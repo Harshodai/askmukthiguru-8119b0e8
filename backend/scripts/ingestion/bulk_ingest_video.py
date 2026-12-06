@@ -116,6 +116,26 @@ def discover_inputs(input_path: Optional[str], single_url: Optional[str]) -> lis
     return deduped
 
 
+def resolve_bulk_tenant_id(tenant_id: Optional[str] = None) -> Optional[str]:
+    """Require an explicit tenant_id when governed evidence intake is enabled (OPEN-ENG-05)."""
+    candidate = (
+        tenant_id
+        if isinstance(tenant_id, str)
+        else (os.environ.get("INGEST_TENANT_ID") or os.environ.get("TENANT_ID") or "")
+    )
+    resolved = candidate.strip() if isinstance(candidate, str) else ""
+    governed = bool(
+        getattr(settings, "canonical_evidence_document_intake_enabled", False)
+        or getattr(settings, "canonical_evidence_timed_caption_intake_enabled", False)
+        or os.environ.get("REQUIRE_TENANT_ID", "").strip().lower() in {"1", "true", "yes"}
+    )
+    if governed and not resolved:
+        raise ValueError(
+            "Explicit tenant_id (--tenant-id or INGEST_TENANT_ID) is required for governed bulk ingestion"
+        )
+    return resolved or None
+
+
 async def bulk_ingest_async(
     sources: list[str],
     *,
@@ -124,8 +144,10 @@ async def bulk_ingest_async(
     dry_run: bool = False,
     max_accuracy: bool = True,
     enable_okf: bool = True,
+    tenant_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Master asynchronous bulk ingestion orchestrator."""
+    resolved_tenant_id = resolve_bulk_tenant_id(tenant_id)
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
     if workers < 1:
@@ -322,6 +344,7 @@ async def bulk_ingest_async(
             logger.info("  [%d/%d] ▶ Ingesting source: %s", idx, len(sources), src)
 
             try:
+                tenant_kw = {"tenant_id": resolved_tenant_id} if resolved_tenant_id else {}
                 if src.startswith("http://") or src.startswith("https://"):
                     res = await pipeline.ingest_url(
                         src,
@@ -329,6 +352,7 @@ async def bulk_ingest_async(
                         on_progress=lambda msg, pct: logger.debug(
                             "   [%s] (%3.0f%%) %s", src, pct * 100, msg
                         ),
+                        **tenant_kw,
                     )
                 else:
                     res = await pipeline.ingest_file(
@@ -337,6 +361,7 @@ async def bulk_ingest_async(
                         on_progress=lambda msg, pct: logger.debug(
                             "   [%s] (%3.0f%%) %s", src, pct * 100, msg
                         ),
+                        **tenant_kw,
                     )
 
                 status = res.get("status", "unknown")
@@ -474,7 +499,19 @@ if __name__ == "__main__":
     )
     parser.add_argument("--dry-run", action="store_true", help="List sources without ingesting")
     parser.add_argument("--disable-okf", action="store_true", help="Disable OKF extraction")
+    parser.add_argument(
+        "--tenant-id",
+        type=str,
+        default=None,
+        help="Explicit tenant_id for governed ingestion (or set INGEST_TENANT_ID)",
+    )
     args = parser.parse_args()
+
+    try:
+        resolved_tenant = resolve_bulk_tenant_id(args.tenant_id)
+    except ValueError as exc:
+        print(f"Error: {exc}")
+        sys.exit(2)
 
     sources = discover_inputs(args.input, args.url)
     if not sources:
@@ -501,6 +538,7 @@ if __name__ == "__main__":
                 batch_size=args.batch_size,
                 dry_run=args.dry_run,
                 enable_okf=not args.disable_okf,
+                tenant_id=resolved_tenant,
             )
         )
         final_status = str(result.get("status", "unknown"))

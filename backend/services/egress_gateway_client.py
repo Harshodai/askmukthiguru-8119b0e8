@@ -22,6 +22,8 @@ import os
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
 
 __all__ = [
     "EgressBudgetExceeded",
@@ -33,6 +35,10 @@ __all__ = [
     "FetchResult",
     "afetch",
     "fetch",
+    "get_job_hosts",
+    "httpx_proxy_kwargs",
+    "proxy_url",
+    "verify_job_final_url",
 ]
 
 
@@ -72,6 +78,7 @@ _BY_CODE: dict[str, type[EgressGatewayError]] = {
     "content_type": EgressContentTypeRejected,
     "upstream": EgressUpstreamError,
     "bad_request": EgressUpstreamError,
+    "over_capacity": EgressGatewayUnavailable,
 }
 
 
@@ -90,6 +97,36 @@ def _gateway_url(explicit: str | None) -> str:
     if not url:
         raise EgressGatewayUnavailable("EGRESS_GATEWAY_URL is not set", "unconfigured")
     return url.rstrip("/")
+
+
+def proxy_url(
+    gateway_url: str | None = None,
+    *,
+    job_id: str | None = None,
+    secret: str | None = None,
+) -> str:
+    """Return the gateway HTTP CONNECT proxy URL for yt-dlp/httpx/Playwright."""
+    base = _gateway_url(gateway_url)
+    parts = urlsplit(base)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise EgressGatewayUnavailable(f"Invalid EGRESS_GATEWAY_URL: {base!r}", "unconfigured")
+    netloc = parts.netloc
+    if job_id:
+        safe_user = quote(str(job_id)[:64], safe="")
+        safe_secret = quote(str(secret or ""), safe="")
+        hostport = parts.hostname if parts.port is None else f"{parts.hostname}:{parts.port}"
+        netloc = f"{safe_user}:{safe_secret}@{hostport}"
+    return urlunsplit((parts.scheme, netloc, "", "", ""))
+
+
+def httpx_proxy_kwargs(
+    gateway_url: str | None = None,
+    *,
+    job_id: str | None = None,
+    secret: str | None = None,
+) -> dict[str, Any]:
+    """Return httpx Client/AsyncClient kwargs routing solely through the egress gateway."""
+    return {"proxy": proxy_url(gateway_url, job_id=job_id, secret=secret), "trust_env": False}
 
 
 def fetch(
@@ -149,6 +186,60 @@ def fetch(
 
 async def afetch(url: str, **kwargs) -> FetchResult:
     return await asyncio.to_thread(fetch, url, **kwargs)
+
+
+def get_job_hosts(
+    job_id: str,
+    *,
+    gateway_url: str | None = None,
+    timeout: float = 5.0,
+) -> list[str]:
+    """Query the gateway for the validated target hosts seen for ``job_id``."""
+    safe_job = quote(str(job_id)[:64], safe="._-")
+    req = urllib.request.Request(
+        f"{_gateway_url(gateway_url)}/v1/jobs/{safe_job}",
+        method="GET",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise EgressGatewayUnavailable(
+            f"gateway job lookup failed with HTTP {exc.code}", "bad_reply"
+        ) from exc
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+        raise EgressGatewayUnavailable(
+            f"gateway unreachable for job provenance: {type(exc).__name__}", "unreachable"
+        ) from exc
+    hosts = data.get("hosts")
+    if not isinstance(hosts, list):
+        raise EgressGatewayUnavailable("gateway job provenance reply invalid", "bad_reply")
+    return [str(h).lower() for h in hosts]
+
+
+def verify_job_final_url(
+    job_id: str,
+    final_url: str,
+    *,
+    gateway_url: str | None = None,
+    timeout: float = 5.0,
+) -> str:
+    """Verify a tunnel/browser claimed final URL matches a host recorded by the gateway."""
+    parts = urlsplit(str(final_url or "").strip())
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise EgressDenied(f"Invalid claimed final URL: {final_url!r}", "denied")
+    try:
+        host = parts.hostname.strip().rstrip(".").encode("idna").decode("ascii").lower()
+    except UnicodeError as exc:
+        raise EgressDenied(f"Invalid claimed final hostname: {final_url!r}", "denied") from exc
+    recorded = set(get_job_hosts(job_id, gateway_url=gateway_url, timeout=timeout))
+    if host not in recorded:
+        raise EgressDenied(
+            f"Claimed final host {host!r} was not observed by gateway for job {job_id!r}",
+            "unverified_final_url",
+        )
+    return str(final_url)
 
 
 if __name__ == "__main__":

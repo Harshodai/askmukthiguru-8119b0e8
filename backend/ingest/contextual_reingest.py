@@ -207,10 +207,23 @@ class _OpenRouterContextualizer:
         }
         headers = {"Authorization": f"Bearer {self._api_key}"}
 
+        client_kwargs: dict[str, Any] = {}
+        egress_role = os.environ.get("EGRESS_ROLE", "").strip()
+        gateway_url = os.environ.get("EGRESS_GATEWAY_URL", "").strip()
+        if egress_role or gateway_url:
+            from services.egress_attestation import require_gateway_url
+            from services.egress_gateway_client import httpx_proxy_kwargs
+
+            if egress_role:
+                gateway_url = await asyncio.to_thread(require_gateway_url)
+            client_kwargs.update(httpx_proxy_kwargs(gateway_url, job_id="reingest_or"))
+
         last_exc: Optional[Exception] = None
         for attempt in range(max(1, max_retries + 1)):
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                async with httpx.AsyncClient(
+                    timeout=timeout, follow_redirects=False, **client_kwargs
+                ) as client:
                     resp = await client.post(self._ENDPOINT, json=payload, headers=headers)
                     resp.raise_for_status()
                     data = resp.json()

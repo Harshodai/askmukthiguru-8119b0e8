@@ -25,7 +25,7 @@ import httpcore
 import httpx
 
 from app.config import settings
-from services.egress_policy import resolve_pinned
+from services.egress_policy import is_allowed_ip, parse_host, resolve_pinned
 
 logger = logging.getLogger(__name__)
 
@@ -123,12 +123,12 @@ class OCRService:
 
     def __init__(self) -> None:
         """Initialize with None reader — will be loaded on first use."""
-        self._reader = None
+        self._reader: typing.Any = None
         self._reader_lock = threading.Lock()
         self._languages = settings.ocr_languages_list
         logger.info(f"OCR service initialized (lazy load). Languages: {self._languages}")
 
-    def _ensure_reader(self) -> None:
+    def _ensure_reader(self) -> typing.Any:
         """
         Lazy-load the EasyOCR reader on first use.
 
@@ -136,7 +136,7 @@ class OCRService:
         even if multiple threads call this concurrently.
         """
         if self._reader is not None:
-            return
+            return self._reader
         with self._reader_lock:
             if self._reader is None:
                 import easyocr
@@ -148,6 +148,7 @@ class OCRService:
                     model_storage_directory="/app/.cache/easyocr",
                 )
                 logger.info("EasyOCR reader loaded")
+        return self._reader
 
     async def extract_text_from_url(self, image_url: str, allow_octet_stream: bool = False) -> dict:
         """
@@ -168,51 +169,106 @@ class OCRService:
         """
         logger.info(f"OCR: downloading {image_url}")
 
-        # SSRF protection: validate URL scheme and block private/internal addresses
+        # SSRF protection: validate URL scheme and block private/internal/mapped-IPv6 literals
         parsed = urlparse(image_url)
         if parsed.scheme not in ("http", "https"):
             raise ValueError(f"Unsupported URL scheme: {parsed.scheme}")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("Embedded credentials are not allowed in image URL")
         tmp_path = None
 
         try:
+            host_obj = parse_host(parsed.hostname or "")
+            if not isinstance(host_obj, str):
+                mapped = getattr(host_obj, "ipv4_mapped", None)
+                unwrapped = mapped or host_obj
+                if (
+                    mapped is not None
+                    or not is_allowed_ip(host_obj)
+                    or not is_allowed_ip(unwrapped)
+                ):
+                    raise ValueError(
+                        f"URL resolves to a non-public/private/internal address: {host_obj}"
+                    )
+
+            gateway_url = os.environ.get("EGRESS_GATEWAY_URL", "").strip()
+            egress_role = os.environ.get("EGRESS_ROLE", "").strip()
+
             async with asyncio.timeout(OCR_OPERATION_TIMEOUT_SECONDS):
-                async with httpx.AsyncClient(
-                    transport=SSRFBlockingTransport(), timeout=30.0
-                ) as client:
-                    # Stream with redirects explicitly disabled. A redirect target
-                    # must never bypass the connection-time SSRF policy or turn a
-                    # bounded image fetch into an unbounded chain of requests.
-                    async with client.stream(
-                        "GET", image_url, follow_redirects=False, timeout=30.0
-                    ) as response:
-                        response.raise_for_status()
+                if egress_role or gateway_url:
+                    from services.egress_attestation import (
+                        EgressAttestationError,
+                        require_gateway_url,
+                    )
+                    from services.egress_gateway_client import EgressGatewayError, afetch
 
-                        # Validate content type
-                        content_type = response.headers.get("content-type", "")
-                        base_type = content_type.split(";")[0].strip().lower()
-                        if not base_type.startswith("image/") and not (
-                            allow_octet_stream and base_type == "application/octet-stream"
-                        ):
-                            raise ValueError(f"URL does not point to an image: {content_type}")
+                    accept = (
+                        ["image/", "application/octet-stream"] if allow_octet_stream else ["image/"]
+                    )
+                    try:
+                        if egress_role:
+                            gateway_url = await asyncio.to_thread(require_gateway_url)
+                        gw_resp = await afetch(
+                            image_url,
+                            gateway_url=gateway_url,
+                            max_bytes=MAX_IMAGE_BYTES,
+                            accept=accept,
+                            timeout=OCR_OPERATION_TIMEOUT_SECONDS,
+                        )
+                    except (EgressAttestationError, EgressGatewayError) as exc:
+                        raise ValueError(f"Gateway refused OCR image fetch: {exc}") from exc
 
-                        # Reject oversized downloads before streaming begins
-                        content_length = response.headers.get("content-length", "")
-                        if content_length.isdigit() and int(content_length) > MAX_IMAGE_BYTES:
-                            raise ValueError(
-                                f"Image too large. Maximum size is {MAX_IMAGE_BYTES // (1024 * 1024)}MB."
-                            )
+                    content_type = gw_resp.content_type or ""
+                    base_type = content_type.split(";")[0].strip().lower()
+                    if not base_type.startswith("image/") and not (
+                        allow_octet_stream and base_type == "application/octet-stream"
+                    ):
+                        raise ValueError(f"URL does not point to an image: {content_type}")
+                    if len(gw_resp.content) > MAX_IMAGE_BYTES:
+                        raise ValueError(
+                            f"Image too large. Maximum size is {MAX_IMAGE_BYTES // (1024 * 1024)}MB."
+                        )
+                    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                        tmp_path = tmp.name
+                        tmp.write(gw_resp.content)
+                else:
+                    async with httpx.AsyncClient(
+                        transport=SSRFBlockingTransport(), timeout=30.0
+                    ) as client:
+                        # Stream with redirects explicitly disabled. A redirect target
+                        # must never bypass the connection-time SSRF policy or turn a
+                        # bounded image fetch into an unbounded chain of requests.
+                        async with client.stream(
+                            "GET", image_url, follow_redirects=False, timeout=30.0
+                        ) as response:
+                            response.raise_for_status()
 
-                        # Save to temp file for EasyOCR, enforcing the cap mid-stream too
-                        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-                            tmp_path = tmp.name
-                            total = 0
-                            async for chunk in response.aiter_bytes(chunk_size=8192):
-                                total += len(chunk)
-                                if total > MAX_IMAGE_BYTES:
-                                    raise ValueError(
-                                        f"Image too large. Maximum size is {MAX_IMAGE_BYTES // (1024 * 1024)}MB."
-                                    )
-                                tmp.write(chunk)
+                            # Validate content type
+                            content_type = response.headers.get("content-type", "")
+                            base_type = content_type.split(";")[0].strip().lower()
+                            if not base_type.startswith("image/") and not (
+                                allow_octet_stream and base_type == "application/octet-stream"
+                            ):
+                                raise ValueError(f"URL does not point to an image: {content_type}")
+
+                            # Reject oversized downloads before streaming begins
+                            content_length = response.headers.get("content-length", "")
+                            if content_length.isdigit() and int(content_length) > MAX_IMAGE_BYTES:
+                                raise ValueError(
+                                    f"Image too large. Maximum size is {MAX_IMAGE_BYTES // (1024 * 1024)}MB."
+                                )
+
+                            # Save to temp file for EasyOCR, enforcing the cap mid-stream too
+                            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                                tmp_path = tmp.name
+                                total = 0
+                                async for chunk in response.aiter_bytes(chunk_size=8192):
+                                    total += len(chunk)
+                                    if total > MAX_IMAGE_BYTES:
+                                        raise ValueError(
+                                            f"Image too large. Maximum size is {MAX_IMAGE_BYTES // (1024 * 1024)}MB."
+                                        )
+                                    tmp.write(chunk)
 
             # Run ML inference in a separate thread so we don't block the asyncio event loop
             return await asyncio.to_thread(self._extract_from_file, tmp_path, image_url)
@@ -258,10 +314,10 @@ class OCRService:
 
         Returns structured result with text and confidence score.
         """
-        self._ensure_reader()
+        reader = self._ensure_reader()
 
         try:
-            results = self._reader.readtext(file_path, detail=1)
+            results = reader.readtext(file_path, detail=1)
 
             # results = [(bbox, text, confidence), ...]
             texts = []

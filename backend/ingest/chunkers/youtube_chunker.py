@@ -72,13 +72,11 @@ def _fetch_segments(video_id: str, languages: list[str]) -> Optional[list[dict]]
         # directly from ingestion code.  Keep it fail-closed with the shared
         # worker egress policy; callers can still use local/pre-extracted text
         # through the normal splitter fallback.
+        from ingest.youtube_loader import _build_youtube_transcript_api
         from ingestion.web_ingest_pipeline import _require_isolated_egress
 
-        _require_isolated_egress()
-
-        from youtube_transcript_api import YouTubeTranscriptApi
-
-        api = YouTubeTranscriptApi()
+        gateway_url = _require_isolated_egress()
+        api = _build_youtube_transcript_api(gateway_url, job_id=f"ytc_{video_id[:16]}")
         transcript_list = api.list(video_id)
         fetched = None
 

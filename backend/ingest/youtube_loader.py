@@ -24,10 +24,13 @@ import os
 import re
 import tempfile
 import time
+import uuid
 from collections.abc import Callable
 from typing import Optional
+from urllib.parse import urlsplit
 
 from app.config import settings
+from services.egress_policy import is_allowed_ip, parse_host
 
 logger = logging.getLogger(__name__)
 
@@ -40,28 +43,62 @@ PRE_EXTRACTED_MAX_AGE_SKIP = getattr(
 )  # 30 days — skip, re-fetch from YouTube
 
 
-def _require_youtube_egress() -> None:
+def _require_youtube_egress() -> str:
     # Only an enforced connection-level boundary can re-enable fetches.
     from ingestion.web_ingest_pipeline import _require_isolated_egress
 
-    _require_isolated_egress()
+    return _require_isolated_egress()
+
+
+def _build_youtube_transcript_api(gateway_url: str | None, *, job_id: str | None = None):
+    import inspect
+
+    from youtube_transcript_api import YouTubeTranscriptApi
+
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+    from services.egress_gateway_client import EgressGatewayUnavailable, proxy_url
+
+    if gateway_url:
+        try:
+            gw_proxy = proxy_url(gateway_url, job_id=job_id)
+        except EgressGatewayUnavailable as exc:
+            raise WebFetchEgressUnavailable(str(exc)) from exc
+        import requests
+
+        session = requests.Session()
+        session.trust_env = False
+        session.proxies = {"http": gw_proxy, "https": gw_proxy}
+        if "http_client" in inspect.signature(YouTubeTranscriptApi).parameters:
+            return YouTubeTranscriptApi(http_client=session)
+        raise WebFetchEgressUnavailable("YouTubeTranscriptApi does not support http_client proxy")
+    raise WebFetchEgressUnavailable("EGRESS_GATEWAY_URL is not configured")
 
 
 def fetch_youtube_title(video_id: str) -> Optional[str]:
-    """Fetch YouTube video title via oEmbed API."""
-    _require_youtube_egress()
-    import httpx
+    """Fetch YouTube video title via oEmbed API through the enforced egress gateway."""
+    gateway_url = _require_youtube_egress()
+    import json
+
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+    from services.egress_gateway_client import EgressGatewayError, EgressGatewayUnavailable, fetch
 
     url = (
         f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
     )
     try:
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.get(url)
-            if resp.status_code == 200:
-                data = resp.json()
-                return data.get("title")
-    except Exception as e:
+        gw_resp = fetch(
+            url,
+            gateway_url=gateway_url,
+            max_bytes=512 * 1024,
+            accept=["application/json"],
+            timeout=10.0,
+        )
+        if gw_resp.status == 200:
+            data = json.loads(gw_resp.content.decode("utf-8"))
+            return data.get("title")
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
+    except (EgressGatewayError, ValueError, OSError) as e:
         logger.debug(f"[{video_id}] Failed to fetch YouTube title via oEmbed: {e}")
     return None
 
@@ -139,17 +176,15 @@ def _get_js_runtime_opts() -> dict:
     return opts
 
 
-def _apply_proxy() -> None:
-    """Set HTTP_PROXY/HTTPS_PROXY from WEBSHARE_PROXY_URL env var.
+def _apply_proxy(gateway_url: str | None = None, *, job_id: str | None = None) -> None:
+    """Configure HTTP(S)_PROXY strictly from the attested egress gateway URL."""
+    if not gateway_url:
+        return
+    from services.egress_gateway_client import proxy_url
 
-    Both httpx and yt-dlp respect these env vars natively, so a single
-    call at the top of fetch_transcript_hybrid applies proxy to all backends.
-    """
-    proxy = os.environ.get("WEBSHARE_PROXY_URL", "").strip()
-    if proxy:
-        os.environ.setdefault("HTTP_PROXY", proxy)
-        os.environ.setdefault("HTTPS_PROXY", proxy)
-        logger.info("Webshare proxy configured for YouTube requests")
+    gw_proxy = proxy_url(gateway_url, job_id=job_id)
+    os.environ["HTTP_PROXY"] = gw_proxy
+    os.environ["HTTPS_PROXY"] = gw_proxy
 
 
 # ============================================================
@@ -195,18 +230,34 @@ def is_channel_url(url: str) -> bool:
 
 def get_playlist_video_urls(playlist_url: str) -> list[dict]:
     """
-    Extract all video URLs from a YouTube playlist or channel using yt-dlp.
+    Extract all video URLs from a YouTube playlist or channel using yt-dlp via the egress gateway.
 
     Returns list of dicts with 'url', 'title', 'video_id'.
     Uses flat extraction (no download) for speed.
     """
-    _require_youtube_egress()
+    gateway_url = _require_youtube_egress()
     import yt_dlp
+
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+    from services.egress_gateway_client import (
+        EgressGatewayError,
+        EgressGatewayUnavailable,
+        proxy_url,
+        verify_job_final_url,
+    )
+
+    job_id = f"ytpl_{uuid.uuid4().hex[:16]}"
+    try:
+        gw_proxy = proxy_url(gateway_url, job_id=job_id)
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
 
     ydl_opts = {
         "quiet": True,
         "extract_flat": True,
         "no_warnings": True,
+        "proxy": gw_proxy,
+        "socket_timeout": 15,
     }
     ydl_opts.update(_get_cookies_opts())
     # extract_flat=True doesn't need signature solving, but add JS opts for
@@ -217,6 +268,16 @@ def get_playlist_video_urls(playlist_url: str) -> list[dict]:
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         try:
             result = ydl.extract_info(playlist_url, download=False)
+            if isinstance(result, dict):
+                claimed = str(
+                    result.get("webpage_url") or result.get("original_url") or playlist_url
+                )
+                verify_job_final_url(job_id, claimed, gateway_url=gateway_url)
+        except EgressGatewayUnavailable as exc:
+            raise WebFetchEgressUnavailable(str(exc)) from exc
+        except EgressGatewayError as e:
+            logger.error(f"Playlist extraction gateway/provenance check failed: {e}")
+            return []
         except Exception as e:
             logger.error(f"Failed to extract playlist/channel info: {e}")
             return []
@@ -256,45 +317,62 @@ def get_playlist_video_urls(playlist_url: str) -> list[dict]:
 # ============================================================
 
 
+def _validate_youtube_caption_url(base_url: str) -> bool:
+    try:
+        parts = urlsplit(str(base_url or "").strip())
+    except ValueError:
+        return False
+    if parts.scheme.lower() != "https" or parts.username is not None or parts.password is not None:
+        return False
+    if parts.port not in (None, 443):
+        return False
+    try:
+        host_obj = parse_host(parts.hostname or "")
+    except ValueError:
+        return False
+    if not isinstance(host_obj, str):
+        return is_allowed_ip(host_obj) and False  # IP literals not allowed for caption XML
+    return (
+        host_obj == "youtube.com"
+        or host_obj.endswith(".youtube.com")
+        or host_obj.endswith(".googlevideo.com")
+    )
+
+
 def _fetch_watch_page_captions(
     video_id: str, languages: list[str], allow_auto: bool = True
 ) -> Optional[str]:
     """
-    Backend 1: Extract captions from YouTube watch page HTML.
-
-    Parses ytInitialPlayerResponse JSON from the page to find caption tracks,
-    then fetches and parses the timedtext XML. Hits YouTube's HTML-serving CDN,
-    which is a different rate-limit pool from the API.
-
-    Filters tracks by language (preferring the configured languages list) and
-    excludes ASR (auto-generated) tracks when allow_auto is False.
+    Backend 1: Extract captions from YouTube watch page HTML via the egress gateway.
     """
-    _require_youtube_egress()
+    gateway_url = _require_youtube_egress()
     import html as html_module
+    import json
 
     import defusedxml.ElementTree as ElementTree
-    import httpx
+
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+    from services.egress_gateway_client import EgressGatewayError, EgressGatewayUnavailable, fetch
 
     url = f"https://www.youtube.com/watch?v={video_id}"
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        )
-    }
 
     try:
-        resp = httpx.get(url, headers=headers, timeout=15, follow_redirects=True)
-        if resp.status_code != 200:
-            logger.debug(f"[{video_id}] Watch page returned {resp.status_code}")
+        resp = fetch(
+            url,
+            gateway_url=gateway_url,
+            max_bytes=5 * 1024 * 1024,
+            accept=["text/html", "text/plain"],
+            timeout=15.0,
+        )
+        if resp.status != 200:
+            logger.debug(f"[{video_id}] Watch page returned {resp.status}")
             return None
 
-        match = re.search(r"ytInitialPlayerResponse\s*=\s*({.*?});", resp.text, re.DOTALL)
+        html_text = resp.content.decode("utf-8", errors="replace")
+        match = re.search(r"ytInitialPlayerResponse\s*=\s*({.*?});", html_text, re.DOTALL)
         if not match:
             logger.debug(f"[{video_id}] No ytInitialPlayerResponse found in watch page")
             return None
-
-        import json
 
         data = json.loads(match.group(1))
 
@@ -324,11 +402,17 @@ def _fetch_watch_page_captions(
             return None
 
         base_url = selected.get("baseUrl", "")
-        if not base_url:
+        if not base_url or not _validate_youtube_caption_url(base_url):
             return None
 
-        captions_resp = httpx.get(base_url, timeout=10)
-        if captions_resp.status_code != 200:
+        captions_resp = fetch(
+            base_url,
+            gateway_url=gateway_url,
+            max_bytes=5 * 1024 * 1024,
+            accept=["application/xml", "text/xml", "text/plain"],
+            timeout=10.0,
+        )
+        if captions_resp.status != 200:
             return None
 
         root = ElementTree.fromstring(captions_resp.content)
@@ -345,7 +429,9 @@ def _fetch_watch_page_captions(
             logger.info(f"[{video_id}] ✅ Watch page captions: {len(result)} chars")
             return result
 
-    except Exception as e:
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
+    except (EgressGatewayError, Exception) as e:
         logger.debug(f"[{video_id}] Watch page scrape failed: {e}")
 
     return None
@@ -355,20 +441,14 @@ def _fetch_youtube_captions_api(
     video_id: str, languages: list[str], allow_auto: bool = True
 ) -> Optional[str]:
     """
-    Backend 3: Fetch captions using youtube-transcript-api v1.x instance-based API.
-
-    Tries manual captions first, then auto-generated.
-    The v1.x API uses instance methods (not static), which fixes the
-    XML parsing bug present in v0.6.3.
+    Backend 3: Fetch captions using youtube-transcript-api v1.x instance-based API via gateway.
     """
-    _require_youtube_egress()
+    gateway_url = _require_youtube_egress()
     try:
-        from youtube_transcript_api import YouTubeTranscriptApi
+        api = _build_youtube_transcript_api(gateway_url, job_id=f"ytt_{video_id[:16]}")
     except ImportError:
         logger.error("youtube-transcript-api not installed")
         return None
-
-    api = YouTubeTranscriptApi()
     max_retries = 3
 
     for attempt in range(max_retries):
@@ -435,17 +515,19 @@ def _fetch_youtube_captions_api(
 
 def fetch_timed_youtube_captions(video_id: str, *, allow_auto: bool) -> tuple[str, list[dict]]:
     """Fetch source timing from the captions API before any transcript cleaning."""
-    _require_youtube_egress()
+    gateway_url = _require_youtube_egress()
     from decimal import ROUND_HALF_UP, Decimal
 
-    from youtube_transcript_api import NoTranscriptFound, TranscriptsDisabled, YouTubeTranscriptApi
+    from youtube_transcript_api import NoTranscriptFound, TranscriptsDisabled
 
     from ingest.caption_timing_intake import CaptionTimingIntakeError
 
     _apply_proxy()
     languages = settings.transcript_languages_list
     try:
-        transcripts = YouTubeTranscriptApi().list(video_id)
+        transcripts = _build_youtube_transcript_api(
+            gateway_url, job_id=f"ytt_{video_id[:16]}"
+        ).list(video_id)
         try:
             selected = transcripts.find_manually_created_transcript(languages)
         except NoTranscriptFound:
@@ -503,15 +585,25 @@ def fetch_timed_youtube_captions(video_id: str, *, allow_auto: bool) -> tuple[st
 
 def _tier3_ytdlp_subtitles(video_id: str, languages: list[str]) -> Optional[str]:
     """
-    Download subtitles via yt-dlp and parse VTT/SRT format.
-
-    Used as fallback when youtube-transcript-api is rate-limited.
-    yt-dlp uses a different HTTP path and is less likely to 429.
+    Download subtitles via yt-dlp routed through the egress gateway proxy and parse VTT/SRT format.
     """
-    _require_youtube_egress()
+    gateway_url = _require_youtube_egress()
     import glob
 
     import yt_dlp
+
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+    from services.egress_gateway_client import (
+        EgressGatewayUnavailable,
+        proxy_url,
+        verify_job_final_url,
+    )
+
+    job_id = f"ytsub_{uuid.uuid4().hex[:16]}"
+    try:
+        gw_proxy = proxy_url(gateway_url, job_id=job_id)
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
 
     url = f"https://www.youtube.com/watch?v={video_id}"
 
@@ -526,6 +618,8 @@ def _tier3_ytdlp_subtitles(video_id: str, languages: list[str]) -> Optional[str]
                 "outtmpl": f"{tmp_dir}/subs",
                 "quiet": True,
                 "no_warnings": True,
+                "proxy": gw_proxy,
+                "socket_timeout": 15,
                 "extractor_args": {
                     "youtube": {
                         "player_client": [
@@ -544,7 +638,10 @@ def _tier3_ytdlp_subtitles(video_id: str, languages: list[str]) -> Optional[str]
             ydl_opts.update(_get_js_runtime_opts())
 
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([url])
+                info = ydl.extract_info(url, download=True)
+                if isinstance(info, dict):
+                    claimed = str(info.get("webpage_url") or info.get("original_url") or url)
+                    verify_job_final_url(job_id, claimed, gateway_url=gateway_url)
 
             sub_files = glob.glob(f"{tmp_dir}/subs*.vtt") + glob.glob(f"{tmp_dir}/subs*.srt")
             if sub_files:
@@ -844,10 +941,10 @@ def fetch_transcript_hybrid(
             logger.warning(f"[{video_id}] Error reading {transcript_md_path}: {e}")
 
     # Local transcript paths above remain usable without network access.
-    _require_youtube_egress()
+    gateway_url = _require_youtube_egress()
     # Do not mutate process-wide proxy state until a remote path has passed the
     # enforced egress policy. Local transcript reads must remain side-effect free.
-    _apply_proxy()
+    _apply_proxy(gateway_url)
     # ── Step 1: YouTube Captions (Tier 1 + Tier 2) ──
     youtube_text = None
 

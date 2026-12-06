@@ -23,12 +23,15 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import ipaddress
+import json
 import logging
+import uuid
 from html.parser import HTMLParser
-from typing import Optional
-from urllib.parse import parse_qs, unquote, urlencode, urlparse
-from urllib.request import Request, urlopen
+from typing import Any, Optional
+from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlsplit
+from urllib.request import Request, urlopen  # noqa: F401 - kept for test monkeypatch compatibility
 
 from app.sanitization import sanitize_log_input
 from services.circuit_breaker import (
@@ -267,29 +270,48 @@ class DuckDuckGoProvider(SearchProvider):
         return await loop.run_in_executor(None, self._ddg_sync_search, query, max_results)
 
     def _ddg_sync_search(self, query: str, max_results: int) -> list[dict]:
-        from ingestion.web_ingest_pipeline import _require_isolated_egress
+        from ingestion.web_ingest_pipeline import (
+            WebFetchEgressUnavailable,
+            _require_isolated_egress,
+        )
+        from services.egress_gateway_client import EgressGatewayUnavailable, proxy_url
 
-        _require_isolated_egress()
+        gateway_url = _require_isolated_egress()
+        ddgs_cls: Any
         try:
-            from ddgs import DDGS
+            from ddgs import DDGS as ddgs_cls
         except ImportError:
             try:
-                from duckduckgo_search import DDGS as LegacyDDGS
+                from duckduckgo_search import DDGS as ddgs_cls
             except ImportError:
                 return self._ddg_html_sync_search(query, max_results)
-            DDGS = LegacyDDGS
+
+        gw_proxy: Optional[str] = None
+        if gateway_url:
+            try:
+                gw_proxy = proxy_url(gateway_url, job_id=f"ddg_{uuid.uuid4().hex[:12]}")
+            except EgressGatewayUnavailable as exc:
+                raise WebFetchEgressUnavailable(str(exc)) from exc
 
         results = []
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
 
+        ddgs_kwargs: dict[str, Any] = {}
         try:
-            # New ddgs package constructor does not accept headers parameter
-            ddgs_client = DDGS()
-        except TypeError:
-            # Old duckduckgo_search constructor accepts headers
-            ddgs_client = DDGS(headers=headers)
+            params = inspect.signature(ddgs_cls).parameters
+            if gw_proxy and "proxy" in params:
+                ddgs_kwargs["proxy"] = gw_proxy
+            elif gw_proxy and "proxies" in params:
+                ddgs_kwargs["proxies"] = gw_proxy
+            if "headers" in params:
+                ddgs_kwargs["headers"] = headers
+        except (TypeError, ValueError):
+            if gw_proxy:
+                ddgs_kwargs["proxy"] = gw_proxy
+
+        ddgs_client = ddgs_cls(**ddgs_kwargs)
 
         with ddgs_client as ddgs:
             for i, r in enumerate(ddgs.text(query, max_results=max_results * 3)):
@@ -307,22 +329,26 @@ class DuckDuckGoProvider(SearchProvider):
     @staticmethod
     def _ddg_html_sync_search(query: str, max_results: int) -> list[dict]:
         """Fallback for minimal production images without ddgs packages."""
-        from ingestion.web_ingest_pipeline import _require_isolated_egress
-
-        _require_isolated_egress()
-        request = Request(
-            "https://html.duckduckgo.com/html/?" + urlencode({"q": query}),
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
-                )
-            },
+        from ingestion.web_ingest_pipeline import (
+            WebFetchEgressUnavailable,
+            _require_isolated_egress,
         )
-        # B310: request.full_url is assembled from a fixed DuckDuckGo origin;
-        # the only user-controlled value is URL-encoded query text, never the
-        # scheme or host. Keep the explicit timeout and bounded read below.
-        with urlopen(request, timeout=10) as response:  # nosec B310
-            html = response.read(2_000_000).decode("utf-8", errors="replace")
+        from services.egress_gateway_client import EgressGatewayUnavailable, fetch
+
+        gateway_url = _require_isolated_egress()
+        ddg_url = "https://html.duckduckgo.com/html/?" + urlencode({"q": query})
+        try:
+            gw_resp = fetch(
+                ddg_url,
+                gateway_url=gateway_url,
+                job_id=f"ddgh_{uuid.uuid4().hex[:12]}",
+                max_bytes=2_000_000,
+                accept=["text/html", "text/plain"],
+                timeout=10.0,
+            )
+        except EgressGatewayUnavailable as exc:
+            raise WebFetchEgressUnavailable(str(exc)) from exc
+        html = gw_resp.content.decode("utf-8", errors="replace")
         parser = _DuckDuckGoHtmlParser()
         parser.feed(html)
         results = []
@@ -383,13 +409,44 @@ class SearXNGProvider(SearchProvider):
         self.base_url = base_url.rstrip("/")
 
     async def search(self, query: str, max_results: int) -> list[dict]:
-        from ingestion.web_ingest_pipeline import _require_isolated_egress
+        from ingestion.web_ingest_pipeline import (
+            WebFetchEgressUnavailable,
+            _require_isolated_egress,
+        )
+        from services.egress_gateway_client import EgressGatewayUnavailable, afetch
 
-        _require_isolated_egress()
+        gateway_url = _require_isolated_egress()
+        params: dict[str, Any] = {"q": query, "format": "json", "pageno": 1}
+        url = f"{self.base_url}/search"
+
+        if urlsplit(self.base_url).scheme == "https" and gateway_url:
+            try:
+                gw_resp = await afetch(
+                    f"{url}?{urlencode(params)}",
+                    gateway_url=gateway_url,
+                    job_id=f"sx_{uuid.uuid4().hex[:12]}",
+                    max_bytes=2_000_000,
+                    accept=["application/json"],
+                    timeout=10.0,
+                )
+            except EgressGatewayUnavailable as exc:
+                raise WebFetchEgressUnavailable(str(exc)) from exc
+            if gw_resp.status >= 400:
+                raise RuntimeError(f"SearXNG returned HTTP {gw_resp.status}")
+            data = json.loads(gw_resp.content.decode("utf-8"))
+            results = []
+            for r in data.get("results", [])[:max_results]:
+                results.append(
+                    {
+                        "title": r.get("title", ""),
+                        "url": r.get("url", ""),
+                        "snippet": r.get("content", ""),
+                    }
+                )
+            return results
+
         import aiohttp
 
-        url = f"{self.base_url}/search"
-        params = {"q": query, "format": "json", "pageno": 1}
         # Network/API failures propagate to the caller (WebSearchService.search)
         # so its circuit breaker can see them -- swallowing here made the breaker
         # see nothing but zero-result "successes".

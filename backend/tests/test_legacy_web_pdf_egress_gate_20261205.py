@@ -11,9 +11,8 @@ from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
 @pytest.mark.asyncio
 @pytest.mark.parametrize("helper", ["jina", "article", "pdf"])
 async def test_legacy_source_helpers_refuse_before_client_or_dns(monkeypatch, helper):
-    client, is_safe = AsyncMock(), Mock(return_value=True)
-    monkeypatch.setattr(web_scraper, "get_client", client)
-    monkeypatch.setattr(pdf_parser, "get_client", client)
+    afetch_spy, is_safe = AsyncMock(), Mock(return_value=True)
+    monkeypatch.setattr("services.egress_gateway_client.afetch", afetch_spy)
 
     with pytest.raises(WebFetchEgressUnavailable):
         if helper == "jina":
@@ -23,7 +22,7 @@ async def test_legacy_source_helpers_refuse_before_client_or_dns(monkeypatch, he
         else:
             await pdf_parser.download_and_parse_pdf("https://example.org/source.pdf", is_safe)
 
-    client.assert_not_awaited()
+    afetch_spy.assert_not_awaited()
     is_safe.assert_not_called()
 
 
@@ -37,9 +36,9 @@ def test_directly_queued_legacy_source_returns_terminal_rejection(monkeypatch, u
     pipeline._is_url_safe = Mock(return_value=True)
     pipeline.ingest_raw_text = AsyncMock()
     pipeline._persist_raw_corpus = Mock()
-    client = AsyncMock()
-    monkeypatch.setattr(web_scraper, "get_client", client)
-    monkeypatch.setattr(pdf_parser, "get_client", client)
+    afetch_spy, fetch_spy = AsyncMock(), Mock()
+    monkeypatch.setattr("services.egress_gateway_client.afetch", afetch_spy)
+    monkeypatch.setattr("services.egress_gateway_client.fetch", fetch_spy)
     monkeypatch.setattr(telemetry_db, "log_ingestion_run", AsyncMock())
     monkeypatch.setattr(dependencies, "get_container", lambda: SimpleNamespace(ingestion=pipeline))
     monkeypatch.setattr(ingest_tasks.AsyncTask, "run_async", lambda self, coro: asyncio.run(coro))
@@ -53,7 +52,8 @@ def test_directly_queued_legacy_source_returns_terminal_rejection(monkeypatch, u
     assert result.result["status"] == "rejected"
     assert result.result["classification"] == "source_egress_unavailable"
     assert result.result["chunks_indexed"] == 0
-    client.assert_not_awaited()
+    afetch_spy.assert_not_awaited()
+    fetch_spy.assert_not_called()
     pipeline._is_url_safe.assert_not_called()
     pipeline.ingest_raw_text.assert_not_awaited()
     pipeline._persist_raw_corpus.assert_not_called()

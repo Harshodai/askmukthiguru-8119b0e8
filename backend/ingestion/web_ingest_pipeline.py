@@ -30,9 +30,12 @@ import logging
 import random
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
-from typing import Optional
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Optional
+from urllib.parse import parse_qs, urlparse, urlsplit
+
+from services.egress_policy import is_allowed_ip, parse_host
 
 logger = logging.getLogger("web_ingest")
 
@@ -49,9 +52,14 @@ class WebFetchEgressUnavailable(UnsafeSourceTargetError):
     """Web fetching is disabled until an enforced egress boundary is available."""
 
 
-def _require_isolated_egress() -> None:
-    """Fail closed; proxy configuration alone cannot enforce browser egress isolation."""
-    raise WebFetchEgressUnavailable("Web fetching requires an enforced isolated egress boundary")
+def _require_isolated_egress() -> str:
+    """Verify runtime egress attestation and return the attested gateway URL."""
+    from services.egress_attestation import EgressAttestationError, require_gateway_url
+
+    try:
+        return require_gateway_url()
+    except EgressAttestationError as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
 
 
 # Approved source domains and YouTube channels
@@ -67,33 +75,6 @@ _ALLOWED_CHANNEL_IDS = {
     "UCtnfOYa5C7jFBAz0mn1Zv1A",  # Sri Krishnaji
 }
 _ALLOWED_IMAGE_DOMAINS = {"img.youtube.com"}
-_DENIED_PRIVATE_PREFIXES = (
-    "10.",
-    "172.16.",
-    "172.17.",
-    "172.18.",
-    "172.19.",
-    "172.20.",
-    "172.21.",
-    "172.22.",
-    "172.23.",
-    "172.24.",
-    "172.25.",
-    "172.26.",
-    "172.27.",
-    "172.28.",
-    "172.29.",
-    "172.30.",
-    "172.31.",
-    "192.168.",
-    "127.",
-    "0.",
-    "169.254.",
-    "::1",
-    "fc00:",
-    "fe80:",
-    "fd00:",
-)
 
 
 def _extract_youtube_channel_id(url: str) -> Optional[str]:
@@ -122,11 +103,14 @@ def _validate_url(url: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.port not in (None, 443):
         raise ValueError("Source URL must use HTTPS on port 443")
-    host = (parsed.hostname or "").lower()
-    if any(host.startswith(p) for p in _DENIED_PRIVATE_PREFIXES):
-        raise ValueError(f"Private/internal address denied: {url}")
     if parsed.username or parsed.password:
         raise ValueError(f"Embedded credentials not allowed: {url}")
+    host_obj = parse_host(parsed.hostname or "")
+    if not isinstance(host_obj, str):
+        if not is_allowed_ip(host_obj):
+            raise ValueError(f"Private/internal address denied: {url}")
+        raise ValueError(f"IP literals are not allowed: {host_obj}")
+    host = host_obj
     # Domain allowlist check
     is_allowed_youtube = host == "youtube.com" or host.endswith(".youtube.com")
     if host not in _ALLOWED_DOMAINS and not is_allowed_youtube:
@@ -180,46 +164,50 @@ class IngestedDoc:
 
 
 async def fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
-    import httpx
-
-    try:
-        return await _fetch_static(url, timeout=timeout)
-    except (httpx.TooManyRedirects, httpx.InvalidURL) as exc:
-        raise UnsafeSourceTargetError("Invalid or excessive source redirects") from exc
+    return await _fetch_static(url, timeout=timeout)
 
 
 async def _fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
-    _require_isolated_egress()
-    import httpx
-
+    gateway_url = _require_isolated_egress()
     from app.config import settings as app_settings
+    from services.egress_gateway_client import (
+        EgressBudgetExceeded,
+        EgressContentTypeRejected,
+        EgressDenied,
+        EgressGatewayUnavailable,
+        EgressUpstreamError,
+        afetch,
+    )
 
     max_bytes = getattr(app_settings, "web_ingest_max_response_bytes", 5 * 1024 * 1024)
+    max_chars = getattr(app_settings, "web_ingest_max_dom_chars", 500_000)
     request_timeout = getattr(app_settings, "web_ingest_request_timeout", 30)
-    # Validate URL before any network request
+    # Validate URL before any gateway request
     await _validate_and_normalize(url)
-    # NOTE: per-hop redirect targets are re-validated by _redirect_guard
-    # (event hook calling _validate_redirect). Playwright page.goto paths in
-    # fetch_dynamic/fetch_stealth share the gap: Chromium follows redirects
-    # (incl. meta-refresh/JS) without a per-hop _validate_redirect check.
-    async with httpx.AsyncClient(
-        headers={"User-Agent": _UA},
-        follow_redirects=True,
-        max_redirects=_MAX_REDIRECT_HOPS,
-        timeout=request_timeout,
-        event_hooks={"response": [_redirect_guard]},
-    ) as client:
-        async with client.stream("GET", url) as resp:
-            effective_url = await _validate_redirect(str(resp.url))
-            resp.raise_for_status()
-            chunks = []
-            total = 0
-            async for chunk in resp.aiter_bytes():
-                total += len(chunk)
-                if total > max_bytes:
-                    raise SourceTooLargeError("Web response exceeds configured size limit")
-                chunks.append(chunk)
-            content = b"".join(chunks).decode("utf-8", errors="replace")
+    try:
+        gw_resp = await afetch(
+            url,
+            gateway_url=gateway_url,
+            max_bytes=max_bytes,
+            accept=["text/", "application/xhtml+xml", "application/xml"],
+            timeout=min(float(timeout), float(request_timeout)),
+        )
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
+    except EgressBudgetExceeded as exc:
+        raise SourceTooLargeError("Web response exceeds configured size limit") from exc
+    except (EgressDenied, EgressContentTypeRejected) as exc:
+        raise UnsafeSourceTargetError(str(exc)) from exc
+    except EgressUpstreamError as exc:
+        raise RuntimeError(f"Gateway upstream fetch failed: {exc}") from exc
+
+    for hop in gw_resp.chain or []:
+        if isinstance(hop, dict) and hop.get("url"):
+            await _validate_redirect(str(hop["url"]))
+    effective_url = await _validate_redirect(gw_resp.final_url)
+    if len(gw_resp.content) > max_bytes:
+        raise SourceTooLargeError("Web response exceeds configured size limit")
+    content = _complete_dom(gw_resp.content.decode("utf-8", errors="replace"), max_chars)
     title, text = extract_clean_text(content)
     return IngestedDoc(url=effective_url, title=title, text=text, method="static")
 
@@ -228,24 +216,122 @@ async def _fetch_static(url: str, *, timeout: float = 20.0) -> IngestedDoc:
 # Dynamic fetch (Playwright, JS-rendered)
 # ---------------------------------------------------------------------------
 
+_PLAYWRIGHT_MAX_SUBRESOURCES = 150
+
+
+def _is_browser_subresource_allowed(req_url: str) -> bool:
+    """Validate every Playwright subresource/navigation URL against egress policy & allowlist."""
+    try:
+        parts = urlsplit(str(req_url or "").strip())
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in ("http", "https"):
+        return False
+    if parts.username is not None or parts.password is not None:
+        return False
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    expected_port = 443 if parts.scheme.lower() == "https" else 80
+    if port is not None and port != expected_port:
+        return False
+    try:
+        host_obj = parse_host(parts.hostname or "")
+    except ValueError:
+        return False
+    if not isinstance(host_obj, str):
+        return False
+    if host_obj in _ALLOWED_DOMAINS or any(
+        host_obj == dom or host_obj.endswith(f".{dom}") for dom in _ALLOWED_DOMAINS
+    ):
+        return True
+    # Also permit official allowed domains if present
+    from services.web_search_service import APPROVED_SOURCE_DOMAINS
+
+    return any(host_obj == d or host_obj.endswith(f".{d}") for d in APPROVED_SOURCE_DOMAINS)
+
+
+async def _install_playwright_route_guard(
+    ctx,
+    *,
+    max_subresources: int = _PLAYWRIGHT_MAX_SUBRESOURCES,
+) -> dict[str, Any]:
+    """Intercept all browser subresources, enforcing host allowlist and request budget."""
+    state: dict[str, Any] = {"count": 0, "blocked": [], "budget_exceeded": False}
+    route_fn = getattr(ctx, "route", None)
+    if not callable(route_fn):
+        return state
+
+    async def _on_route(route) -> None:
+        req = route.request
+        req_url = str(getattr(req, "url", "") or "")
+        state["count"] = int(state["count"]) + 1
+        if int(state["count"]) > max_subresources:
+            state["budget_exceeded"] = True
+            state["blocked"].append(req_url)
+            await route.abort("blockedbyclient")
+            return
+        if not _is_browser_subresource_allowed(req_url):
+            state["blocked"].append(req_url)
+            await route.abort("blockedbyclient")
+            return
+        await route.continue_()
+
+    await route_fn("**/*", _on_route)
+    return state
+
 
 async def fetch_dynamic(url: str, *, wait_ms: int = 4000) -> IngestedDoc:
-    _require_isolated_egress()
+    gateway_url = _require_isolated_egress()
     from playwright.async_api import async_playwright
 
     from app.config import settings as app_settings
+    from services.egress_gateway_client import (
+        EgressDenied,
+        EgressGatewayUnavailable,
+        proxy_url,
+        verify_job_final_url,
+    )
 
     page_timeout = getattr(app_settings, "web_ingest_page_timeout", 30_000)
     max_chars = getattr(app_settings, "web_ingest_max_dom_chars", 500_000)
     # Validate URL before any network request
     await _validate_and_normalize(url)
+    job_id = f"pw_{uuid.uuid4().hex[:16]}"
+    try:
+        gw_proxy = proxy_url(gateway_url, job_id=job_id)
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
+    gw_host = urlsplit(gw_proxy).hostname or "egress-gateway"
+    launch_args = [
+        f"--proxy-server={gw_proxy}",
+        f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {gw_host}",
+        "--disable-quic",
+        "--disable-webrtc",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    ]
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=True)
+        browser = await pw.chromium.launch(headless=True, args=launch_args)
         try:
-            page = await browser.new_page(user_agent=_UA)
+            ctx = await browser.new_context(
+                user_agent=_UA,
+                service_workers="block",
+                proxy={"server": gw_proxy},
+            )
+            route_state = await _install_playwright_route_guard(ctx)
+            page = await ctx.new_page()
             await page.goto(url, wait_until="networkidle", timeout=page_timeout)
             await page.wait_for_timeout(wait_ms)
+            if route_state.get("budget_exceeded"):
+                raise SourceTooLargeError("Browser subresource request budget exceeded")
             effective_url = await _validate_redirect(page.url)
+            try:
+                verify_job_final_url(job_id, effective_url, gateway_url=gateway_url)
+            except EgressDenied as exc:
+                raise UnsafeSourceTargetError(str(exc)) from exc
+            except EgressGatewayUnavailable as exc:
+                raise WebFetchEgressUnavailable(str(exc)) from exc
             html = _complete_dom(await page.content(), max_chars)
             if page.url != effective_url:
                 raise UnsafeSourceTargetError("Source URL changed during document extraction")
@@ -268,31 +354,62 @@ window.chrome = { runtime: {} };
 
 
 async def fetch_stealth(url: str, *, wait_ms: int = 6000) -> IngestedDoc:
-    _require_isolated_egress()
+    gateway_url = _require_isolated_egress()
     from playwright.async_api import async_playwright
 
     from app.config import settings as app_settings
+    from services.egress_gateway_client import (
+        EgressDenied,
+        EgressGatewayUnavailable,
+        proxy_url,
+        verify_job_final_url,
+    )
 
     max_chars = getattr(app_settings, "web_ingest_max_dom_chars", 500_000)
     # Validate URL before any network request
     await _validate_and_normalize(url)
+    job_id = f"pws_{uuid.uuid4().hex[:16]}"
+    try:
+        gw_proxy = proxy_url(gateway_url, job_id=job_id)
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
+    gw_host = urlsplit(gw_proxy).hostname or "egress-gateway"
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(
             headless=True,
             args=[
+                f"--proxy-server={gw_proxy}",
+                f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {gw_host}",
+                "--disable-quic",
+                "--disable-webrtc",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--disable-blink-features=AutomationControlled",
             ],
         )
         try:
-            ctx = await browser.new_context(user_agent=_UA, locale="en-US")
+            ctx = await browser.new_context(
+                user_agent=_UA,
+                locale="en-US",
+                service_workers="block",
+                proxy={"server": gw_proxy},
+            )
             await ctx.add_init_script(_STEALTH_INIT)
+            route_state = await _install_playwright_route_guard(ctx)
             page = await ctx.new_page()
             await page.goto(url, wait_until="domcontentloaded", timeout=45_000)
             # human-like behavior: small random delays + a scroll
             await page.wait_for_timeout(wait_ms + random.randint(500, 2000))
             await page.mouse.wheel(0, random.randint(300, 900))
             await page.wait_for_timeout(random.randint(800, 1800))
+            if route_state.get("budget_exceeded"):
+                raise SourceTooLargeError("Browser subresource request budget exceeded")
             effective_url = await _validate_redirect(page.url)
+            try:
+                verify_job_final_url(job_id, effective_url, gateway_url=gateway_url)
+            except EgressDenied as exc:
+                raise UnsafeSourceTargetError(str(exc)) from exc
+            except EgressGatewayUnavailable as exc:
+                raise WebFetchEgressUnavailable(str(exc)) from exc
             html = _complete_dom(await page.content(), max_chars)
             if page.url != effective_url:
                 raise UnsafeSourceTargetError("Source URL changed during document extraction")

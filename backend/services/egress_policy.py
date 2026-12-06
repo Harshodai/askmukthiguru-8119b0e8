@@ -85,6 +85,8 @@ def is_allowed_ip(ip: object) -> bool:
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.scope_id is not None:  # a zoned address is by definition local
             return False
+        if ip.ipv4_mapped is not None:  # unwrap & refuse IPv4-mapped IPv6
+            return False
         denied = _DENY_V6
     elif isinstance(ip, ipaddress.IPv4Address):
         denied = _DENY_V4

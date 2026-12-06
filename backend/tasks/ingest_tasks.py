@@ -388,12 +388,20 @@ def orchestrate_ingestion(
             except Exception as cache_e:
                 logger.warning(f"Failed to invalidate cache: {cache_e}")
 
-        return {
+        final_source_url = video_url
+        if isinstance(result, dict):
+            final_source_url = str(result.get("final_url") or result.get("source_url") or video_url)
+
+        out: dict[str, Any] = {
             "status": "success",
             "video_url": video_url,
+            "source_url": final_source_url,
             "indexing": {"count": chunks_indexed},
             "result": result,
         }
+        if isinstance(result, dict) and result.get("egress_provenance") is not None:
+            out["egress_provenance"] = result["egress_provenance"]
+        return out
     except Exception as exc:
         # Why: str(exc) may carry URLs/paths/credentials; log only the type at ERROR and
         # keep the full detail at DEBUG.

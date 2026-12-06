@@ -27,8 +27,10 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import ssl
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
@@ -73,6 +75,7 @@ class Config:
     max_job_connections: int = 200
     tunnel_idle_s: float = 30.0
     tunnel_max_bytes: int = 200 * 1024 * 1024
+    max_concurrent: int = 64
 
 
 def load_config(env: dict[str, str] | None = None) -> Config:
@@ -101,6 +104,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         ("EGRESS_TOTAL_TIMEOUT_S", float),
         ("EGRESS_HARD_MAX_BYTES", int),
         ("EGRESS_MAX_JOB_CONNECTIONS", int),
+        ("EGRESS_GATEWAY_MAX_CONCURRENT", int),
     ):
         if env.get(key):
             overrides[
@@ -109,8 +113,12 @@ def load_config(env: dict[str, str] | None = None) -> Config:
                     "EGRESS_TOTAL_TIMEOUT_S": "total_timeout",
                     "EGRESS_HARD_MAX_BYTES": "hard_max_bytes",
                     "EGRESS_MAX_JOB_CONNECTIONS": "max_job_connections",
+                    "EGRESS_GATEWAY_MAX_CONCURRENT": "max_concurrent",
                 }[key]
             ] = cast(env[key])
+    max_concurrent = overrides.get("max_concurrent", 64)
+    if not isinstance(max_concurrent, int) or max_concurrent < 1:
+        raise ConfigError(f"EGRESS_GATEWAY_MAX_CONCURRENT must be >= 1, got {max_concurrent!r}")
     return Config(profile=profile, allowlist=allowlist, ca_pem=ca_pem, **overrides)  # type: ignore[arg-type]
 
 
@@ -273,18 +281,18 @@ async def _body_chunks(reader: asyncio.StreamReader, headers: dict[str, str], cf
                 yield piece
             await reader.readexactly(2)
     else:
-        remaining = int(headers["content-length"]) if "content-length" in headers else None
-        while remaining is None or remaining > 0:
+        content_remaining = int(headers["content-length"]) if "content-length" in headers else None
+        while content_remaining is None or content_remaining > 0:
             piece = await asyncio.wait_for(
-                reader.read(8192 if remaining is None else min(remaining, 8192)),
+                reader.read(8192 if content_remaining is None else min(content_remaining, 8192)),
                 cfg.first_byte_timeout,
             )
             if not piece:
-                if remaining:
+                if content_remaining:
                     raise GatewayError("truncated body")
                 return
-            if remaining is not None:
-                remaining -= len(piece)
+            if content_remaining is not None:
+                content_remaining -= len(piece)
             yield piece
 
 
@@ -407,6 +415,12 @@ async def fetch(req: dict, cfg: Config) -> dict:
     except TimeoutError as exc:  # asyncio.TimeoutError is the same class on 3.11+
         raise Timeout("total_or_idle_timeout", chain) from exc
     _count("egress_bytes_total", profile=cfg.profile)
+    job = req.get("job_id")
+    if isinstance(job, str) and job.strip():
+        for hop in chain:
+            hop_host = urlsplit(hop["url"]).hostname
+            if hop_host:
+                JOBS.record_host(job.strip()[:64], hop_host.lower())
     out["elapsed_s"] = round(time.monotonic() - started, 3)
     return out
 
@@ -443,9 +457,32 @@ def parse_client_hello_sni(record: bytes) -> str:
     return sni
 
 
+_MAX_JOB_HISTORIES = 2048
+_MAX_HOSTS_PER_JOB = 256
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
 @dataclass
 class JobBook:
     conns: dict[str, int] = field(default_factory=dict)
+    hosts: OrderedDict[str, set[str]] = field(default_factory=OrderedDict)
+
+    def record_host(self, job: str, host: str) -> None:
+        if not job or not host:
+            return
+        bucket = self.hosts.get(job)
+        if bucket is None:
+            if len(self.hosts) >= _MAX_JOB_HISTORIES:
+                self.hosts.popitem(last=False)
+            bucket = set()
+            self.hosts[job] = bucket
+        else:
+            self.hosts.move_to_end(job)
+        if len(bucket) < _MAX_HOSTS_PER_JOB:
+            bucket.add(host.lower())
+
+    def hosts_for(self, job: str) -> list[str]:
+        return sorted(self.hosts.get(job, ()))
 
 
 JOBS = JobBook()
@@ -506,10 +543,15 @@ async def connect_tunnel(target: str, headers: dict[str, str], reader, writer, c
         )  # raw TCP: the client does TLS end to end
         up_w.write(hello)
         budget = [cfg.tunnel_max_bytes]
+        JOBS.record_host(job, host)
         _log(event="tunnel", job=job, host=host, ip=ips[0])
         await asyncio.gather(_pipe(reader, up_w, budget, cfg), _pipe(up_r, writer, budget, cfg))
     finally:
-        JOBS.conns[job] -= 1
+        remaining = JOBS.conns.get(job, 0) - 1
+        if remaining <= 0:
+            JOBS.conns.pop(job, None)
+        else:
+            JOBS.conns[job] = remaining
 
 
 # ---- HTTP front door -----------------------------------------------------------------------
@@ -522,8 +564,29 @@ _STATUS = {
     413: "Payload Too Large",
     415: "Unsupported Media Type",
     502: "Bad Gateway",
+    503: "Service Unavailable",
     504: "Gateway Timeout",
 }
+
+
+class _ConcurrencyGate:
+    """Non-blocking atomic slot tracker on the asyncio event loop."""
+
+    def __init__(self, limit: int) -> None:
+        if limit < 1:
+            raise ValueError("concurrency limit must be >= 1")
+        self.limit = limit
+        self.active = 0
+
+    def try_acquire(self) -> bool:
+        if self.active >= self.limit:
+            return False
+        self.active += 1
+        return True
+
+    def release(self) -> None:
+        if self.active > 0:
+            self.active -= 1
 
 
 def _respond(writer, status: int, payload: dict | bytes, ctype: str = "application/json") -> None:
@@ -540,7 +603,12 @@ def policy_version() -> str:
         return hashlib.sha256(fh.read()).hexdigest()[:16]
 
 
-async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, cfg: Config) -> None:
+async def handle(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    cfg: Config,
+    gate: _ConcurrencyGate | None = None,
+) -> None:
     try:
         head = (
             (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10))
@@ -565,24 +633,65 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, cfg
                 "".join(f"{k} {v}\n" for k, v in sorted(METRICS.items())).encode(),
                 "text/plain",
             )
+        elif method == "GET" and target.startswith("/v1/jobs/"):
+            job = target[len("/v1/jobs/") :]
+            if not _JOB_ID_RE.fullmatch(job):
+                raise BadRequest("job_id")
+            _respond(writer, 200, {"job_id": job, "hosts": JOBS.hosts_for(job)})
         elif method == "POST" and target == "/v1/fetch":
-            length = int(headers.get("content-length", "0"))
-            if not 0 < length <= 65536:
-                raise BadRequest("body size")
+            if gate is not None and not gate.try_acquire():
+                _count("egress_requests_total", profile=cfg.profile, outcome="over_capacity")
+                _log(event="over_capacity", method=method, target=target)
+                _respond(
+                    writer,
+                    503,
+                    {
+                        "error": {
+                            "code": "over_capacity",
+                            "detail": "egress gateway at global concurrency limit",
+                        }
+                    },
+                )
+                return
             try:
-                req = json.loads(await asyncio.wait_for(reader.readexactly(length), 10))
-            except ValueError as exc:
-                raise BadRequest("json") from exc
-            result = await fetch(req, cfg)
-            _count("egress_requests_total", profile=cfg.profile, outcome="ok")
-            _log(
-                event="fetch",
-                job=req.get("job_id"),
-                hosts=[h["url"].split("/")[2] for h in result["chain"]],
-            )
-            _respond(writer, 200, result)
+                length = int(headers.get("content-length", "0"))
+                if not 0 < length <= 65536:
+                    raise BadRequest("body size")
+                try:
+                    req = json.loads(await asyncio.wait_for(reader.readexactly(length), 10))
+                except ValueError as exc:
+                    raise BadRequest("json") from exc
+                result = await fetch(req, cfg)
+                _count("egress_requests_total", profile=cfg.profile, outcome="ok")
+                _log(
+                    event="fetch",
+                    job=req.get("job_id"),
+                    hosts=[h["url"].split("/")[2] for h in result["chain"]],
+                )
+                _respond(writer, 200, result)
+            finally:
+                if gate is not None:
+                    gate.release()
         elif method == "CONNECT":
-            await connect_tunnel(target, headers, reader, writer, cfg)
+            if gate is not None and not gate.try_acquire():
+                _count("egress_requests_total", profile=cfg.profile, outcome="over_capacity")
+                _log(event="over_capacity", method=method, target=target[:120])
+                _respond(
+                    writer,
+                    503,
+                    {
+                        "error": {
+                            "code": "over_capacity",
+                            "detail": "egress gateway at global concurrency limit",
+                        }
+                    },
+                )
+                return
+            try:
+                await connect_tunnel(target, headers, reader, writer, cfg)
+            finally:
+                if gate is not None:
+                    gate.release()
         else:
             _respond(writer, 404, {"error": {"code": "not_found"}})
     except GatewayError as exc:
@@ -611,7 +720,8 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, cfg
 
 async def serve(host: str = "0.0.0.0", port: int = 3128) -> None:
     cfg = load_config()
-    server = await asyncio.start_server(lambda r, w: handle(r, w, cfg), host, port)
+    gate = _ConcurrencyGate(cfg.max_concurrent)
+    server = await asyncio.start_server(lambda r, w: handle(r, w, cfg, gate=gate), host, port)
     _log(event="start", profile=cfg.profile, policy_version=policy_version(), port=port)
     async with server:
         await server.serve_forever()

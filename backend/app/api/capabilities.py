@@ -46,17 +46,15 @@ def build_capability_manifest(container: Any) -> dict[str, Any]:
         logger.debug("OCR capability probe failed: %s", exc)
         ocr_available = False
     media_runtime_available = shutil.which("ffmpeg") is not None
-    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+    from services.egress_attestation import check as check_egress_attestation
 
-    try:
-        _require_isolated_egress()
-        search_egress_available = True
-    except WebFetchEgressUnavailable:
-        search_egress_available = False
+    attestation = check_egress_attestation()
+    search_egress_available = attestation.ok
 
     return {
         "schema_version": 1,
         "llm_provider": settings.llm_provider,
+        "egress_attestation": attestation.to_public_dict(),
         "features": {
             "chat_generation": _state(True, getattr(container, "ollama", None) is not None),
             "retrieval": _state(True, vector_available and embedding_available),
