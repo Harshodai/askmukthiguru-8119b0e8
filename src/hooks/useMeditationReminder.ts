@@ -61,11 +61,20 @@ export const useMeditationReminder = () => {
         Notification.permission === 'granted'
       ) {
         try {
-          const n = new Notification('AskMukthiGuru — meditation reminder', {
+          const options = {
             body: 'Take a few minutes for Serene Mind or Soul Sync.',
-            icon: '/favicon.ico',
+            icon: '/favicon.png',
             tag: 'askmukthiguru-reminder',
-          });
+            data: { url: '/practices', deep_link: '/practices' },
+          };
+          if ('serviceWorker' in navigator) {
+            void navigator.serviceWorker.getRegistration('/push/').then(async (registration) => {
+              const reg = registration ?? await navigator.serviceWorker.getRegistration('/');
+              if (reg) await reg.showNotification('AskMukthiGuru — meditation reminder', options);
+            }).catch(() => { /* in-app reminder still delivered */ });
+            return;
+          }
+          const n = new Notification('AskMukthiGuru — meditation reminder', options);
           n.onclick = () => {
             window.focus();
             window.location.href = '/practices';
@@ -105,9 +114,9 @@ export const requestNotificationPermission = async (): Promise<NotificationPermi
 /**
  * Fire a one-off test notification + toast so users can preview reminders.
  */
-export const fireTestReminder = (
+export const fireTestReminder = async (
   toast: ReturnType<typeof useToast>['toast'],
-): void => {
+): Promise<boolean> => {
   toast({
     title: '🪔 Test reminder',
     description: 'This is how your daily meditation reminder will appear.',
@@ -117,12 +126,26 @@ export const fireTestReminder = (
     Notification.permission === 'granted'
   ) {
     try {
+      // Mobile browsers require service-worker notifications.
+      const registration = 'serviceWorker' in navigator
+        ? await navigator.serviceWorker.getRegistration('/push/') ?? await navigator.serviceWorker.getRegistration('/')
+        : undefined;
+      if (registration) {
+        await registration.showNotification('AskMukthiGuru — test reminder', {
+          body: 'Daily meditation reminders look like this.',
+          icon: '/favicon.png',
+          data: { url: '/practices', deep_link: '/practices' },
+        });
+        return true;
+      }
       new Notification('AskMukthiGuru — test reminder', {
         body: 'Daily meditation reminders look like this.',
         icon: '/favicon.ico',
       });
+      return true;
     } catch {
-      /* ignore */
+      toast({ title: 'Notification not sent', description: 'Check notification permissions for this device.', variant: 'destructive' });
     }
   }
+  return false;
 };

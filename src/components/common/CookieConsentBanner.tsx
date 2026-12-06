@@ -1,32 +1,32 @@
 import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Cookie, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Capacitor } from '@capacitor/core';
 import { DISCLAIMER_ACCEPTED_EVENT, isDisclaimerAccepted } from './SafetyDisclaimer';
+import { needsAnswer, onConsentChange, readChoice, saveChoices } from '@/lib/consent';
+import { Switch } from '@/components/ui/switch';
 
 const STORAGE_KEY = 'askmukthiguru_consent_v1';
 
 type Consent = 'accepted' | 'rejected';
 
 export const getConsent = (): Consent | null => {
-  try {
-    const v = localStorage.getItem(STORAGE_KEY);
-    return v === 'accepted' || v === 'rejected' ? v : null;
-  } catch {
-    return null;
-  }
+  const choice = readChoice('analytics');
+  return choice === 'granted' ? 'accepted' : choice === 'denied' ? 'rejected' : null;
 };
 
 /**
- * DPDP (India) + GDPR friendly consent banner. Persists choice in localStorage.
- * Only shows essential-cookies notice — we don't run third-party trackers.
+ * Existing nonblocking banner connected to per-purpose Consent Mode.
  */
 export const CookieConsentBanner = () => {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const [analytics, setAnalytics] = useState(false);
+  const privacySignal = (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true;
   const bannerRef = useRef<HTMLDivElement | null>(null);
 
   // The banner is fixed to the bottom edge, so on a phone it sits on top of
@@ -52,35 +52,52 @@ export const CookieConsentBanner = () => {
   // Wait for the safety notice. Showing both at once stacked three first-run
   // prompts on a new seeker (faculty review P2).
   useEffect(() => {
-    if (getConsent() !== null) return;
+    // The old notice did not explain analytics. Preserve refusals only;
+    // acceptance of essential cookies is not analytics permission.
+    try {
+      if (readChoice('analytics') === null && localStorage.getItem(STORAGE_KEY) === 'rejected') {
+        saveChoices({ analytics: 'denied' });
+      }
+    } catch { /* storage unavailable */ }
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
     const show = () => {
-      timer = setTimeout(() => setVisible(true), 800);
+      void needsAnswer(['analytics']).then((required) => {
+        if (required && !disposed) timer = setTimeout(() => setVisible(true), 800);
+      });
     };
+    const unsubscribe = onConsentChange(() => setAnalytics(readChoice('analytics') === 'granted'));
     if (isDisclaimerAccepted()) {
       show();
-      return () => clearTimeout(timer);
+      return () => { disposed = true; clearTimeout(timer); unsubscribe(); };
     }
     window.addEventListener(DISCLAIMER_ACCEPTED_EVENT, show, { once: true });
     return () => {
       window.removeEventListener(DISCLAIMER_ACCEPTED_EVENT, show);
+      disposed = true;
       clearTimeout(timer);
+      unsubscribe();
     };
   }, []);
 
   const decide = (choice: Consent) => {
-    try {
-      localStorage.setItem(STORAGE_KEY, choice);
-    } catch { /* quota — non-fatal */ }
+    saveChoices({ analytics: choice === 'accepted' ? 'granted' : 'denied' });
     setVisible(false);
+    setSettings(false);
   };
 
-  const location = useLocation();
 
-  if (Capacitor.isNativePlatform() || location.pathname.startsWith('/admin')) return null;
+  if (Capacitor.isNativePlatform()) return null;
 
   return (
-    <AnimatePresence>
+    <AnimatePresence mode="sync">
+      {!visible && (
+        <Button variant="ghost" size="sm" className="fixed bottom-1 left-2 z-[60] h-7 text-xs bg-background/90" onClick={() => {
+          setAnalytics(readChoice('analytics') === 'granted');
+          setSettings(true);
+          setVisible(true);
+        }}>Cookie settings</Button>
+      )}
       {visible && (
         <motion.div
           ref={bannerRef}
@@ -98,18 +115,26 @@ export const CookieConsentBanner = () => {
             </div>
             <div className="flex-1 space-y-1.5">
               <p className="text-sm text-muted-foreground leading-snug">
-                <span className="font-medium text-foreground">{t('common.essentialCookies')}.</span>{' '}
-                {t('common.noThirdParty')}{' '}
+                We count visits without identifying you. If you accept, we also measure clicks. This helps us improve the site.{' '}
                 <Link to="/privacy" className="text-foreground dark:text-cream font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm">{t('common.privacy')}</Link>.
               </p>
+              {settings && <div className="space-y-3 text-sm">
+                <p>Necessary — always on</p>
+                {privacySignal && <p>Your browser’s privacy signal applies.</p>}
+                <label className="flex items-center justify-between gap-3">Analytics, provided by Lovable
+                  <Switch aria-label="Analytics, provided by Lovable" checked={analytics && !privacySignal} disabled={privacySignal} onCheckedChange={setAnalytics} />
+                </label>
+                <Button variant="outline" onClick={() => decide(analytics && !privacySignal ? 'accepted' : 'rejected')}>Save choices</Button>
+              </div>}
               <div className="flex gap-2 pt-0.5">
                 <Button size="sm" variant="outline" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4" onClick={() => decide('rejected')}>
-                  {t('common.reject') === 'common.reject' ? 'Reject' : t('common.reject')}
+                  Reject all
                 </Button>
-                <Button size="sm" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4 bg-ojas hover:bg-ojas-dark !text-primary-foreground" onClick={() => decide('accepted')}>
-                  {t('common.accept') === 'common.accept' ? 'Accept' : t('common.accept')}
+                <Button size="sm" variant="outline" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4" onClick={() => decide('accepted')}>
+                  Accept all
                 </Button>
               </div>
+              {!settings && <Button variant="ghost" size="sm" onClick={() => { setAnalytics(readChoice('analytics') === 'granted'); setSettings(true); }}>Cookie settings</Button>}
             </div>
             <button
               onClick={() => decide('rejected')}

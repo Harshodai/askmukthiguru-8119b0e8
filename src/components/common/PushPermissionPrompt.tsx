@@ -13,7 +13,7 @@ const COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const PushPermissionPrompt = () => {
   const { t } = useTranslation();
-  const { supported, permission, subscribed, subscribe, loading } = useWebPush();
+  const { supported, permission, subscribed, subscribe, loading, error } = useWebPush();
   const { capabilities } = useChatCapabilities();
   const location = useLocation();
   const [open, setOpen] = useState(false);
@@ -31,7 +31,8 @@ export const PushPermissionPrompt = () => {
   useEffect(() => {
     if (gated || !chatResponseSeen) return;
     if (!supported || subscribed || permission === 'denied' || permission === 'unsupported') return;
-    const last = Number(localStorage.getItem(DISMISS_KEY) || '0');
+    let last = 0;
+    try { last = Number(localStorage.getItem(DISMISS_KEY) || '0'); } catch { /* optional storage */ }
     if (Date.now() - last < COOLDOWN_MS) return;
     const timer = setTimeout(() => setOpen(true), 4000);
     return () => clearTimeout(timer);
@@ -40,14 +41,13 @@ export const PushPermissionPrompt = () => {
   if (gated) return null;
 
   const dismiss = () => {
-    localStorage.setItem(DISMISS_KEY, String(Date.now()));
+    try { localStorage.setItem(DISMISS_KEY, String(Date.now())); } catch { /* optional storage */ }
     setOpen(false);
   };
 
   const enable = async () => {
     const ok = await subscribe();
     if (ok) setOpen(false);
-    else dismiss();
   };
 
   return (
@@ -80,6 +80,7 @@ export const PushPermissionPrompt = () => {
               <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
                 {t('common.pushPromptDesc')}
               </p>
+              {error && <p role="alert" className="mt-2 text-xs text-destructive">Notifications were not enabled. Sign in and check this device’s notification settings, then try again.</p>}
               <div className="flex gap-2 mt-3">
                 <Button size="sm" variant="ghost" onClick={dismiss} className="text-xs">
                   {t('common.notNow')}

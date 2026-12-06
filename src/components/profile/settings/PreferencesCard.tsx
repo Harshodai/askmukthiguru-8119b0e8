@@ -160,14 +160,14 @@ export const PreferencesCard = ({ form, patch, applyThemeNow }: PreferencesCardP
                 {t('profile.reminders.daily', 'Daily reminder')}
                 {form.meditationReminders ? <BellRing className="w-3.5 h-3.5 text-ojas" /> : <Bell className="w-3.5 h-3.5" />}
               </Label>
-              <p className="text-xs text-muted-foreground">{t('profile.reminders.dailySubtitle', 'A gentle nudge to sit each day')}</p>
+              <p className="text-xs text-muted-foreground">Reminders run while this site is open. Save changes to keep your time on this device.</p>
             </div>
             <Switch
               checked={form.meditationReminders}
               onCheckedChange={async (v) => {
                 if (v) {
                   const ok = await requestNotificationPermission();
-                  if (!ok) {
+                  if (ok !== 'granted') {
                     toast({
                       title: t('profile.reminders.permissionsRequired', 'Permissions required'),
                       description: t('profile.reminders.permissionsDescription', 'Please enable notifications in your browser settings to use reminders.'),

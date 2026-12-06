@@ -67,10 +67,8 @@ export const PushNotificationsManager = () => {
 
     const setup = async () => {
       try {
-        let permStatus = await PushNotifications.checkPermissions();
-        if (permStatus.receive === 'prompt') {
-          permStatus = await PushNotifications.requestPermissions();
-        }
+        // Loading Chat/Profile must never prompt for notification permission.
+        const permStatus = await PushNotifications.checkPermissions();
         if (permStatus.receive !== 'granted') {
           console.info(TAG, 'push permission not granted');
           return;

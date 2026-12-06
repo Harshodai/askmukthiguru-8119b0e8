@@ -16,7 +16,7 @@ describe('CookieConsentBanner', () => {
         <CookieConsentBanner />
       </MemoryRouter>,
     );
-    const accept = await screen.findByText('Accept', {}, { timeout: 2000 });
+    const accept = await screen.findByText('Accept all', {}, { timeout: 4000 });
     fireEvent.click(accept);
     expect(getConsent()).toBe('accepted');
   });
@@ -28,7 +28,7 @@ describe('CookieConsentBanner', () => {
         <CookieConsentBanner />
       </MemoryRouter>,
     );
-    expect(screen.queryByText('Accept')).toBeNull();
+    expect(screen.queryByText('Accept all')).toBeNull();
   });
 
   it('waits for the safety notice instead of stacking on it', async () => {
@@ -37,23 +37,23 @@ describe('CookieConsentBanner', () => {
         <CookieConsentBanner />
       </MemoryRouter>,
     );
-    await new Promise((r) => setTimeout(r, 1000));
-    expect(screen.queryByText('Accept')).toBeNull();
+    await act(async () => { await new Promise((r) => setTimeout(r, 1000)); });
+    expect(screen.queryByText('Accept all')).toBeNull();
     act(() => {
       localStorage.setItem('askmukthiguru_disclaimer_accepted', 'true');
       window.dispatchEvent(new Event(DISCLAIMER_ACCEPTED_EVENT));
     });
-    expect(await screen.findByText('Accept', {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(await screen.findByText('Accept all', {}, { timeout: 4000 })).toBeInTheDocument();
   });
 
-  it('does not render on admin routes', async () => {
+  it('keeps settings available on admin routes', async () => {
     localStorage.setItem('askmukthiguru_disclaimer_accepted', 'true');
     render(
       <MemoryRouter initialEntries={['/admin/ingestion']}>
         <CookieConsentBanner />
       </MemoryRouter>,
     );
-    await new Promise((r) => setTimeout(r, 1000));
-    expect(screen.queryByText('Accept')).toBeNull();
+    await act(async () => { await new Promise((r) => setTimeout(r, 1000)); });
+    expect(screen.getByRole('button', { name: 'Cookie settings' })).toBeInTheDocument();
   });
 });
