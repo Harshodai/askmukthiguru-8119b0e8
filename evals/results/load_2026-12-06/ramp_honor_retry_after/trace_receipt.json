@@ -1,0 +1,27 @@
+{
+  "service": "mukthiguru-observability-load-api",
+  "chat_status": 200,
+  "chat_wall_s": 0.384,
+  "chat_served_citations": 2,
+  "ingest_status_http": 401,
+  "trace_id": "61d66fe62a9b4a16a398fd0b869cc9d3",
+  "span_count": 11,
+  "span_names": [
+    "BackgroundTask _increment_turn_counter",
+    "BackgroundTask _log_telemetry",
+    "LangGraph",
+    "POST /api/chat",
+    "POST /api/chat http receive",
+    "POST /api/chat http send",
+    "__start__",
+    "_route_after_first_person",
+    "first_person",
+    "route_pipeline"
+  ],
+  "server_span_child_of_caller_traceparent": true,
+  "pii_scan_needles_checked": 9,
+  "pii_leaks": [],
+  "ingest_status_trace_exported": false,
+  "any_ingest_status_span": false,
+  "store_span_operation_names_seen": []
+}

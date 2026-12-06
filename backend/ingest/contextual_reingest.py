@@ -207,10 +207,23 @@ class _OpenRouterContextualizer:
         }
         headers = {"Authorization": f"Bearer {self._api_key}"}
 
+        client_kwargs: dict[str, Any] = {}
+        egress_role = (settings.egress_role or "").strip()
+        gateway_url = (settings.egress_gateway_url or "").strip()
+        if egress_role or gateway_url:
+            from services.egress_attestation import require_gateway_url
+            from services.egress_gateway_client import httpx_proxy_kwargs
+
+            if egress_role:
+                gateway_url = await asyncio.to_thread(require_gateway_url)
+            client_kwargs.update(httpx_proxy_kwargs(gateway_url, job_id="reingest_or"))
+
         last_exc: Optional[Exception] = None
         for attempt in range(max(1, max_retries + 1)):
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                async with httpx.AsyncClient(
+                    timeout=timeout, follow_redirects=False, **client_kwargs
+                ) as client:
                     resp = await client.post(self._ENDPOINT, json=payload, headers=headers)
                     resp.raise_for_status()
                     data = resp.json()
@@ -1308,7 +1321,10 @@ class ContextualReingestEngine:
             chunks=raw_chunks,
             tags=unit_tags,
         )
-        unit_teacher_id = first.get("teacher_id") or resolved_tid
+        from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID
+
+        # Never write an empty teacher id: unmatched sources carry the pending sentinel.
+        unit_teacher_id = first.get("teacher_id") or resolved_tid or UNATTRIBUTED_TEACHER_ID
         unit_teacher_ids = first.get("teacher_ids") or resolved_tids
         unit_tenant_id = first.get("tenant_id") or "oneness"
         unit_corpus_id = first.get("corpus_id") or getattr(

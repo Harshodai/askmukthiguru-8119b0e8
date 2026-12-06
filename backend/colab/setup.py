@@ -268,6 +268,7 @@ def start_backend():
                 return proc
         except Exception as _e:
             import logging as _logging
+
             _logging.getLogger(__name__).debug("[colab setup] health-check curl error: %s", _e)
 
     # If we get here, server didn't start — show logs
@@ -372,46 +373,69 @@ def expose_with_ngrok(auth_token: str = ""):
 # ============================================================
 
 
-def ingest_content(url: str):
-    """Ingest content via the running API."""
+def ingest_content(
+    url: str,
+    *,
+    tenant_id: str | None = None,
+    auth_token: str | None = None,
+    api_base_url: str | None = None,
+):
+    """Ingest content via the running API with explicit tenant and bearer authentication."""
     import json
+    import urllib.error
+    import urllib.request
 
-    try:
-        result = subprocess.run(
-            [
-                "curl",
-                "-s",
-                "-X",
-                "POST",
-                "http://localhost:8000/api/ingest",
-                "-H",
-                "Content-Type: application/json",
-                "-d",
-                json.dumps({"url": url}),
-                "--max-time",
-                "300",
-            ],
-            capture_output=True,
-            text=True,
+    resolved_tenant = (
+        tenant_id
+        if isinstance(tenant_id, str)
+        else (os.environ.get("INGEST_TENANT_ID") or os.environ.get("TENANT_ID") or "")
+    ).strip()
+    if not resolved_tenant:
+        raise ValueError(
+            "Explicit tenant_id is required for Colab ingestion (pass tenant_id= or set INGEST_TENANT_ID)"
         )
-        if result.returncode != 0:
-            print(f"❌ Ingestion request failed (exit code {result.returncode})")
-            if result.stderr:
-                print(f"   Error: {result.stderr[:200]}")
-            return
 
-        response_text = result.stdout.strip()
+    resolved_token = (
+        auth_token
+        if isinstance(auth_token, str)
+        else (os.environ.get("API_BEARER_TOKEN") or os.environ.get("SUPABASE_ACCESS_TOKEN") or "")
+    ).strip()
+    if not resolved_token:
+        raise ValueError(
+            "Authenticated bearer token is required for Colab ingestion (pass auth_token= or set API_BEARER_TOKEN)"
+        )
+
+    base = (api_base_url or os.environ.get("API_BASE_URL") or "http://localhost:8000").rstrip("/")
+    req = urllib.request.Request(
+        f"{base}/api/ingest",
+        data=json.dumps({"url": url}).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {resolved_token}",
+            "X-Tenant-ID": resolved_tenant,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:  # nosec B310
+            response_text = resp.read().decode("utf-8", errors="replace").strip()
         if not response_text:
             print("⚠️  Ingestion returned empty response — is the server running?")
-            return
-
+            return None
         try:
             response = json.loads(response_text)
             print(f"Ingestion response: {json.dumps(response, indent=2)}")
+            return response
         except json.JSONDecodeError:
             print(f"Ingestion response (raw): {response_text[:500]}")
+            return response_text
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:500]
+        print(f"❌ Ingestion request failed (HTTP {exc.code}): {body}")
+        return None
     except Exception as e:
         print(f"❌ Ingestion failed: {e}")
+        return None
 
 
 # ============================================================

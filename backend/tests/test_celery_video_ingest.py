@@ -95,6 +95,7 @@ def test_record_and_get_job_progress_mock_redis():
 
 
 def test_api_enqueue_succeeds_when_wired(test_client, monkeypatch):
+    monkeypatch.setattr("ingestion.web_ingest_pipeline._require_isolated_egress", lambda: None)
     mock_apply_async = MagicMock()
     monkeypatch.setattr(
         "tasks.ingest_tasks.ingest_first_person_video_task.apply_async", mock_apply_async

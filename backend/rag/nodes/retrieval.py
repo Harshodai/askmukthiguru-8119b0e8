@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from langchain_core.runnables import RunnableConfig
 
@@ -31,7 +31,7 @@ from services.provenance import ChunkProvenance
 from services.provenance_context import build_provenance_context
 from services.qdrant.source_policy import filter_blocked_sources, filter_unregistered_sources
 from services.qdrant_service import QdrantService
-from services.tenant_context import TenantContext
+from services.tenant_context import TenantScopeError, resolve_corpus_scope
 
 from . import _services
 from .entity_linking import resolve_entity_links
@@ -303,17 +303,17 @@ def _okf_match(query: str, limit: int = 3, teacher: str | None = None) -> list[d
     import re as _re
 
     words = set(w.lower() for w in _re.findall(r"\w+", query) if len(w) > 2)
-    scored: list[tuple[float, dict]] = []
+    scored_kw: list[tuple[float, dict]] = []
     for e in entries:
         text = f"{e.get('title', '')} {e.get('body', '')}".lower()
         matches = sum(1 for w in words if w in text)
         # Coverage, not raw count — a long entry should not win by being long.
         coverage = matches / len(words) if words else 0.0
         if coverage >= _OKF_MIN_KEYWORD_COVERAGE:
-            scored.append((coverage, e))
-    scored.sort(key=lambda x: x[0], reverse=True)
+            scored_kw.append((coverage, e))
+    scored_kw.sort(key=lambda x: x[0], reverse=True)
     docs = []
-    for score, e in scored[:limit]:
+    for score, e in scored_kw[:limit]:
         docs.append(
             {
                 "text": f"{e['title']}\n\n{e.get('body', '')}",
@@ -523,10 +523,9 @@ async def query_neo4j_subgraph(
     """
     Directly query Neo4j for connected subgraphs of spiritual concepts found in the user's query.
     """
-    scope = scope or CorpusScope(
-        tenant_id=TenantContext.get() or settings.default_tenant_id,
-        corpus_id=corpus_id or settings.default_corpus_id,
-    )
+    if scope is None:
+        eff_tenant, eff_corpus = resolve_corpus_scope(corpus_id=corpus_id)
+        scope = CorpusScope(tenant_id=eff_tenant, corpus_id=eff_corpus)
     from ingest.pipeline import extract_doctrine_tags
 
     matched_concepts = extract_doctrine_tags(query)
@@ -655,7 +654,7 @@ async def query_neo4j_guided_tour(query: str) -> list[dict]:
     database is unconfigured, unreachable, or has no matching tour so the
     caller falls through to the honest content-gap refusal path.
     """
-    from services.tenant_context import TenantContext
+    from services.tenant_context import resolve_corpus_scope
 
     tour_name = "meditation journey"
     if not settings.neo4j_uri:
@@ -664,7 +663,7 @@ async def query_neo4j_guided_tour(query: str) -> list[dict]:
     try:
         from app.dependencies import get_container
 
-        tenant_id = TenantContext.get()
+        tenant_id, _ = resolve_corpus_scope(corpus_id=settings.default_corpus_id)
 
         def _run():
             driver = get_container().neo4j_driver
@@ -1067,12 +1066,13 @@ async def navigate_and_hyde(state: GraphState, config: Optional[RunnableConfig] 
         generate_hyde(state, config),
         return_exceptions=True,
     )
-    merged: dict = {}
+    merged: dict[str, Any] = {}
     for r in results:
-        if isinstance(r, Exception):
+        if isinstance(r, BaseException):
             logger.warning(f"Parallel node error (navigate_and_hyde): {r}")
             continue
-        merged.update(r)
+        if isinstance(r, dict):
+            merged.update(r)
     return merged
 
 
@@ -1116,7 +1116,7 @@ async def decompose_query(state: GraphState, config: Optional[RunnableConfig] = 
     if llm is None:
         return {"sub_queries": [question], "is_complex": False}
 
-    await emit_status(config, "Breaking the question into deeper parts...")
+    await emit_status(cast(Any, config), "Breaking the question into deeper parts...")
     t_out = get_node_timeout("decompose_query", 15)
     try:
         sub_queries = await llm.decompose_query(question=question, timeout=t_out)
@@ -1165,7 +1165,7 @@ async def generate_hyde(state: GraphState, config: Optional[RunnableConfig] = No
         from rag.retrieval.adaptive_hyde import AdaptiveHyDEGenerator
 
         if not await AdaptiveHyDEGenerator.should_generate_hypothetical_document(
-            question, query_type=state.get("intent", "general")
+            question, query_type=str(state.get("intent") or "general")
         ):
             logger.info(
                 "Adaptive HyDE: bypassed by adaptive circuit breaker (<3 words, distress, or exact quote)"
@@ -1176,7 +1176,7 @@ async def generate_hyde(state: GraphState, config: Optional[RunnableConfig] = No
 
     if is_indic_state(state):
         lang = str(state.get("detected_language") or "indic").strip()
-        await emit_status(config, "Imagining the shape of the answer...")
+        await emit_status(cast(Any, config), "Imagining the shape of the answer...")
         indic_system = (
             f"Answer in {lang} in 1-2 sentences: write a short hypothetical "
             "passage that could answer the question, no preamble."
@@ -1200,7 +1200,7 @@ async def generate_hyde(state: GraphState, config: Optional[RunnableConfig] = No
         )
         return {"hyde_text": hyde_text}
 
-    await emit_status(config, "Imagining the shape of the answer...")
+    await emit_status(cast(Any, config), "Imagining the shape of the answer...")
     try:
         hyde_text = await llm.generate_hyde(question=question, timeout=t_out)
     except Exception as hyde_exc:
@@ -1223,13 +1223,20 @@ async def navigate_knowledge_tree(
     if state.get("query_tier") in ("fast", "tier2_simple"):
         return {"selected_clusters": []}
 
-    await emit_status(config, "Walking the teaching graph...")
+    await emit_status(cast(Any, config), "Walking the teaching graph...")
     try:
+        raw_tenant = state.get("tenant_id")
+        raw_corpus = state.get("corpus_id")
+        eff_tenant, eff_corpus = resolve_corpus_scope(
+            tenant_id=str(raw_tenant) if isinstance(raw_tenant, str) else None,
+            corpus_id=str(raw_corpus) if isinstance(raw_corpus, str) else None,
+        )
         query_enc = await asyncio.to_thread(embedder.encode_single_full, question)
+        raw_teacher = state.get("teacher_id")
         scope = CorpusScope(
-            tenant_id=state.get("tenant_id") or TenantContext.get() or settings.default_tenant_id,
-            corpus_id=state.get("corpus_id") or settings.default_corpus_id,
-            teacher_id=state.get("teacher_id"),
+            tenant_id=eff_tenant,
+            corpus_id=eff_corpus,
+            teacher_id=str(raw_teacher) if isinstance(raw_teacher, str) else None,
             required_rights_status=("licensed" if settings.require_licensed_domain_reads else None),
         )
         summary_nodes = qdrant.get_summary_nodes(
@@ -1245,6 +1252,8 @@ async def navigate_knowledge_tree(
             question, summary_nodes, ollama, max_clusters=3, timeout=t_out, max_retries=1
         )
         return {"selected_clusters": selected}
+    except TenantScopeError:
+        raise
     except Exception as e:
         logger.warning(
             f"navigate_knowledge_tree node failed/timed out: {e}. Searching all clusters."
@@ -1296,11 +1305,13 @@ async def retrieve_for_single_query(
     node batch-encode all primary sub-queries in one `encode_batch`
     call. When None, fall back to `encode_single_full` (backward compat).
     """
-    scope = scope or CorpusScope(
-        tenant_id=TenantContext.get() or settings.default_tenant_id,
-        corpus_id=settings.default_corpus_id,
-        required_rights_status=("licensed" if settings.require_licensed_domain_reads else None),
-    )
+    if scope is None:
+        eff_tenant, eff_corpus = resolve_corpus_scope()
+        scope = CorpusScope(
+            tenant_id=eff_tenant,
+            corpus_id=eff_corpus,
+            required_rights_status=("licensed" if settings.require_licensed_domain_reads else None),
+        )
     augmented_query = query
     if chat_history:
         last_user_msgs = [m["content"] for m in chat_history[-4:] if m.get("role") == "user"]
@@ -1378,8 +1389,8 @@ async def retrieve_for_single_query(
         candidate_limit=chunk_limit,
     ) as span:
         results = await asyncio.gather(*tasks, return_exceptions=True)
-    summary_results = results[0] if not isinstance(results[0], Exception) else []
-    chunk_results = results[1] if not isinstance(results[1], Exception) else []
+    summary_results: list[dict[str, Any]] = results[0] if isinstance(results[0], list) else []
+    chunk_results: list[dict[str, Any]] = results[1] if isinstance(results[1], list) else []
     if span:
         span.set_attribute("rag.summary_results", len(summary_results))
         span.set_attribute("rag.chunk_results", len(chunk_results))
@@ -1481,7 +1492,7 @@ async def _compress_rag_context_impl(query: str, docs: list[dict], embedder) -> 
 
         query_norm = np.linalg.norm(query_emb)
 
-        doc_idx_to_kept_sentences = {}
+        doc_idx_to_kept_sentences: dict[int, list[str]] = {}
         for idx, item in enumerate(all_sentences_with_meta):
             emb = sentence_embs[idx]
             emb_norm = np.linalg.norm(emb)
@@ -1491,10 +1502,10 @@ async def _compress_rag_context_impl(query: str, docs: list[dict], embedder) -> 
                 sim = float(np.dot(emb, query_emb) / (emb_norm * query_norm))
 
             if sim >= getattr(settings, "rag_compression_similarity_threshold", 0.50):
-                doc_idx = item["doc_idx"]
-                if doc_idx not in doc_idx_to_kept_sentences:
-                    doc_idx_to_kept_sentences[doc_idx] = []
-                doc_idx_to_kept_sentences[doc_idx].append(item["text"])
+                kept_doc_idx = int(cast(Any, item["doc_idx"]))
+                if kept_doc_idx not in doc_idx_to_kept_sentences:
+                    doc_idx_to_kept_sentences[kept_doc_idx] = []
+                doc_idx_to_kept_sentences[kept_doc_idx].append(str(item["text"]))
 
         compressed_docs = []
         for doc_idx, doc in enumerate(docs):
@@ -1594,6 +1605,8 @@ def _needs_release_filter(d: Any) -> bool:
     if d.get("release_screened") is True:
         return False
     payload = d.get("metadata") if isinstance(d.get("metadata"), dict) else d
+    if not isinstance(payload, dict):
+        return False
     # Value, not key presence: GraphRAG-fused docs carry these keys as None.
     return any(
         payload.get(k) is not None
@@ -1617,8 +1630,8 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
         for d in (state.get("documents") or [])
         if isinstance(d, dict) and d.get("knowledge_source") == "personalize_clip"
     ]
-    if not personalize_docs and state.get("personalize_clip"):
-        p_clip = state["personalize_clip"]
+    p_clip = state.get("personalize_clip")
+    if not personalize_docs and isinstance(p_clip, dict):
         personalize_docs = [
             {
                 "text": str(p_clip.get("verbatim_text") or "").strip(),
@@ -1757,10 +1770,17 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
         retrieval_lane = "relational"
         lane_budget_ms = getattr(settings, "retrieval_relational_budget_ms", 3500)
 
+    raw_tenant = state.get("tenant_id")
+    raw_corpus = state.get("corpus_id")
+    eff_tenant, eff_corpus = resolve_corpus_scope(
+        tenant_id=str(raw_tenant) if isinstance(raw_tenant, str) else None,
+        corpus_id=str(raw_corpus) if isinstance(raw_corpus, str) else None,
+    )
+    raw_teacher = state.get("teacher_id")
     scope = CorpusScope(
-        tenant_id=state.get("tenant_id") or TenantContext.get() or settings.default_tenant_id,
-        corpus_id=state.get("corpus_id") or settings.default_corpus_id,
-        teacher_id=state.get("teacher_id"),
+        tenant_id=eff_tenant,
+        corpus_id=eff_corpus,
+        teacher_id=str(raw_teacher) if isinstance(raw_teacher, str) else None,
         required_rights_status=("licensed" if settings.require_licensed_domain_reads else None),
     )
     if (settings.is_production or settings.canonical_chat_local_enabled) and not state.get(
@@ -1773,7 +1793,7 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
             question, scope, state.get("knowledge_tags") or [], budget_s=lane_budget_ms / 1000
         )
         docs, _ = filter_blocked_sources(_screen_prompt_injection(docs))
-        await emit_teaching_preview(config, docs)
+        await emit_teaching_preview(cast(Any, config), docs)
         return {
             "documents": docs,
             "raw_documents": docs,
@@ -1824,12 +1844,12 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
             ),
         }
 
-    configurable = {}
+    configurable: dict[str, Any] = {}
     if config:
         if hasattr(config, "get"):
             configurable = config.get("configurable", {})
         elif hasattr(config, "configurable"):
-            configurable = config.configurable
+            configurable = cast(Any, config).configurable or {}
     stream_queue = configurable.get("stream_queue")
     if stream_queue:
         await stream_queue.put({"event": "status", "data": "Searching knowledge base..."})
@@ -2012,8 +2032,8 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
     qdrant = _services._qdrant
     multipart_cap_enabled = getattr(settings, "general_rag_multipart_subquery_cap_enabled", False)
     primary_query_limit = _get_primary_query_limit(
-        retrieval_lane=retrieval_lane,
-        query_tier=query_tier,
+        retrieval_lane=retrieval_lane or "relational",
+        query_tier=query_tier or "standard",
         sub_queries=sub_queries,
         multipart_cap_enabled=multipart_cap_enabled,
     )
@@ -2075,7 +2095,7 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
 
     # Step 20: per-channel sub-status — the static "Searching knowledge base..."
     # above covers this node's whole 25-133s window, so narrate each channel.
-    await emit_status(config, "Searching dense passages...", node="retrieve_documents")
+    await emit_status(cast(Any, config), "Searching dense passages...", node="retrieve_documents")
     primary_started = time.perf_counter()
     node_timeout = get_node_timeout("default_main", getattr(settings, "node_timeout_main", 60))
     lane_timeout = (
@@ -2087,13 +2107,13 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
                 q,
                 chat_history,
                 hyde_text,
-                intent,
+                intent or "GENERAL",
                 selected_clusters,
                 embedder,
                 qdrant,
                 None,  # LightRAG disabled in hot retrieval path (latency/circuit-breaker safety)
                 knowledge_tags=knowledge_tags,
-                query_tier=query_tier,
+                query_tier=query_tier or "standard",
                 query_embedding=precomputed_embeddings[i],
                 scope=scope,
             ),
@@ -2148,7 +2168,9 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
     bm25_results: list[dict] = []
     bm25_started = time.perf_counter()
     if bm25_task is not None:
-        await emit_status(config, "Searching keyword index...", node="retrieve_documents")
+        await emit_status(
+            cast(Any, config), "Searching keyword index...", node="retrieve_documents"
+        )
         try:
             async with rag_span(
                 "rag.retrieval.bm25",
@@ -2202,7 +2224,9 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
 
     # Consume the KG ontology-expansion neighbor terms (parallel-gathered in relational lane)
     if kg_neighbors:
-        await emit_status(config, "Expanding with teaching graph...", node="retrieve_documents")
+        await emit_status(
+            cast(Any, config), "Expanding with teaching graph...", node="retrieve_documents"
+        )
         from rag.kg_expansion import augment_query
 
         augmented = augment_query(base_question, kg_neighbors)
@@ -2236,7 +2260,7 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
                             q,
                             chat_history,
                             hyde_text,
-                            intent,
+                            intent or "GENERAL",
                             selected_clusters,
                             embedder,
                             qdrant,
@@ -2263,22 +2287,23 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
     )
     all_results = list(primary_results) + list(expansion_results)
 
-    normalized_results = []
+    normalized_results: list[list[dict[str, Any]]] = []
     for res in all_results:
-        if isinstance(res, Exception):
+        if isinstance(res, BaseException):
             logger.warning(f"Sub-query retrieval failed but pipeline will continue: {res}")
             normalized_results.append([])
-        else:
+        elif isinstance(res, list):
             normalized_results.append(res)
-    all_results = normalized_results
+        else:
+            normalized_results.append([])
 
     # Merge BM25 text search results as an additional RRF list
     if bm25_results:
-        all_results.append(bm25_results)
+        normalized_results.append(bm25_results)
 
     _RRF_K2 = 60
     fusion_strategy_name = getattr(settings, "qdrant_fusion_strategy", "rrf").lower()
-    all_docs = _fuse_docs(all_results, strategy=fusion_strategy_name, k=_RRF_K2)
+    all_docs = _fuse_docs(normalized_results, strategy=fusion_strategy_name, k=_RRF_K2)
 
     if len(all_docs) < 3:
         elapsed_so_far = time.perf_counter() - retrieval_started
@@ -2294,7 +2319,9 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
             logger.info(
                 f"Low document count ({len(all_docs)}), triggering broader fallback search..."
             )
-            await emit_status(config, "Broadening the search...", node="retrieve_documents")
+            await emit_status(
+                cast(Any, config), "Broadening the search...", node="retrieve_documents"
+            )
             fallback_query = state["question"] if state.get("rewritten_query") else sub_queries[0]
             fallback_results: list[dict[str, Any]] = []
             if query_tier in ("fast", "tier2_simple") or retrieval_lane == "fast":
@@ -2363,8 +2390,8 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
     # Ordinary questions without canonical ontology matches remain Qdrant-only.
     graph_plan = plan_context_graph(
         base_question,
-        intent=state.get("intent", ""),
-        query_tier=query_tier,
+        intent=str(state.get("intent") or ""),
+        query_tier=query_tier or "standard",
     )
     graph_trace = {
         "context_graph_mode": graph_plan.mode,
@@ -2385,7 +2412,9 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
         and getattr(settings, "graphrag_fusion_enabled", False)
         and graph_plan.mode != "none"
     ):
-        await emit_status(config, "Traversing teaching graph...", node="retrieve_documents")
+        await emit_status(
+            cast(Any, config), "Traversing teaching graph...", node="retrieve_documents"
+        )
         try:
             fused = await _services._graphrag_fusion.retrieve(
                 base_question,
@@ -2567,7 +2596,9 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
         "CASUAL",
         "GREETING",
     ):
-        await emit_status(config, "Checking curated teachings...", node="retrieve_documents")
+        await emit_status(
+            cast(Any, config), "Checking curated teachings...", node="retrieve_documents"
+        )
         try:
             # Teacher routing: detect guru mention in query for OKF filtering
             _ql = base_question.lower()
@@ -2772,7 +2803,7 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
             all_docs = await conduct_deep_research(
                 base_question,
                 all_docs,
-                state,
+                cast(dict[str, Any], state),
                 depth=getattr(settings, "rag_deep_research_max_depth", 2),
             )
             deep_research_done = True
@@ -2793,7 +2824,7 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
             all_docs = await conduct_deep_research(
                 base_question,
                 all_docs,
-                state,
+                cast(dict[str, Any], state),
                 depth=getattr(settings, "rag_deep_research_max_depth", 2),
             )
             deep_research_done = True
@@ -2902,7 +2933,7 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
     if fp_docs:
         all_docs = fp_docs + [d for d in all_docs if d not in fp_docs]
 
-    await emit_teaching_preview(config, all_docs)
+    await emit_teaching_preview(cast(Any, config), all_docs)
 
     res_dict = {
         "documents": all_docs,
@@ -2935,10 +2966,8 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
             personalize_docs + [d for d in fp_docs if d not in personalize_docs] + existing_rel
         )
     elif fp_docs:
-        existing_rel = [
-            d
-            for d in (res_dict.get("relevant_docs") or state.get("relevant_docs") or [])
-            if d not in fp_docs
-        ]
+        raw_rel = res_dict.get("relevant_docs") or state.get("relevant_docs") or []
+        rel_list = raw_rel if isinstance(raw_rel, list) else []
+        existing_rel = [d for d in rel_list if d not in fp_docs]
         res_dict["relevant_docs"] = fp_docs + existing_rel
     return res_dict

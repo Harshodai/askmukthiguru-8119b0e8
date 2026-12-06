@@ -416,6 +416,16 @@ async def _build_health_response(container: ServiceContainer) -> JSONResponse:
         "total": artifact_report.get("total", 0),
     }
 
+    # Restore-mirror sweeper: non-critical (the fence fails closed without it) so a
+    # start failure reads as "degraded", never "unready".
+    _sweeper_err = _app_deps.restore_mirror_sweeper_error
+    results["restore_mirror_sweeper"] = {
+        "ok": _sweeper_err is None,
+        "latency_ms": 0,
+        "critical": False,
+        **({"error": _sweeper_err} if _sweeper_err else {}),
+    }
+
     # Guardrails — normalize mock/optional service values before JSON encoding.
     guardrails_available = bool(getattr(container.guardrails, "is_available", False))
     guardrails_provider = getattr(container.guardrails, "provider_name", "unknown")

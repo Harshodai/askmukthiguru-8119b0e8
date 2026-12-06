@@ -7,8 +7,8 @@ D3Blocks HTML file. This module has no side effects and no Neo4j dependency.
 from __future__ import annotations
 
 import logging
-import os
 import tempfile
+from pathlib import Path
 from typing import Any
 
 import networkx as nx
@@ -218,49 +218,43 @@ def export_d3blocks_html(graph: dict[str, Any], title: str = "Wisdom Map") -> st
     sizes = [n.get("analytics", {}).get("degree", 1) + 1 for n in nodes]
     node_labels = [n.get("label", n["id"]) for n in nodes]
 
-    # Create the temp file before calling d3graph so that D3Blocks writes
-    # directly to our path rather than a default 'd3graph.html' in the cwd
-    # or system temp directory.
-    with tempfile.NamedTemporaryFile(suffix=".html", delete=False, mode="w") as tmp:
-        tmp_path = tmp.name
+    # Exported labels can contain private memory text. Keep the artifact in a
+    # private directory that is removed even when layout or rendering fails.
+    with tempfile.TemporaryDirectory(prefix="wisdom-map-") as directory:
+        path = Path(directory) / "wisdom-map.html"
+        tmp_path = str(path)
+        d3 = D3Blocks()
+        # Process edges — pass our temp path so d3blocks never writes a stray default file.
+        d3.d3graph(df_edges, showfig=False, filepath=tmp_path)
 
-    d3 = D3Blocks()
+        # Build color/size/label arrays in adjacency-matrix column order
+        adj_nodes = list(d3.D3graph.adjmat.columns)
+        nid_to_idx = {n["id"]: i for i, n in enumerate(nodes)}
+        labels_ordered = [
+            node_labels[nid_to_idx[nid]] if nid in nid_to_idx else nid for nid in adj_nodes
+        ]
+        colors_ordered = [
+            hex_colors[nid_to_idx[nid]] if nid in nid_to_idx else "#000080" for nid in adj_nodes
+        ]
+        sizes_ordered = [sizes[nid_to_idx[nid]] if nid in nid_to_idx else 5 for nid in adj_nodes]
 
-    if df_edges.empty:
-        df_edges = pd.DataFrame([{"source": nodes[0]["id"], "target": nodes[0]["id"], "weight": 1}])
+        d3.D3graph.set_node_properties(
+            label=labels_ordered,
+            color=colors_ordered,
+            size=sizes_ordered,
+        )
 
-    # Process edges — pass our temp path so d3blocks never writes a stray default file.
-    d3.d3graph(df_edges, showfig=False, filepath=tmp_path)
+        # Register any isolated nodes missing from the edge-derived node set
+        for i, n in enumerate(nodes):
+            nid = n["id"]
+            if nid not in d3.D3graph.node_properties:
+                d3.D3graph.node_properties[nid] = {
+                    "label": node_labels[i],
+                    "color": hex_colors[i],
+                    "size": sizes[i],
+                    "edge_size": 0.1,
+                }
 
-    # Build color/size/label arrays in adjacency-matrix column order
-    adj_nodes = list(d3.D3graph.adjmat.columns)
-    nid_to_idx = {n["id"]: i for i, n in enumerate(nodes)}
-    labels_ordered = [
-        node_labels[nid_to_idx[nid]] if nid in nid_to_idx else nid for nid in adj_nodes
-    ]
-    colors_ordered = [
-        hex_colors[nid_to_idx[nid]] if nid in nid_to_idx else "#000080" for nid in adj_nodes
-    ]
-    sizes_ordered = [sizes[nid_to_idx[nid]] if nid in nid_to_idx else 5 for nid in adj_nodes]
-
-    d3.D3graph.set_node_properties(
-        label=labels_ordered,
-        color=colors_ordered,
-        size=sizes_ordered,
-    )
-
-    # Register any isolated nodes missing from the edge-derived node set
-    for i, n in enumerate(nodes):
-        nid = n["id"]
-        if nid not in d3.D3graph.node_properties:
-            d3.D3graph.node_properties[nid] = {
-                "label": node_labels[i],
-                "color": hex_colors[i],
-                "size": sizes[i],
-                "edge_size": 0.1,
-            }
-
-    try:
         d3.D3graph.show(
             filepath=tmp_path,
             title=title,
@@ -268,14 +262,7 @@ def export_d3blocks_html(graph: dict[str, Any], title: str = "Wisdom Map") -> st
             dark_mode=True,
             show_controls=True,
         )
-        with open(tmp_path, encoding="utf-8") as f:
-            html = f.read()
-    finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-    return html
+        return path.read_text(encoding="utf-8")
 
 
 if __name__ == "__main__":

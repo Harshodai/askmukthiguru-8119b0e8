@@ -402,6 +402,16 @@ export async function* sendMessageStreaming(
                 ? (meta.safety_notices as unknown[]).filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
                 : [],
               relatedClips: normalizeRelatedClips(meta.related_clips),
+              epistemicCategory:
+                typeof (meta.epistemic_category ?? meta.epistemicCategory) === 'string'
+                  ? String(meta.epistemic_category ?? meta.epistemicCategory)
+                  : null,
+              comprehensionRecovery:
+                meta.comprehension_recovery && typeof meta.comprehension_recovery === 'object'
+                  ? meta.comprehension_recovery
+                  : meta.comprehensionRecovery && typeof meta.comprehensionRecovery === 'object'
+                    ? meta.comprehensionRecovery
+                    : null,
             };
           } catch {
             // Ignore malformed done payload

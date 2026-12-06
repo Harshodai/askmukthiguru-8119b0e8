@@ -1,0 +1,72 @@
+# Disposable Redis/Celery transport for synthetic website URL intake.
+# Requires compose.evidence.yml for tmpfs PostgreSQL/PostgREST and Qdrant.
+services:
+  redis-test:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  web-ingest-gateway:
+    image: nginx:alpine
+    volumes:
+      - ./editorial_media_gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/rest/v1/"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      editorial-integration-rest:
+        condition: service_started
+
+  web-ingest-worker:
+    image: backend-backend:latest
+    entrypoint: [python, -m, tests.integration.celery_web_ingest_fixture_worker]
+    working_dir: /workspace/backend
+    environment: &web-ingest-env
+      CELERY_BROKER_URL: redis://redis-test:6379/5
+      REDIS_URL: redis://redis-test:6379/15
+      SUPABASE_URL: http://web-ingest-gateway:8000
+      SUPABASE_KEY: disposable-web-ingest-fixture-key
+      OPENROUTER_API_KEY: disposable-web-ingest-fixture-key
+      QDRANT_URL: http://qdrant:6333
+      DEFAULT_CORPUS_ID: web-ingest-real-broker-fixture
+      DEFAULT_TENANT_ID: web-ingest-real-broker-fixture
+      CANONICAL_EVIDENCE_DOCUMENT_INTAKE_ENABLED: "true"
+      CANONICAL_EVIDENCE_COLLECTION: web_ingest_governed_fixture
+      WEB_INGEST_FIXTURE_VERSION_KEY: web-ingest-fixture:version
+      WEB_INGEST_FIXTURE_FAIL_NEXT_KEY: web-ingest-fixture:fail-next
+      WEB_INGEST_FIXTURE_ATTEMPT_KEY: web-ingest-fixture:fetch-attempts
+      WEB_INGEST_BROKER_INTEGRATION: "1"
+      IS_PRODUCTION: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes: &web-ingest-volumes
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      redis-test:
+        condition: service_healthy
+      web-ingest-gateway:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+
+  web-ingest-tests:
+    image: backend-backend:latest
+    entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
+    command: [tests/integration/test_admin_web_ingest_real_broker.py]
+    working_dir: /workspace/backend
+    environment:
+      <<: *web-ingest-env
+    volumes: *web-ingest-volumes
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      web-ingest-worker:
+        condition: service_started

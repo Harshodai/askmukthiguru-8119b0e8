@@ -89,10 +89,16 @@ async def test_export_reads_every_scoped_page():
     query = db.table.return_value.select.return_value
     query.eq.return_value = query
     query.order.return_value = query
-    query.range.return_value = query
+    query.gt.return_value = query
+    query.limit.return_value = query
     query.execute.side_effect = [
-        SimpleNamespace(data=[{"signal_type": "understood"}] * 500),
+        SimpleNamespace(data=[], count=None),
+        SimpleNamespace(
+            data=[{"id": f"{index:040d}", "signal_type": "understood"} for index in range(500)]
+        ),
         SimpleNamespace(data=[]),
     ]
     assert len(await export_comprehension_signals(db, USER, "tenant")) == 500
-    assert [call.args for call in query.range.call_args_list] == [(0, 499), (500, 999)]
+    assert [call.args for call in query.gt.call_args_list] == [
+        ("id", "0000000000000000000000000000000000000499")
+    ]

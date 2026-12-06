@@ -146,7 +146,7 @@ class PipelineCoordinator:
             self._seed_turn_trace(trace, kwargs)
         try:
             result = await self._execute_stages(**kwargs)
-            self._emit_answer_outcome(result)
+            self._emit_answer_outcome(result, user_msg=kwargs.get("user_msg"))
             return result
         finally:
             if trace_token is not None:
@@ -191,7 +191,7 @@ class PipelineCoordinator:
             return
 
     @staticmethod
-    def _emit_answer_outcome(result: PipelineResult) -> None:
+    def _emit_answer_outcome(result: PipelineResult, user_msg: Any = None) -> None:
         try:
             from app.answer_outcome import build_answer_outcome, emit_answer_outcome
             from app.grounding import grounding_state_for
@@ -220,6 +220,8 @@ class PipelineCoordinator:
                     errored=result.route_decision in ("error", "timeout"),
                     stage_latencies_ms=stage_timings,
                     llm_calls=llm_calls,
+                    # Keyed digest, never the message: lets replay match the question.
+                    query_fingerprint=_query_token(user_msg) if isinstance(user_msg, str) else None,
                 ),
                 # NEW-SEC-1 (OPS-001): keyed to the posture (generated teaching
                 # not allowed), not to the bridge flag. With the bridge switched

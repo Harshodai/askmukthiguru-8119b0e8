@@ -284,56 +284,14 @@ def test_first_person_claims_yields_for_live_logistics_queries(monkeypatch):
     )
 
 
-def test_official_sitemap_fallback_parses_ekam_events(monkeypatch):
-    from unittest.mock import patch
-
+def test_official_sitemap_fallback_refuses_network_without_isolated_egress(monkeypatch):
     from services import web_search_service
 
-    web_search_service._SITEMAP_CACHE.clear()
-    ddg_202_html = b"<html><body><title>DuckDuckGo</title></body></html>"
-    sitemap_xml = (
-        b'<?xml version="1.0" encoding="UTF-8"?>'
-        b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-        b"<url><loc>https://www.ekam.org/oneness-health-festival-sep-2026-facts-resources</loc></url>"
-        b"<url><loc>https://www.ekam.org/guru-darshan-facts</loc></url>"
-        b"</urlset>"
-    )
-    page_html = (
-        b"<html><head><title>Guru Darshan Facts | Ekam</title>"
-        b'<meta name="description" content="Official schedule and registration details at Ekam." />'
-        b"</head></html>"
-    )
+    def refuse_network(*args, **kwargs):
+        raise AssertionError("sitemap fallback attempted network access")
 
-    class _FakeResp:
-        def __init__(self, body: bytes):
-            self._body = body
-
-        def read(self, _n: int = -1) -> bytes:
-            return self._body
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    def _fake_urlopen(req, timeout=10):
-        url = getattr(req, "full_url", str(req))
-        if "duckduckgo.com" in url:
-            return _FakeResp(ddg_202_html)
-        if "sitemap.xml" in url:
-            return _FakeResp(sitemap_xml)
-        return _FakeResp(page_html)
-
-    with patch.object(web_search_service, "urlopen", side_effect=_fake_urlopen):
-        results = web_search_service.DuckDuckGoProvider._ddg_html_sync_search(
-            "(site:ekam.org OR site:theonenessmovement.org) Guru Darshan upcoming events",
-            5,
-        )
-
-    assert len(results) >= 1
-    assert any("ekam.org/" in r["url"] for r in results)
-    assert any("Guru Darshan Facts | Ekam" in r["title"] for r in results)
+    monkeypatch.setattr(web_search_service, "urlopen", refuse_network)
+    assert web_search_service._official_sitemap_sync_search("guru events", 5) == []
 
 
 @pytest.mark.asyncio

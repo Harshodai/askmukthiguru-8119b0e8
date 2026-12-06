@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from postgrest import SyncPostgrestClient
 from postgrest.exceptions import APIError
+from qdrant_client import QdrantClient
 
 from app import telemetry_db
 from app.api import canonical_memory, memory
@@ -20,6 +21,7 @@ from app.dependencies import get_container_async
 from domain.evidence_contract import CanonicalEvidenceRecord
 from services.auth_service import SupabaseAuthStrategy
 from services.cache.memory_adapter import InMemoryCacheAdapter
+from services.canonical_memory.vector_index import CanonicalMemoryVectorIndex
 from services.evidence_governance import EvidenceGovernanceStore
 from services.memory_outbox import MemoryOutbox
 from services.seeker.consent import comprehension_diversity_signals
@@ -29,6 +31,27 @@ pytestmark = pytest.mark.skipif(
     os.getenv("SEEKER_POSTGREST_FIXTURE") != "editorial-integration",
     reason="requires the isolated synthetic consent fixture",
 )
+
+
+@pytest.mark.asyncio
+async def test_canonical_memory_erasure_preserves_other_user_in_real_qdrant():
+    collection = f"seeker_erasure_fixture_{uuid.uuid4().hex}"
+    user, unrelated_user = str(uuid.uuid4()), str(uuid.uuid4())
+    ids = [str(uuid.uuid4()) for _ in range(3)]
+    client = QdrantClient(url="http://qdrant:6333")
+    try:
+        index = CanonicalMemoryVectorIndex(collection=collection, qdrant_client=client)
+        index.ensure_collection()
+        vector = [1.0] + [0.0] * 1023
+        await index.upsert(user, ids[0], vector, "belief", tenant_id="fixture-a")
+        await index.upsert(user, ids[1], vector, "belief", tenant_id="fixture-b")
+        await index.upsert(unrelated_user, ids[2], vector, "belief", tenant_id="fixture-a")
+
+        assert await index.delete_all_user(user, all_tenants=True) == 2
+        assert [str(point.id) for point in client.retrieve(collection, ids)] == [ids[2]]
+        assert await index.delete_all_user(user, all_tenants=True) == 0
+    finally:
+        client.close()
 
 
 def test_feedback_http_lifecycle(monkeypatch):

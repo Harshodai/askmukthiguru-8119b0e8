@@ -150,6 +150,7 @@ LiteralStatus = str
 @dataclass(frozen=True)
 class HarnessConfig:
     store_timeout_s: float = 5.0
+    qdrant_configured: bool = True
     rrf_k0: int = 60
     qdrant_weight: float = 1.0
     memgraph_weight: float = 0.75
@@ -165,6 +166,14 @@ class HarnessConfig:
     ontology_version: str = "v1"
     model_version: str = "retrieval_only"
     prompt_version: str = "v1"
+    vector_only: bool = False
+    allowed_teachers: tuple[str, ...] = ()
+    allow_unattributed: bool = False
+    strict_teacher_registry: bool = False
+    # Why: for a non-default (non-P&K) tenant the tenant+corpus filter is the isolation
+    # boundary. Bounding an unscoped query to the P&K registry (gurus.yaml) would hide
+    # every span of such a tenant, so the caller opts out of that P&K bound explicitly.
+    tenant_scoped_teachers: bool = False
 
 
 class UnifiedEvidenceHarness:
@@ -233,8 +242,10 @@ class UnifiedEvidenceHarness:
 
         plan: RetrievalPlan = plan_retrieval(understanding)
         eff_teacher = teacher_scope or understanding.teacher_scope or plan.teacher_scope
-        use_memgraph = research_mode or ("memgraph" in plan.adapters and plan.graph_depth > 0)
-        use_okf = research_mode or "okf" in plan.adapters
+        use_memgraph = not self._config.vector_only and (
+            research_mode or ("memgraph" in plan.adapters and plan.graph_depth > 0)
+        )
+        use_okf = not self._config.vector_only and (research_mode or "okf" in plan.adapters)
         effective_top_k = max(self._config.vector_top_k, plan.top_k) if plan.top_k > 0 else 0
         effective_rerank = (
             max(self._config.rerank_depth, plan.rerank_depth) if plan.rerank_depth > 0 else 0
@@ -259,9 +270,75 @@ class UnifiedEvidenceHarness:
         # Reserve part of the request budget for checking the successful lanes
         # against the registry when another discovery store times out.
         discovery_deadline = deadline - min(1.0, self._config.store_timeout_s / 3)
-        teacher = None if eff_teacher == "both" else eff_teacher
+        raw_teacher = (eff_teacher or "").strip().lower()
+        allowed_list = [
+            t.strip().lower()
+            for t in self._config.allowed_teachers
+            if isinstance(t, str)
+            and t.strip()
+            and t.strip().lower() not in {"both", "all", "shared", "unattributed"}
+        ]
+        teacher: str | None = None
+        teacher_ids: list[str] | None = None
+        if raw_teacher in {"both", "all", ""}:
+            if allowed_list:
+                teacher_ids = list(dict.fromkeys(allowed_list))
+            elif (
+                teacher_scope is not None and teacher_scope.strip().lower() in {"both", "all"}
+            ) or self._config.strict_teacher_registry:
+                # ADR G2 / G13: never silently drop explicit wildcard teacher filters
+                # into unfiltered cross-guru retrieval.
+                return EpistemicResponsePackage(
+                    query=query,
+                    status="abstained",
+                    abstain_reason="ambiguous_teacher_scope",
+                    retrieval_strategy="refused_wildcard_teacher_scope",
+                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    trace=[*trace, "abstain:ambiguous_teacher_scope"],
+                )
+            elif not self._config.tenant_scoped_teachers:
+                from services.guru_registry import registered_teacher_ids, shared_attribution
+
+                primary_shared, _ = shared_attribution()
+                bounded = [*registered_teacher_ids(), *([primary_shared] if primary_shared else [])]
+                teacher_ids = list(dict.fromkeys(t.strip().lower() for t in bounded if t))
+                if not teacher_ids:
+                    return EpistemicResponsePackage(
+                        query=query,
+                        status="abstained",
+                        abstain_reason="ambiguous_teacher_scope",
+                        retrieval_strategy="refused_wildcard_teacher_scope",
+                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                        trace=[*trace, "abstain:ambiguous_teacher_scope"],
+                    )
+        else:
+            from services.guru_registry import canonical_guru_id
+
+            resolved_teacher = canonical_guru_id(raw_teacher)
+            if self._config.strict_teacher_registry and resolved_teacher is None:
+                return EpistemicResponsePackage(
+                    query=query,
+                    status="abstained",
+                    abstain_reason="unknown_teacher_scope",
+                    retrieval_strategy="refused_unknown_teacher_scope",
+                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    trace=[*trace, "abstain:unknown_teacher_scope"],
+                )
+            teacher = resolved_teacher or raw_teacher
+            if allowed_list and teacher not in set(allowed_list):
+                return EpistemicResponsePackage(
+                    query=query,
+                    status="abstained",
+                    abstain_reason="teacher_outside_allowed_scope",
+                    retrieval_strategy="refused_disallowed_teacher_scope",
+                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    trace=[*trace, "abstain:teacher_outside_allowed_scope"],
+                )
+
         calls: dict[str, Callable[[], list[EvidenceCandidate]]] = {}
-        if self._qdrant is None or not query_dense:
+        if not self._config.qdrant_configured:
+            degraded.append("qdrant:unconfigured")
+        elif self._qdrant is None or not query_dense:
             degraded.append("qdrant:unavailable")
         else:
             calls["qdrant"] = partial(
@@ -269,6 +346,7 @@ class UnifiedEvidenceHarness:
                 query_dense=query_dense,
                 query_sparse=query_sparse,
                 teacher_id=teacher,
+                teacher_ids=teacher_ids,
                 source_types=source_types,
                 limit=effective_top_k,
                 require_licensed=self._config.require_licensed,
@@ -284,6 +362,7 @@ class UnifiedEvidenceHarness:
                     concepts_seed,
                     limit=self._config.graph_limit,
                     teacher_id=teacher,
+                    teacher_ids=teacher_ids,
                     raise_on_error=True,
                 )
                 # A concept edge can lose its review while its release stays active.
@@ -292,11 +371,33 @@ class UnifiedEvidenceHarness:
         if use_okf:
             if self._okf is None or not query_dense:
                 degraded.append("okf:unavailable")
+            elif teacher_ids and len(teacher_ids) > 1:
+
+                def _search_okf_multi(
+                    tids: list[str] | None = None,
+                ) -> list[EvidenceCandidate]:
+                    if tids is None:
+                        tids = list(teacher_ids)
+                    merged: list[EvidenceCandidate] = []
+                    for tid in tids:
+                        merged.extend(
+                            self._okf.search(  # type: ignore[union-attr]
+                                query_dense=query_dense,
+                                teacher_id=tid,
+                                limit=self._config.okf_limit,
+                                include_unverified=False,
+                                raise_on_error=True,
+                            )
+                        )
+                    merged.sort(key=lambda c: c.retrieval_score or 0.0, reverse=True)
+                    return merged[: self._config.okf_limit]
+
+                calls["okf"] = _search_okf_multi
             else:
                 calls["okf"] = partial(
                     self._okf.search,
                     query_dense=query_dense,
-                    teacher_id=teacher,
+                    teacher_id=teacher or (teacher_ids[0] if teacher_ids else None),
                     limit=self._config.okf_limit,
                     include_unverified=False,
                     raise_on_error=True,
@@ -304,6 +405,10 @@ class UnifiedEvidenceHarness:
         ranked_lists: dict[str, list[EvidenceCandidate]] = _read_lanes(
             calls, discovery_deadline, degraded
         )
+
+        qdrant_mode = getattr(self._qdrant, "last_retrieval_mode", None)
+        if isinstance(qdrant_mode, str) and qdrant_mode and qdrant_mode != "unqueried":
+            trace.append(f"qdrant_mode:{qdrant_mode}")
 
         trace.append("retrieve:" + ",".join(f"{k}={len(v)}" for k, v in ranked_lists.items()))
 
@@ -325,6 +430,8 @@ class UnifiedEvidenceHarness:
                         self._memgraph.expand_from_evidence_ids,
                         seed_ids,
                         limit=self._config.graph_limit,
+                        teacher_id=teacher,
+                        teacher_ids=teacher_ids,
                         raise_on_error=True,
                     )
                 },
@@ -388,9 +495,14 @@ class UnifiedEvidenceHarness:
             ):
                 rejected.append(f"{hit.evidence_id}:unregistered_or_stale")
                 continue
+            allowed_teacher_set = set(teacher_ids) if teacher_ids else None
+            item_teacher = (item.teacher_id or "").strip().lower()
+            unattributed = not item_teacher or item_teacher in {"unattributed", "both", "all"}
             if (
                 item.rights_status != "licensed"
-                or (teacher and item.teacher_id != teacher)
+                or (not self._config.allow_unattributed and unattributed)
+                or (teacher and item_teacher != teacher)
+                or (allowed_teacher_set is not None and item_teacher not in allowed_teacher_set)
                 or (self._config.require_speaker_verified and not item.speaker_verified)
                 or (source_types and item.source_type not in source_types)
             ):
@@ -430,6 +542,8 @@ class UnifiedEvidenceHarness:
                 unconfigured.add("memgraph:unavailable")
             if self._okf is None:
                 unconfigured.add("okf:unavailable")
+            if ranked_lists:
+                unconfigured.add("qdrant:unconfigured")
             failed = any(lane not in unconfigured for lane in degraded)
             return EpistemicResponsePackage(
                 query=query,
@@ -495,17 +609,80 @@ class UnifiedEvidenceHarness:
         items: list[EvidenceCandidate],
         strategy: str,
     ) -> dict[str, Any]:
+        qdrant_mode = getattr(self._qdrant, "last_retrieval_mode", None)
+        retrieval_cfg: dict[str, Any] = {
+            "strategy": strategy,
+            "rrf_k0": self._config.rrf_k0,
+            "vector_top_k": self._config.vector_top_k,
+            "rerank_depth": self._config.rerank_depth,
+        }
+        if isinstance(qdrant_mode, str) and qdrant_mode:
+            retrieval_cfg["qdrant_retrieval_mode"] = qdrant_mode
         return {
             "evidence_ids": [ev.evidence_id for ev in items],
             "source_versions": {ev.evidence_id: ev.source_version for ev in items},
             "corpus_version": self._config.corpus_version,
             "ontology_version": self._config.ontology_version,
-            "retrieval_config": {
-                "strategy": strategy,
-                "rrf_k0": self._config.rrf_k0,
-                "vector_top_k": self._config.vector_top_k,
-                "rerank_depth": self._config.rerank_depth,
-            },
+            "retrieval_config": retrieval_cfg,
             "model_version": self._config.model_version,
             "prompt_version": self._config.prompt_version,
         }
+
+
+def build_governed_evidence_harness(
+    *,
+    qdrant_client: Any,
+    memgraph_driver: Any,
+    db_client: Any | None = None,
+    collection: str,
+    tenant_id: str,
+    corpus_id: str,
+    resolve_candidates: Callable[[list[str]], dict[str, EvidenceCandidate]] | None = None,
+    config: HarnessConfig | None = None,
+    expected_embedding_model: str | None = None,
+    expected_embedding_dimension: int | None = None,
+    include_okf_projection: bool = False,
+) -> UnifiedEvidenceHarness:
+    """Construct the canonical multi-store UnifiedEvidenceHarness (OPEN-ENG-19).
+
+    Consolidates adapter construction across runtime serving paths so Qdrant,
+    Memgraph, and OKF share identical `(tenant_id, corpus_id)` scoping and
+    embedding-profile guards.
+    """
+    eff_collection = (collection or "").strip()
+    okf_adapter: GovernedOKFEvidenceAdapter | None = None
+    if include_okf_projection and db_client is not None:
+        okf_adapter = GovernedOKFEvidenceAdapter(
+            db_client,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
+            embedding_model=expected_embedding_model,
+        )
+    qdrant_adapter = (
+        QdrantEvidenceAdapter(
+            qdrant_client,
+            eff_collection,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
+            expected_embedding_model=expected_embedding_model,
+            expected_embedding_dimension=expected_embedding_dimension,
+        )
+        if qdrant_client is not None and eff_collection
+        else None
+    )
+    memgraph_adapter = (
+        MemgraphEvidenceAdapter(
+            memgraph_driver,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
+        )
+        if memgraph_driver is not None
+        else None
+    )
+    return UnifiedEvidenceHarness(
+        qdrant_adapter=qdrant_adapter,
+        memgraph_adapter=memgraph_adapter,
+        okf_adapter=okf_adapter,
+        resolve_candidates=resolve_candidates,
+        config=config,
+    )

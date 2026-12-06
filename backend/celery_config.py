@@ -160,6 +160,17 @@ task_queues = (
 
 celery_app.conf.task_queues = task_queues
 
+# Connect trace-context/correlation-id propagation (26.9.3). Imported here, not in a task
+# module, so the API and beat processes (which only publish) get the publish-side hook too.
+from celery.signals import worker_process_init  # noqa: E402
+
+import app.workflow_telemetry  # noqa: E402,F401
+from app.observability import init_worker_observability  # noqa: E402
+
+# Install the TracerProvider in each worker child (26.9.3). Without it workflow_telemetry's
+# spans are no-ops in a deployed worker; the helper reuses the API's config path and never raises.
+worker_process_init.connect(init_worker_observability, weak=False)
+
 celery_app.conf.task_routes = {
     "tasks.ingest_tasks.orchestrate_ingestion": {"queue": "ingestion"},
     "tasks.ingest_tasks.ingest_document_task": {"queue": "ingestion"},

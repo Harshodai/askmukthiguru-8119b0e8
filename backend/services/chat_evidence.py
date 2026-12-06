@@ -16,13 +16,16 @@ from services.guru_registry import label_for
 logger = logging.getLogger(__name__)
 
 
-def _same_source(left: str, right: str) -> bool:
-    if not left or not right:
+def _same_source(left: object, right: str) -> bool:
+    if not isinstance(left, str) or not left or not right:
+        return False
+    try:
+        a, b = urlsplit(left), urlsplit(right)
+    except ValueError:
         return False
     if left == right:
         return True
     # First-person cards add a playback time to the canonical watch URL.
-    a, b = urlsplit(left), urlsplit(right)
     if {a.hostname, b.hostname} <= {"youtube.com", "www.youtube.com"}:
         if a.scheme == b.scheme == "https" and a.path == b.path == "/watch":
             a_ids, b_ids = parse_qs(a.query).get("v"), parse_qs(b.query).get("v")
@@ -31,6 +34,14 @@ def _same_source(left: str, right: str) -> bool:
 
 
 def _current(citation: dict, record: EvidenceCandidate, *, verbatim: bool) -> bool:
+    # When a citation names its source, that identity must be the registry's:
+    # a matching version number on a different source is not the same evidence.
+    if citation.get("source_id") is not None and citation["source_id"] != record.source_id:
+        return False
+    # ADR G8: a citation that names its tenant/corpus must name the registry row's.
+    for key in ("tenant_id", "corpus_id"):
+        if citation.get(key) is not None and citation[key] != record.provenance.get(key):
+            return False
     if (
         record.rights_status != "licensed"
         or citation.get("source_version") != record.source_version
@@ -59,50 +70,255 @@ def _current(citation: dict, record: EvidenceCandidate, *, verbatim: bool) -> bo
     )
 
 
+def _allowed_legacy_pnk_teachers() -> set[str]:
+    from services.guru_registry import label_for, shared_attribution
+
+    primary, shared_ids = shared_attribution()
+    allowed: set[str] = set()
+    for tid in [*shared_ids, *([primary] if primary else [])]:
+        if tid:
+            allowed.add(tid.strip().lower())
+            lbl = label_for(tid)
+            if lbl:
+                allowed.add(lbl.strip().lower())
+    return allowed
+
+
 def _canonical_evidence_enforced(items: list) -> bool:
     """Return True when PostgreSQL canonical_evidence validation must govern delivery.
 
     Enforced whenever a governed collection is configured, local canonical chat
-    is explicitly enabled, or any candidate/citation carries an ``evidence_id``.
-    When ``CANONICAL_EVIDENCE_COLLECTION`` is unprovisioned and the items are
-    legacy/shadow ``fp-context-v1`` spans without ``evidence_id``, serving
-    falls through to ``FPContextHarness`` and its integrity/speaker/rights gates
-    rather than rejecting 100% of production responses.
+    is explicitly enabled, any candidate/citation carries an ``evidence_id``, or
+    the active tenant/teacher is outside the frozen P&K legacy corpus (ADR G14).
     """
-    if (settings.canonical_evidence_collection or "").strip():
+    from services.evidence_adapters.qdrant_projection import governed_collection_name
+    from services.guru_registry import canonical_guru_id
+    from services.tenant_context import TenantContext
+
+    if governed_collection_name():
         return True
     if settings.canonical_chat_local_enabled:
         return True
-    return any(
-        isinstance(item, dict) and bool(str(item.get("evidence_id") or "").strip())
-        for item in items
+    default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    if TenantContext.is_explicit() and TenantContext.get().strip().lower() != default_tenant:
+        return True
+    allowed_pnk = _allowed_legacy_pnk_teachers()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("evidence_id") or "").strip():
+            return True
+        item_tenant = str(item.get("tenant_id") or "").strip().lower()
+        if item_tenant and item_tenant != default_tenant:
+            return True
+        for key in ("teacher_id", "guru_id"):
+            raw_t = str(item.get(key) or "").strip()
+            if not raw_t:
+                continue
+            canon = canonical_guru_id(raw_t)
+            if raw_t.lower() not in allowed_pnk and (canon is None or canon not in allowed_pnk):
+                return True
+        speaker = str(item.get("speaker") or "").strip()
+        if speaker and not speaker.lower().startswith("shared in "):
+            canon_sp = canonical_guru_id(speaker)
+            if canon_sp is not None and canon_sp not in allowed_pnk:
+                return True
+    return False
+
+
+def _legacy_scope() -> tuple[str, str]:
+    """Tenant/corpus the legacy (evidence_id-less) path is serving for right now."""
+    from services.first_person_scope import default_scope
+    from services.tenant_context import TenantContext
+
+    default_tenant, default_corpus = default_scope()
+    tenant = TenantContext.get().strip().lower() if TenantContext.is_explicit() else ""
+    return tenant or default_tenant, default_corpus
+
+
+def _governed_posture() -> bool:
+    """True under the repo's governed/production triggers (same ones used for scope guards).
+
+    ``multitenancy_guard_mode=enforce`` is the production tenancy posture; a configured
+    governed collection or local canonical chat likewise mean the registry is mandatory.
+    ``is_production`` is deliberately not used: it defaults True, which would make every
+    offline run fail closed.
+    """
+    from services.evidence_adapters.qdrant_projection import governed_collection_name
+
+    mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+    return (
+        mode == "enforce"
+        or bool(governed_collection_name())
+        or bool(settings.canonical_chat_local_enabled)
     )
 
 
-async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
-    """Check an entire set in one read. Partial validation cannot authorize an assembled answer."""
+def _bare_watch_url(clip: dict) -> str | None:
+    video_id = clip.get("video_id")
+    if isinstance(video_id, str) and video_id.strip():
+        return f"https://www.youtube.com/watch?v={video_id.strip()}"
+    return None
+
+
+def _fence_legacy_clips(clips: list[dict]) -> list[dict]:
+    """Canonical fence for clips WITHOUT an ``evidence_id`` (ADR G14, OPEN-ENG-35).
+
+    Why: these clips come from the frozen legacy P&K store, which has no per-span
+    registry row to resolve. Passing them through unexamined meant a source the
+    registry had since withdrawn or un-licensed kept being served. Two checks now
+    apply to every such clip, using the same tenant/corpus/rights/withdrawal facts
+    the canonical resolver uses:
+
+    1. Scope: a clip that names a tenant/corpus (G8) must name the active one.
+    2. Source: if the registry holds a release for the clip's source in the active
+       tenant+corpus, a live (active, not withdrawn, licensed) release must exist;
+       otherwise the clip is refused. A source the registry has never released is
+       still served under the legacy freeze (documented residual, see ADR 4.5): it
+       cannot be checked until the P&K corpus is registered.
+
+    Raises ``CanonicalRegistryUnavailable`` when the registry lookup itself fails,
+    so the caller can fail closed. With no registry client configured (dev, unit
+    tests) only the scope check applies, unless the governed/production posture is
+    on (``_governed_posture``), where a missing client fails closed too.
+    """
+    tenant, corpus = _legacy_scope()
+    in_scope: list[dict] = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            continue  # a non-dict candidate cannot be fenced, so it is never served
+        clip_tenant = str(clip.get("tenant_id") or "").strip().lower()
+        clip_corpus = str(clip.get("corpus_id") or "").strip()
+        if (clip_tenant and clip_tenant != tenant) or (clip_corpus and clip_corpus != corpus):
+            logger.warning("Legacy clip refused: outside the active tenant/corpus scope")
+            continue
+        in_scope.append(clip)
+    urls = sorted({u for u in (_bare_watch_url(c) for c in in_scope) if u})
+    if not urls:
+        return in_scope
+
+    from app.telemetry_db import _get_client
+
+    client = _get_client()
+    if client is None:
+        if _governed_posture():
+            # Production/governed posture: "no registry to ask" is an outage, not a pass.
+            _count_registry_unavailable("legacy_fence")
+            raise CanonicalRegistryUnavailable("canonical registry client not configured")
+        # Dev/offline only: nothing to consult, so only the scope check above applies.
+        logger.warning("Legacy source fence skipped: canonical registry client not configured")
+        return in_scope
+    try:
+        rows = (
+            client.table("source_releases")
+            .select("source_url,status,withdrawn_at,rights_status,tenant_id")
+            .in_("source_url", urls)
+            .eq("corpus_id", corpus)
+            .execute()
+            .data
+        )
+    except Exception as exc:  # noqa: BLE001 - re-raised as a typed, counted outage below
+        logger.warning("Legacy source fence lookup failed: %s", type(exc).__name__)
+        _count_registry_unavailable("legacy_fence")
+        raise CanonicalRegistryUnavailable("legacy source fence unavailable") from None
+    if not isinstance(rows, list):
+        _count_registry_unavailable("legacy_fence")
+        raise CanonicalRegistryUnavailable("malformed legacy source fence response")
+    registered: set[str] = set()
+    live: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("tenant_id") not in (None, tenant):
+            continue  # another tenant's release never decides this tenant's serving (I7)
+        if row.get("status") not in ("active", "superseded") and not row.get("withdrawn_at"):
+            continue  # pending/approved/rejected: not yet (or never) a serving decision
+        registered.add(row["source_url"])
+        if (
+            row.get("status") == "active"
+            and not row.get("withdrawn_at")
+            and row.get("rights_status") == "licensed"
+        ):
+            live.add(row["source_url"])
+    blocked = registered - live
+    return [c for c in in_scope if _bare_watch_url(c) not in blocked]
+
+
+CURRENT = "current"
+STALE_OR_WITHDRAWN = "stale_or_withdrawn"
+REGISTRY_UNAVAILABLE = "registry_unavailable"
+
+
+def _count_registry_unavailable(site: str) -> None:
+    """Count a registry outage; total so metrics can never change the fail-closed result."""
+    try:
+        from app.metrics import CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL
+
+        CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL.labels(site=site).inc()
+    except Exception:  # noqa: BLE001 - telemetry must not raise
+        logger.debug("registry-unavailable counter unavailable")
+
+
+async def citations_verdict(citations: list, *, verbatim: bool = False) -> str:
+    """Like ``citations_current`` but says WHY a set was refused.
+
+    Both refusals abstain; the split lets callers label an outage
+    ("canonical_evidence_unavailable" / system_unavailable) instead of reporting a
+    withdrawal, and lets operators alert on the outage alone.
+    """
     if not citations:
-        return True
+        return CURRENT
     if not _canonical_evidence_enforced(citations):
-        return all(isinstance(c, (dict, str)) for c in citations)
+        if not all(isinstance(c, (dict, str)) for c in citations):
+            return STALE_OR_WITHDRAWN
+        # ADR G14: legacy teaching citations (video-shaped, no evidence_id) get the
+        # same scope/withdrawal fence as freshly retrieved legacy clips, so a stale
+        # exact-cache hit cannot outlive a withdrawal. Other lanes (web, string
+        # citations) are not teaching evidence and are not fenced here.
+        legacy = [c for c in citations if isinstance(c, dict) and c.get("video_id")]
+        if legacy:
+            try:
+                kept = await asyncio.to_thread(_fence_legacy_clips, legacy)
+            except CanonicalRegistryUnavailable:
+                return REGISTRY_UNAVAILABLE
+            if len(kept) != len(legacy):
+                return STALE_OR_WITHDRAWN
+        return CURRENT
     if not all(isinstance(c, dict) for c in citations):
-        return False
+        return STALE_OR_WITHDRAWN
     ids = [c.get("evidence_id") for c in citations]
     if not all(isinstance(eid, str) and eid.strip() for eid in ids):
-        return False
+        return STALE_OR_WITHDRAWN
     try:
         records = await asyncio.wait_for(resolve_active_candidates(ids), timeout=3.0)
-        return all(
+        ok = all(
             eid in records
             and _current(c, records[eid], verbatim=verbatim or c.get("is_verbatim") is True)
             for c, eid in zip(citations, ids, strict=True)
         )
+        return CURRENT if ok else STALE_OR_WITHDRAWN
     except (EvidenceGovernanceUnavailable, TimeoutError, ValueError, TypeError):
         logger.warning("Canonical citation validation unavailable")
-        return False
+        _count_registry_unavailable("citations")
+        return REGISTRY_UNAVAILABLE
 
 
-async def filter_current_verbatim_clips(clips: list[dict]) -> list[dict]:
+async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
+    """Check an entire set in one read. Partial validation cannot authorize an assembled answer."""
+    return await citations_verdict(citations, verbatim=verbatim) == CURRENT
+
+
+class CanonicalRegistryUnavailable(RuntimeError):
+    """The canonical registry could not be read while filtering candidates.
+
+    Raised only when a caller opts in (``raise_on_unavailable=True``) so it can
+    abstain as ``canonical_evidence_unavailable`` (system_unavailable) instead
+    of telling the seeker no teaching exists. Found by the live outage matrix
+    run of 2026-12-04 (PostgREST down abstained as no_evidence).
+    """
+
+
+async def filter_current_verbatim_clips(
+    clips: list[dict], *, raise_on_unavailable: bool = False
+) -> list[dict]:
     """Filter candidate verbatim clips against canonical active/licensed PostgreSQL records.
 
     Pre-provisioned legacy/shadow corpora without ``evidence_id`` pass through
@@ -113,7 +329,12 @@ async def filter_current_verbatim_clips(clips: list[dict]) -> list[dict]:
     if not clips:
         return []
     if not _canonical_evidence_enforced(clips):
-        return list(clips)
+        try:
+            return await asyncio.to_thread(_fence_legacy_clips, list(clips))
+        except CanonicalRegistryUnavailable:
+            if raise_on_unavailable:
+                raise
+            return []
     ids: list[str] = []
     for clip in clips:
         if not isinstance(clip, dict):
@@ -127,6 +348,10 @@ async def filter_current_verbatim_clips(clips: list[dict]) -> list[dict]:
         records = await asyncio.wait_for(resolve_active_candidates(ids), timeout=3.0)
     except (EvidenceGovernanceUnavailable, TimeoutError, ValueError, TypeError):
         logger.warning("Canonical candidate filtering unavailable; failing closed")
+        _count_registry_unavailable("candidate_filter")
+        if raise_on_unavailable:
+            # Still fail closed (nothing is served); the caller labels the outage.
+            raise CanonicalRegistryUnavailable("canonical registry unavailable") from None
         return []
     kept: list[dict] = []
     for clip in clips:
@@ -138,17 +363,36 @@ async def filter_current_verbatim_clips(clips: list[dict]) -> list[dict]:
     return kept
 
 
-def filter_current_verbatim_clips_sync(clips: list[dict]) -> list[dict]:
-    """Synchronous bridge to ``filter_current_verbatim_clips`` for sync worker-thread pipelines."""
+def filter_current_verbatim_clips_sync(
+    clips: list[dict], *, raise_on_unavailable: bool = False
+) -> list[dict]:
+    """Synchronous bridge to ``filter_current_verbatim_clips`` for sync worker-thread pipelines.
+
+    ``raise_on_unavailable`` has the same meaning as on the async variant: the
+    registry outage surfaces as ``CanonicalRegistryUnavailable`` (still serving
+    nothing) so the caller can label it honestly.
+    """
     if not clips:
         return []
     if not _canonical_evidence_enforced(clips):
-        return list(clips)
+        # The legacy fence is a plain blocking read, so it is valid on or off an
+        # event loop (unlike the enforced path below, which needs one).
+        try:
+            return _fence_legacy_clips(list(clips))
+        except CanonicalRegistryUnavailable:
+            if raise_on_unavailable:
+                raise
+            return []
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(filter_current_verbatim_clips(clips))
+        return asyncio.run(
+            filter_current_verbatim_clips(clips, raise_on_unavailable=raise_on_unavailable)
+        )
     logger.warning("Sync canonical filter called on active event loop; failing closed")
+    if raise_on_unavailable:
+        # The check could not run here, which is an availability failure, not "no clip".
+        raise CanonicalRegistryUnavailable("sync canonical filter on active event loop")
     return []
 
 
@@ -254,16 +498,12 @@ async def queued_evidence_current(payload: dict, user: dict) -> bool:
 
 async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget_s):
     """Run the shared retrieval harness with the authenticated chat scope."""
+    import services.unified_evidence_harness as harness_module
     from app.dependencies import get_container
     from app.telemetry_db import _get_client
-    from services.evidence_adapters import (
-        MemgraphEvidenceAdapter,
-        QdrantEvidenceAdapter,
-    )
-    from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
+    from services.evidence_adapters.qdrant_projection import governed_collection_name
     from services.qdrant.utils import QdrantUtils
     from services.tenant_context import TenantContext
-    from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
     container = get_container()
     deadline = asyncio.get_running_loop().time() + budget_s
@@ -287,30 +527,51 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
         dense, sparse = [], None
 
     def resolve(ids):
-        return asyncio.run(resolve_active_candidates(ids, corpus_id=scope.corpus_id))
+        return asyncio.run(
+            resolve_active_candidates(
+                ids,
+                corpus_id=scope.corpus_id,
+                tenant_id=scope.tenant_id,
+                require_explicit_scope=True,
+            )
+        )
 
-    collection = settings.canonical_evidence_collection
+    collection = governed_collection_name()
     client = getattr(container, "qdrant_client", None)
     driver = getattr(container, "memgraph_driver", None)
-    okf = None
-    if dense and settings.canonical_evidence_okf_projection_enabled:
-        db = await asyncio.to_thread(_get_client)
-        if db is not None:
-            okf = GovernedOKFEvidenceAdapter(
-                db, tenant_id=scope.tenant_id, corpus_id=scope.corpus_id
+    include_okf = bool(dense and settings.canonical_evidence_okf_projection_enabled)
+    db = await asyncio.to_thread(_get_client) if include_okf else None
+    from services.guru_registry import registered_teacher_ids, shared_attribution
+
+    default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    allowed_teachers: tuple[str, ...] = ()
+    if str(getattr(scope, "tenant_id", "") or "").strip().lower() == default_tenant:
+        primary_shared, _ = shared_attribution()
+        allowed_teachers = tuple(
+            dict.fromkeys(
+                t.strip().lower()
+                for t in [*registered_teacher_ids(), *([primary_shared] if primary_shared else [])]
+                if t
             )
-    harness = UnifiedEvidenceHarness(
-        qdrant_adapter=QdrantEvidenceAdapter(
-            client, collection, tenant_id=scope.tenant_id, corpus_id=scope.corpus_id
         )
-        if client is not None and collection
-        else None,
-        memgraph_adapter=MemgraphEvidenceAdapter(driver, tenant_id=scope.tenant_id)
-        if driver is not None
-        else None,
-        okf_adapter=okf,
+    harness = harness_module.build_governed_evidence_harness(
+        qdrant_client=client,
+        memgraph_driver=driver,
+        db_client=db,
+        collection=collection,
+        tenant_id=scope.tenant_id,
+        corpus_id=scope.corpus_id,
         resolve_candidates=resolve,
-        config=HarnessConfig(store_timeout_s=max(0, deadline - asyncio.get_running_loop().time())),
+        config=harness_module.HarnessConfig(
+            store_timeout_s=max(0, deadline - asyncio.get_running_loop().time()),
+            qdrant_configured=bool(collection),
+            allowed_teachers=allowed_teachers,
+            # Why: only the default (P&K) tenant is bounded to the gurus.yaml registry
+            # above; any other tenant is isolated by its tenant+corpus scope instead.
+            tenant_scoped_teachers=str(getattr(scope, "tenant_id", "") or "").strip().lower()
+            != default_tenant,
+        ),
+        include_okf_projection=include_okf,
     )
     with TenantContext.scope(scope.tenant_id):
         package = await asyncio.to_thread(
@@ -364,11 +625,16 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
         for conflict in package.source_discovery.get("potential_conflicts", [])
         if {conflict["evidence_a"], conflict["evidence_b"]} <= evidence_ids
     ]
+    retrieval_meta = getattr(package, "replay_provenance", None)
+    retrieval_cfg = (
+        retrieval_meta.get("retrieval_config", {}) if isinstance(retrieval_meta, dict) else {}
+    )
     trace = {
         "retrieval_strategy": package.retrieval_strategy,
         "degraded_stores": degraded + package.degraded_stores,
         "abstain_reason": package.abstain_reason,
         "retrieved_count": len(documents),
         "potential_source_conflicts": conflicts,
+        "qdrant_retrieval_mode": retrieval_cfg.get("qdrant_retrieval_mode"),
     }
     return documents, trace

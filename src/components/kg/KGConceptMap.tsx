@@ -616,16 +616,53 @@ export const KGConceptMap = ({
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
 
   const fetchSubgraph = useCallback(
-    async (q: string) => {
+    async (q: string, lifecycleSignal: AbortSignal) => {
+    // lifecycleSignal is aborted by the effect cleanup (query change or unmount), so a stale
+    // response can never overwrite state from the current request. A separate local controller
+    // carries the 8s timeout so a timeout (shown as an error) is distinguishable from a cancel (silent).
       setLoading(true);
       setError(null);
       setNeedsAuth(false);
-      let personal = false;
+      // Default to the personal-graph decision made from props so the catch path never mislabels
+      // a failed personal request as the general graph (personal data stays scoped to its owner).
+      let personal = scope === 'personal' || embedded;
+      let timedOut = false;
+      const controller = new AbortController();
+      const abortForLifecycle = () => controller.abort();
+      lifecycleSignal.addEventListener('abort', abortForLifecycle, { once: true });
+      // True when the result must be dropped. Throws on timeout so it surfaces as a visible error
+      // instead of a silent blank map.
+      const wasCancelled = () => {
+        if (lifecycleSignal.aborted) return true;
+        if (timedOut) throw new Error('Knowledge graph request timed out');
+        return controller.signal.aborted;
+      };
+      const timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 8000);
 
       try {
         const { endpoint } = getAIConfig();
         const baseUrl = (endpoint ?? '').replace(/\/api\/chat\/?$/, '');
-        const token = await getAccessToken();
+        // Token acquisition can hang; race it against the abort signal so the timeout also covers it.
+        const token = await new Promise<string | undefined>((resolve, reject) => {
+          const onAbort = () => reject(
+            timedOut ? new Error('Knowledge graph request timed out') : new DOMException('Aborted', 'AbortError'),
+          );
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          getAccessToken().then(
+            (value) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve(value);
+            },
+            (reason) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              reject(reason);
+            },
+          );
+        });
+        if (wasCancelled()) return;
         const isPersonalScope = scope === 'personal' || embedded || (scope !== 'general' && Boolean(token));
         personal = isPersonalScope;
         setIsPersonal(personal);
@@ -634,14 +671,11 @@ export const KGConceptMap = ({
         const url = personal
           ? `${baseUrl}/api/kg/personal-subgraph?limit=50&query=${encodeURIComponent(effectiveQuery)}`
           : `${baseUrl}/api/kg/subgraph?query=${encodeURIComponent(effectiveQuery || 'beautiful state')}&limit=24`;
-
-        const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), 8000);
         const res = await fetch(url, {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           signal: controller.signal,
         });
-        window.clearTimeout(timeoutId);
+        if (wasCancelled()) return;
 
         if (res.status === 401 || res.status === 403) {
           setData(null);
@@ -652,6 +686,7 @@ export const KGConceptMap = ({
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as Subgraph;
+        if (wasCancelled()) return;
 
         if (!json.nodes || json.nodes.length === 0) {
           setData(null);
@@ -667,6 +702,9 @@ export const KGConceptMap = ({
         setData({ ...json, ...dedupeSubgraph(json) });
         setSelectedNodeId(null);
       } catch (err) {
+        // A superseded query or unmounted map must not overwrite the state from
+        // the current request. Timeout aborts remain visible as an ordinary error.
+        if (lifecycleSignal.aborted) return;
         const message = err instanceof Error ? err.message : String(err);
         console.warn('[Wisdom Map] live graph unavailable', message);
         setData(null);
@@ -680,14 +718,21 @@ export const KGConceptMap = ({
           setError(t('kg.errorLoading', "Couldn't load teachings right now."));
         }
       } finally {
-        setLoading(false);
+        // Cleanup always runs; loading is cleared only for the live request so a superseded one
+        // cannot flip the spinner off while the newer request is still in flight.
+        window.clearTimeout(timeoutId);
+        lifecycleSignal.removeEventListener('abort', abortForLifecycle);
+        if (!lifecycleSignal.aborted) setLoading(false);
       }
     },
     [t, scope, embedded],
   );
 
   useEffect(() => {
-    void fetchSubgraph(submitted);
+    // One controller per effect run: cleanup aborts the previous query's request on change/unmount.
+    const lifecycleController = new AbortController();
+    void fetchSubgraph(submitted, lifecycleController.signal);
+    return () => lifecycleController.abort();
   }, [submitted, fetchSubgraph]);
 
   const flowNodes = useMemo(() => (data ? layoutGraph(data) : []), [data]);
@@ -1071,10 +1116,10 @@ export const KGConceptMap = ({
               </ReactFlow>
               )}
 
-              {/* Mobile Drawer on click */}
+              {/* Embedded maps have no desktop sidebar, so keep their drawer at every width. */}
               {selectedNode && (
                 <div
-                  className="absolute inset-x-3 bottom-3 z-20 max-h-[80%] overflow-y-auto rounded-3xl border border-white/15 bg-black/90 p-5 text-white shadow-2xl backdrop-blur-xl xl:hidden"
+                  className={`absolute inset-x-3 bottom-3 z-20 max-h-[80%] overflow-y-auto rounded-3xl border border-white/15 bg-black/90 p-5 text-white shadow-2xl backdrop-blur-xl ${embedded ? '' : 'xl:hidden'}`}
                   data-kg-detail
                   tabIndex={-1}
                   onKeyDown={(event) => { if (event.key === 'Escape') closeDetails(); }}
@@ -1111,7 +1156,7 @@ export const KGConceptMap = ({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      onClick={() => setSelectedNodeId(null)}
+                      onClick={closeDetails}
                       className="min-h-10 min-w-10 shrink-0 text-white/70 hover:bg-white/10 hover:text-white"
                       aria-label={t('kg.closeDetails', 'Close node details')}
                     >
@@ -1131,6 +1176,17 @@ export const KGConceptMap = ({
                         source={selectedNode.data.sourceRef}
                         className="text-white/80 hover:text-white"
                       />
+                    </div>
+                  )}
+
+                  {selectedConnections.length > 0 && (
+                    <div className="mt-3 text-xs">
+                      <h4 className="font-semibold">{t('kg.relationships')}</h4>
+                      <ul className="mt-1 space-y-1 text-white/80">
+                        {selectedConnections.map((connection) => (
+                          <li key={connection.id}>{connection.label} · {connection.relation}</li>
+                        ))}
+                      </ul>
                     </div>
                   )}
 

@@ -523,6 +523,20 @@ class Settings(BaseSettings):
     # read at the orchestrator's only entry point so enabling it later is an explicit act.
     # Env: SPECULATIVE_GENERATION_ENABLED.
     speculative_generation_enabled: bool = False
+    # Isolated media sandbox (design 2026-12-05 s2). Read at require_isolated_media_processing(),
+    # the one gate every ffprobe/ffmpeg decode passes through. False keeps the old hard refusal of
+    # video upload and local-WAV ingestion; True routes every decode through the network-less
+    # sandbox container and never falls back to in-process ffmpeg. Env: MEDIA_SANDBOX_ENABLED
+    # (plus MEDIA_SANDBOX_INBOX_DIR / MEDIA_SANDBOX_OUTBOX_DIR, read by the client factory).
+    media_sandbox_enabled: bool = False
+    media_sandbox_inbox_dir: str = ""
+    media_sandbox_outbox_dir: str = ""
+    # Egress gateway attestation (design 2026-12-05 s1.6). Empty role/URL = not isolated, so
+    # every remote fetch refuses (fail closed). Env: EGRESS_ROLE, EGRESS_GATEWAY_URL,
+    # EGRESS_ATTESTATION_TTL_S (0 disables the positive-result cache).
+    egress_role: str = ""
+    egress_gateway_url: str = ""
+    egress_attestation_ttl_s: float = Field(default=60.0, ge=0)
     first_person_llm_fallback_enabled: bool = False
     # Mode 2 Grounded Synthesis (2026-11-23): when True and first_person_llm_fallback_enabled
     # is True, eligible speech spans from FirstPersonBridgeStage may be synthesized with
@@ -884,7 +898,13 @@ class Settings(BaseSettings):
 
     # --- Qdrant ---
     canonical_evidence_collection: str = ""
+    canonical_evidence_sparse_enabled: bool = False
     canonical_evidence_document_intake_enabled: bool = False
+    # Governed PDF upload (default off). Needs document intake on and a storage dir; the dir is a
+    # local filesystem path because Railway has no object bucket yet (recorded gap, not hosted).
+    canonical_pdf_intake_enabled: bool = False
+    canonical_pdf_storage_dir: str = ""
+    canonical_pdf_parse_timeout_s: int = 60
     canonical_evidence_timed_caption_intake_enabled: bool = False
     canonical_evidence_okf_projection_enabled: bool = False
     canonical_evidence_memgraph_projection_enabled: bool = False
@@ -1207,6 +1227,10 @@ class Settings(BaseSettings):
     # Enable explicitly with ENABLE_SCHEDULED_YOUTUBE_SYNC=true after setting
     # an operational budget and monitoring plan.
     enable_scheduled_youtube_sync: bool = False
+    # No URL or tenant is selected implicitly. Enabling weekly synchronization
+    # requires an exact playlist URL and an owner-approved ingestion tenant.
+    scheduled_youtube_sync_playlist_url: str = ""
+    scheduled_youtube_sync_tenant_id: str = ""
 
     # --- YouTube Cookie & Runtime Paths (macOS cookie extraction) ---
     # Override with YOUTUBE_COOKIES_PATH in .env to point to a custom cookies.txt location.
@@ -1315,7 +1339,8 @@ class Settings(BaseSettings):
     llm_queue_maxsize: int = 150
 
     # --- Server ---
-    host: str = "0.0.0.0"
+    # Container HTTP ingress requires a bind on all container interfaces.
+    host: str = "0.0.0.0"  # nosec B104
     port: int = 8000
     cors_origins: str = "http://localhost:5173,http://localhost:8080,http://localhost:3000"
     # --- Security ---

@@ -104,8 +104,16 @@ class GovernedMemgraphProjection:
             tx.run(_WITHHOLD_PROJECTION, projection_key=projection_key).consume()
             return
 
+        provenance = candidate.get("provenance") if isinstance(candidate, dict) else None
+        raw_corpus_id = snapshot.get("corpus_id") or (
+            provenance.get("corpus_id") if isinstance(provenance, dict) else None
+        )
+        if not isinstance(raw_corpus_id, str) or not raw_corpus_id.strip():
+            raise ValueError("Memgraph projection snapshot is missing corpus_id")
+
         source = {
             "tenant_id": snapshot["tenant_id"],
+            "corpus_id": raw_corpus_id.strip(),
             "release_id": snapshot["release_id"],
             "source_id": candidate["source_id"],
             "source_version": candidate["source_version"],

@@ -21,20 +21,25 @@ import socket
 import threading
 import urllib.parse
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC
 from pathlib import Path
 from typing import Any, Optional
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.config import settings
+from ingest.adaptive_chunking import AdaptiveChunker
 from ingest.boundary_chunker import chunk_with_contextual_headers
 from ingest.chunkers.youtube_chunker import chunk_youtube_transcript
 from ingest.cleaner import clean_transcript
+from ingest.corrector import TranscriptCorrector
 from ingest.deduplication import deduplicate_by_payload
 from ingest.handlers.checkpoint import IngestionCheckpoint
 from ingest.hyper_extract_adapter import enrich_text, is_eligible
 from ingest.image_loader import is_image_url, process_image_url
 from ingest.raptor import RaptorIndexer
+from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
 
 _INGESTION_NEO4J_DRIVER = None
 _INGESTION_NEO4J_DRIVER_LOCK = threading.Lock()
@@ -65,11 +70,71 @@ from services.whisper_local_service import (
 
 logger = logging.getLogger(__name__)
 
-from dataclasses import dataclass, field
-from datetime import UTC
 
-from ingest.adaptive_chunking import AdaptiveChunker
-from ingest.corrector import TranscriptCorrector
+def canonical_governed_video_id(url: object) -> str | None:
+    """Resolve a single YouTube video identity for governed caption intake."""
+    from app.security_utils import is_valid_youtube_url
+
+    if not isinstance(url, str) or not is_valid_youtube_url(url):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname
+            not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+            or parsed.fragment
+        ):
+            return None
+    except ValueError:
+        return None
+    video_pattern = r"[A-Za-z0-9_-]{11}"
+    if parsed.hostname == "youtu.be":
+        path_match = re.fullmatch(rf"/({video_pattern})/?", parsed.path)
+    elif parsed.path == "/watch":
+        video_ids = urllib.parse.parse_qs(parsed.query, keep_blank_values=True).get("v", [])
+        if len(video_ids) == 1 and re.fullmatch(video_pattern, video_ids[0]):
+            return video_ids[0]
+        return None
+    else:
+        path_match = re.fullmatch(rf"/(?:shorts|embed)/({video_pattern})/?", parsed.path)
+    return path_match.group(1) if path_match else None
+
+
+def _caption_rejection_coordinates(error: Any) -> dict[str, int]:
+    """Project exact integer cue coordinates into the rejection ledger shape."""
+    coordinates = {}
+    for source_key, target_key in (
+        ("cue_start_time_ms", "source_start_time_ms"),
+        ("cue_end_time_ms", "source_end_time_ms"),
+    ):
+        value = getattr(error, source_key, None)
+        if type(value) is int and -(2**63) <= value <= 2**63 - 1:
+            coordinates[target_key] = value
+    return coordinates
+
+
+def _persist_ingestion_rejection(client: Any, row: dict[str, Any]) -> None:
+    """Persist a policy rejection or fail closed under invariant X40."""
+    from ingest.quality_gate import RejectionLedgerPersistenceError
+
+    if client is None:
+        raise RejectionLedgerPersistenceError(
+            "ingestion rejected a source but the rejection ledger is unavailable"
+        )
+    try:
+        client.table("corpus_gate_rejections").insert(row).execute()
+    except Exception as error:
+        logger.error(
+            "Failed to persist corpus_gate_rejections in ingestion pipeline: %s",
+            type(error).__name__,
+        )
+        raise RejectionLedgerPersistenceError(
+            "ingestion rejected a source but could not persist its rejection ledger row"
+        ) from error
 
 
 class SafeIngestionAbort(Exception):
@@ -450,7 +515,7 @@ async def _okf_extract_for_video(video_id: str) -> None:
 
 from services.guru_registry import canonical_guru_id
 from services.provenance import classify_chunk_provenance
-from services.teacher_attribution import resolve_teacher_attribution
+from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID, resolve_teacher_attribution
 
 
 def is_url_safe(url: str) -> bool:
@@ -550,6 +615,44 @@ class IngestionPipeline:
             ollama_service=self._llm,
             qdrant_service=self._qdrant,
         )
+
+    async def _audit_source_quality(self, text: str, source_url: str, *, speaker: str = ""):
+        """Run the source gate and durably record every negative production verdict."""
+        result = await self._auditor.run(text, source_url, speaker=speaker)
+        if result.passed:
+            return result
+
+        from app.telemetry_db import _get_client
+        from ingest.quality_gate import RejectionLedgerPersistenceError
+
+        if not isinstance(source_url, str) or not source_url.strip():
+            raise RejectionLedgerPersistenceError(
+                "quality gate rejected source without a durable source identity"
+            )
+
+        tier = result.tier_reached
+        if isinstance(tier, bool) or not isinstance(tier, int) or tier not in (0, 1, 2, 3):
+            raise RejectionLedgerPersistenceError(
+                "quality gate rejected source with invalid tier provenance"
+            )
+        # Scorer reasons can contain prompt excerpts, provider exception text, or
+        # model-authored strings. Persist a stable code; diagnostics stay in logs
+        # where the caller can apply its existing redaction policy.
+        reason = "source_quality_rejected"
+        client = await asyncio.to_thread(_get_client)
+        await asyncio.to_thread(
+            _persist_ingestion_rejection,
+            client,
+            {
+                "source_url": source_url,
+                "chunk_index": None,
+                "gate_layer": f"quality_gate_tier_{tier}",
+                "gate_verdict": "rejected",
+                "reason": reason,
+                "gate_reason": reason,
+            },
+        )
+        return result
 
     async def _try_audio_transcribe_fallback(self, video_id: str) -> Optional[dict]:
         """Shared Tier-4 fallback: local audio download + transcription.
@@ -1004,6 +1107,22 @@ class IngestionPipeline:
 
         if is_yt and settings.canonical_evidence_timed_caption_intake_enabled:
             if not isinstance(tenant_id, str) or not tenant_id.strip():
+                from app.telemetry_db import _get_client
+
+                source_url = url
+                client = await asyncio.to_thread(_get_client)
+                await asyncio.to_thread(
+                    _persist_ingestion_rejection,
+                    client,
+                    {
+                        "source_url": source_url,
+                        "chunk_index": None,
+                        "gate_layer": "quality_gate_tier_1",
+                        "gate_verdict": "rejected",
+                        "reason": "missing_explicit_tenant",
+                        "gate_reason": "missing_explicit_tenant",
+                    },
+                )
                 raise SafeIngestionAbort(
                     "Canonical timed caption intake requires an explicit tenant"
                 )
@@ -1014,7 +1133,8 @@ class IngestionPipeline:
                     return {"status": "error", "message": "No videos found in playlist/channel"}
                 results = []
                 for video in videos:
-                    video_id = extract_video_id(video["url"])
+                    member_url = video.get("url") if isinstance(video, dict) else None
+                    video_id = canonical_governed_video_id(member_url)
                     if video_id:
                         results.append(
                             await self._ingest_timed_youtube(
@@ -1027,12 +1147,9 @@ class IngestionPipeline:
                         )
                     else:
                         results.append(
-                            {
-                                "status": "rejected",
-                                "message": "Could not extract video ID from URL",
-                                "source_url": video["url"],
-                                "chunks_indexed": 0,
-                            }
+                            await self._reject_invalid_timed_youtube_source(
+                                member_url if isinstance(member_url, str) else url
+                            )
                         )
                 successes = [result for result in results if result.get("status") == "success"]
                 failures = [result for result in results if result.get("status") != "success"]
@@ -1055,10 +1172,11 @@ class IngestionPipeline:
                         else {}
                     ),
                 }
-            if video_id := extract_video_id(url):
+            if video_id := canonical_governed_video_id(url):
                 return await self._ingest_timed_youtube(
                     video_id, tenant_id, tags, on_progress, allow_auto=not max_accuracy
                 )
+            return await self._reject_invalid_timed_youtube_source(url)
 
         if is_playlist_url(url) or is_channel_url(url):
             return await self._ingest_playlist(
@@ -1097,7 +1215,7 @@ class IngestionPipeline:
                     self._persist_raw_corpus(pdf_content_hash, url, text, "pdf")
 
                     # Data Quality Gate
-                    quality_res = await self._auditor.run(text, url)
+                    quality_res = await self._audit_source_quality(text, url)
                     if not quality_res.passed:
                         return {
                             "status": "rejected",
@@ -1119,6 +1237,14 @@ class IngestionPipeline:
                         on_progress=on_progress,
                         tags=tags,
                     )
+                except WebFetchEgressUnavailable:
+                    return {
+                        "status": "rejected",
+                        "classification": "source_egress_unavailable",
+                        "message": "Source fetching is temporarily unavailable.",
+                        "chunks_indexed": 0,
+                        "summaries_created": 0,
+                    }
                 except Exception as e:
                     logger.error(f"PDF Ingestion failed for {url}: {e}")
                     return {
@@ -1149,7 +1275,7 @@ class IngestionPipeline:
                         raise ValueError("Scraped web page contains no readable text")
 
                     # Data Quality Gate
-                    quality_res = await self._auditor.run(text, url)
+                    quality_res = await self._audit_source_quality(text, url)
                     if not quality_res.passed:
                         return {
                             "status": "rejected",
@@ -1171,6 +1297,14 @@ class IngestionPipeline:
                         on_progress=on_progress,
                         tags=tags,
                     )
+                except WebFetchEgressUnavailable:
+                    return {
+                        "status": "rejected",
+                        "classification": "source_egress_unavailable",
+                        "message": "Source fetching is temporarily unavailable.",
+                        "chunks_indexed": 0,
+                        "summaries_created": 0,
+                    }
                 except Exception as e:
                     logger.error(f"Web scraping failed for {url}: {e}")
                     return {
@@ -1186,6 +1320,31 @@ class IngestionPipeline:
                     "chunks_indexed": 0,
                     "summaries_created": 0,
                 }
+
+    @staticmethod
+    async def _reject_invalid_timed_youtube_source(source_url: str) -> dict:
+        from app.telemetry_db import _get_client
+
+        client = await asyncio.to_thread(_get_client)
+        reason = "invalid_source_video_identifier"
+        await asyncio.to_thread(
+            _persist_ingestion_rejection,
+            client,
+            {
+                "source_url": source_url,
+                "chunk_index": None,
+                "gate_layer": "quality_gate_tier_1",
+                "gate_verdict": "rejected",
+                "reason": reason,
+                "gate_reason": reason,
+            },
+        )
+        return {
+            "status": "rejected",
+            "message": "Could not extract video ID from URL",
+            "source_url": source_url,
+            "chunks_indexed": 0,
+        }
 
     async def _ingest_timed_youtube(
         self,
@@ -1240,10 +1399,9 @@ class IngestionPipeline:
                 "gate_verdict": "rejected",
                 "reason": reason,
                 "gate_reason": reason,
+                **_caption_rejection_coordinates(error),
             }
-            await asyncio.to_thread(
-                client.table("corpus_gate_rejections").insert(rejection).execute
-            )
+            await asyncio.to_thread(_persist_ingestion_rejection, client, rejection)
             return {
                 "status": "rejected",
                 "message": str(error),
@@ -1331,7 +1489,7 @@ class IngestionPipeline:
 
         # Data Quality Gate
         self._notify(on_progress, "Auditing content quality...", 0.4)
-        quality_res = await self._auditor.run(clean_text, url, speaker=video_speaker)
+        quality_res = await self._audit_source_quality(clean_text, url, speaker=video_speaker)
         if not quality_res.passed:
             return {
                 "status": "rejected",
@@ -1486,11 +1644,15 @@ class IngestionPipeline:
         testing against a non-default collection without affecting live traffic.
         """
 
-        if (
-            settings.canonical_evidence_document_intake_enabled
-            and not qdrant_collection
-            and content_type == "document"
+        if qdrant_collection is not None and (
+            settings.is_production or settings.canonical_evidence_document_intake_enabled
         ):
+            raise SafeIngestionAbort("Production or canonical intake forbids collection overrides")
+        if settings.canonical_evidence_document_intake_enabled:
+            if content_type != "document":
+                raise SafeIngestionAbort(
+                    "Canonical intake does not support this raw text content type"
+                )
             if not isinstance(tenant_id, str) or not tenant_id.strip():
                 raise SafeIngestionAbort("Canonical document intake requires an explicit tenant")
             tenant_id = tenant_id.strip()
@@ -1618,7 +1780,7 @@ class IngestionPipeline:
 
         # Quality Gate
         self._notify(on_progress, "Auditing content quality...", 0.15)
-        quality_res = await self._auditor.run(clean_text, source_url)
+        quality_res = await self._audit_source_quality(clean_text, source_url)
         if not quality_res.passed:
             return {
                 "status": "rejected",
@@ -1914,7 +2076,9 @@ class IngestionPipeline:
         raw_text = await self._corrector.correct_transcript(sanitized_text, url)
 
         self._notify(on_progress, "Auditing content quality...", 0.2)
-        quality_res = await self._auditor.run(raw_text, url, speaker=result.get("speaker", ""))
+        quality_res = await self._audit_source_quality(
+            raw_text, url, speaker=result.get("speaker", "")
+        )
 
         if not quality_res.passed:
             return {
@@ -2248,7 +2412,7 @@ class IngestionPipeline:
         # Fix: enhanced path skipped this entirely — only the deterministic
         # pre-filter ran. Same 3-tier gate as _ingest_video() for parity.
         self._notify(on_progress, "Auditing content quality...", 0.32)
-        quality_res = await self._auditor.run(raw_text, url, speaker=enhanced_speaker)
+        quality_res = await self._audit_source_quality(raw_text, url, speaker=enhanced_speaker)
         if not quality_res.passed:
             return {
                 "status": "rejected",
@@ -2723,7 +2887,7 @@ class IngestionPipeline:
                 # Fix: self._auditor is a DataQualityGate (no audit_transcript method) —
                 # this raised AttributeError on every playlist video, silently swallowed
                 # by the broad except below. Use the same .run() gate as _ingest_video().
-                quality_res = await self._auditor.run(raw_text, video["url"])
+                quality_res = await self._audit_source_quality(raw_text, video["url"])
                 if not quality_res.passed:
                     errors.append(
                         {
@@ -2760,6 +2924,9 @@ class IngestionPipeline:
                     use_boundary=max_accuracy,
                 )
                 if not chunks:
+                    # A video that yields no chunks was NOT ingested; silently
+                    # skipping it let the batch report full success (§26.4.5).
+                    errors.append({"url": video["url"], "error": "No chunks produced"})
                     continue
 
                 final_chunks = chunks
@@ -2910,8 +3077,20 @@ class IngestionPipeline:
                 logger.error(f"Failed to process {video['url']}: {e}")
 
         self._notify(on_progress, "Complete!", 1.0)
+        # §26.4.5: a batch only reports "success" when every member was indexed.
+        # Mirrors the timed-caption playlist branch (success / partial / failure);
+        # "error" (not "rejected") for zero successes so callers raise the job
+        # instead of marking it completed. Retry is safe: indexed members have
+        # durable checkpoints and are skipped in Phase 1 above.
+        if not errors:
+            batch_status = "success"
+        elif processed:
+            batch_status = "partial"
+        else:
+            batch_status = "error"
         return {
-            "status": "success",
+            "status": batch_status,
+            **({"message": f"{processed} succeeded, {len(errors)} failed"} if errors else {}),
             "source_url": url,
             "videos_total": len(videos),
             "videos_processed": processed,
@@ -2943,7 +3122,7 @@ class IngestionPipeline:
 
         # Data Quality Gate (Iceberg-style stage-before-merge). Auditing before cleaning.
         self._notify(on_progress, "Auditing content quality...", 0.4)
-        quality_res = await self._auditor.run(result["text"], url)
+        quality_res = await self._audit_source_quality(result["text"], url)
         if not quality_res.passed:
             return {
                 "status": "rejected",
@@ -3499,6 +3678,8 @@ class IngestionPipeline:
         for concept in doc_concepts:
             category_tags.append(f"category:{concept.replace(' ', '_').lower()}")
 
+        if not primary_teacher_id:
+            teacher_tags = [*teacher_tags, "attribution:pending"]
         tags = list(set(tags + teacher_tags + [source_tag] + category_tags))
 
         # Ingestion-time deduplication
@@ -3700,8 +3881,10 @@ class IngestionPipeline:
                 "source_type": source_type or content_type,
                 "language": language,
                 "tags": tags or [],
-                "teacher_id": canon_gid or primary_teacher_id,
-                "guru_id": canon_gid or primary_teacher_id,
+                # G15: no source match -> sentinel + empty list, never a
+                # defaulted P&K teacher.
+                "teacher_id": canon_gid or primary_teacher_id or UNATTRIBUTED_TEACHER_ID,
+                "guru_id": canon_gid or primary_teacher_id or UNATTRIBUTED_TEACHER_ID,
                 "teacher_ids": attributed_teacher_ids,
                 "speaker_role": determined_role,
                 "chunk_index": i,

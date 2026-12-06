@@ -620,9 +620,17 @@ def build_whatsapp_guided_menu(to_number: str, guides: bool = False) -> dict[str
             else "Your account is connected. Ask a spiritual question, explore a guide, or continue your journey. History and memory follow your Profile choices."
         ),
         buttons=(
-            [("guide_spiritual", "Spiritual Guidance"), ("guide_serene", "3-minute Practice"), ("guide_spirit", "Spirit Guides")]
+            [
+                ("guide_spiritual", "Spiritual Guidance"),
+                ("guide_serene", "3-minute Practice"),
+                ("guide_spirit", "Spirit Guides"),
+            ]
             if guides
-            else [("btn_ask", "Ask a Question"), ("btn_guides", "Explore Guides"), ("btn_profile", "My Journey")]
+            else [
+                ("btn_ask", "Ask a Question"),
+                ("btn_guides", "Explore Guides"),
+                ("btn_profile", "My Journey"),
+            ]
         ),
     )
 

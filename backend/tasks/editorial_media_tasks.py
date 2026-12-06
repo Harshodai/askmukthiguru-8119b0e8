@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from app.config import settings
+from app.workflow_telemetry import EVENTS, record_event, workflow_span
 from celery_config import celery_app
+
+logger = logging.getLogger(__name__)
 
 
 @celery_app.task(
@@ -15,6 +19,7 @@ from celery_config import celery_app
 )
 def drain_editorial_render() -> str:
     if not (settings.editorial_media_root or "").strip():
+        record_event("editorial_render", "disabled")
         return "disabled"
 
     from app.telemetry_db import _get_client
@@ -24,7 +29,24 @@ def drain_editorial_render() -> str:
         run_one_render,
     )
 
-    return run_one_render(EditorialMediaStore(_get_client()), editorial_media_root())
+    # Why wrap here: run_one_render lives in the editorial services module (another
+    # lane's file). Its return value is already the bounded outcome vocabulary, so the
+    # worker boundary can count claim/render/finish outcomes without editing it.
+    with workflow_span("editorial_render.run", workflow="editorial_render") as span:
+        try:
+            outcome = run_one_render(EditorialMediaStore(_get_client()), editorial_media_root())
+        except Exception:
+            record_event("editorial_render", "error")
+            raise
+        span.set_attribute("workflow.outcome", outcome)
+    # The render has already committed here. record_event raises on an unknown label, which
+    # would mark a finished task failed and invite a retry, so map it to "error" and log it.
+    if outcome not in EVENTS:
+        logger.warning("editorial render returned unknown outcome %r; counted as error", outcome)
+        record_event("editorial_render", "error")
+    else:
+        record_event("editorial_render", outcome)
+    return outcome
 
 
 @celery_app.task(

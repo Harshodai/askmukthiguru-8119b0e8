@@ -27,6 +27,10 @@ from services.auth_service import (
     require_admin,
     resolve_anon_identity,
 )
+from services.chat_epistemic import (
+    classify_chat_epistemic_category,
+    tag_citations_epistemic_category,
+)
 from services.cost_tracker import TokenAccumulator, get_cost_tracker, token_accumulator_var
 from services.crisis_helplines import format_helplines_block
 from services.first_person_pipeline import (
@@ -92,9 +96,11 @@ class FirstPersonQueryResponse(BaseModel):
     # Invariant 1: the "related clips" pointer is a UI affordance carried beside
     # the answer, never prepended to the verbatim quote.
     related_clips_heading: Optional[str] = None
+    related_clips: list[dict[str, Any]] = Field(default_factory=list)
     practice_recommendation: Optional[dict[str, Any]] = None
     stage_timings: dict[str, float] = Field(default_factory=dict)
     editorial_set: Optional[dict[str, Any]] = None
+    epistemic_category: Optional[str] = None
 
 
 def _build_redis_client() -> Optional[redis.Redis]:
@@ -134,7 +140,7 @@ def _make_rerank_fn(embedding: Any, loop: asyncio.AbstractEventLoop, timeout_s: 
         asyncio.run_coroutine_threadsafe(
             embedding.rerank(query, docs, top_k=len(docs), min_score=0.0), loop
         ).result(timeout=timeout_s)
-        return [d["rerank_score"] for d in docs]  # rerank() scores the dicts in place
+        return [float(d["rerank_score"]) for d in docs]  # rerank() scores the dicts in place
 
     return rerank
 
@@ -360,6 +366,15 @@ async def query_first_person_teaching(
     fp_acc = TokenAccumulator()
     fp_acc_token = token_accumulator_var.set(fp_acc)
     fp_tenant_id = get_tenant_id_from_user(user)
+    default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    if (
+        fp_tenant_id.strip().lower() != default_tenant
+        and not (settings.canonical_evidence_collection or "").strip()
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Frozen legacy first-person collection is restricted to default tenant",
+        )
     try:
         retrieval_query = await _english_query(req.query, container)
 
@@ -465,17 +480,6 @@ async def query_first_person_teaching(
                     latency_ms=result.latency_ms,
                     cached=result.cached,
                 ).model_dump()
-        related_clips = payload.get("related_clips")
-        if related_clips:
-            with TenantContext.scope(fp_tenant_id):
-                if not await citations_current(related_clips, verbatim=True):
-                    payload["related_clips"] = None
-        _schedule_context_shadow(
-            dense_vec,
-            req.teacher_id,
-            status=str(payload.get("status") or ""),
-        )
-        return FirstPersonQueryResponse(**payload)
     finally:
         if fp_acc.tokens_in > 0 or fp_acc.tokens_out > 0:
             try:
@@ -495,6 +499,68 @@ async def query_first_person_teaching(
             except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
                 logger.warning("[FirstPersonRoute] Failed to record token usage: %s", e)
         token_accumulator_var.reset(fp_acc_token)
+
+    # Screen the exact source excerpt used for the related card, never a separate
+    # unverified snippet. A failed or unavailable rail suppresses that card.
+    safe_related = []
+    for clip in payload.get("related_clips") or []:
+        if not isinstance(clip, dict):
+            continue
+        excerpt = clip.get("verbatim_text") or clip.get("text_snippet")
+        if isinstance(excerpt, str) and excerpt and await _output_rail_passes(container, excerpt):
+            safe_related.append({**clip, "text_snippet": excerpt})
+    payload["related_clips"] = safe_related
+
+    # The output rail and usage recording can yield after the first evidence read.
+    final_citations = payload.get("citations") or []
+    final_related = payload.get("related_clips") or []
+    with TenantContext.scope(fp_tenant_id):
+        current = await citations_current(final_citations + final_related, verbatim=True)
+        if not current and final_related:
+            payload["related_clips"] = None
+            payload["related_clips_heading"] = None
+            current = await citations_current(final_citations, verbatim=True)
+        if not current:
+            payload = FirstPersonQueryResponse(
+                answer_text=_UNVERIFIED_ABSTAIN_TEXT,
+                citations=[],
+                status="abstained",
+                is_direct_answer=False,
+                latency_ms=result.latency_ms,
+                cached=result.cached,
+            ).model_dump()
+    # Reuse the chat citation projection rather than exposing raw retrieval payloads.
+    from app.orchestrator import _coerce_citations
+
+    payload["related_clips"] = _coerce_citations(
+        [
+            {**clip, "text_snippet": clip.get("verbatim_text") or clip.get("text_snippet")}
+            for clip in (payload.get("related_clips") or [])
+            if isinstance(clip, dict)
+        ]
+    )
+    if not payload["related_clips"]:
+        payload["related_clips_heading"] = None
+    if payload.get("citations"):
+        payload["citations"] = tag_citations_epistemic_category(payload["citations"])
+    if payload.get("status") not in {"abstained", "crisis_redirect", "error"} and payload.get(
+        "citations"
+    ):
+        payload["epistemic_category"] = classify_chat_epistemic_category(
+            grounding_state="grounded",
+            route_decision="first_person",
+            route_metadata={"fp_served": True},
+            citations=payload["citations"],
+            citations_verified=True,
+        )
+    else:
+        payload["epistemic_category"] = None
+    _schedule_context_shadow(
+        dense_vec,
+        req.teacher_id,
+        status=str(payload.get("status") or ""),
+    )
+    return FirstPersonQueryResponse(**payload)
 
 
 _UNVERIFIED_ABSTAIN_TEXT = "No verified first-person discourse found for this question."
@@ -523,9 +589,11 @@ async def _crisis_redirect_level(query: str, retrieval_query: str, container: An
             return "KERNEL"
         engine = SereneMindEngine()
         assessment = max((engine.assess_distress(t) for t in texts), key=lambda a: a.level.value)
-        assessment = await DistressStage()._maybe_llm_escalate_below_crisis(
+        escalated = await DistressStage()._maybe_llm_escalate_below_crisis(
             SimpleNamespace(container=container), retrieval_query, assessment, {}
         )
+        if escalated is not None:
+            assessment = escalated
         if assessment.level.value >= DistressLevel.SEVERE.value:
             return assessment.level.name
         return None
@@ -547,7 +615,7 @@ async def _output_rail_passes(container: Any, text: str) -> bool:
     except Exception as e:  # noqa: BLE001 -- a crashed rail is not a passed rail
         logger.warning("[FirstPersonRoute] Output rail failed; abstaining (%s)", type(e).__name__)
         return False
-    if not isinstance(verdict, dict) or verdict.get("blocked"):
+    if not isinstance(verdict, dict) or verdict.get("blocked") is not False:
         logger.info(
             "[FirstPersonRoute] Output rail blocked a clip answer (reason=%s).",
             verdict.get("reason") if isinstance(verdict, dict) else "malformed verdict",
@@ -612,6 +680,11 @@ async def enqueue_first_person_video_ingest(
 
     if req.rights_cleared is not True:
         raise HTTPException(status_code=403, detail="Explicit rights clearance is required")
+    if settings.canonical_evidence_timed_caption_intake_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="First-person video upload is unavailable while governed video intake is enabled",
+        )
     video_id = extract_youtube_video_id(req.video_url)
     if not video_id:
         raise HTTPException(status_code=400, detail="Invalid YouTube URL or video ID")
@@ -620,6 +693,17 @@ async def enqueue_first_person_video_ingest(
             status_code=403,
             detail="Only the configured first-person collection is permitted",
         )
+
+    # The request does not select an archive-only source and the worker may run
+    # on another host, so the API cannot establish that a local archive exists.
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+
+    try:
+        _require_isolated_egress()
+    except WebFetchEgressUnavailable as exc:
+        raise HTTPException(
+            status_code=503, detail="Source fetching is temporarily unavailable"
+        ) from exc
 
     job_id = str(uuid.uuid4())
     redis_client = _build_redis_client()

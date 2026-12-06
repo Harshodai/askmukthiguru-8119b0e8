@@ -1,0 +1,159 @@
+# Disposable candidate stack for 26.3.9/26.9.3 (collector receipt of a real served chat request)
+# and 26.9.4/26.9.5 (bounded load + soak). Real API + Postgres/PostgREST + Qdrant + Memgraph +
+# Redis + Jaeger. The only network is `internal: true`, so no provider/LLM egress is possible;
+# FIRST_PERSON_LLM_FALLBACK_ENABLED stays false and every first-person LLM gate is off.
+# LOCAL-DISPOSABLE: not production, no Railway, no host ports.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ../../../supabase/migrations:/migrations:ro
+      - ./evidence_fixture_bootstrap.sql:/docker-entrypoint-initdb.d/01-evidence.sql:ro
+      - ../../../supabase/migrations/20261204010000_learning_path_reviews.sql:/docker-entrypoint-initdb.d/02-learning-path-reviews.sql:ro
+      - ../../../supabase/migrations/20261204060000_learning_path_progress.sql:/docker-entrypoint-initdb.d/03-learning-path-progress.sql:ro
+      - ../../../supabase/migrations/20261204100000_restore_serving_fence.sql:/docker-entrypoint-initdb.d/04-restore-fence.sql:ro
+      - ../../../supabase/migrations/20261205210000_restore_fence_mirror_receipts.sql:/docker-entrypoint-initdb.d/05-restore-fence-mirror.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  editorial-integration-rest:
+    image: postgrest/postgrest:v14.3
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://postgres:postgres@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: service_role
+      PGRST_JWT_SECRET: disposable-conversation-history-fixture-secret
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+
+  memgraph:
+    image: memgraph/memgraph-mage:latest@sha256:97383094cd266c1091e69ead8db91e162b0feb356cae438dd0422ce8559d514f
+    tmpfs: ["/var/lib/memgraph:uid=101,gid=101"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'RETURN 1;\\n' | mgconsole --output-format=csv"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  seeker-redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+
+  seeker-api:
+    image: ${OBS_LOAD_BACKEND_IMAGE:-backend-backend:latest}
+    depends_on:
+      db:
+        condition: service_healthy
+      editorial-integration-rest:
+        condition: service_started
+      seeker-redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      memgraph:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+    environment: &api-env
+      REDIS_URL: redis://seeker-redis:6379/8
+      CELERY_BROKER_URL: redis://seeker-redis:6379/5
+      # Unused placeholders: telemetry_db is patched to PostgREST by the fixture; the
+      # internal network makes any real Supabase/provider call fail closed.
+      SUPABASE_URL: http://supabase-unused.invalid:54321
+      SUPABASE_KEY: disposable-unused-anon-key
+      SEEKER_LIVE_POSTGREST_URL: http://editorial-integration-rest:3000
+      SEEKER_LIVE_QDRANT_URL: http://qdrant:6333
+      QDRANT_URL: http://qdrant:6333
+      NEO4J_URI: bolt://memgraph:7687
+      MEMGRAPH_URI: bolt://memgraph:7687
+      DEFAULT_CORPUS_ID: oneness
+      DEFAULT_TENANT_ID: oneness
+      EMBEDDING_BACKEND: onnx_int8
+      HF_HOME: /app/model_cache/huggingface
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "1"
+      MALLOC_ARENA_MAX: "2"
+      EMBEDDING_DIMENSION: "1024"
+      CANONICAL_CHAT_LOCAL_ENABLED: "true"
+      SEEKER_COMPREHENSION_RECOVERY_ENABLED: "true"
+      LOG_TURN_TRACE_ENABLED: "false"
+      KG_EXPORT_ENABLED: "false"
+      SEEKER_LIVE_WARM_EMBEDDINGS: "true"
+      FIRST_PERSON_COLLECTION: first_person_v1
+      FIRST_PERSON_CONTEXT_HARNESS_ENABLED: "false"
+      FIRST_PERSON_CHAT_BRIDGE_ENABLED: "true"
+      FIRST_PERSON_ROUTE_ENABLED: "true"
+      FIRST_PERSON_MODE: retrieval_only
+      FIRST_PERSON_HYDE_ENABLED: "false"
+      FIRST_PERSON_LLM_RERANK_ENABLED: "false"
+      FIRST_PERSON_LLM_FALLBACK_ENABLED: "false"
+      FIRST_PERSON_RELEVANCE_GATE_ENABLED: "false"
+      FIRST_PERSON_ANSWERABILITY_CHECK_ENABLED: "false"
+      QUEUE_ENABLED: "false"
+      # Load measurement only: the production per-IP limiter (120/min) would 429 a 20-way ramp from one client.
+      CHAT_RATE_LIMIT: 100000/minute
+      IS_PRODUCTION: "false"
+      JWT_SECRET: disposable-seeker-live-jwt-secret
+      OPENROUTER_API_KEY: disposable-test-key
+      OTEL_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+      OTEL_SERVICE_NAME: mukthiguru-observability-load-api
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: /workspace/backend
+      HOME: /tmp
+    volumes:
+      - ../../..:/workspace:ro
+    tmpfs: ["/tmp:mode=1777", "/workspace/backend/data:mode=1777", "/workspace/backend/logs:mode=1777"]
+    working_dir: /workspace/backend
+    entrypoint: ["uvicorn"]
+    command:
+      [
+        "tests.integration.observability_load_app:app",
+        "--host", "0.0.0.0",
+        "--port", "8000",
+        "--workers", "1",
+      ]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 2s
+      timeout: 4s
+      retries: 120
+
+  # One-shot client (trace probe / load generator) inside the same internal network.
+  client:
+    image: ${OBS_LOAD_BACKEND_IMAGE:-backend-backend:latest}
+    profiles: ["client"]
+    environment:
+      <<: *api-env
+      API_URL: http://seeker-api:8000
+      JAEGER_URL: http://jaeger:16686
+    volumes:
+      - ../../..:/workspace:ro
+    tmpfs: ["/tmp:mode=1777", "/workspace/backend/data:mode=1777", "/workspace/backend/logs:mode=1777"]
+    working_dir: /workspace/backend
+    entrypoint: ["python"]
+
+networks:
+  default:
+    internal: true

@@ -50,6 +50,10 @@ from app.release_manifest import get_release_manifest
 from app.sanitization import sanitize_log_input
 from app.schemas import ChatRequest
 from rag.memory import normalize_session_id
+from services.chat_epistemic import (
+    classify_chat_epistemic_category,
+    tag_citations_epistemic_category,
+)
 from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
 from services.seeker.consent import requires_current_learning_state
 from services.tenant_context import TenantContext
@@ -109,6 +113,8 @@ class ChatResult:
         self.answer_evidence: Optional[AnswerEvidence] = None
         self.guidance_plan: Optional[GuidancePlan] = None
         self.route_metadata: Optional[dict[str, Any]] = None
+        self.epistemic_category: Optional[str] = None
+        self.comprehension_recovery: Optional[dict[str, Any]] = None
         self.prompt_tokens: Optional[int] = None
         self.completion_tokens: Optional[int] = None
         self.cost_estimate: Optional[float] = None
@@ -126,12 +132,16 @@ class ChatChunk:
         citations: Optional[list[dict]] = None,
         grounding_state: str = "abstained",
         release_manifest: Optional[dict[str, Any]] = None,
+        epistemic_category: Optional[str] = None,
+        comprehension_recovery: Optional[dict[str, Any]] = None,
     ):
         self.text = text
         self.is_final = is_final
         self.citations = citations or []
         self.grounding_state = grounding_state
         self.release_manifest = release_manifest
+        self.epistemic_category = epistemic_category
+        self.comprehension_recovery = comprehension_recovery
 
 
 class ChatEngine:
@@ -324,7 +334,9 @@ class ChatEngine:
 
         result.intent = pipeline_result.intent
         result.meditation_step = pipeline_result.meditation_step
-        result.citations = self._coerce_citations(pipeline_result.citations)
+        result.citations = tag_citations_epistemic_category(
+            self._coerce_citations(pipeline_result.citations)
+        )
         result.blocked = pipeline_result.blocked
         result.block_reason = pipeline_result.block_reason or ""
         result.trace_id = pipeline_result.trace_id
@@ -361,9 +373,19 @@ class ChatEngine:
         )
         result.answer_evidence = getattr(pipeline_result, "answer_evidence", None)
         result.guidance_plan = getattr(pipeline_result, "guidance_plan", None)
-        result.route_metadata = (
-            getattr(pipeline_result, "route_metadata", None) if not settings.is_production else None
+        route_meta = getattr(pipeline_result, "route_metadata", None) or {}
+        result.route_metadata = route_meta if not settings.is_production else None
+        result.epistemic_category = classify_chat_epistemic_category(
+            grounding_state=result.grounding_state,
+            route_decision=result.route_decision,
+            route_metadata=route_meta,
+            citations=result.citations,
+            citations_verified=result.citations_verified,
+            verification=result.verification,
+            blocked=result.blocked,
         )
+        raw_recovery = route_meta.get("comprehension_recovery")
+        result.comprehension_recovery = raw_recovery if isinstance(raw_recovery, dict) else None
         from app.pipeline.result import _NON_GENERATED_ROUTES
         from services.cost_tracker import token_accumulator_var
 
@@ -501,7 +523,11 @@ class ChatEngine:
                 release_manifest=get_release_manifest().to_dict(),
             )
             return
-        citations = self._coerce_citations(pipeline_result.citations) if pipeline_result else []
+        citations = (
+            tag_citations_epistemic_category(self._coerce_citations(pipeline_result.citations))
+            if pipeline_result
+            else []
+        )
 
         # Final chunk — tone adaptation already ran inside the pipeline
         # (ToneAdapterStage), so the assembled result is the final voice.
@@ -521,15 +547,38 @@ class ChatEngine:
                 TPOT_SECONDS.labels(provider="pipeline").observe(tpot)
             except Exception:
                 logger.debug("TPOT metric emission failed", exc_info=True)
+        final_grounding_state = (
+            grounding_state_for(pipeline_result) if pipeline_result else "system_error"
+        )
+        final_route_meta = (
+            (getattr(pipeline_result, "route_metadata", None) or {}) if pipeline_result else {}
+        )
+        final_epistemic_category = (
+            classify_chat_epistemic_category(
+                grounding_state=final_grounding_state,
+                route_decision=getattr(pipeline_result, "route_decision", None),
+                route_metadata=final_route_meta,
+                citations=citations,
+                citations_verified=getattr(pipeline_result, "citations_verified", None),
+                verification=getattr(pipeline_result, "verification", None),
+                blocked=bool(getattr(pipeline_result, "blocked", False)),
+            )
+            if pipeline_result is not None
+            else None
+        )
+        raw_final_recovery = final_route_meta.get("comprehension_recovery")
+        final_comprehension_recovery = (
+            raw_final_recovery if isinstance(raw_final_recovery, dict) else None
+        )
         yield ChatChunk(
             text=final_text,
             is_final=True,
             citations=citations,
-            grounding_state=grounding_state_for(pipeline_result)
-            if pipeline_result
-            else "system_error",
+            grounding_state=final_grounding_state,
             release_manifest=getattr(pipeline_result, "release_manifest", None)
             or get_release_manifest().to_dict(),
+            epistemic_category=final_epistemic_category,
+            comprehension_recovery=final_comprehension_recovery,
         )
 
     async def _log_telemetry(

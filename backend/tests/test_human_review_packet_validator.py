@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import json
+from pathlib import Path
 
-from scripts.ops.validate_human_review_packets import validate_packets
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts/ops/validate_human_review_packets.py"
+_SPEC = importlib.util.spec_from_file_location("validate_human_review_packets", _SCRIPT)
+assert _SPEC is not None and _SPEC.loader is not None
+_MODULE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_MODULE)
+validate_packets = _MODULE.validate_packets
 
 
 def _write_blank_fixture(packet_dir) -> None:

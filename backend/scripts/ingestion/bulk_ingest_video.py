@@ -116,6 +116,26 @@ def discover_inputs(input_path: Optional[str], single_url: Optional[str]) -> lis
     return deduped
 
 
+def resolve_bulk_tenant_id(tenant_id: Optional[str] = None) -> Optional[str]:
+    """Require an explicit tenant_id when governed evidence intake is enabled (OPEN-ENG-05)."""
+    candidate = (
+        tenant_id
+        if isinstance(tenant_id, str)
+        else (os.environ.get("INGEST_TENANT_ID") or os.environ.get("TENANT_ID") or "")
+    )
+    resolved = candidate.strip() if isinstance(candidate, str) else ""
+    governed = bool(
+        getattr(settings, "canonical_evidence_document_intake_enabled", False)
+        or getattr(settings, "canonical_evidence_timed_caption_intake_enabled", False)
+        or os.environ.get("REQUIRE_TENANT_ID", "").strip().lower() in {"1", "true", "yes"}
+    )
+    if governed and not resolved:
+        raise ValueError(
+            "Explicit tenant_id (--tenant-id or INGEST_TENANT_ID) is required for governed bulk ingestion"
+        )
+    return resolved or None
+
+
 async def bulk_ingest_async(
     sources: list[str],
     *,
@@ -124,8 +144,10 @@ async def bulk_ingest_async(
     dry_run: bool = False,
     max_accuracy: bool = True,
     enable_okf: bool = True,
+    tenant_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Master asynchronous bulk ingestion orchestrator."""
+    resolved_tenant_id = resolve_bulk_tenant_id(tenant_id)
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
     if workers < 1:
@@ -322,6 +344,7 @@ async def bulk_ingest_async(
             logger.info("  [%d/%d] ▶ Ingesting source: %s", idx, len(sources), src)
 
             try:
+                tenant_kw = {"tenant_id": resolved_tenant_id} if resolved_tenant_id else {}
                 if src.startswith("http://") or src.startswith("https://"):
                     res = await pipeline.ingest_url(
                         src,
@@ -329,6 +352,7 @@ async def bulk_ingest_async(
                         on_progress=lambda msg, pct: logger.debug(
                             "   [%s] (%3.0f%%) %s", src, pct * 100, msg
                         ),
+                        **tenant_kw,
                     )
                 else:
                     res = await pipeline.ingest_file(
@@ -337,6 +361,7 @@ async def bulk_ingest_async(
                         on_progress=lambda msg, pct: logger.debug(
                             "   [%s] (%3.0f%%) %s", src, pct * 100, msg
                         ),
+                        **tenant_kw,
                     )
 
                 status = res.get("status", "unknown")
@@ -443,7 +468,17 @@ async def bulk_ingest_async(
     logger.info("   OKF Queued         : %d", stats["okf_queued"])
     logger.info("=================================================================")
 
-    status = "partial" if truncated_scan else "complete"
+    # §26.4.5 (no silent partial success): any failed source makes the run non-"complete".
+    # "failed" = nothing succeeded; "partial_failure" = mixed. Truncated scans stay "partial"
+    # (main() loops on that one) and the failure counts are still reported in stats.
+    if truncated_scan:
+        status = "partial"
+    elif stats["failed"] and not stats["succeeded"]:
+        status = "failed"
+    elif stats["failed"]:
+        status = "partial_failure"
+    else:
+        status = "complete"
     if truncated_scan:
         logger.warning(
             "⚠ Source scan stopped at batch_size=%d — %d source(s) after '%s' "
@@ -464,7 +499,12 @@ async def bulk_ingest_async(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="SOTA Bulk Asynchronous Video & Document Ingestion"
+        description="SOTA Bulk Asynchronous Video & Document Ingestion",
+        epilog=(
+            "Exit codes: 0 all sources ingested/skipped; 1 every source failed, or the batch "
+            "was incomplete; 2 missing tenant/usage error; 3 mixed (some sources succeeded, "
+            "some failed)."
+        ),
     )
     parser.add_argument("--input", help="Directory or text file containing URLs/files")
     parser.add_argument("--url", help="Single video or article URL to ingest")
@@ -474,7 +514,19 @@ if __name__ == "__main__":
     )
     parser.add_argument("--dry-run", action="store_true", help="List sources without ingesting")
     parser.add_argument("--disable-okf", action="store_true", help="Disable OKF extraction")
+    parser.add_argument(
+        "--tenant-id",
+        type=str,
+        default=None,
+        help="Explicit tenant_id for governed ingestion (or set INGEST_TENANT_ID)",
+    )
     args = parser.parse_args()
+
+    try:
+        resolved_tenant = resolve_bulk_tenant_id(args.tenant_id)
+    except ValueError as exc:
+        print(f"Error: {exc}")
+        sys.exit(2)
 
     sources = discover_inputs(args.input, args.url)
     if not sources:
@@ -493,6 +545,7 @@ if __name__ == "__main__":
     max_rounds = max(1, -(-len(sources) // args.batch_size) + 1)
     result: dict[str, Any] = {}
     final_status = "unknown"
+    ok_total = failed_total = 0  # across rounds: a failure in round 1 must not vanish in round 2
     for _round in range(1, max_rounds + 1):
         result = asyncio.run(
             bulk_ingest_async(
@@ -501,9 +554,13 @@ if __name__ == "__main__":
                 batch_size=args.batch_size,
                 dry_run=args.dry_run,
                 enable_okf=not args.disable_okf,
+                tenant_id=resolved_tenant,
             )
         )
         final_status = str(result.get("status", "unknown"))
+        round_stats = result.get("stats", {})
+        ok_total += round_stats.get("succeeded", 0)
+        failed_total += round_stats.get("failed", 0)
         if final_status != "partial":
             break
     else:
@@ -511,6 +568,8 @@ if __name__ == "__main__":
         # handled (e.g. sources that keep failing re-queue every round).
         pass
 
+    if failed_total and final_status in ("complete", "partial", "partial_failure", "failed"):
+        final_status = "partial_failure" if ok_total else "failed"
     if final_status not in ("complete", "dry_run", "empty"):
         stats = result.get("stats", {})
         print(
@@ -519,6 +578,7 @@ if __name__ == "__main__":
             f"({stats.get('succeeded', 0)} succeeded, "
             f"{stats.get('failed', 0)} failed, "
             f"{stats.get('skipped', 0)} skipped); "
+            f"totals over all rounds: {ok_total} succeeded, {failed_total} failed; "
             f"re-run to process the remainder."
         )
-        sys.exit(1)
+        sys.exit(3 if final_status == "partial_failure" else 1)

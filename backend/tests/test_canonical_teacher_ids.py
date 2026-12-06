@@ -40,8 +40,10 @@ def test_canonical_guru_id_resolution():
     # Shared scope variants
     assert canonical_guru_id("preethaji_krishnaji") == "preethaji_krishnaji"
     assert canonical_guru_id("krishnaji_preethaji") == "preethaji_krishnaji"
-    assert canonical_guru_id("both") == "preethaji_krishnaji"
-    assert canonical_guru_id("shared") == "preethaji_krishnaji"
+    # Wildcards must abstain (ADR multi-guru-evidence-isolation G2): collapsing
+    # "both"/"shared" to one tenant's pair would silently drop a teacher filter.
+    assert canonical_guru_id("both") is None
+    assert canonical_guru_id("shared") is None
 
     # Organization / unknown
     assert canonical_guru_id("ekam") == "ekam"
@@ -59,7 +61,10 @@ def test_first_person_context_store_normalizes_filter():
     """Context store normalizes teacher filter argument before building Qdrant condition."""
     mock_qdrant = MagicMock()
     mock_qdrant.query_points_groups.return_value = MagicMock(groups=[])
-    store = FirstPersonContextStore(mock_qdrant, collection="test_col")
+    # Non-frozen collection: ADR G8 requires an explicit tenant/corpus scope on reads.
+    store = FirstPersonContextStore(
+        mock_qdrant, collection="test_col", tenant_id="oneness", corpus_id="askmukthiguru"
+    )
 
     # Call with non-canonical teacher id 'sri-krishnaji'
     store.retrieve(

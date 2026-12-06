@@ -24,8 +24,9 @@ import os
 import re
 import socket
 import tempfile
-import time
 import urllib.parse
+import uuid
+from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,66 @@ DIRECT_VIDEO_PATTERN = re.compile(
     r"\.(mp4|mov|avi|webm|mkv|flv|wmv|m4v)(\?.*)?$",
     re.IGNORECASE,
 )
+
+
+class SocialMediaFetchEgressUnavailable(RuntimeError):
+    """Remote social-media fetching is disabled without enforced egress isolation."""
+
+
+def _blocked_result(url: str, *, method: str, reason: str) -> dict[str, str]:
+    """Return the stable error projection used by the ingestion pipeline."""
+    return {
+        "text": "",
+        "source_url": url,
+        "title": "",
+        "content_type": "social_video",
+        "method": method,
+        "error": reason,
+    }
+
+
+def _syntactic_url_error(url: str) -> str | None:
+    """Reject malformed/private literals without performing DNS resolution.
+
+    Hostname resolution is intentionally not attempted here: remote fetching is
+    disabled below until a connection-enforced egress boundary exists.
+    """
+    if not isinstance(url, str) or not url:
+        return "Empty or non-string URL"
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except Exception as exc:
+        return f"Malformed URL: {exc}"
+    if parsed.scheme.lower() not in ALLOWED_SCHEMES:
+        return f"Disallowed scheme: '{parsed.scheme}'"
+    if not parsed.netloc:
+        return "URL is missing network location (hostname)"
+    if parsed.username or parsed.password:
+        return "URL contains embedded credentials"
+    hostname = parsed.hostname
+    if not hostname:
+        return "URL is missing hostname"
+    hostname = hostname.strip().lower()
+    if hostname in {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+    } or any(
+        hostname.endswith(suffix)
+        for suffix in (".local", ".internal", ".localhost", ".lan", ".corp", ".home")
+    ):
+        return f"Blocked internal hostname: {hostname}"
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        return f"Invalid port: {exc}"
+    if port is not None and not (1 <= port <= 65535):
+        return f"Invalid port: {port}"
+    ip_literal = _parse_ip_literal(hostname)
+    if ip_literal is not None and _is_prohibited_ip(ip_literal):
+        return f"Blocked prohibited IP address literal: {ip_literal}"
+    return None
 
 
 def _is_prohibited_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -312,79 +373,46 @@ async def download_streaming_file(
     total_timeout: float = TOTAL_DOWNLOAD_TIMEOUT,
 ) -> int:
     """
-    Stream download a file with SSRF re-validation at each redirect hop and hard max_bytes limit.
-    Aborts immediately and cleans up dest_path if max_bytes is exceeded or validation fails.
+    Download a file through the enforced egress gateway with hard max_bytes limit.
+    Cleans up dest_path if max_bytes is exceeded or validation fails.
     Returns total bytes downloaded.
     """
-    import httpx
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+    from services.egress_gateway_client import (
+        EgressBudgetExceeded,
+        EgressGatewayError,
+        EgressGatewayUnavailable,
+        afetch,
+    )
 
-    current_url = url
-    redirect_count = 0
-    total_bytes = 0
-    deadline = time.monotonic() + total_timeout
+    gateway_url = _require_isolated_egress()
+    is_safe, reason = validate_safe_url(url)
+    if not is_safe:
+        raise ValueError(f"SSRF blocked URL '{url}': {reason}")
 
     try:
-        timeout = httpx.Timeout(
-            connect=connect_timeout,
-            read=read_timeout,
-            write=read_timeout,
-            pool=connect_timeout,
+        gw_resp = await afetch(
+            url,
+            gateway_url=gateway_url,
+            max_bytes=max_bytes,
+            accept=["video/", "audio/", "application/octet-stream"],
+            timeout=total_timeout,
         )
-        async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(
-                        f"Download of '{url}' exceeded total timeout of {total_timeout}s"
-                    )
-
-                is_safe, reason = validate_safe_url(current_url)
-                if not is_safe:
-                    raise ValueError(f"SSRF blocked URL '{current_url}': {reason}")
-
-                req = client.build_request(
-                    "GET", current_url, headers={"User-Agent": "MukthiGuru-Ingest/1.0"}
-                )
-                resp = await asyncio.wait_for(
-                    client.send(req, stream=True),
-                    timeout=min(connect_timeout + 5.0, remaining),
-                )
-
-                # Re-validate redirect hops
-                if resp.status_code in (301, 302, 303, 307, 308):
-                    await resp.aclose()
-                    redirect_count += 1
-                    if redirect_count > max_redirects:
-                        raise ValueError(f"Too many redirects (exceeded {max_redirects})")
-                    location = resp.headers.get("Location")
-                    if not location:
-                        raise ValueError(
-                            f"Redirect status {resp.status_code} missing Location header"
-                        )
-                    current_url = urllib.parse.urljoin(current_url, location)
-                    continue
-
-                if resp.status_code >= 400:
-                    await resp.aclose()
-                    raise ValueError(f"HTTP error {resp.status_code} fetching URL")
-
-                with open(dest_path, "wb") as f:
-                    async for chunk in resp.aiter_bytes(chunk_size=65536):
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            await resp.aclose()
-                            raise TimeoutError(
-                                f"Download of '{url}' exceeded total timeout of {total_timeout}s"
-                            )
-                        total_bytes += len(chunk)
-                        if total_bytes > max_bytes:
-                            await resp.aclose()
-                            raise ValueError(
-                                f"Response size ({total_bytes} bytes) exceeds limit of {max_bytes} bytes"
-                            )
-                        f.write(chunk)
-                await resp.aclose()
-                return total_bytes
+        if gw_resp.status >= 400:
+            raise ValueError(f"HTTP error {gw_resp.status} fetching URL")
+        if len(gw_resp.content) > max_bytes:
+            raise ValueError(
+                f"Response size ({len(gw_resp.content)} bytes) exceeds limit of {max_bytes} bytes"
+            )
+        with open(dest_path, "wb") as f:
+            f.write(gw_resp.content)
+        return len(gw_resp.content)
+    except EgressGatewayUnavailable as exc:
+        raise WebFetchEgressUnavailable(str(exc)) from exc
+    except EgressBudgetExceeded as exc:
+        raise ValueError(f"Response size exceeds limit of {max_bytes} bytes") from exc
+    except EgressGatewayError as exc:
+        raise ValueError(f"SSRF blocked URL '{url}': {exc}") from exc
     except Exception:
         if os.path.exists(dest_path):
             try:
@@ -411,24 +439,56 @@ async def ingest_social_media(
         Dict with keys: text, source_url, title, content_type, method, duration_seconds
         On failure: error key is set, text is empty string.
     """
-    # Security Gate: SSRF & URL validation
-    is_safe, error_reason = validate_safe_url(url)
-    if not is_safe:
-        logger.warning("SSRF / URL validation blocked URL '%s': %s", url, error_reason)
-        return {
-            "text": "",
-            "source_url": url,
-            "title": "",
-            "content_type": "social_video",
-            "method": "blocked_ssrf",
-            "error": f"Security validation failed: {error_reason}",
-        }
+    # yt-dlp controls its own DNS, redirects, extractor requests, cookies and
+    # media URLs. A one-time preflight cannot enforce the destination at the
+    # connection boundary, so refuse before any filesystem probe, cookie helper,
+    # temporary directory or downloader is touched. Local paths are not part of
+    # this URL adapter's trusted upload contract.
+    syntax_error = _syntactic_url_error(url)
+    if syntax_error:
+        logger.warning("Social-media URL validation blocked '%s': %s", url, syntax_error)
+        return _blocked_result(
+            url,
+            method="blocked_ssrf",
+            reason=f"Security validation failed: {syntax_error}",
+        )
+
+    from ingest.video_pipeline import (
+        MEDIA_MAX_DURATION_S,
+        MEDIA_MAX_WAV_BYTES,
+        MediaProcessingRejected,
+        UnsafeMediaProcessingUnavailable,
+        require_isolated_media_processing,
+        run_in_sandbox,
+    )
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+    from services.egress_gateway_client import (
+        EgressGatewayError,
+        EgressGatewayUnavailable,
+        proxy_url,
+        verify_job_final_url,
+    )
+
+    try:
+        gateway_url = _require_isolated_egress()
+        require_isolated_media_processing()
+        job_id = f"sm_{uuid.uuid4().hex[:16]}"
+        gw_proxy = proxy_url(gateway_url, job_id=job_id)
+    except (WebFetchEgressUnavailable, EgressGatewayUnavailable, UnsafeMediaProcessingUnavailable):
+        return _blocked_result(
+            url,
+            method="blocked_egress",
+            reason=(
+                "Remote social-media fetching is temporarily unavailable: "
+                "an enforced isolated egress boundary and media sandbox are required"
+            ),
+        )
 
     with tempfile.TemporaryDirectory() as tmpdir:
         audio_outtmpl = os.path.join(tmpdir, "audio.%(ext)s")
         result_info: dict[str, Any] = {}
 
-        # Step 1: Download audio via yt-dlp
+        # Step 1: Download raw media via yt-dlp routed through the egress gateway proxy (no in-process ffmpeg).
         def _download_audio() -> dict:
             try:
                 import yt_dlp  # type: ignore
@@ -436,28 +496,30 @@ async def ingest_social_media(
                 cookie_opts = _get_cookie_opts()
                 ydl_opts = {
                     "format": "bestaudio/best",
-                    "postprocessors": [
-                        {
-                            "key": "FFmpegExtractAudio",
-                            "preferredcodec": "wav",
-                            "preferredquality": "0",
-                        }
-                    ],
                     "outtmpl": audio_outtmpl,
                     "quiet": True,
                     "no_warnings": True,
                     "extract_flat": False,
                     "socket_timeout": 15,
                     "max_filesize": max_bytes,
+                    "proxy": gw_proxy,
                     **cookie_opts,
                 }
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(url, download=True)
+                    if not isinstance(info, dict):
+                        return {"error": "yt-dlp returned empty metadata"}
+                    claimed_url = str(info.get("webpage_url") or info.get("original_url") or url)
+                    verify_job_final_url(job_id, claimed_url, gateway_url=gateway_url)
                     return {
                         "title": info.get("title") or info.get("id", ""),
                         "duration": info.get("duration") or 0,
                         "uploader": info.get("uploader") or info.get("channel") or "Unknown",
+                        "final_url": claimed_url,
                     }
+            except EgressGatewayError as e:
+                logger.warning("Gateway provenance rejected social download for %s: %s", url, e)
+                return {"error": f"egress_provenance_rejected: {e}"}
             except Exception as e:
                 logger.warning("yt-dlp download failed for %s: %s", url, e)
                 return {"error": str(e)}
@@ -476,21 +538,43 @@ async def ingest_social_media(
                 "error": result_info["error"],
             }
 
-        # Find the downloaded audio file
-        audio_file = None
-        for fname in os.listdir(tmpdir):
-            if fname.startswith("audio."):
-                audio_file = os.path.join(tmpdir, fname)
-                break
+        # Find the downloaded media file and decode to 16kHz mono WAV inside the isolated media sandbox
+        raw_file = None
+        candidates = sorted(
+            fname
+            for fname in os.listdir(tmpdir)
+            if fname.startswith("audio.") and not fname.endswith((".part", ".ytdl"))
+        )
+        if candidates:
+            raw_file = os.path.join(tmpdir, candidates[0])
 
-        if not audio_file or not os.path.exists(audio_file):
+        if not raw_file or not os.path.exists(raw_file) or os.path.getsize(raw_file) == 0:
             return {
                 "text": "",
                 "source_url": url,
                 "title": result_info.get("title", ""),
                 "content_type": "social_video",
                 "method": "no_audio_file",
-                "error": "Audio extraction produced no file",
+                "error": "Audio extraction produced no valid file",
+            }
+
+        audio_file = os.path.join(tmpdir, "sandbox_audio.wav")
+        try:
+            await run_in_sandbox(
+                "extract_wav",
+                Path(raw_file),
+                Path(audio_file),
+                max_duration_s=MEDIA_MAX_DURATION_S,
+                max_out_bytes=min(MEDIA_MAX_WAV_BYTES, max(max_bytes * 4, 32 * 1024 * 1024)),
+            )
+        except MediaProcessingRejected as exc:
+            return {
+                "text": "",
+                "source_url": url,
+                "title": result_info.get("title", ""),
+                "content_type": "social_video",
+                "method": "sandbox_rejected",
+                "error": exc.reason,
             }
 
         # Step 2: Transcribe with Whisper
@@ -498,13 +582,20 @@ async def ingest_social_media(
             try:
                 if whisper_service is not None:
                     result = whisper_service.transcribe(af)
-                    if isinstance(result, dict):
-                        return result.get("text", "")
-                    return str(result)
+                    if result is None:
+                        raise RuntimeError("Whisper service returned None")
+                    text = result.get("text", "") if isinstance(result, dict) else str(result)
+                    if not isinstance(text, str) or not text.strip():
+                        raise RuntimeError("Whisper service returned empty transcript")
+                    return text
                 from services.whisper_local_service import transcribe_with_whisper
 
                 text = transcribe_with_whisper("", af)
-                return text or ""
+                if text is None or not str(text).strip():
+                    raise RuntimeError(
+                        "Local Whisper transcription returned empty or failed result"
+                    )
+                return text
             except Exception as e:
                 logger.warning(
                     "transcribe_with_whisper failed (%s), trying faster-whisper directly", e
@@ -516,7 +607,10 @@ async def ingest_social_media(
 
                     model = WhisperModel("large-v3", device="cpu", compute_type="int8")
                     segments, _ = model.transcribe(af, **WHISPER_HARDENING_KWARGS)
-                    return " ".join(seg.text for seg in segments)
+                    fallback_text = " ".join(seg.text for seg in segments).strip()
+                    if not fallback_text:
+                        raise RuntimeError("faster-whisper produced empty transcript")
+                    return fallback_text
                 except Exception as e2:
                     logger.error("faster-whisper direct transcription failed: %s", e2)
                     raise
@@ -536,7 +630,16 @@ async def ingest_social_media(
 
     import unicodedata
 
-    clean_text = unicodedata.normalize("NFC", transcript.replace("\x00", "")).strip()
+    clean_text = unicodedata.normalize("NFC", (transcript or "").replace("\x00", "")).strip()
+    if not clean_text:
+        return {
+            "text": "",
+            "source_url": url,
+            "title": result_info.get("title", ""),
+            "content_type": "social_video",
+            "method": "whisper_failed",
+            "error": "Transcription produced empty transcript",
+        }
     try:
         from services.doctrine_terms import apply_corrections
 

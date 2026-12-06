@@ -1,3 +1,4 @@
+import { getYouTubeId, isUsableSourceUrl, resolveDisplayCitations } from '@/lib/chat/displayCitations';
 import { RELATED_NOT_DIRECT_KEY, RELATED_NOT_DIRECT_LABEL } from '@/lib/relatedLabel';
 import { quoteLang } from '@/lib/quoteLang';
 import { useTranslation } from 'react-i18next';
@@ -21,6 +22,19 @@ import { resolveAttributionLabel, isPersonalizedCitation } from '@/lib/chat/type
 import { isAutoTranscript } from '@/lib/transcriptStatus';
 import { selectGuruTeachingCitation } from '@/lib/firstPersonCitationMapper';
 import { groupEditorialTeachingCitations, type EditorialTeachingCitationGroup } from '@/lib/chat/teachingPreview';
+import {
+  formatRecoveryStrategyLabel,
+  getEpistemicLabelMeta,
+  resolveComprehensionRecovery,
+  resolveMessageEpistemicCategory,
+} from '@/lib/chat/epistemicLabels';
+import {
+  getEligibleFollowUpSuggestions,
+  isCrisisAnswer,
+  isFirstPersonAbstainMessage,
+  isGreetingOrConversationalMessage,
+  isServiceUnavailableMethod,
+} from '@/lib/chat/followUpEligibility';
 import { evidenceSupport } from '@/lib/chat/evidenceSupport';
 import { FEATURE_FLAGS } from '@/lib/featureFlags';
 import { cn } from '@/lib/utils';
@@ -38,7 +52,7 @@ import { LiveLogisticsCards } from './LiveLogisticsCards';
 import type { OriginType } from '@/types/provenance';
 import { ProvenanceDrawer } from '@/components/compliance/ProvenanceDrawer';
 import { CitationBadge, DiscourseVideoModal, type DiscourseCitation } from './CitationCard';
-import { LinkSearchModal } from './LinkSearchModal';
+import { focusCitationInspectorTrigger, LinkSearchModal } from './LinkSearchModal';
 import { SacredPracticeWidget } from './SacredPracticeWidget';
 import RelatedTeachings from './RelatedTeachings';
 import { DiscourseAudioStrip } from './DiscourseAudioStrip';
@@ -76,13 +90,15 @@ interface ChatMessageProps {
  * `a` renderer converts into accessible buttons.
  * Only markers whose N maps to a real citation URL are transformed.
  */
-const injectCitationLinks = (content: string, citationsLen: number): string => {
-  if (!content || citationsLen === 0) return content;
+export const injectCitationLinks = (content: string, citations: Citation[], original?: Citation[]): string => {
+  if (!content || citations.length === 0) return content;
   // Match [1], [ 2 ], [1,2], [1, 2, 3] — expand comma lists into adjacent markers.
   return content.replace(/\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]/g, (match, group: string) => {
-    const nums = group.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 1 && n <= citationsLen);
-    if (nums.length === 0) return match;
-    return nums.map((n) => `[[${n}]](#cite-${n})`).join('');
+    const nums = group.split(',').map((s) => parseInt(s.trim(), 10));
+    return nums.map((n) => {
+      const index = original?.length ? citations.indexOf(original[n - 1]) : n - 1;
+      return index >= 0 && index < citations.length ? `[[${n}]](#cite-${index + 1}-${n})` : `[${n}]`;
+    }).join('');
   });
 };
 
@@ -133,42 +149,6 @@ const parseEditorialSetMetadata = (value: unknown): EditorialSetMetadata | null 
   };
 };
 
-/** Extract a valid 11-character YouTube video ID from a source URL. */
-const getYouTubeId = (url: string): string | null => {
-  try {
-    const parsed = new URL(url);
-    const hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    let candidate: string | null = null;
-    if (hostname === 'youtu.be') {
-      candidate = parsed.pathname.split('/').filter(Boolean)[0] ?? null;
-    } else if (hostname === 'youtube.com') {
-      if (parsed.pathname === '/watch') candidate = parsed.searchParams.get('v');
-      if (parsed.pathname.startsWith('/embed/')) candidate = parsed.pathname.split('/')[2] ?? null;
-      if (parsed.pathname.startsWith('/shorts/')) candidate = parsed.pathname.split('/')[2] ?? null;
-    }
-    return candidate && /^[A-Za-z0-9_-]{11}$/.test(candidate) ? candidate : null;
-  } catch {
-    return null;
-  }
-};
-
-/** Check if a URL is a usable HTTP(S) or direct media source. */
-const isUsableSourceUrl = (url: string): boolean => {
-  if (url.startsWith('/api/media/videos/') || url.startsWith('video:')) return true;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    if (!parsed.hostname) return false;
-    const hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    if (hostname === 'youtube.com' || hostname === 'youtu.be') {
-      return getYouTubeId(url) !== null;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 /**
  * True when a guru answer is a crisis/helpline response. Such answers must never
  * carry the "Did this help? 👍/👎" engagement card or the "explain simply" inline
@@ -176,55 +156,10 @@ const isUsableSourceUrl = (url: string): boolean => {
  * crisis path (services/crisis_helplines.format_helplines_block) always emits the
  * 🆘 intro; we also match a bare helpline heading defensively.
  */
-const isCrisisAnswer = (content: string): boolean =>
-  /🆘/.test(content) || /immediate crisis|crisis, please reach out|helpline|suicide\s*&\s*crisis\s*lifeline/i.test(content);
-
-/**
- * Detects whether a guru response is a first-person abstain
- * ("I don't have a verified verbatim teaching that directly answers this...").
- */
-export const isGreetingOrConversationalMessage = (content?: string, isWelcome?: boolean): boolean => {
-  if (isWelcome) return true;
-  const trimmed = (content || '').trim();
-  if (!trimmed) return true;
-  const lower = trimmed.toLowerCase();
-  return (
-    lower.startsWith('namaste') ||
-    lower.startsWith('welcome') ||
-    lower.startsWith('a still night to you') ||
-    lower.startsWith('good morning') ||
-    lower.startsWith('good evening') ||
-    lower.startsWith('peace to you') ||
-    lower.startsWith('hello') ||
-    lower.includes('welcome back to mukthi guru') ||
-    lower.includes('what question would you like to explore') ||
-    lower.includes('what would you like to pick up today')
-  );
-};
-
-export const isServiceUnavailableMethod = (method?: unknown): boolean =>
-  method === 'first_person_check_unavailable' || method === 'first_person_store_unavailable';
-
-export const isFirstPersonAbstainMessage = (message: Message): boolean => {
-  if (message.isFirstPersonAbstain === true) return true;
-  if (message.routeDecision === 'first_person_abstain') return true;
-  const method = message.verification?.method;
-  if (
-    method === 'first_person_no_match_abstain' ||
-    method === 'first_person_store_unavailable'
-  ) {
-    return true;
-  }
-  const content = message.content || '';
-  if (
-    content.includes('rather say so than improvise one') ||
-    content.includes("I don't have a verified verbatim teaching that directly answers this") ||
-    content.includes("I don't have a recording that answers this part yet") ||
-    content.includes('No verified verbatim teaching')
-  ) {
-    return true;
-  }
-  return false;
+export {
+  isGreetingOrConversationalMessage,
+  isServiceUnavailableMethod,
+  isFirstPersonAbstainMessage,
 };
 
 interface TeachingGroundingCardProps {
@@ -383,7 +318,7 @@ const TeachingGroundingCard = ({
             <Compass className="h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
           )}
           <span>{t('chat.teachingContext.title')}</span>
-          <span className="text-[15px] font-normal text-muted-foreground/70">
+          <span className="text-[15px] font-normal text-muted-foreground">
             {t('chat.teachingContext.sourceCount', { count: items.length })}
           </span>
         </div>
@@ -535,8 +470,11 @@ export const GuruTeachingCard = ({
   const domain = getDomain(citation.url);
   const playName = `Play clip: ${attribution ?? domain} at ${clockLabel}`;
 
-  const openPlayback = () => {
+  const openPlayback = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (!onPlay) return;
+    // Safari can leave pointer-activated buttons unfocused; focusing the
+    // opener gives keyboard users a stable return point after dismissal.
+    event.currentTarget.focus({ preventScroll: true });
     onPlay({
       index,
       url: playbackUrl,
@@ -937,42 +875,17 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
   const isContextExhaustedError = message.error?.kind === 'context_exhausted';
   const errorTitle = isContextExhaustedError ? t('chat.contextLimit.title') : message.error?.title;
   const errorDescription = isContextExhaustedError ? t('chat.contextLimit.description') : message.error?.description;
+  const hasEmbeddedCareLine = Boolean(
+    CALL_VERIFIED_CRISIS_LINES.some((line) => errorDescription?.includes(line.tel)) ||
+    errorDescription?.toLowerCase().includes('distress'),
+  );
     const isGuru = message.role === 'guru';
     const navigate = useNavigate();
     const { profile } = useProfile();
     const { open: openSereneMind } = useSereneMind();
-    // Extract any https:// URL from the guru's response as a fallback citation.
-    // Covers: YouTube links, source references like "Source: https://...", inline citations.
-    // No title is available for these — the panel falls back to the domain.
-    const inlineCitations: Citation[] = isGuru
-      ? Array.from(new Set(
-        (message.content.match(/https?:\/\/[^\s)"'<>]+/g) ?? [])
-          .filter(isUsableSourceUrl)
-      )).map((url) => ({ url }))
-      : [];
-    const citations: Citation[] = (message.citations && message.citations.length > 0)
-      ? message.citations.filter((c) => isUsableSourceUrl(c.url))
-      : inlineCitations;
+    const { citations, visibleCitations } = resolveDisplayCitations(message);
     const groundingState = message.groundingState ?? 'abstained';
-    // The structured server outcome is authoritative.  Copy-based detection
-    // remains only as a fallback for old responses which predate
-    // `groundingState`; generic safety copy must never acquire a meditation or
-    // reflective-practice CTA merely because it does not contain a legacy
-    // crisis keyword.
     const isSafetyRedirect = groundingState === 'safety_redirect';
-    // Do not turn retrieval remnants into evidence.  A first-person clip can
-    // be intentionally labelled "related, not direct" while still being a
-    // verified source artifact; every other abstained result must hide its
-    // candidate citations rather than offering "closest passages" as proof.
-    const isVerifiedServedClip =
-      citations.length > 0
-      && message.citationsVerified === true
-      && message.verification?.passed === true
-      && message.verification?.partial !== true
-      && citations.some((citation) => Boolean(citation.quote || citation.textSnippet));
-    const visibleCitations = message.groundingState === 'abstained' && !isVerifiedServedClip
-      ? []
-      : citations;
     // First served clip with a real YouTube id and start second; null hides the button.
     const personalizeRef = onPersonalizeTeaching && isGuru && !isStreaming
       ? visibleCitations.map((c) => buildPersonalizeRef(c)).find((r) => r !== null) ?? null
@@ -985,6 +898,12 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
         ? visibleCitations.some(isPersonalizedCitation)
         : Boolean(message.content?.includes(PERSONALIZED_LABEL));
     const editorialSet = parseEditorialSetMetadata(message.verification?.editorial_set);
+    const epistemicMeta = isGuru && !isStreaming && !message.error && !message.isWelcome && !isSafetyRedirect && !isCrisisAnswer(message.content)
+      ? getEpistemicLabelMeta(resolveMessageEpistemicCategory(message))
+      : null;
+    const comprehensionRecovery = isGuru && !isStreaming && !message.error && !isSafetyRedirect && !isCrisisAnswer(message.content)
+      ? resolveComprehensionRecovery(message)
+      : null;
 
     // Attribution integrity: a quoted teacher statement with no linked source
     // must be labelled unverified rather than rendered as doctrine (QA P1).
@@ -1230,12 +1149,12 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
       hr: () => <hr className="border-0 border-t border-border/40 my-6" />,
       // `node` is react-markdown's AST; destructured so it never reaches the DOM.
       a: ({ href, children, node, ...rest }: React.ComponentPropsWithoutRef<'a'> & { node?: unknown }) => {
-        const match = typeof href === 'string' ? href.match(/^#cite-(\d+)$/) : null;
+        const match = typeof href === 'string' ? href.match(/^#cite-(\d+)-(\d+)$/) : null;
         if (match) {
           const n = parseInt(match[1], 10);
           const citationData = visibleCitations[n - 1];
           const discourseCitation: DiscourseCitation = {
-            index: n,
+            index: parseInt(match[2], 10),
             url: citationData?.url || '#',
             title: citationData?.title || citationData?.source || 'Sacred Discourse Teaching',
             speaker: resolveAttributionLabel(citationData ?? {}) || undefined,
@@ -1249,10 +1168,8 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
               onOpenVideoModal={(c) => {
                 setActiveVideoCitation(c);
               }}
-              onOpenSearchModal={(c) => {
-                setActiveSearchCitation(c);
-                onCitationClick?.(message.id, n - 1);
-              }}
+              onOpenSearchModal={message.citations?.length && onCitationClick ? () => onCitationClick(message.id, n - 1) : undefined}
+              onInspectPassage={setActiveSearchCitation}
             />
           );
         }
@@ -1375,6 +1292,7 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
       <>
         <motion.div
           ref={ref}
+          tabIndex={-1}
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.18, delay: 0 }}
@@ -1419,9 +1337,14 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                         <AlertTriangle className="w-4 h-4 mt-0.5 text-destructive shrink-0" aria-hidden />
                         <div className="flex-1 min-w-0">
                           <p className="text-sm font-semibold text-destructive-ink leading-tight">{errorTitle}</p>
-                          <p className="text-sm text-foreground/80 mt-1 leading-relaxed">{errorDescription}</p>
+                          <p
+                            className="text-sm text-foreground/80 mt-1 leading-relaxed"
+                            data-testid={hasEmbeddedCareLine ? 'error-care-line' : undefined}
+                          >
+                            {errorDescription}
+                          </p>
                           {/* T1-17: every error card carries a care line with call-verified helpline(s); static so it works when the backend is down. */}
-                          {!CALL_VERIFIED_CRISIS_LINES.some((line) => errorDescription?.includes(line.tel)) && !errorDescription?.toLowerCase().includes('distress') && (
+                          {!hasEmbeddedCareLine && (
                             <p className="text-sm text-foreground/80 mt-1.5 leading-relaxed" data-testid="error-care-line">
                               {t('chat.errorCareLine', 'If you are in distress, you are not alone. Help is available now:')}{' '}
                               {CALL_VERIFIED_CRISIS_LINES.map((line, i) => (
@@ -1483,6 +1406,47 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                     </div>
                   ) : (
                     <>
+                      {epistemicMeta && (
+                        <div className="mb-2 flex flex-wrap items-center gap-2">
+                          <span
+                            data-testid="epistemic-category-badge"
+                            data-epistemic-category={epistemicMeta.category}
+                            title={epistemicMeta.description}
+                            className={cn(
+                              'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
+                              epistemicMeta.isVerbatim
+                                ? 'border-ojas/30 bg-ojas/10 text-ojas-ink dark:text-ojas'
+                                : 'border-border/60 bg-muted/50 text-muted-foreground',
+                            )}
+                          >
+                            {epistemicMeta.label}
+                          </span>
+                        </div>
+                      )}
+                      {comprehensionRecovery && (
+                        <aside
+                          data-testid="comprehension-recovery-banner"
+                          aria-label="Alternative explanation for clarity"
+                          className="mb-3 rounded-xl border border-ojas/20 bg-ojas/[0.04] px-3 py-2 text-xs text-muted-foreground"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                            <Compass className="h-3.5 w-3.5 shrink-0 text-ojas" aria-hidden="true" />
+                            <span>
+                              {formatRecoveryStrategyLabel(comprehensionRecovery.strategy_used) ?? 'Alternative explanation'}
+                            </span>
+                            {comprehensionRecovery.concept && comprehensionRecovery.concept !== 'unspecified' && (
+                              <span className="rounded-full bg-muted/60 px-2 py-0.5 text-[11px] font-normal text-muted-foreground">
+                                {comprehensionRecovery.concept}
+                              </span>
+                            )}
+                          </div>
+                          {comprehensionRecovery.feedback_prompt && (
+                            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+                              {comprehensionRecovery.feedback_prompt}
+                            </p>
+                          )}
+                        </aside>
+                      )}
                       {!guruTeachingCitation && (
                         <TeachingGroundingCard
                           citations={visibleCitations}
@@ -1497,8 +1461,8 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                       {personalizeRef && !isAlreadyPersonalized && (
                         <div className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border border-ojas/20 bg-ojas/[0.06] px-2.5 py-2 text-xs">
                           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-foreground">
-                            <EkamGoldenOrb className="w-3.5 h-3.5 text-ojas" />
-                            <span className="truncate">{t('chat.personalizeTourTitle', 'Tune this wisdom to your life')}</span>
+                            <EkamGoldenOrb className="w-3.5 h-3.5 shrink-0 text-ojas" />
+                            <span className="break-words font-medium leading-snug">{t('chat.personalizeTourTitle', 'Tune this wisdom to your life')}</span>
                           </div>
                           <span id={`personalize-note-${message.id}`} className="text-[11px] text-muted-foreground" data-testid="personalize-note">
                             {t('chat.personalizeNote', 'Uses only memories you chose to save.')}
@@ -1580,7 +1544,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                                 urlTransform={safeUrlTransform}
                                 components={markdownComponents}
                               >
-                                {injectCitationLinks(teachingBody, visibleCitations.length)}
+                                {injectCitationLinks(teachingBody, visibleCitations, message.citations)}
                               </ReactMarkdown>
                             </div>
                           )}
@@ -1651,7 +1615,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                                   urlTransform={safeUrlTransform}
                                   components={markdownComponents}
                                 >
-                                  {injectCitationLinks(inquiryBody, visibleCitations.length)}
+                                  {injectCitationLinks(inquiryBody, visibleCitations, message.citations)}
                                 </ReactMarkdown>
                               </div>
                             </aside>
@@ -1713,7 +1677,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                       }}
                     />
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] text-muted-foreground/60">
+                      <span className="text-[10px] text-muted-foreground">
                         {t('chat.keybindSave')}
                       </span>
                       <div className="flex items-center gap-1.5">
@@ -1772,11 +1736,20 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
               </div>
 
               {isGuru && message.personalizationProvenance?.used && !isStreaming && !message.error && !isCrisisAnswer(message.content) && (
-                <details className="mt-2 rounded-xl border border-ojas/15 bg-ojas/[0.035] px-3 py-2 text-[11px] text-muted-foreground max-w-xl">
+                <details
+                  data-testid="personalization-provenance"
+                  className="mt-2 rounded-xl border border-ojas/15 bg-ojas/[0.035] px-3 py-2 text-[11px] text-muted-foreground max-w-xl"
+                >
                   <summary className="cursor-pointer select-none text-ojas-ink/80 font-medium">
                     {t('chat.personalization.header')}
                   </summary>
                   <div className="mt-2 space-y-1.5 leading-relaxed">
+                    <p className="text-foreground/80">
+                      {t(
+                        'chat.personalization.assistantDistinction',
+                        'Assistant-authored guidance shaped by your saved choices — separate from recorded teacher excerpts.',
+                      )}
+                    </p>
                     {message.personalizationProvenance.profile_preferences && (
                       <p>• {t('chat.personalization.profileEnabled')}</p>
                     )}
@@ -1786,7 +1759,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                     {(message.personalizationProvenance.private_graph_links ?? 0) > 0 && (
                       <p>• {t('chat.personalization.graphMatched', { count: message.personalizationProvenance.private_graph_links })}</p>
                     )}
-                    <p className="text-muted-foreground/70">{t('chat.personalization.privateMemoryNotShown')}</p>
+                    <p className="text-muted-foreground">{t('chat.personalization.privateMemoryNotShown')}</p>
                   </div>
                 </details>
               )}
@@ -1913,7 +1886,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                       </DropdownMenuContent>
                     </DropdownMenu>
                     <LanguageTranslateButton message={message} />
-                    <time className="text-[11px] text-muted-foreground/60 select-none ml-1.5 shrink-0">
+                    <time className="text-[11px] text-muted-foreground select-none ml-1.5 shrink-0">
                       {formatTime(message.timestamp)}
                     </time>
                   </div>
@@ -1947,7 +1920,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                     title={t('chat.references')}
                   >
                     {visibleCitations.some((c) => isYouTubeUrl(c?.url)) ? (
-                      <Youtube className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />
+                      <Youtube className="w-3.5 h-3.5 text-red-700 dark:text-red-400 shrink-0" aria-hidden="true" />
                     ) : (
                       <BookOpen className="w-3.5 h-3.5 text-ojas shrink-0" aria-hidden="true" />
                     )}
@@ -1955,7 +1928,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                     <span className="font-medium text-foreground">
                       {t('chat.sourcesCitedCount', { count: visibleCitations.length, defaultValue: `${visibleCitations.length} Sources` })}
                     </span>
-                    <span className="text-muted-foreground/60">·</span>
+                    <span className="text-muted-foreground">·</span>
                     <span className="text-muted-foreground truncate max-w-[200px]">
                       {getTeacherSummary(citations)}
                     </span>
@@ -2021,25 +1994,28 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
               </details>
             )}
 
-            {/* Follow-up suggestions as clickable chips */}
-            {FEATURE_FLAGS.suggestedFollowUps && isGuru && message.followUpSuggestions?.length && message.content.trim().length > 0 && !message.error && !message.isWelcome && !isFirstPersonAbstainMessage(message) && !isCrisisAnswer(message.content) && groundingState !== 'system_error' && groundingState !== 'safety_redirect' && !isStreaming && onAction && !message.content.includes('_Stopped by you._') ? (
-              <div className="w-full mt-2">
-                <p className="text-xs font-medium text-muted-foreground mb-2 pl-0.5">{t('chat.suggestedFollowUps')}</p>
-                <div className="flex flex-wrap gap-2">
-                  {message.followUpSuggestions.map((suggestion, i) => (
-                    <Button
-                      variant="outline"
-                      type="button"
-                      key={i}
-                      onClick={() => onAction(suggestion)}
-                      className="h-auto min-h-11 max-w-full whitespace-normal px-3.5 py-2 text-left text-sm"
-                    >
-                      {suggestion}
-                    </Button>
-                  ))}
+            {/* Contextual follow-up suggestions only when genuinely supplied for an eligible completed answer */}
+            {FEATURE_FLAGS.suggestedFollowUps && onAction && (() => {
+              const eligibleSuggestions = getEligibleFollowUpSuggestions(message, Boolean(isStreaming));
+              if (eligibleSuggestions.length === 0) return null;
+              return (
+                <div className="w-full mt-2" data-testid="follow-up-suggestions">
+                  <p className="text-xs font-medium text-muted-foreground mb-2 pl-0.5">{t('chat.suggestedFollowUps')}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {eligibleSuggestions.map((suggestion, i) => (
+                      <button
+                        type="button"
+                        key={i}
+                        onClick={() => onAction(suggestion)}
+                        className="min-h-[44px] max-w-full whitespace-normal px-3.5 py-2 flex items-center text-left text-sm rounded-full border border-ojas/30 bg-ojas/10 hover:bg-ojas/10 hover:border-ojas/40 text-foreground/80 hover:text-foreground active:scale-[0.98] transition-all duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ) : null}
+              );
+            })()}
 
             {/* Sources / Citations status. When there ARE citations, this merges into
                 the REFERENCES <details> summary below instead of rendering here —
@@ -2132,6 +2108,19 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
               onClose={() => setActiveSearchCitation(null)}
               citation={activeSearchCitation}
               onPlayVideo={(c) => {
+                // LinkSearchModal's Play Video button is removed as the video
+                // opens. Move focus to the still-mounted passage control so the
+                // video dialog can restore to it after closing.
+                const messageRoot = Array.from(document.querySelectorAll<HTMLElement>('[data-message-id]'))
+                  .find((element) => element.dataset.messageId === message.id);
+                const inspectorTrigger = messageRoot && activeSearchCitation
+                  ? focusCitationInspectorTrigger(
+                    messageRoot,
+                    activeSearchCitation.index,
+                    activeSearchCitation.title,
+                  )
+                  : null;
+                if (!inspectorTrigger) messageRoot?.focus({ preventScroll: true });
                 setActiveSearchCitation(null);
                 setActiveVideoCitation(c as DiscourseCitation);
               }}
@@ -2181,6 +2170,8 @@ export const ChatMessage = memo(ChatMessageInner, (prev, next) => {
     prev.message.groundingState === next.message.groundingState &&
     prev.message.verification === next.message.verification &&
     prev.message.citationsVerified === next.message.citationsVerified &&
+    prev.message.epistemicCategory === next.message.epistemicCategory &&
+    prev.message.comprehensionRecovery === next.message.comprehensionRecovery &&
     // Citation-only updates (citations arriving after content) must re-render:
     // personalizeRef derives from citations, so a stale false here hides the
     // Personalize button and the citation panel. Arrays are replaced wholesale.

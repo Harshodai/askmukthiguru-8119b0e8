@@ -109,6 +109,64 @@ def test_human_listen_teacher_falls_back_to_guru_id():
     assert sp.speaker_write_violations(payload) == []
 
 
+def test_human_listen_cannot_override_canonical_guru_with_conflicting_speaker_id():
+    payload = _human(
+        speaker_id="krishnaji",
+        guru_id="preethaji",
+        review_choice="sri_krishnaji",
+    )
+    assert sp.speaker_write_violations(payload) == [
+        "speaker_identity_conflicts_with_guru",
+        "human_choice_not_teacher:sri_krishnaji",
+    ]
+
+
+def test_ecapa_matching_teacher_does_not_require_human_choice():
+    payload = {
+        "speaker_verified": True,
+        "speaker_verification_status": "verified",
+        "voice_verification_method": sp.METHOD_ECAPA_SPAN_SLICE_V2,
+        "speaker_id": "preethaji",
+        "guru_id": "preethaji",
+        "voice_model_revision": "pinned-model-revision",
+        "voice_calibration_id": "fixture-calibration",
+        "voice_score": 0.91,
+        "voice_margin": 0.12,
+        "voice_threshold_applied": {"cosine_floor": 0.75, "margin_threshold": 0.08},
+        "start_ms": 1_000,
+        "end_ms": 4_000,
+    }
+    assert sp.speaker_write_violations(payload) == []
+
+
+def test_ecapa_opaque_speaker_requires_full_human_listen_evidence():
+    payload = {
+        "speaker_verified": True,
+        "speaker_verification_status": "verified",
+        "voice_verification_method": sp.METHOD_ECAPA_SPAN_SLICE_V2,
+        "speaker_id": "speaker_17",
+        "guru_id": "preethaji",
+        "voice_model_revision": "pinned-model-revision",
+        "voice_calibration_id": "fixture-calibration",
+        "voice_score": 0.91,
+        "voice_margin": 0.12,
+        "voice_threshold_applied": {"cosine_floor": 0.75, "margin_threshold": 0.08},
+        "start_ms": 1_000,
+        "end_ms": 4_000,
+    }
+    payload["review_choice"] = "sri_preethaji"
+    assert sp.speaker_write_violations(payload) == ["opaque_speaker_requires_human_listen"]
+
+
+def test_opaque_speaker_is_accepted_with_complete_human_listen_evidence():
+    payload = _human(
+        speaker_id="speaker_17",
+        guru_id="preethaji",
+        review_choice="sri_preethaji",
+    )
+    assert sp.speaker_write_violations(payload) == []
+
+
 @pytest.mark.parametrize(("start", "end"), [(0, 1900), (5000, 6999), (3000, 2000)])
 def test_human_listen_clip_under_two_seconds_is_refused(start, end):
     out = sp.speaker_write_violations(_human(start_ms=start, end_ms=end))

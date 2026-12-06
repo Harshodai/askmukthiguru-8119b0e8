@@ -1,6 +1,6 @@
 # T8-02 / GURU-010: lines naming a teacher in runtime code, per file.
 # RATCHET: counts may only go down. Format: <path><TAB><count>.
-# Total at write time: 572 lines in 119 files.
+# Total at write time: 566 lines in 119 files.
 backend/app/api/first_person.py	3
 backend/app/api/first_person_local_review.py	1
 backend/app/api/ingest.py	3
@@ -18,7 +18,7 @@ backend/app/schemas/compliance_provenance.py	1
 backend/domain/first_person_context.py	1
 backend/domain/first_person_facets.py	5
 backend/domain/first_person_graph.py	1
-backend/domain/speaker_provenance.py	3
+backend/domain/speaker_provenance.py	1
 backend/domain/spiritual_ontology.py	20
 backend/guardrails/lightweight_handler.py	21
 backend/guardrails/rejection_handler.py	1
@@ -69,7 +69,7 @@ backend/services/guru_voice_langhanam.py	3
 backend/services/intelligent_metadata_extractor.py	23
 backend/services/lightrag_service.py	19
 backend/services/memory/compiler.py	2
-backend/services/memory/okf_store.py	8
+backend/services/memory/okf_store.py	5
 backend/services/memory_service_v2.py	9
 backend/services/okf_quality_filter.py	3
 backend/services/ontology_guardrails.py	4
@@ -82,7 +82,7 @@ backend/services/semantic_model_router.py	5
 backend/services/speaker_diarization.py	3
 backend/services/speaker_gate.py	5
 backend/services/speech_config.py	1
-backend/services/teacher_attribution.py	8
+backend/services/teacher_attribution.py	7
 backend/services/voice/register.py	12
 backend/services/whisper_local_service.py	2
 src/admin/components/IngestionWorkflowDAG.tsx	1

@@ -3,6 +3,7 @@ import { forwardRef } from 'react';
 import { motion } from 'framer-motion';
 import { ExternalLink, Heart, Sprout } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { openCookieSettings } from '@/lib/cookieConsent';
 
 export const Footer = forwardRef<HTMLElement>((_, ref) => {
   const { t } = useTranslation();
@@ -71,6 +72,13 @@ export const Footer = forwardRef<HTMLElement>((_, ref) => {
             <Link to="/trust" className="text-caption hover:text-foreground transition-colors">
               {t('trust.title')}
             </Link>
+            <button
+              type="button"
+              onClick={() => openCookieSettings()}
+              className="text-caption hover:text-foreground transition-colors cursor-pointer underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+            >
+              {t('common.cookieSettings', 'Cookie settings')}
+            </button>
           </div>
 
           {/* Disclaimer */}

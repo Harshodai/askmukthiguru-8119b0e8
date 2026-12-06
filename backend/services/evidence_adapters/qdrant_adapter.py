@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 from qdrant_client.http.models import (
+    Condition,
     FieldCondition,
     Filter,
     Fusion,
@@ -18,9 +19,11 @@ from qdrant_client.http.models import (
 )
 
 from domain.evidence_contract import EvidenceCandidate, content_sha256, make_source_id
-from services.evidence_adapters.qdrant_projection import GOVERNED_QDRANT_PREFIX
+from services.evidence_adapters.qdrant_projection import (
+    GOVERNED_QDRANT_PREFIX,
+    _collection_dense_dimension,
+)
 from services.first_person_rights import source_is_authoritatively_licensed
-from services.guru_registry import neutral_voice_id
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +46,8 @@ class QdrantEvidenceAdapter:
         *,
         tenant_id: str | None = None,
         corpus_id: str | None = None,
+        expected_embedding_model: str | None = None,
+        expected_embedding_dimension: int | None = None,
     ) -> None:
         self._client = client
         self._collection = collection_name
@@ -52,8 +57,38 @@ class QdrantEvidenceAdapter:
         if self._governed and not (tenant and corpus):
             raise ValueError("Governed evidence discovery requires an explicit tenant and corpus")
         self._scope = {"tenant_id": tenant, "corpus_id": corpus} if self._governed else {}
+        self._expected_embedding_model = (
+            expected_embedding_model.strip()
+            if expected_embedding_model and expected_embedding_model.strip()
+            else None
+        )
+        collection_dim = (
+            _collection_dense_dimension(client, collection_name)
+            if self._governed and client is not None
+            else None
+        )
+        if (
+            expected_embedding_dimension is not None
+            and collection_dim is not None
+            and collection_dim != expected_embedding_dimension
+        ):
+            raise ValueError(
+                f"Collection {collection_name} dimension {collection_dim} does not match "
+                f"expected_embedding_dimension {expected_embedding_dimension}"
+            )
+        self._expected_embedding_dimension = (
+            expected_embedding_dimension
+            if expected_embedding_dimension is not None
+            else collection_dim
+        )
+        self._last_retrieval_mode: str = "unqueried"
 
-    def _scope_conditions(self) -> list[FieldCondition]:
+    @property
+    def last_retrieval_mode(self) -> str:
+        """Report whether last search executed hybrid RRF or dense-only retrieval."""
+        return self._last_retrieval_mode
+
+    def _scope_conditions(self) -> list[Condition]:
         return [
             FieldCondition(key=key, match=MatchValue(value=value))
             for key, value in self._scope.items()
@@ -65,6 +100,7 @@ class QdrantEvidenceAdapter:
         query_dense: list[float],
         query_sparse: dict[str, Any] | None = None,
         teacher_id: str | None = None,
+        teacher_ids: list[str] | None = None,
         source_types: list[str] | None = None,
         limit: int = 20,
         require_licensed: bool = True,
@@ -73,21 +109,51 @@ class QdrantEvidenceAdapter:
     ) -> list[EvidenceCandidate]:
         if self._client is None or not query_dense or limit <= 0:
             return []
+        if (
+            self._expected_embedding_dimension is not None
+            and len(query_dense) != self._expected_embedding_dimension
+        ):
+            raise ValueError(
+                f"Query vector dimension {len(query_dense)} does not match collection profile "
+                f"dimension {self._expected_embedding_dimension}"
+            )
 
         must_conditions = self._scope_conditions()
         if require_licensed or self._governed:
             must_conditions.append(
                 FieldCondition(key="domain_rights_status", match=MatchValue(value="licensed"))
             )
+        if self._governed and self._expected_embedding_model:
+            must_conditions.append(
+                FieldCondition(
+                    key="embedding_model", match=MatchValue(value=self._expected_embedding_model)
+                )
+            )
         if require_speaker_verified:
             must_conditions.append(
                 FieldCondition(key="speaker_verified", match=MatchValue(value=True))
             )
-        if teacher_id and teacher_id.strip().lower() not in {"", "both", "all"}:
-            tid = teacher_id.strip().lower()
+        if teacher_ids is not None:
+            clean_teachers = [
+                t.strip().lower()
+                for t in teacher_ids
+                if isinstance(t, str) and t.strip() and t.strip().lower() not in {"both", "all"}
+            ]
+            if not clean_teachers:
+                raise ValueError("teacher_ids must contain at least one explicit teacher ID")
             must_conditions.append(
-                FieldCondition(key="guru_id", match=MatchAny(any=[tid, neutral_voice_id()]))
+                FieldCondition(key="guru_id", match=MatchAny(any=clean_teachers))
             )
+        elif teacher_id is not None:
+            tid = teacher_id.strip().lower()
+            if tid in {"both", "all"}:
+                if self._governed:
+                    raise ValueError(
+                        "Wildcard teacher_id ('both'/'all') is forbidden on governed collections; "
+                        "pass explicit teacher_id or teacher_ids"
+                    )
+            elif tid:
+                must_conditions.append(FieldCondition(key="guru_id", match=MatchValue(value=tid)))
         if source_types:
             must_conditions.append(
                 FieldCondition(key="source_type", match=MatchAny(any=source_types))
@@ -168,10 +234,12 @@ class QdrantEvidenceAdapter:
                     limit=limit,
                     with_payload=True,
                 )
+                self._last_retrieval_mode = "hybrid_rrf"
                 return list(getattr(res, "points", None) or [])
         except Exception as exc:
-            logger.debug(
-                "[QdrantEvidenceAdapter] hybrid RRF query failed, falling back to dense: %s", exc
+            logger.warning(
+                "[QdrantEvidenceAdapter] hybrid RRF query failed, falling back to dense-only mode: %s",
+                exc,
             )
         first_exc: Exception | None = None
         last_exc: Exception | None = None
@@ -188,6 +256,7 @@ class QdrantEvidenceAdapter:
                 if vector_name is not None:
                     kwargs["using"] = vector_name
                 res = self._client.query_points(**kwargs)
+                self._last_retrieval_mode = "dense_only"
                 return list(getattr(res, "points", None) or [])
             except Exception as exc:
                 first_exc = first_exc or exc
@@ -288,6 +357,7 @@ class QdrantEvidenceAdapter:
                     ],
                     provenance={
                         "collection": self._collection,
+                        "release_checksum": pl.get("source_release_checksum"),
                         "point_id": str(getattr(h, "id", "")),
                         "parent_unit_id": pl.get("parent_unit_id") or pl.get("parent_id"),
                         "corpus_version": pl.get("corpus_version"),

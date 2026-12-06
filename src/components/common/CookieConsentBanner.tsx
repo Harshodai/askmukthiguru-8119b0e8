@@ -6,28 +6,57 @@ import { Cookie, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Capacitor } from '@capacitor/core';
 import { DISCLAIMER_ACCEPTED_EVENT, isDisclaimerAccepted } from './SafetyDisclaimer';
+import {
+  COOKIE_CONSENT_STORAGE_KEY,
+  OPEN_COOKIE_SETTINGS_EVENT,
+  applyConsentSignals,
+  getConsent,
+  isGlobalPrivacyControlEnabled,
+  saveConsentChoice,
+  type CookieConsentChoice,
+} from '@/lib/cookieConsent';
 
-const STORAGE_KEY = 'askmukthiguru_consent_v1';
-
-type Consent = 'accepted' | 'rejected';
-
-export const getConsent = (): Consent | null => {
-  try {
-    const v = localStorage.getItem(STORAGE_KEY);
-    return v === 'accepted' || v === 'rejected' ? v : null;
-  } catch {
-    return null;
-  }
-};
+export { getConsent } from '@/lib/cookieConsent';
 
 /**
- * DPDP (India) + GDPR friendly consent banner. Persists choice in localStorage.
- * Only shows essential-cookies notice — we don't run third-party trackers.
+ * DPDP (India) + GDPR friendly consent banner. Persists choice in localStorage,
+ * emits Consent Mode v2 signals to window.dataLayer/gtag, respects browser GPC,
+ * and reopens on demand via OPEN_COOKIE_SETTINGS_EVENT.
  */
 export const CookieConsentBanner = () => {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
+  const [currentChoice, setCurrentChoice] = useState<CookieConsentChoice | null>(() => getConsent());
+  const [gpcActive, setGpcActive] = useState<boolean>(() => isGlobalPrivacyControlEnabled());
   const bannerRef = useRef<HTMLDivElement | null>(null);
+
+  // Sync runtime consent signals on mount, cross-tab storage updates, and explicit
+  // "Cookie settings" reopen triggers from footer/privacy/profile controls.
+  useEffect(() => {
+    applyConsentSignals(getConsent());
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== COOKIE_CONSENT_STORAGE_KEY) return;
+      const next = getConsent();
+      setCurrentChoice(next);
+      setGpcActive(isGlobalPrivacyControlEnabled());
+      applyConsentSignals(next);
+      if (next !== null) setVisible(false);
+    };
+
+    const handleOpenSettings = () => {
+      setCurrentChoice(getConsent());
+      setGpcActive(isGlobalPrivacyControlEnabled());
+      setVisible(true);
+    };
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener(OPEN_COOKIE_SETTINGS_EVENT, handleOpenSettings);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(OPEN_COOKIE_SETTINGS_EVENT, handleOpenSettings);
+    };
+  }, []);
 
   // The banner is fixed to the bottom edge, so on a phone it sits on top of
   // whatever the page puts there (e.g. the "Forgot your password?" link on
@@ -55,7 +84,13 @@ export const CookieConsentBanner = () => {
     if (getConsent() !== null) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const show = () => {
-      timer = setTimeout(() => setVisible(true), 800);
+      timer = setTimeout(() => {
+        if (getConsent() === null) {
+          setCurrentChoice(null);
+          setGpcActive(isGlobalPrivacyControlEnabled());
+          setVisible(true);
+        }
+      }, 800);
     };
     if (isDisclaimerAccepted()) {
       show();
@@ -68,10 +103,10 @@ export const CookieConsentBanner = () => {
     };
   }, []);
 
-  const decide = (choice: Consent) => {
-    try {
-      localStorage.setItem(STORAGE_KEY, choice);
-    } catch { /* quota — non-fatal */ }
+  const decide = (choice: CookieConsentChoice) => {
+    saveConsentChoice(choice);
+    setCurrentChoice(choice);
+    setGpcActive(isGlobalPrivacyControlEnabled());
     setVisible(false);
   };
 
@@ -89,7 +124,7 @@ export const CookieConsentBanner = () => {
           exit={{ y: 100, opacity: 0 }}
           transition={{ duration: 0.25 }}
           role="dialog"
-          aria-label={t('common.cookiesConsent')}
+          aria-label={t('common.cookiesConsent', 'Cookie and storage choices')}
           className={`fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] left-3 right-3 sm:left-auto sm:right-4 sm:max-w-sm md:max-w-md z-[60] rounded-xl border border-border/60 bg-card/95 backdrop-blur-md shadow-lg p-3 sm:p-4`}
         >
           <div className="flex items-start gap-2.5">
@@ -98,10 +133,35 @@ export const CookieConsentBanner = () => {
             </div>
             <div className="flex-1 space-y-1.5">
               <p className="text-sm text-muted-foreground leading-snug">
-                <span className="font-medium text-foreground">{t('common.essentialCookies')}.</span>{' '}
-                {t('common.noThirdParty')}{' '}
-                <Link to="/privacy" className="text-foreground dark:text-cream font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm">{t('common.privacy')}</Link>.
+                <span className="font-medium text-foreground">
+                  {t('common.cookieNoticeTitle', 'Cookie & storage choices')}.
+                </span>{' '}
+                {t(
+                  'common.cookieNoticeBody',
+                  'Strictly necessary storage and hosting security cookies keep the app working. Optional analytics stay off unless you choose Accept, and stay off under Global Privacy Control.',
+                )}{' '}
+                <Link
+                  to="/privacy"
+                  className="text-foreground dark:text-cream font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                >
+                  {t('common.privacy', 'Privacy')}
+                </Link>
+                .
               </p>
+              {gpcActive ? (
+                <p className="text-xs text-muted-foreground leading-snug">
+                  {t(
+                    'common.cookieGpcActive',
+                    'Browser Global Privacy Control is active, so optional analytics stay off.',
+                  )}
+                </p>
+              ) : currentChoice !== null ? (
+                <p className="text-xs text-muted-foreground leading-snug">
+                  {currentChoice === 'accepted'
+                    ? t('common.cookieCurrentAccepted', 'Current choice: Optional analytics accepted.')
+                    : t('common.cookieCurrentRejected', 'Current choice: Strictly necessary storage only.')}
+                </p>
+              ) : null}
               <div className="flex gap-2 pt-0.5">
                 <Button size="sm" variant="outline" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4" onClick={() => decide('rejected')}>
                   {t('common.reject') === 'common.reject' ? 'Reject' : t('common.reject')}
@@ -112,6 +172,7 @@ export const CookieConsentBanner = () => {
               </div>
             </div>
             <button
+              type="button"
               onClick={() => decide('rejected')}
               className="hidden sm:flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg hover:bg-muted text-muted-foreground"
               aria-label={t('common.dismiss') === 'common.dismiss' ? 'Dismiss' : t('common.dismiss')}

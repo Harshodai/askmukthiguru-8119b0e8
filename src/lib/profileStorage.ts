@@ -124,6 +124,55 @@ export const clearProfile = (): void => {
   clearMeditationResume();
 };
 
+/**
+ * Remove account-bound profile details at an auth boundary while keeping the
+ * small set of browser-level preferences that should survive account changes.
+ * Profile data is local-only here; do not sync this reset to the account being
+ * signed out.
+ */
+export const clearAccountBoundProfileData = (): void => {
+  try {
+    const raw = localStorage.getItem(PROFILE_KEY);
+    if (!raw) return;
+
+    const profile = JSON.parse(raw) as Partial<UserProfile>;
+    const alreadyCleared = profile.displayName === DEFAULT_DISPLAY_NAME
+      && profile.avatarDataUrl == null
+      && profile.avatarUrl == null
+      && profile.bio === ''
+      && profile.guruTone === 'gentle'
+      && profile.familiarityLevel === 'seeker'
+      && profile.ttsEnabled === false
+      && profile.voiceAutoplay === false
+      && profile.ttsRate === 0.9
+      && profile.preferredVoice === 'priya'
+      && profile.speaker == null
+      && profile.meditationReminders === false
+      && profile.reminderTimeMinutes === 7 * 60
+      && profile.prePracticeLog?.lastAnswer == null
+      && profile.prePracticeLog?.lastAnsweredAt == null
+      && profile.prePracticeLog?.history?.length === 0
+      && profile.prePracticeLog?.counts?.soul_sync === 0
+      && profile.prePracticeLog?.counts?.serene_mind === 0
+      && profile.prePracticeLog?.counts?.both === 0
+      && profile.prePracticeLog?.counts?.none === 0;
+    if (alreadyCleared) return;
+
+    const fresh = createDefaultProfile();
+    const safeProfile: UserProfile = {
+      ...fresh,
+      avatarUrl: null,
+      preferredLanguage: typeof profile.preferredLanguage === 'string' ? profile.preferredLanguage : 'en',
+      theme: profile.theme === 'dark' || profile.theme === 'light' ? profile.theme : 'system',
+    };
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(safeProfile));
+    window.dispatchEvent(new CustomEvent('profile:updated', { detail: safeProfile }));
+  } catch {
+    // Storage may be unavailable or contain invalid data; sign-out must proceed.
+    try { localStorage.removeItem(PROFILE_KEY); } catch { /* best effort */ }
+  }
+};
+
 
 const MAX_HISTORY = 50;
 

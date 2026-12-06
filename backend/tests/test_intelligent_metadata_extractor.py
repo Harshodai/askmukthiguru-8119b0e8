@@ -87,11 +87,11 @@ async def test_extract_metadata_contamination_safety_fallback():
 
     # Should safely fall back to deterministic domain heuristics
     assert meta.rationale == "heuristic_fallback"
-    # No source signal names a teacher or the Ekam org, so the corpus-wide default
-    # applies: Sri Preethaji & Sri Krishnaji (owner decision, L-TEACHER-TAG-1).
-    assert meta.primary_teacher_id == "preethaji_krishnaji"
-    assert "preethaji" in meta.attributed_teacher_ids
-    assert "krishnaji" in meta.attributed_teacher_ids
+    # No source signal names a teacher or the Ekam org: ADR multi-guru-evidence-isolation
+    # G15 removed the corpus-wide P&K default, so attribution stays pending ("", [])
+    # and the caller stores UNATTRIBUTED_TEACHER_ID instead of mislabelling the source.
+    assert meta.primary_teacher_id == ""
+    assert meta.attributed_teacher_ids == []
 
 
 @pytest.mark.asyncio

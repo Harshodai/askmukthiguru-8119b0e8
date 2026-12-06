@@ -19,10 +19,12 @@ from app.memory_consent import require_active_memory_consent
 from services import kg_analytics
 from services.auth_service import auth_bridge, get_current_user_from_supabase
 from services.memory_source import memory_source_ref
+from services.personalization.restore_fence import require_restore_replay_complete
 from services.tenant_context import TenantContext, get_tenant_id_from_user, set_tenant_from_request
 from services.user_profile_service import SpiritualLevel
 
-router = APIRouter(tags=["Memory"])
+# Restore fence: refuse (503) personal-data serving until post-restore erasure replay is verified.
+router = APIRouter(tags=["Memory"], dependencies=[Depends(require_restore_replay_complete)])
 
 logger = logging.getLogger(__name__)
 
@@ -501,12 +503,12 @@ async def purge_account_memory_endpoint(
         raise HTTPException(
             status_code=503,
             detail={
-                "status": "partial_failure",
+                "status": result.get("status", "partial_failure"),
                 "receipt_id": result.get("receipt_id"),
                 "failures": result.get("failures", []),
             },
         )
-    return {**result, "status": "ok"}
+    return {**result, "status": "ok", "restore_protection": "confirmed"}
 
 
 @router.post("/memory/regenerate-summary")
@@ -955,7 +957,10 @@ async def export_knowledge_graph_endpoint(
     return StreamingResponse(
         StringIO(html_content),
         media_type="text/html",
-        headers={"Content-Disposition": f"attachment; filename={filename}"},
+        headers={
+            "Content-Disposition": f"attachment; filename={filename}",
+            "Cache-Control": "private, no-store",
+        },
     )
 
 
@@ -1030,6 +1035,7 @@ async def set_memory_consent_endpoint(
 ) -> dict:
     """Record a revocable, versioned consent receipt for future memory writes."""
     outbox = getattr(container, "memory_outbox", None)
+
     if outbox is None:
         raise HTTPException(status_code=503, detail="Durable memory storage is unavailable")
     tenant_id = get_tenant_id_from_user(user)
@@ -1041,6 +1047,8 @@ async def set_memory_consent_endpoint(
     )
     pending_deleted = 0
     pending_extractions_deleted = 0
+    # Reported in the response so the caller can see progress rows were erased.
+    learning_path_progress_deleted = 0
     cache_entries_invalidated = 0
     graph_cache_entries_invalidated = 0
     if not body.granted:
@@ -1069,6 +1077,14 @@ async def set_memory_consent_endpoint(
             from services.seeker.consent import erase_seeker_signals
 
             await erase_seeker_signals(container, user["id"], tenant_id)
+            # Consent withdrawal erases learning-path progress too (consent: it was collected
+            # under the memory consent); scoped to this user and tenant only.
+            learning_path_progress_deleted = await _delete_supabase_memory_rows(
+                client,
+                "learning_path_progress",
+                user["id"],
+                tenant_id=tenant_id,
+            )
         except Exception as exc:
             # The exception trace is useful for operations; the user ID is not.
             logger.error(
@@ -1088,6 +1104,7 @@ async def set_memory_consent_endpoint(
         "consent_version": body.consent_version,
         "pending_outbox_rows_deleted": pending_deleted,
         "pending_extractions_deleted": pending_extractions_deleted,
+        "learning_path_progress_deleted": learning_path_progress_deleted,
         "personalized_cache_entries_invalidated": cache_entries_invalidated,
         "personal_graph_cache_entries_invalidated": graph_cache_entries_invalidated,
     }
@@ -1098,6 +1115,8 @@ async def _delete_supabase_memory_rows(
     table: str,
     user_id: str,
     tenant_id: str | None = None,
+    *,
+    ignore_missing_table: bool = False,
 ) -> int:
     def _delete() -> Any:
         query = client.table(table).delete().eq("user_id", user_id)
@@ -1108,9 +1127,115 @@ async def _delete_supabase_memory_rows(
         # this guaranteed, non-content field to count confirmed deletions.
         return query.select("user_id").execute()
 
-    result = await asyncio.to_thread(_delete)
+    if ignore_missing_table:
+        from postgrest.exceptions import APIError
+
+        try:
+            result = await asyncio.to_thread(_delete)
+        except APIError as exc:
+            if str(getattr(exc, "code", "")) in {"42P01", "PGRST205"}:
+                return 0
+            raise
+    else:
+        result = await asyncio.to_thread(_delete)
     rows = getattr(result, "data", None) or []
     return len(rows)
+
+
+async def _clear_user_seen_clips(container: Any, user_id: str) -> int:
+    """Clear server-side seen-clip tracking in Redis and local fallback across tenants."""
+    import inspect
+
+    from services import first_person_seen_store as seen_store
+
+    if not seen_store._is_safe_id(user_id):
+        return 0
+
+    cleared = 0
+    local_tenants = {"default", "oneness"}
+    current_tenant = TenantContext.get()
+    if current_tenant and seen_store._is_safe_id(current_tenant):
+        local_tenants.add(current_tenant)
+
+    user_marker = f":{user_id}:"
+    for key in list(seen_store._LOCAL_STORE):
+        if key.startswith("fp_seen:") and user_marker in key:
+            parts = key.split(":", 3)
+            if len(parts) >= 3 and parts[2] == user_id and seen_store._is_safe_id(parts[1]):
+                local_tenants.add(parts[1])
+
+    for tid in sorted(local_tenants):
+        c_key = seen_store._clip_key(tid, user_id)
+        v_key = seen_store._video_key(tid, user_id)
+        had_local = c_key in seen_store._LOCAL_STORE or v_key in seen_store._LOCAL_STORE
+        await asyncio.to_thread(seen_store.clear_seen_clips, user_id, tid, None)
+        if had_local:
+            cleared += 1
+
+    redis_client = getattr(container, "redis_client", None)
+    if redis_client is not None:
+        pattern = f"fp_seen:*:{user_id}:*"
+        scan_iter = getattr(redis_client, "scan_iter", None)
+        keys: list[Any] = []
+        if callable(scan_iter):
+            iterator = scan_iter(match=pattern)
+            if hasattr(iterator, "__aiter__"):
+                keys = [k async for k in iterator]
+            else:
+                keys = await asyncio.to_thread(lambda: list(iterator))
+        elif callable(getattr(redis_client, "keys", None)):
+            res = await asyncio.to_thread(redis_client.keys, pattern)
+            if inspect.isawaitable(res):
+                res = await res
+            keys = list(res or [])
+
+        discovered = set(local_tenants)
+        for raw_key in keys:
+            key_str = (
+                raw_key.decode("utf-8", errors="ignore")
+                if isinstance(raw_key, bytes)
+                else str(raw_key)
+            )
+            parts = key_str.split(":")
+            if (
+                len(parts) >= 3
+                and parts[0] == "fp_seen"
+                and parts[2] == user_id
+                and seen_store._is_safe_id(parts[1])
+            ):
+                discovered.add(parts[1])
+
+        if keys:
+            delete_fn = redis_client.delete
+            for offset in range(0, len(keys), 500):
+                batch = keys[offset : offset + 500]
+                if inspect.iscoroutinefunction(delete_fn):
+                    await delete_fn(*batch)
+                else:
+                    del_res = await asyncio.to_thread(delete_fn, *batch)
+                    if inspect.isawaitable(del_res):
+                        await del_res
+            cleared += len(keys)
+
+        if not inspect.iscoroutinefunction(getattr(redis_client, "delete", None)):
+            for tid in sorted(discovered):
+                if not await asyncio.to_thread(
+                    seen_store.clear_seen_clips, user_id, tid, redis_client
+                ):
+                    raise RuntimeError("seen-clip cleanup failed")
+        return cleared
+
+    memory_service = getattr(container, "memory_service", None)
+    get_redis = getattr(memory_service, "_get_redis", None)
+    if callable(get_redis):
+        async_redis = await get_redis()
+        if async_redis is not None:
+            pattern = f"fp_seen:*:{user_id}:*"
+            keys = [k async for k in async_redis.scan_iter(match=pattern, count=500)]
+            for offset in range(0, len(keys), 500):
+                await async_redis.delete(*keys[offset : offset + 500])
+            cleared += len(keys)
+    return cleared
 
 
 async def _delete_user_study_notebook_items(client: Any, user_id: str) -> int:
@@ -1157,14 +1282,42 @@ async def delete_all_memory_endpoint(
     endpoint never reports a full erasure when any known store could not be
     reached.
     """
+    return await erase_all_memory(user_id=user["id"], container=container)
+
+
+async def erase_all_memory(
+    *, user_id: str, container: ServiceContainer, record_receipt: bool = True
+) -> dict:
+    """Apply the same erasure operations to live requests and restore replays."""
     # The endpoint means whole-account erasure, not deletion in the currently
     # selected tenant. User IDs are globally unique; all derived stores must be
     # purged for this identity across every tenant namespace.
-    user_id = user["id"]
     receipt_tenant_id = "*"
     counts: dict[str, int] = {}
     failures: list[str] = []
     outbox = getattr(container, "memory_outbox", None)
+
+    if record_receipt:
+        # Writes may have occurred while a previous attempt was pending, so
+        # first resolve its mirror, then run a fresh full-store erasure.
+        try:
+            from services.personalization.restore_fence import retry_user_mirrors
+
+            await asyncio.to_thread(
+                retry_user_mirrors,
+                getattr(container, "supabase_client", None),
+                getattr(settings, "redis_url", None),
+                user_id,
+            )
+        except Exception as exc:
+            logger.error("Pending erasure mirror retry failed (%s)", type(exc).__name__)
+            return {
+                "status": "restore_protection_pending",
+                "receipt_id": None,
+                "store_erasure": "unverified",
+                "deleted": {},
+                "failures": [],
+            }
 
     def _unavailable(name: str) -> None:
         """Refuse to certify erasure when a known memory plane cannot be inspected."""
@@ -1242,6 +1395,16 @@ async def delete_all_memory_endpoint(
             await _attempt(
                 table,
                 lambda table=table: _delete_supabase_memory_rows(client, table, user_id),
+            )
+        for optional_table in ("seeker_comprehension_signals", "learning_path_progress"):
+            await _attempt(
+                optional_table,
+                lambda optional_table=optional_table: _delete_supabase_memory_rows(
+                    client,
+                    optional_table,
+                    user_id,
+                    ignore_missing_table=True,
+                ),
             )
         # Saved notebook answers may contain full personal Q/A text and are
         # projected into the personal Knowledge Graph. Erase children first.
@@ -1357,6 +1520,8 @@ async def delete_all_memory_endpoint(
         _unavailable("qdrant_global_memory")
         _unavailable("neo4j_global_memory")
 
+    await _attempt("seen_clips", lambda: _clear_user_seen_clips(container, user_id))
+
     integration = getattr(container, "canonical_memory_integration", None)
     canonical_index = getattr(getattr(integration, "memory_retriever", None), "_vector_index", None)
     if canonical_index is not None:
@@ -1373,6 +1538,26 @@ async def delete_all_memory_endpoint(
     else:
         _unavailable("second_brain")
 
+    # The account purge calls this same erasure path. Local compliance files
+    # can contain records from older releases, so completion requires the
+    # logger to confirm its scrub even when the other stores were already empty.
+    compliance_logger = getattr(container, "compliance_logger", None)
+    pseudonymize = getattr(compliance_logger, "pseudonymize_user", None)
+    if not callable(pseudonymize):
+        _unavailable("compliance_audit_logs")
+    else:
+        try:
+            scrubbed = await asyncio.to_thread(pseudonymize, user_id)
+            if type(scrubbed) is not int or scrubbed < 0:
+                raise ValueError("invalid audit scrub count")
+            counts["compliance_audit_logs"] = scrubbed
+        except Exception as exc:
+            counts["compliance_audit_logs"] = 0
+            failures.append("compliance_audit_logs: Operation failed")
+            # Neither the identity nor filesystem exception text belongs in a
+            # newly written log; the receipt gives the user a retryable result.
+            logger.error("Compliance audit erasure failed (%s)", type(exc).__name__)
+
     status = "completed" if not failures else "partial_failure"
     receipt: dict[str, Any] = {
         "user_id": user_id,
@@ -1380,16 +1565,63 @@ async def delete_all_memory_endpoint(
         "store_counts": counts,
         "status": status,
     }
-    if outbox is not None:
-        receipt = await outbox.write_deletion_receipt(
-            user_id=user_id,
-            tenant_id=receipt_tenant_id,
-            store_counts=counts,
-            status=status,
-            error="; ".join(failures) if failures else None,
-        )
+    receipt_timestamp = None
+    if record_receipt:
+        try:
+            if outbox is None or not callable(getattr(outbox, "write_deletion_receipt", None)):
+                raise RuntimeError("deletion receipt adapter unavailable")
+            persisted = await outbox.write_deletion_receipt(
+                user_id=user_id,
+                tenant_id=receipt_tenant_id,
+                store_counts=counts,
+                status=status,
+                error="; ".join(failures) if failures else None,
+            )
+            if (
+                not isinstance(persisted, dict)
+                or not persisted.get("id")
+                or not persisted.get("deleted_at")
+                or persisted.get("status") != status
+            ):
+                raise ValueError("deletion receipt persistence was not confirmed")
+            from datetime import datetime
+
+            parsed_timestamp = datetime.fromisoformat(
+                str(persisted["deleted_at"]).replace("Z", "+00:00")
+            )
+            if parsed_timestamp.tzinfo is None or parsed_timestamp.utcoffset() is None:
+                raise ValueError("deletion receipt timestamp is not timezone-aware")
+            receipt_timestamp = parsed_timestamp
+            receipt = persisted
+        except Exception as exc:
+            failures.append("deletion_receipt: Persistence not confirmed")
+            status = "partial_failure"
+            receipt["status"] = status
+            logger.error("Erasure receipt could not be verified (%s)", type(exc).__name__)
+    if receipt_timestamp is not None:
+        # Mirror the receipt time to the external ledger mark so a later
+        # Postgres rollback is detected at startup (restore_fence finding a).
+        # A failed mirror is degraded restore detection, but the database row
+        # itself is confirmed and remains the source of the high-water mark.
+        try:
+            from services.personalization.restore_fence import mirror_receipt
+
+            await asyncio.to_thread(
+                mirror_receipt,
+                getattr(container, "supabase_client", None),
+                getattr(settings, "redis_url", None),
+                str(receipt["id"]),
+            )
+        except Exception as exc:
+            logger.error(
+                "Erasure ledger mirror not updated (%s); restore rollback detection degraded",
+                type(exc).__name__,
+            )
+            if status == "completed":
+                status = "restore_protection_pending"
     return {
         "status": status,
+        "store_erasure": "confirmed" if not failures else "unverified",
         "receipt_id": receipt.get("id"),
         "deleted": counts,
         "failures": failures,

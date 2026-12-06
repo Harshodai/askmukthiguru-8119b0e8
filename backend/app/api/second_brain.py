@@ -29,10 +29,12 @@ from app.config import settings
 from app.core.limiter import limiter
 from app.dependencies import get_container
 from services.auth_service import get_current_user_from_supabase
+from services.personalization.restore_fence import require_restore_replay_complete
 from services.second_brain.crypto import UnlockedVault, VaultLockedError
 from services.second_brain.second_brain_service import SecondBrainService
 
-router = APIRouter(tags=["Second Brain"])
+# Restore fence: refuse (503) personal-data serving until post-restore erasure replay is verified.
+router = APIRouter(tags=["Second Brain"], dependencies=[Depends(require_restore_replay_complete)])
 
 
 def _svc() -> SecondBrainService:

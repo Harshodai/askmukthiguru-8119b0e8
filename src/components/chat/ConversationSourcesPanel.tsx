@@ -16,6 +16,8 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Library, ExternalLink, Youtube, Globe, Copy, Check, Filter, Maximize2 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import type { Citation } from '@/lib/chat/types';
+import { getYouTubeId, safeSourceUrl, sourceIdentity } from '@/lib/chat/displayCitations';
+export { sourceIdentity } from '@/lib/chat/displayCitations';
 
 interface MinimalMessage {
   id: string;
@@ -24,7 +26,9 @@ interface MinimalMessage {
 }
 
 interface AggregatedSource {
+  identity: string;
   url: string;
+  playbackUrl: string;
   domain: string;
   /** Real source title, when the backend resolved one; falls back to domain. */
   title: string | null;
@@ -39,19 +43,12 @@ interface Props {
   onJumpToMessage: (messageId: string) => void;
   /** When set, only sources cited in this message are shown. */
   filterMessageId?: string | null;
+  selectedSourceUrl?: string | null;
   onClearFilter?: () => void;
 }
 
 const getDomain = (url: string): string => {
   try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
-};
-
-const getYouTubeId = (url: string): string | null => {
-  try {
-    if (url.includes('youtu.be/')) return url.split('youtu.be/')[1]?.split('?')[0] ?? null;
-    if (url.includes('v=')) return url.split('v=')[1]?.split('&')[0] ?? null;
-    return null;
-  } catch { return null; }
 };
 
 function aggregate(messages: MinimalMessage[]): AggregatedSource[] {
@@ -61,20 +58,24 @@ function aggregate(messages: MinimalMessage[]): AggregatedSource[] {
     if (m.role !== 'assistant' && m.role !== 'guru') continue;
     answerNumber += 1;
     for (const c of m.citations ?? []) {
-      const url = c?.url;
-      if (!url) continue;
-      const existing = map.get(url);
+      const identity = sourceIdentity(c);
+      if (!identity) continue;
+      const url = c.url;
+      const playbackUrl = safeSourceUrl(c.playbackUrl) ?? safeSourceUrl(url)!;
+      const existing = map.get(identity);
       if (existing) {
         if (!existing.title && c.title) existing.title = c.title;
         if (!existing.usedIn.some((p) => p.messageId === m.id)) {
           existing.usedIn.push({ messageId: m.id, answerNumber });
         }
       } else {
-        map.set(url, {
+        map.set(identity, {
+          identity,
           url,
+          playbackUrl,
           domain: getDomain(url),
           title: c.title ?? null,
-          ytId: getYouTubeId(url),
+          ytId: getYouTubeId(playbackUrl),
           usedIn: [{ messageId: m.id, answerNumber }],
         });
       }
@@ -101,10 +102,9 @@ function SourceRow({
   const { t } = useTranslation();
   const ref = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
-    if (autoFocus) {
-      const btn = ref.current?.querySelector<HTMLElement>('a, button');
-      btn?.focus();
-    }
+    if (!autoFocus) return;
+    const frame = requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>('a')?.focus());
+    return () => cancelAnimationFrame(frame);
   }, [autoFocus]);
 
   return (
@@ -122,7 +122,7 @@ function SourceRow({
         <div className="flex-1 min-w-0">
           <div className="flex items-start justify-between gap-2">
             <a
-              href={source.url}
+              href={source.playbackUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 text-[13px] font-medium text-foreground hover:text-ojas-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ojas rounded max-w-full"
@@ -138,11 +138,11 @@ function SourceRow({
             </a>
             <button
               type="button"
-              onClick={() => onCopy(source.url)}
+              onClick={() => onCopy(source.playbackUrl)}
               className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-ojas"
               aria-label={t('chat.copyUrlAria', { number: index + 1 })}
             >
-              {copiedUrl === source.url ? (
+              {copiedUrl === source.playbackUrl ? (
                 <><Check className="w-3 h-3" aria-hidden /> {t('common.copied')}</>
               ) : (
                 <><Copy className="w-3 h-3" aria-hidden /> {t('common.copy')}</>
@@ -155,7 +155,7 @@ function SourceRow({
 
           {source.ytId && (
             <a
-              href={source.url}
+              href={source.playbackUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="block mt-2 rounded-lg overflow-hidden border border-border/50 aspect-video bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-ojas"
@@ -199,6 +199,7 @@ export function ConversationSourcesPanel({
   messages,
   onJumpToMessage,
   filterMessageId,
+  selectedSourceUrl,
   onClearFilter,
 }: Props) {
   const { t } = useTranslation();
@@ -227,7 +228,7 @@ export function ConversationSourcesPanel({
   const copyAll = async (source: AggregatedSource[]) => {
     if (source.length === 0) return;
     const md = source
-      .map((s, i) => `${i + 1}. [${s.title || s.domain}](${s.url})`)
+      .map((s, i) => `${i + 1}. [${s.title || s.domain}](${s.playbackUrl})`)
       .join('\n');
     try {
       await navigator.clipboard.writeText(md);
@@ -300,13 +301,13 @@ export function ConversationSourcesPanel({
         >
           {filtered.map((s, idx) => (
             <SourceRow
-              key={s.url}
+              key={s.identity}
               source={s}
               index={idx}
               onJump={handleJump}
               onCopy={copyOne}
               copiedUrl={copiedUrl}
-              autoFocus={!inModal && idx === 0 && isOpen}
+              autoFocus={!inModal && isOpen && (selectedSourceUrl ? s.identity === selectedSourceUrl : idx === 0)}
             />
           ))}
         </ul>
@@ -319,6 +320,9 @@ export function ConversationSourcesPanel({
       <Sheet open={isOpen} onOpenChange={(open) => !open && onClose()}>
         <SheetContent
           side="right"
+          onOpenAutoFocus={(event) => {
+            if (selectedSourceUrl) event.preventDefault();
+          }}
           className="w-full sm:max-w-md p-0 flex flex-col h-[100dvh]"
           aria-label={t('chat.sources')}
         >

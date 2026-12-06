@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Youtube, Play, Clock, Quote, Sprout, ExternalLink, X, BookOpen, Search, Video, Flag, Check, AlertCircle } from 'lucide-react';
@@ -14,6 +14,9 @@ import { getAccessToken } from '@/lib/chat/auth';
 /** Neutral fallback shown only when the citation carries no real speaker —
  *  never a stand-in for an actual teacher's name. */
 const FALLBACK_SPEAKER_LABEL = 'Ekam teachings';
+// The controlled video dialog is rendered as a sibling of its trigger, so it
+// cannot rely on Radix DialogTrigger to remember which citation button opened it.
+const citationOpeners = new WeakMap<DiscourseCitation, HTMLElement>();
 
 export interface DiscourseCitation {
   index: number;
@@ -47,14 +50,18 @@ interface CitationBadgeProps {
   citation: DiscourseCitation;
   onOpenVideoModal: (citation: DiscourseCitation) => void;
   onOpenSearchModal?: (citation: DiscourseCitation) => void;
+  onInspectPassage?: (citation: DiscourseCitation) => void;
 }
 
 export const CitationBadge: React.FC<CitationBadgeProps> = ({
   citation,
   onOpenVideoModal,
   onOpenSearchModal,
+  onInspectPassage,
 }) => {
   const [hovered, setHovered] = useState(false);
+  const touchStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const openedByTouch = useRef(false);
 
   const formatTimestamp = (sec?: number) => {
     if (sec == null) return '00:00';
@@ -64,20 +71,64 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
   };
 
   return (
-    <span className="relative inline-block align-super" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+    <span
+      className="relative inline-block select-none align-super"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
       <button
         type="button"
-        onClick={() => {
-          onOpenVideoModal(citation);
+        onPointerDown={(event) => {
+          openedByTouch.current = false;
+          if (onOpenSearchModal && event.pointerType === 'touch' && event.isPrimary) {
+            touchStart.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+          }
+        }}
+        onPointerCancel={() => { touchStart.current = null; }}
+        onPointerUp={(event) => {
+          const start = touchStart.current;
+          touchStart.current = null;
+          if (start?.id !== event.pointerId || !onOpenSearchModal) return;
+          if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) return;
+          openedByTouch.current = true;
+          onOpenSearchModal(citation);
+        }}
+        onClick={(event) => {
+          if (openedByTouch.current && event.detail > 0) return;
+          if (onOpenSearchModal) onOpenSearchModal(citation);
+          else {
+            citationOpeners.set(citation, event.currentTarget);
+            // Safari can leave pointer-activated buttons unfocused; focusing the
+            // opener gives keyboard users a stable return point after dismissal.
+            event.currentTarget.focus({ preventScroll: true });
+            onOpenVideoModal(citation);
+          }
         }}
         aria-label={`Citation ${citation.index}: ${citation.title}`}
-        className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center gap-0.5 rounded-md border border-saffron-gold/40 bg-saffron-gold/10 px-1 font-mono text-[10px] font-semibold text-ojas-ink transition-all hover:scale-110 hover:bg-saffron-gold/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+        className="mx-0.5 inline-flex h-9 min-w-9 sm:h-6 sm:min-w-6 items-center justify-center gap-0.5 rounded-md border border-saffron-gold/40 bg-saffron-gold/10 px-1 font-mono text-[10px] font-semibold text-ojas-ink touch-manipulation transition-colors hover:bg-saffron-gold/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
       >
         {(citation.url?.includes('youtube.com') || citation.url?.includes('youtu.be')) && (
           <Play className="w-2 h-2 fill-red-600 text-red-600 shrink-0" aria-hidden="true" />
         )}
         <span>{citation.index}</span>
       </button>
+      {onInspectPassage && <button type="button" onClick={() => onInspectPassage(citation)}
+        aria-label={`Inspect passage ${citation.index}: ${citation.title}`}
+        className="inline-flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <Search className="h-3 w-3" aria-hidden="true" />
+      </button>}
+      {onOpenSearchModal && <button
+        type="button"
+        onClick={(event) => {
+          citationOpeners.set(citation, event.currentTarget);
+          event.currentTarget.focus({ preventScroll: true });
+          onOpenVideoModal(citation);
+        }}
+        aria-label={`Watch citation ${citation.index}: ${citation.title}`}
+        className="inline-flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Play className="h-3 w-3" aria-hidden="true" />
+      </button>}
 
       {/* Hovercard Preview */}
       <AnimatePresence>
@@ -87,7 +138,7 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 4, scale: 0.96 }}
             transition={{ duration: 0.18 }}
-            className="absolute bottom-full left-1/2 z-50 mb-2 w-72 -translate-x-1/2 rounded-2xl border border-border/50 bg-card/95 p-3 shadow-xl backdrop-blur-xl"
+            className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-72 -translate-x-1/2 rounded-2xl border border-border/50 bg-card/95 p-3 shadow-xl backdrop-blur-xl"
           >
             <div className="flex items-start gap-2.5">
               <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-red-500/10 text-red-500">
@@ -124,25 +175,6 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
               </p>
             )}
 
-            <div className={`mt-2.5 ${onOpenSearchModal ? 'grid grid-cols-2 gap-1.5' : ''}`}>
-              <button
-                type="button"
-                onClick={() => onOpenVideoModal(citation)}
-                className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-saffron-gold/15 py-1.5 text-xs font-medium text-ojas-ink hover:bg-saffron-gold/25 transition-colors"
-              >
-                <Play className="h-3 w-3 fill-current" /> Watch Video
-              </button>
-
-              {onOpenSearchModal && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSearchModal(citation)}
-                  className="flex items-center justify-center gap-1 rounded-xl bg-white/10 py-1.5 text-xs font-medium text-white hover:bg-white/15 transition-colors"
-                >
-                  <Search className="h-3 w-3" /> Inspect
-                </button>
-              )}
-            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -161,6 +193,7 @@ export const DiscourseVideoModal: React.FC<{
   const [reportDetails, setReportDetails] = useState('');
   const [reportStatus, setReportStatus] = useState<'idle' | 'submitting' | 'submitted' | 'error'>('idle');
   const [reportErrorKey, setReportErrorKey] = useState<'chat.clipReport.failed' | 'chat.clipReport.signInRequired'>('chat.clipReport.failed');
+  const focusReturnTarget = useRef<HTMLElement | null>(null);
 
   const isDirectVideo = Boolean(
     citation?.url?.includes('/api/media/videos/') ||
@@ -278,7 +311,31 @@ export const DiscourseVideoModal: React.FC<{
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-2xl overflow-hidden rounded-3xl border-border/50 bg-card/95 p-0 shadow-2xl backdrop-blur-2xl">
+      <DialogContent
+        tabIndex={-1}
+        onOpenAutoFocus={(event) => {
+          // Prefer the exact citation control. The active-element fallback
+          // covers the other in-product video launchers.
+          const activeTarget = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+            ? document.activeElement
+            : null;
+          const citationOpener = citationOpeners.get(citation);
+          focusReturnTarget.current = citationOpener?.isConnected ? citationOpener : activeTarget;
+          citationOpeners.delete(citation);
+          event.preventDefault();
+          if (event.currentTarget instanceof HTMLElement) {
+            event.currentTarget.focus();
+          }
+        }}
+        onCloseAutoFocus={(event) => {
+          // This controlled dialog is opened by CitationBadge rather than a
+          // Radix DialogTrigger, so restore focus to the actual opener ourselves.
+          event.preventDefault();
+          focusReturnTarget.current?.focus();
+          focusReturnTarget.current = null;
+        }}
+        className="max-w-2xl overflow-hidden rounded-3xl border-border/50 bg-card/95 p-0 shadow-2xl backdrop-blur-2xl"
+      >
         {isDirectVideo ? (
           <div className="relative aspect-video w-full bg-black flex items-center justify-center">
             <video
@@ -314,6 +371,10 @@ export const DiscourseVideoModal: React.FC<{
             <iframe
               ref={iframeRef}
               className="h-full w-full"
+              // The cross-origin player cannot participate in the parent
+              // dialog's keyboard focus management. Keep it out of Tab order;
+              // the adjacent Open YouTube link remains the keyboard playback path.
+              tabIndex={-1}
               src={`https://www.youtube.com/embed/${videoId}?autoplay=1&cc_load_policy=1&start=${start}${endParam}&enablejsapi=1&origin=${encodeURIComponent(
                 typeof window !== 'undefined' ? window.location.origin : '',
               )}`}

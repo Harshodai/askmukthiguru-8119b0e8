@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { EditorialRenderPlayer, type CaptionManifest } from "@/admin/components/EditorialRenderPlayer";
 
 const mockFetchWithAuthResponse = vi.fn();
@@ -106,11 +106,78 @@ describe("EditorialRenderPlayer accessible playback and captions", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['denial', 'timeout', 'unexpected response'])("clears an idle preview on authorization %s", async (failure) => {
+    let checks = 0;
+    mockFetchWithAuthResponse.mockImplementation(async (path: string) => {
+      if (path.endsWith('/authorization')) {
+        checks += 1;
+        if (checks <= 2) return { status: 204, redirected: false };
+        if (failure === 'timeout') return new Promise(() => {});
+        if (failure === 'unexpected response') return { status: 200, redirected: false };
+        throw new Error('withdrawn');
+      }
+      if (path.endsWith('/captions?format=json')) return { json: async () => sampleManifest };
+      return { blob: async () => new Blob(['fixture']) };
+    });
+    vi.useFakeTimers();
+    await act(async () => { render(<EditorialRenderPlayer projectId="proj-1" renderId="job-1" />); });
+    expect(screen.getByTestId('editorial-preview-video')).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByTestId('editorial-preview-video')).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(failure === 'timeout' ? 40_000 : 30_000); });
+    expect(screen.queryByTestId('editorial-preview-video')).toBeNull();
+    expect(screen.queryByTestId('active-caption-readout')).toBeNull();
+    expect(screen.queryByRole('button', { name: /download captions webvtt/i })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('authorization is unavailable');
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+    expect(mockFetchWithAuthResponse.mock.calls.filter(([path]) => path.endsWith('/artifact'))).toHaveLength(1);
+    expect(mockFetchWithAuthResponse.mock.calls.find(([path]) => path.endsWith('/authorization'))?.[1]).toMatchObject({ cache: 'no-store', redirect: 'error' });
+  });
+
+  it('clears expired media on resume before a pending authorization can complete', async () => {
+    let resolveCheck: (value: unknown) => void = () => {};
+    let resolveCheckStarted = false;
+    mockFetchWithAuthResponse.mockImplementation(async (path: string) => {
+      if (path.endsWith('/authorization')) {
+        if (!resolveCheckStarted) { resolveCheckStarted = true; return { status: 204, redirected: false }; }
+        return new Promise((resolve) => { resolveCheck = resolve; });
+      }
+      if (path.endsWith('/captions?format=json')) return { json: async () => sampleManifest };
+      return { blob: async () => new Blob(['fixture']) };
+    });
+    vi.useFakeTimers();
+    await act(async () => { render(<EditorialRenderPlayer projectId="proj-1" renderId="job-1" />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    act(() => { window.dispatchEvent(new Event('pageshow')); });
+    expect(screen.queryByTestId('editorial-preview-video')).toBeNull();
+    await act(async () => { resolveCheck({ status: 204, redirected: false }); });
+    expect(screen.queryByTestId('editorial-preview-video')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('authorization is unavailable');
+  });
+
+  it('does not expose media when authorization is withdrawn during body transfer', async () => {
+    let finishVideo: (blob: Blob) => void = () => {};
+    const videoBody = new Promise<Blob>((resolve) => { finishVideo = resolve; });
+    mockFetchWithAuthResponse.mockImplementation(async (path: string) => {
+      if (path.endsWith('/artifact')) return { blob: () => videoBody };
+      if (path.endsWith('/authorization')) throw new Error('withdrawn');
+      if (path.endsWith('/captions?format=json')) return { json: async () => sampleManifest };
+      return { blob: async () => new Blob(['fixture']) };
+    });
+    render(<EditorialRenderPlayer projectId="proj-1" renderId="job-1" />);
+    await act(async () => { finishVideo(new Blob(['video'])); });
+    expect(await screen.findByRole('alert')).toHaveTextContent('withdrawn');
+    expect(screen.queryByTestId('editorial-preview-video')).toBeNull();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
   it("renders accessible controls, toggles captions, surfaces missing coverage, and navigates segments", async () => {
     mockFetchWithAuthResponse.mockImplementation(async (path: string) => {
+      if (path.endsWith('/authorization')) return { status: 204, redirected: false };
       if (path.endsWith("/artifact")) {
         return { blob: async () => new Blob(["mp4"], { type: "video/mp4" }) };
       }
@@ -173,5 +240,70 @@ describe("EditorialRenderPlayer accessible playback and captions", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("422");
+  });
+
+  it("rechecks captions authorization at download and clears a withdrawn preview", async () => {
+    let withdrawn = false;
+    mockFetchWithAuthResponse.mockImplementation(async (path: string) => {
+      if (path.endsWith('/authorization')) return { status: 204, redirected: false };
+      if (path.endsWith('/captions') && withdrawn) throw new Error('Current preview grant unavailable');
+      if (path.endsWith('/captions?format=json')) return { json: async () => sampleManifest };
+      return { blob: async () => new Blob(['fixture']) };
+    });
+    render(<EditorialRenderPlayer projectId="proj-1" renderId="job-1" />);
+    await screen.findByTestId('editorial-preview-video');
+    withdrawn = true;
+    fireEvent.click(screen.getByRole('button', { name: /download captions webvtt/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Current preview grant unavailable');
+    expect(screen.queryByTestId('editorial-preview-video')).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+    expect(mockFetchWithAuthResponse.mock.calls.filter(([path]) => path.endsWith('/captions'))).toHaveLength(2);
+  });
+
+  it("downloads a freshly authorized VTT rather than the preview blob", async () => {
+    mockFetchWithAuthResponse.mockImplementation(async (path: string) => {
+      if (path.endsWith('/authorization')) return { status: 204, redirected: false };
+      if (path.endsWith('/captions?format=json')) return { json: async () => sampleManifest };
+      return { blob: async () => new Blob(['fixture']) };
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    render(<EditorialRenderPlayer projectId="proj-1" renderId="job-1" />);
+    await screen.findByTestId('editorial-preview-video');
+    fireEvent.click(screen.getByRole('button', { name: /download captions webvtt/i }));
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(mockFetchWithAuthResponse.mock.calls.filter(([path]) => path.endsWith('/captions'))).toHaveLength(2);
+    click.mockRestore();
+  });
+
+  it.each(['switch', 'close'])("ignores stale download success and denial after %s", async (action) => {
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (reason: Error) => void }> = [];
+    let captionRequests = 0;
+    mockFetchWithAuthResponse.mockImplementation(async (path: string) => {
+      if (path.endsWith('/authorization')) return { status: 204, redirected: false };
+      if (path.endsWith('/captions?format=json')) return { json: async () => sampleManifest };
+      if (path.includes('/job-1/captions') && ++captionRequests > 1) {
+        return new Promise((resolve, reject) => { pending.push({ resolve, reject }); });
+      }
+      return { blob: async () => new Blob(['fixture']) };
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const view = render(<EditorialRenderPlayer projectId="proj-1" renderId="job-1" onClose={() => {}} />);
+    await screen.findByTestId('editorial-preview-video');
+    fireEvent.click(screen.getByRole('button', { name: /download captions webvtt/i }));
+    fireEvent.click(screen.getByRole('button', { name: /download captions webvtt/i }));
+    if (action === 'switch') {
+      view.rerender(<EditorialRenderPlayer projectId="proj-1" renderId="job-2" onClose={() => {}} />);
+      await screen.findByTestId('editorial-preview-video');
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: /close preview/i }));
+    }
+    await act(async () => {
+      pending[0].reject(new Error('stale denial'));
+      pending[1].resolve({ blob: async () => new Blob(['stale']) });
+    });
+    expect(click).not.toHaveBeenCalled();
+    expect(screen.queryByText('stale denial')).toBeNull();
+    if (action === 'switch') expect(screen.getByTestId('editorial-preview-video')).toBeInTheDocument();
+    click.mockRestore();
   });
 });

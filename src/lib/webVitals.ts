@@ -8,6 +8,10 @@
 import { onCLS, onFCP, onINP, onLCP, onTTFB, type Metric } from "web-vitals";
 import * as Sentry from "@sentry/react";
 import { sentryEnabled } from "./sentry";
+import { COOKIE_CONSENT_CHANGED_EVENT, isAnalyticsConsentGranted } from "./cookieConsent";
+
+type WebVitalsWindow = Window & { __askmukthiguruWebVitalsListener?: EventListener };
+let vitalsRegistered = false;
 
 type NetInfo = { effectiveType?: string; downlink?: number; rtt?: number; saveData?: boolean };
 
@@ -42,6 +46,8 @@ function rating(name: string, value: number): "good" | "needs-improvement" | "po
 }
 
 function report(metric: Metric) {
+  if (!sentryEnabled() || !isAnalyticsConsentGranted()) return;
+
   const r = rating(metric.name, metric.value);
   const route = typeof window !== "undefined" ? window.location.pathname : "unknown";
 
@@ -62,8 +68,9 @@ function report(metric: Metric) {
   }
 }
 
-export function initWebVitals() {
-  if (typeof window === "undefined" || !sentryEnabled()) return;
+function registerWebVitals() {
+  if (vitalsRegistered || !sentryEnabled() || !isAnalyticsConsentGranted()) return;
+  vitalsRegistered = true;
   try {
     onLCP(report);
     onINP(report);
@@ -71,6 +78,33 @@ export function initWebVitals() {
     onFCP(report);
     onTTFB(report);
   } catch (err) {
+    vitalsRegistered = false;
     console.warn("[webVitals] init failed", err);
   }
+}
+
+export function initWebVitals() {
+  if (typeof window === "undefined" || !sentryEnabled()) return;
+
+  const win = window as WebVitalsWindow;
+  if (win.__askmukthiguruWebVitalsListener) {
+    window.removeEventListener(COOKIE_CONSENT_CHANGED_EVENT, win.__askmukthiguruWebVitalsListener);
+    delete win.__askmukthiguruWebVitalsListener;
+  }
+
+  if (isAnalyticsConsentGranted()) {
+    registerWebVitals();
+    return;
+  }
+
+  const onConsentChange: EventListener = () => {
+    if (!isAnalyticsConsentGranted()) return;
+    registerWebVitals();
+    window.removeEventListener(COOKIE_CONSENT_CHANGED_EVENT, onConsentChange);
+    if (win.__askmukthiguruWebVitalsListener === onConsentChange) {
+      delete win.__askmukthiguruWebVitalsListener;
+    }
+  };
+  win.__askmukthiguruWebVitalsListener = onConsentChange;
+  window.addEventListener(COOKIE_CONSENT_CHANGED_EVENT, onConsentChange);
 }

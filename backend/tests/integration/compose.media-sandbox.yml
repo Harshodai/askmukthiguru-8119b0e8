@@ -1,0 +1,25 @@
+# Disposable media sandbox for the integration proof. Hardening mirrors design 2026-12-05 section 2.1.
+# MEDIA_INBOX_DIR / MEDIA_OUTBOX_DIR are host temp dirs set by run_media_sandbox_disposable.sh.
+# seccomp: Docker's default profile applies; the custom profile is still a design TODO (not claimed here).
+services:
+  media-sandbox:
+    build: ../../../infrastructure/media-sandbox
+    image: media-sandbox-test:disp
+    network_mode: none
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: "1.0"
+    ulimits:
+      nofile: 256
+    tmpfs:
+      - /work:size=512m,noexec,nosuid,uid=10001,gid=10001
+    volumes:
+      - ${MEDIA_INBOX_DIR}:/inbox:ro
+      - ${MEDIA_OUTBOX_DIR}:/outbox
+    environment:
+      MEDIA_WALL_TIMEOUT_S: "60"

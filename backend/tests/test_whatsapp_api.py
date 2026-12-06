@@ -577,8 +577,14 @@ def test_meta_webhook_linked_user_start_greeting(client, monkeypatch):
             interactive_payload = call_args[1]
             header_text = interactive_payload["interactive"]["header"]["text"]
             body_text = interactive_payload["interactive"]["body"]["text"]
-            assert "Welcome to AskMukthiGuru" in header_text
-            assert "Your WhatsApp is connected" in body_text
+            assert header_text == "AskMukthiGuru"
+            assert "Your account is connected" in body_text
+            buttons = interactive_payload["interactive"]["action"]["buttons"]
+            assert [button["reply"]["id"] for button in buttons] == [
+                "btn_ask",
+                "btn_guides",
+                "btn_profile",
+            ]
     finally:
         app.dependency_overrides.pop(get_container_async, None)
 

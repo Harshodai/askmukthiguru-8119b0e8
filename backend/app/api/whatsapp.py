@@ -462,11 +462,24 @@ async def meta_webhook_receiver(
                     continue
 
                 # D. All guided actions require the same live linked-account gate as questions.
-                if upper_body in ("START", "CONFIRM", "MENU", "OPTIONS", "HI", "HELLO", "NAMASTE", "BTN_GUIDES", "GUIDES"):
+                if upper_body in (
+                    "START",
+                    "CONFIRM",
+                    "MENU",
+                    "OPTIONS",
+                    "HI",
+                    "HELLO",
+                    "NAMASTE",
+                    "BTN_GUIDES",
+                    "GUIDES",
+                ):
                     from tasks.whatsapp_tasks import _send_meta_interactive
+
                     sent = _send_meta_interactive(
                         phone_number_id,
-                        build_whatsapp_guided_menu(clean_from, guides=upper_body in ("BTN_GUIDES", "GUIDES")),
+                        build_whatsapp_guided_menu(
+                            clean_from, guides=upper_body in ("BTN_GUIDES", "GUIDES")
+                        ),
                     )
                     if not sent:
                         raise HTTPException(status_code=503, detail="Menu reply unavailable")
@@ -478,6 +491,7 @@ async def meta_webhook_receiver(
                     website_reply = "What would you like to reflect on? Send your spiritual question here. Your reply uses your linked account and the same teaching checks as website Chat. Send GUIDES to explore a guide."
                 if website_reply:
                     from tasks.whatsapp_tasks import _send_meta_outbound
+
                     if not _send_meta_outbound(phone_number_id, clean_from, website_reply):
                         raise HTTPException(status_code=503, detail="Guide reply unavailable")
                     _record_processed_event(wamid)

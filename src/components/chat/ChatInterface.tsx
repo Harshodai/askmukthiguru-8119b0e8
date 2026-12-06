@@ -61,7 +61,13 @@ import {
   type PersonalizeTeachingRef,
 } from '@/lib/chat/personalize';
 import type { BackendMetadata, LiveLogisticsEvent, GuidancePlan, AnswerEvidence, GroundingState, TeachingPreview } from '@/lib/chat/types';
-import { composerReserve, readingScrollTop } from '@/lib/chat/readingLayout';
+import { FrameBatchedStreamBuffer } from '@/lib/streaming/FrameBatchedStreamBuffer';
+import {
+  computeComposerReservePx,
+  computeRevealAnswerScrollTop,
+  computeScrollFabBottomPx,
+  isScrollerNearBottom,
+} from '@/lib/chat/scrollControl';
 import { supabase } from '@/integrations/supabase/client';
 import { getLastCompletedMeditationTimestamp, loadMeditationSessions } from '@/lib/meditationStorage';
 import { hashMessages, getCachedResponse, setCachedResponse, clearResponseCache } from '@/lib/responseCache';
@@ -80,6 +86,7 @@ import { LanguageSelector, LANGUAGES } from './LanguageSelector';
 import { DailyTeaching } from './DailyTeaching';
 import gurusPhoto from '@/assets/gurus-photo.jpg';
 import { ConversationSourcesPanel } from './ConversationSourcesPanel';
+import { sourceIdentity, structuredDisplayCitations } from '@/lib/chat/displayCitations';
 import { ThinkingPills, type PipelineStep, mapStatusToLabel, mapNodeToLabel } from './ThinkingPills';
 import { QueuedMessagesTray, type QueuedMessage } from './QueuedMessagesTray';
 import { decideSubmit, isDuplicateSubmit, resolveTurnFiles } from '@/lib/chat/submitGuard';
@@ -236,27 +243,24 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
   const [messages, setMessages] = useState<Message[]>([]);
   const [sourcesPanelOpen, setSourcesPanelOpen] = useState(false);
   const [sourcesFilterMessageId, setSourcesFilterMessageId] = useState<string | null>(null);
+  const [selectedSourceUrl, setSelectedSourceUrl] = useState<string | null>(null);
   const [showPersonalizeModal, setShowPersonalizeModal] = useState(false);
   const [personalizeModalMode, setPersonalizeModalMode] = useState<PersonalizeModalMode>('auth_required');
   const sourceVisibleMessages = useMemo(() => messages.map((message) => {
-    const citations = message.citations ?? [];
-    const isVerifiedServedClip =
-      citations.length > 0
-      && message.citationsVerified === true
-      && message.verification?.passed === true
-      && message.verification?.partial !== true
-      && citations.some((citation) => Boolean(citation.quote || citation.textSnippet));
     return {
       id: message.id,
       role: message.role,
-      citations: message.groundingState === 'abstained' && !isVerifiedServedClip ? [] : citations,
+      citations: structuredDisplayCitations(message),
     };
   }), [messages]);
   const uniqueSourcesCount = useMemo(() => {
     const set = new Set<string>();
     for (const m of sourceVisibleMessages) {
       if (m.role !== 'guru') continue;
-      for (const c of m.citations ?? []) if (c?.url) set.add(c.url);
+      for (const citation of m.citations) {
+        const identity = sourceIdentity(citation);
+        if (identity) set.add(identity);
+      }
     }
     return set.size;
   }, [sourceVisibleMessages]);
@@ -269,10 +273,14 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       el.classList.remove('ring-2', 'ring-ojas/60', 'ring-offset-2', 'ring-offset-background');
     }, 1800);
   }, []);
-  const handleCitationClick = useCallback((messageId: string, _citationIndex: number) => {
+  const handleCitationClick = useCallback((messageId: string, citationIndex: number) => {
+    const citation = sourceVisibleMessages.find((m) => m.id === messageId)?.citations?.[citationIndex];
+    const identity = sourceIdentity(citation);
+    if (!identity) return;
     setSourcesFilterMessageId(messageId);
+    setSelectedSourceUrl(identity);
     setSourcesPanelOpen(true);
-  }, []);
+  }, [sourceVisibleMessages]);
   // Keyboard shortcut: "s" opens/closes the Sources panel (skips when typing).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -423,30 +431,44 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
   const voiceResponseResolverRef = useRef<((text: string) => void) | null>(null);
   const voiceStreamHandlersRef = useRef<VoiceStreamHandlers | null>(null);
   const isVoiceModeOpenRef = useRef(false);
+  const composerDockRef = useRef<HTMLDivElement>(null);
+  const [dockHeightPx, setDockHeightPx] = useState(0);
+  const composerReservePx = useMemo(() => computeComposerReservePx(dockHeightPx), [dockHeightPx]);
+  const scrollFabBottomPx = useMemo(() => computeScrollFabBottomPx(dockHeightPx), [dockHeightPx]);
   /** AbortController for the in-flight streaming request — Stop button calls .abort(). */
   const streamControllerRef = useRef<AbortController | null>(null);
+  const streamBufferRef = useRef<FrameBatchedStreamBuffer | null>(null);
+  const pendingRevealMessageIdRef = useRef<string | null>(null);
+  const revealedMessageIdsRef = useRef<Set<string>>(new Set());
+  const userScrolledUpRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollRef = useRef(false);
   useEffect(() => () => {
     streamControllerRef.current?.abort();
+    streamBufferRef.current?.cancel();
   }, []);
   useEffect(() => () => {
     if (isIncognito) setIncognitoMode(false);
   }, [isIncognito]);
   /** The current background job ID running on the backend. */
   const currentJobIdRef = useRef<string | null>(null);
-  const tokenBufferRef = useRef('');
-  const rafScheduledRef = useRef(false);
-  const streamFrameRef = useRef<number | null>(null);
-  const activeStreamIdRef = useRef(streamingMessageId);
-  activeStreamIdRef.current = streamingMessageId;
-  useEffect(() => () => {
-    if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
-  }, []);
 
   // ── Scroll tracking ──────────────────────────────────────────────
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 200;
+    const nearBottom = isScrollerNearBottom(
+      {
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      },
+      120,
+    );
+    if (!programmaticScrollRef.current && el.scrollTop < lastScrollTopRef.current - 4) {
+      userScrolledUpRef.current = true;
+    }
+    lastScrollTopRef.current = el.scrollTop;
     isNearBottomRef.current = nearBottom;
     setShowScrollFab(!nearBottom);
     if (nearBottom) setUnreadCount(0);
@@ -454,40 +476,47 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     isNearBottomRef.current = true;
+    userScrolledUpRef.current = false;
+    pendingRevealMessageIdRef.current = null;
     const container = scrollContainerRef.current;
     if (container) {
+      programmaticScrollRef.current = true;
       if (behavior === 'smooth') {
         container.scrollTo({
           top: container.scrollHeight,
-          behavior: 'smooth'
+          behavior: 'smooth',
         });
       } else {
         container.scrollTop = container.scrollHeight;
       }
+      lastScrollTopRef.current = container.scrollTop;
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
     }
     setShowScrollFab(false);
     setUnreadCount(0);
   }, []);
 
-  // ── Smart ResizeObserver auto-scroll to bottom (no gaps) ─────────
+  // ── Passive overflow observer (no forced bottom chasing) ─────────
   useEffect(() => {
     const container = scrollContainerRef.current;
     const inner = innerContentRef.current;
     if (!container || !inner || typeof ResizeObserver === 'undefined') return;
 
     const observer = new ResizeObserver(() => {
-      // Follow a short answer only until its beginning would leave the viewport.
-      // Once the reader scrolls away, incoming text must not move their position.
-      if (isNearBottomRef.current) {
-        const answer = activeStreamIdRef.current
-          ? Array.from(inner.querySelectorAll<HTMLElement>('[data-message-id]'))
-            .find((el) => el.dataset.messageId === activeStreamIdRef.current)
-          : undefined;
-        const answerTop = answer
-          ? answer.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 16
-          : undefined;
-        container.scrollTop = readingScrollTop(container.scrollHeight, container.clientHeight, answerTop);
-      }
+      // Do not overwrite scrollTop as the answer grows beyond the viewport;
+      // only track whether latest lines sit below the fold so the jump FAB stays accurate.
+      const nearBottom = isScrollerNearBottom(
+        {
+          scrollTop: container.scrollTop,
+          scrollHeight: container.scrollHeight,
+          clientHeight: container.clientHeight,
+        },
+        120,
+      );
+      isNearBottomRef.current = nearBottom;
+      setShowScrollFab(!nearBottom);
     });
 
     observer.observe(inner);
@@ -496,11 +525,61 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
     };
   }, []);
 
+  // Reveal the beginning of each newly arriving answer once, without chasing its tail.
+  useEffect(() => {
+    const targetId = pendingRevealMessageIdRef.current;
+    if (!targetId || revealedMessageIdsRef.current.has(targetId) || userScrolledUpRef.current) {
+      return;
+    }
+    const targetMsg = messages.find((m) => m.id === targetId);
+    const hasRenderablePayload =
+      targetId === streamingMessageId
+        ? deferredStreamingContent.trim().length > 0
+        : Boolean(
+            targetMsg &&
+              (targetMsg.content.trim().length > 0 ||
+                targetMsg.error ||
+                (targetMsg.citations?.length ?? 0) > 0 ||
+                (targetMsg.teachingPreview?.length ?? 0) > 0),
+          );
+    if (!hasRenderablePayload) return;
+
+    const rafId = requestAnimationFrame(() => {
+      const container = scrollContainerRef.current;
+      if (!container || userScrolledUpRef.current || revealedMessageIdsRef.current.has(targetId)) {
+        return;
+      }
+      const targetEl = container.querySelector<HTMLElement>(`[data-message-id="${targetId}"]`);
+      if (!targetEl) return;
+
+      revealedMessageIdsRef.current.add(targetId);
+      if (pendingRevealMessageIdRef.current === targetId) {
+        pendingRevealMessageIdRef.current = null;
+      }
+
+      const viewport = container.getBoundingClientRect();
+      const nextTop = computeRevealAnswerScrollTop(
+        { top: viewport.top, height: viewport.height - dockHeightPx },
+        targetEl.getBoundingClientRect(),
+        container.scrollTop,
+        Math.max(0, container.scrollHeight - container.clientHeight),
+      );
+      if (nextTop !== null) {
+        programmaticScrollRef.current = true;
+        container.scrollTop = nextTop;
+        lastScrollTopRef.current = nextTop;
+        requestAnimationFrame(() => {
+          programmaticScrollRef.current = false;
+        });
+      }
+    });
+
+    return () => cancelAnimationFrame(rafId);
+  }, [messages, streamingMessageId, deferredStreamingContent, dockHeightPx]);
+
   // ── Unified stop handler (Esc key, Stop button, onStop prop) ─────
   const handleStopGeneration = useCallback(() => {
-    if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
-    streamFrameRef.current = null;
-    rafScheduledRef.current = false;
+    streamBufferRef.current?.cancel();
     streamControllerRef.current?.abort();
     isSubmittingRef.current = false;
     if (currentJobIdRef.current) {
@@ -1300,8 +1379,9 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
       inputRef.current.focus();
     }
 
-    // Force scroll to bottom after sending
+    // Reveal submitted turn cleanly; subsequent answer growth stays reader-controlled.
     isNearBottomRef.current = true;
+    userScrolledUpRef.current = false;
     setIsTyping(true);
 
     // Convert messages to API format
@@ -1351,6 +1431,8 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
         teachingPreview: teachingPreviewsFromCitations(cached.citations),
       };
       lastGuruMessageRef.current = guruMessage.id;
+      pendingRevealMessageIdRef.current = guruMessage.id;
+      userScrolledUpRef.current = false;
       setMessages((prev) => {
         const next = [...prev, guruMessage];
         messagesRef.current = next;
@@ -1456,6 +1538,8 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
           language: turnLanguage,
           timestamp: new Date(),
         };
+        pendingRevealMessageIdRef.current = streamingGuruId;
+        userScrolledUpRef.current = false;
         setMessages((prev) => [...prev, emptyGuru]);
         setIsStreaming(true);
         setStreamingMessageId(streamingGuruId);
@@ -1515,18 +1599,17 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
         let streamedRouteDecision: string | null = null;
         let streamedSafetyNotices: string[] = [];
         let streamedRelatedClips: Citation[] = [];
+        let streamedEpistemicCategory: string | null = null;
+        let streamedComprehensionRecovery: Message['comprehensionRecovery'] = null;
 
-        // Batch received text once per paint. Never delay verified source words
-        // behind an artificial typewriter queue or add punctuation pauses.
-        const renderReceivedText = () => {
-          if (rafScheduledRef.current) return;
-          rafScheduledRef.current = true;
-          streamFrameRef.current = requestAnimationFrame(() => {
-            streamFrameRef.current = null;
-            rafScheduledRef.current = false;
-            startTransition(() => setStreamingContent(tokenBufferRef.current));
-          });
-        };
+        const streamBuffer = new FrameBatchedStreamBuffer({
+          onFlush: (text: string) => {
+            startTransition(() => {
+              setStreamingContent(text);
+            });
+          },
+        });
+        streamBufferRef.current = streamBuffer;
 
         const voiceSentenceAccumulator = voiceStreamHandlersRef.current
           ? new SentenceAccumulator(15)
@@ -1654,6 +1737,8 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
             streamedRouteDecision = chunk.routeDecision ?? null;
             streamedSafetyNotices = chunk.safetyNotices ?? [];
             streamedRelatedClips = chunk.relatedClips ?? [];
+            streamedEpistemicCategory = chunk.epistemicCategory ?? null;
+            streamedComprehensionRecovery = chunk.comprehensionRecovery ?? null;
             continue;
           }
 
@@ -1682,10 +1767,9 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
             setPipelineHeartbeat(false);
           }
 
-          // Preserve the exact received text and paint it without synthetic lag.
+          // Update the streaming message state in frame-batched chunks (no synthetic pace)
           fullContent += chunk.text;
-          tokenBufferRef.current = fullContent;
-          renderReceivedText();
+          streamBuffer.push(chunk.text);
 
           if (voiceSentenceAccumulator && voiceStreamHandlersRef.current) {
             const newSentences = voiceSentenceAccumulator.push(chunk.text);
@@ -1695,11 +1779,10 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
           }
         }
 
-        if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
-        streamFrameRef.current = null;
-        rafScheduledRef.current = false;
-        tokenBufferRef.current = fullContent;
-        setStreamingContent(fullContent);
+        const authoritativeText = streamedFinalText !== null ? streamedFinalText : fullContent;
+        fullContent = authoritativeText;
+        streamBuffer.cancel();
+        setStreamingContent(authoritativeText);
 
         if (voiceSentenceAccumulator && voiceStreamHandlersRef.current) {
           const flushed = voiceSentenceAccumulator.flush();
@@ -1777,6 +1860,8 @@ const ScopedChatInterface = ({ historyScope }: { historyScope: ChatHistoryScope 
                     blockReason: streamedBlockReason,
                     safetyNotices: streamedSafetyNotices.length > 0 ? streamedSafetyNotices : undefined,
                     relatedClips: streamedRelatedClips.length > 0 ? streamedRelatedClips : undefined,
+                    epistemicCategory: streamedEpistemicCategory,
+                    comprehensionRecovery: streamedComprehensionRecovery,
                   }
                 : m
             );
@@ -1874,6 +1959,7 @@ openSereneMind('audio', true);
 
         if (wasAborted) {
           streamAbortedByUser = true;
+          streamBufferRef.current?.cancel();
           resolveVoiceTurn('');
           // User clicked Stop — keep whatever streamed, append a clear marker.
           const stopped = (fullContent || '').trimEnd() + t('chat.stoppedMarker', '\n\n_Stopped by you._');
@@ -1927,12 +2013,10 @@ openSereneMind('audio', true);
           }
         }
       } finally {
-        if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
-        streamFrameRef.current = null;
         removeScopeAbortListener?.();
         clearInterval(checkpointInterval);
-        rafScheduledRef.current = false;
-        tokenBufferRef.current = '';
+        streamBufferRef.current?.cancel();
+        streamBufferRef.current = null;
         setIsStreaming(false);
         setStreamingMessageId(undefined);
         setStreamingContent('');
@@ -2052,6 +2136,8 @@ openSereneMind('audio', true);
           blockReason: response.blockReason,
           groundingState: response.groundingState ?? 'safety_redirect',
         };
+        pendingRevealMessageIdRef.current = blockedMessage.id;
+        userScrolledUpRef.current = false;
         setMessages((prev) => [...prev, blockedMessage]);
         // Gate (modal + chat lock) only for backend SEVERE/CRISIS distress.
         // Generic guardrail blocks show the message above with no modal.
@@ -2128,7 +2214,11 @@ openSereneMind('audio', true);
               ? response.safetyNotices
               : undefined,
           relatedClips: response.relatedClips?.length ? response.relatedClips : undefined,
+          epistemicCategory: response.epistemicCategory ?? null,
+          comprehensionRecovery: response.comprehensionRecovery ?? null,
         };
+        pendingRevealMessageIdRef.current = guruMessageId;
+        userScrolledUpRef.current = false;
         setMessages((prev) => {
           const next = [...prev, guruMessage];
           messagesRef.current = next;
@@ -2525,6 +2615,12 @@ const handleNewConversation = useCallback(async (continuationSummary?: string) =
   await setCurrentConversationId(newConversation.id, historyScope);
   setMessages([welcomeMessage]);
   setConversationContextExhausted(false);
+  pendingRevealMessageIdRef.current = null;
+  revealedMessageIdsRef.current.clear();
+  userScrolledUpRef.current = false;
+  lastScrollTopRef.current = 0;
+  setShowScrollFab(false);
+  setUnreadCount(0);
   setInputValue('');
   setRefreshTrigger(prev => prev + 1);
 }, [stopSpeaking, isIncognito, currentConversation?.isTemporary, messages, profile.prePracticeLog, selected?.slug, historyScope, checkpointKey]);
@@ -2552,6 +2648,12 @@ const handleNewIncognitoConversation = async () => {
   setCurrentConversation(newConversation);
   setMessages([welcomeMessage]);
   setConversationContextExhausted(false);
+  pendingRevealMessageIdRef.current = null;
+  revealedMessageIdsRef.current.clear();
+  userScrolledUpRef.current = false;
+  lastScrollTopRef.current = 0;
+  setShowScrollFab(false);
+  setUnreadCount(0);
   setRefreshTrigger(prev => prev + 1);
 };
 
@@ -2580,11 +2682,19 @@ const handleSelectConversation = useCallback(async (conversation: Conversation) 
   await setCurrentConversationId(conversation.id, historyScope);
   setMessages(conversation.messages);
   setConversationContextExhausted(false);
+  pendingRevealMessageIdRef.current = null;
+  revealedMessageIdsRef.current.clear();
+  userScrolledUpRef.current = false;
   // Scroll to bottom when switching conversations
   isNearBottomRef.current = true;
   requestAnimationFrame(() => {
     if (scrollContainerRef.current) {
+      programmaticScrollRef.current = true;
       scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+      lastScrollTopRef.current = scrollContainerRef.current.scrollTop;
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
     }
   });
 }, [stopSpeaking, isIncognito, historyScope, checkpointKey]);
@@ -2738,6 +2848,72 @@ const feedbackEvidenceId = latestReply?.role === 'guru' && !latestReply.blocked
   ? latestReply.citations?.[0]?.evidenceId : undefined;
 const isLandingMode = messages.length <= 1 && messages[0]?.role === 'guru';
 
+// Measure actual bottom composer dock height (including safe-area + --cookie-banner-h + drafts/queues)
+// so message scrolling always clears Retry buttons, citations, and final lines.
+useEffect(() => {
+  if (isLandingMode) {
+    setDockHeightPx(0);
+    const scrollLandingComposerClear = () => {
+      const rootStyle = typeof window !== 'undefined' ? getComputedStyle(document.documentElement) : null;
+      const cookieVar = rootStyle
+        ? Number.parseFloat(rootStyle.getPropertyValue('--cookie-banner-h') || '0') || 0
+        : 0;
+      if (cookieVar > 0) {
+        requestAnimationFrame(() => {
+          inputRef.current?.closest('form')?.scrollIntoView?.({ block: 'nearest' });
+        });
+      }
+    };
+    scrollLandingComposerClear();
+    let landingStyleObserver: MutationObserver | undefined;
+    if (typeof MutationObserver !== 'undefined') {
+      landingStyleObserver = new MutationObserver(() => scrollLandingComposerClear());
+      landingStyleObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+    }
+    window.addEventListener('resize', scrollLandingComposerClear);
+    return () => {
+      landingStyleObserver?.disconnect();
+      window.removeEventListener('resize', scrollLandingComposerClear);
+    };
+  }
+  const dock = composerDockRef.current;
+  if (!dock) return;
+
+  const measureDock = () => {
+    const computed = typeof window !== 'undefined' ? getComputedStyle(dock) : null;
+    const rootStyle = typeof window !== 'undefined' ? getComputedStyle(document.documentElement) : null;
+    const cookieVar = rootStyle
+      ? Number.parseFloat(rootStyle.getPropertyValue('--cookie-banner-h') || '0') || 0
+      : 0;
+    const padBottom = computed ? Number.parseFloat(computed.paddingBottom || '0') || 0 : 0;
+    const rawHeight = Math.max(dock.getBoundingClientRect().height, dock.offsetHeight || 0);
+    const missingCookiePad = cookieVar > 0 && padBottom < cookieVar - 1 ? cookieVar - padBottom : 0;
+    setDockHeightPx(rawHeight > 0 ? rawHeight + missingCookiePad : cookieVar);
+  };
+
+  measureDock();
+  let ro: ResizeObserver | undefined;
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => measureDock());
+    ro.observe(dock);
+  }
+  let styleObserver: MutationObserver | undefined;
+  if (typeof MutationObserver !== 'undefined') {
+    styleObserver = new MutationObserver(() => measureDock());
+    styleObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  }
+  window.addEventListener('resize', measureDock);
+  window.addEventListener('askmukthiguru:cookie_consent_changed', measureDock);
+  window.addEventListener('askmukthiguru:consent-updated', measureDock);
+  return () => {
+    ro?.disconnect();
+    styleObserver?.disconnect();
+    window.removeEventListener('resize', measureDock);
+    window.removeEventListener('askmukthiguru:cookie_consent_changed', measureDock);
+    window.removeEventListener('askmukthiguru:consent-updated', measureDock);
+  };
+}, [isLandingMode]);
+
 // NEW-A11Y-6 (A11Y-08): sending swaps the landing composer for the chat composer
 // (the old one unmounts behind an exit animation), and a click on Send disables
 // the button; either leaves focus on <body>. When a send finishes and nothing
@@ -2770,23 +2946,18 @@ useEffect(() => {
   // appears; this also makes the instant pill visible during slow translation,
   // queueing, and first-token latency.
   requestAnimationFrame(() => {
+    if (userScrolledUpRef.current) return;
     const container = scrollContainerRef.current;
-    if (container && isNearBottomRef.current) container.scrollTop = container.scrollHeight;
+    if (container) {
+      programmaticScrollRef.current = true;
+      container.scrollTop = container.scrollHeight;
+      lastScrollTopRef.current = container.scrollTop;
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    }
   });
 }, [thinkingVisible]);
-
-// The dock includes queued controls, a growing draft and the cookie notice's
-// reserve. A fixed pb-40 cannot keep the last answer / Retry above all of them.
-useEffect(() => {
-  const container = scrollContainerRef.current;
-  const dock = document.querySelector<HTMLElement>('[data-testid="chat-composer-dock"]');
-  if (!container || !dock) return;
-  const sync = () => { container.style.paddingBottom = `${composerReserve(dock.offsetHeight)}px`; };
-  sync();
-  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
-  observer?.observe(dock);
-  return () => { observer?.disconnect(); container.style.removeProperty('padding-bottom'); };
-}, [isLandingMode]);
 
 return (
   <div className="flex-1 min-h-0 flex bg-background relative overflow-hidden">
@@ -2880,7 +3051,8 @@ return (
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto momentum-scroll scroll-stable anchor-stable tap-clean px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-40 scrollbar-spiritual safe-x"
+        style={{ paddingBottom: `${composerReservePx}px` }}
+        className={`min-h-0 flex-1 overflow-y-auto momentum-scroll scroll-stable anchor-stable tap-clean px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-4 scrollbar-spiritual safe-x ${isLandingMode ? 'mb-[var(--cookie-banner-h,0px)]' : ''}`}
       >
         <div ref={innerContentRef} className="max-w-3xl mx-auto min-h-full">
           <AnimatePresence mode="wait">
@@ -2998,7 +3170,12 @@ return (
                     capabilities={chatCapabilities}
                     onSereneMind={() => openSereneMind()}
                     onGuidedMeditation={() => setShowGuidedMeditation(true)}
-                    onFocus={() => setInputFocused(true)}
+                    onFocus={() => {
+                      setInputFocused(true);
+                      requestAnimationFrame(() => {
+                        inputRef.current?.closest('form')?.scrollIntoView?.({ block: 'nearest' });
+                      });
+                    }}
                     onBlur={() => setInputFocused(false)}
                     onSlashCommand={(cmd) => {
                       setInputValue('');
@@ -3139,6 +3316,7 @@ return (
 
       {!isLandingMode && (
         <motion.div
+          ref={composerDockRef}
           data-testid="chat-composer-dock"
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
@@ -3230,6 +3408,7 @@ return (
       <ScrollToBottomFab
         visible={showScrollFab && messages.length > 0}
         unreadCount={unreadCount}
+        bottomPx={scrollFabBottomPx}
         onClick={() => scrollToBottom('smooth')}
       />
 
@@ -3383,11 +3562,12 @@ return (
     {/* Conversation-wide Sources panel (ChatGPT-style side sheet) */}
     <ConversationSourcesPanel
       isOpen={sourcesPanelOpen}
-      onClose={() => { setSourcesPanelOpen(false); setSourcesFilterMessageId(null); }}
+      onClose={() => { setSourcesPanelOpen(false); setSourcesFilterMessageId(null); setSelectedSourceUrl(null); }}
       messages={sourceVisibleMessages}
       onJumpToMessage={jumpToMessage}
       filterMessageId={sourcesFilterMessageId}
-      onClearFilter={() => setSourcesFilterMessageId(null)}
+      selectedSourceUrl={selectedSourceUrl}
+      onClearFilter={() => { setSourcesFilterMessageId(null); setSelectedSourceUrl(null); }}
     />
 
     {/* In-Chat Personal Memory & Knowledge Graph Settings Modal */}

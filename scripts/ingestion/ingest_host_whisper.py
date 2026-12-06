@@ -67,21 +67,32 @@ async def ingest_playlist(pipeline, playlist_url: str, results: dict):
         # Ingest URL will use YouTubeLoader which now uses whisper_local_service
         result = await pipeline.ingest_url(playlist_url, max_accuracy=True)
 
-        _status = result.get("status", "unknown")
+        status = result.get("status", "unknown")
         chunks = result.get("chunks_indexed", 0)
-        videos_ok = result.get("metadata", {}).get("videos_processed", 0)
-        videos_fail = result.get("metadata", {}).get("videos_failed", 0)
+        # The pipeline reports these at the top level; the old code read them from
+        # result["metadata"], which never exists, so counts were always 0 (§26.4.5).
+        videos_ok = result.get("videos_processed", 0)
+        videos_fail = result.get("videos_failed", 0)
 
-        results["playlists_done"] += 1
         results["total_chunks"] += chunks
         results["total_videos_ok"] += videos_ok
         results["total_videos_fail"] += videos_fail
 
+        if status not in ("success", "ok", "indexed"):
+            # Partial/failed playlists must not be counted or logged as complete.
+            results["playlists_failed"] += 1
+            logger.error(
+                f"❌ Playlist {status}: {playlist_url} | {result.get('message', 'no message')}"
+            )
+            return
+
+        results["playlists_done"] += 1
         logger.info(f"✅ Playlist Complete: {playlist_url}")
         logger.info(f"   Chunks: {chunks} | Success: {videos_ok} | Fail: {videos_fail}")
 
     except Exception as e:
         results["total_videos_fail"] += 1
+        results["playlists_failed"] += 1
         logger.error(f"❌ Playlist Error: {playlist_url}")
         logger.error(f"   {type(e).__name__}: {e}", exc_info=True)
 
@@ -99,6 +110,7 @@ async def main():
 
     results = {
         "playlists_done": 0,
+        "playlists_failed": 0,
         "total_chunks": 0,
         "total_videos_ok": 0,
         "total_videos_fail": 0,
@@ -122,6 +134,9 @@ async def main():
     logger.info(f"  Total Chunks: {results['total_chunks']}")
     logger.info(f"  Elapsed: {elapsed / 60:.1f} minutes")
     logger.info("=" * 70)
+    if results["playlists_failed"]:
+        # Non-zero exit so cron/CI cannot read a partial run as success (§26.4.5).
+        raise SystemExit(f"{results['playlists_failed']} playlist(s) failed or partial")
 
 
 if __name__ == "__main__":
@@ -131,3 +146,4 @@ if __name__ == "__main__":
         logger.info("Interrupted by user.")
     except Exception as e:
         logger.error(f"Fatal error: {e}", exc_info=True)
+        sys.exit(1)

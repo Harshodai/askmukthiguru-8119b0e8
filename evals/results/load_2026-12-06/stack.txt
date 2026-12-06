@@ -1,0 +1,4 @@
+api_image_id=sha256:9ca1fbf40e842553f6771b801c9dd8a3c8e2270c81ebf7323112b8c612ae2e75
+docker=29.9.2 cpus=
+template: version:1:41: executing "version" at <.Server.NCPU>: can't evaluate field NCPU in type *system.serverVersion
+format value "{{.Service}} {{.Repository}}:{{.Tag}}" could not be parsed: parsing failed

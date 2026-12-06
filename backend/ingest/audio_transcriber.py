@@ -19,9 +19,14 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import uuid
+import wave
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
+
+from app.config import settings
+from services.egress_policy import EgressPolicyError, is_allowed_ip, parse_host
 
 logger = logging.getLogger(__name__)
 
@@ -35,32 +40,12 @@ _BLOCKED_HOSTS = {
 }
 
 
-def _check_ip(ip: ipaddress.IPAddress) -> bool:
-    return any(
-        (
-            ip.is_private,
-            ip.is_loopback,
-            ip.is_link_local,
-            ip.is_reserved,
-            ip.is_multicast,
-            ip.is_unspecified,
-        )
-    )
+def _check_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return not is_allowed_ip(ip)
 
 
 def is_safe_public_url(url: str) -> bool:
-    """Validate that a URL is a public http(s) endpoint and does not resolve to private IPs.
-
-    TOCTOU note: this resolves the hostname once, here. download_audio_stream()
-    then hands the raw URL (not a pinned IP) to a `yt-dlp` subprocess, which
-    re-resolves DNS independently at connect time — a DNS-rebinding attacker
-    who controls the target hostname could pass this check with a public IP
-    and connect with a private one. Not exploitable today: the only caller
-    (youtube_service.py) builds the URL from a hardcoded "www.youtube.com"
-    host, never from an attacker-influenced value. Do not call this helper
-    with an attacker-controlled hostname without closing that gap first
-    (e.g. pinning the resolved IP for the actual connection).
-    """
+    """Validate that a URL is a public http(s) endpoint and does not resolve to private IPs."""
     try:
         if "://" not in url:
             parsed = urlparse(f"https://{url}")
@@ -68,31 +53,39 @@ def is_safe_public_url(url: str) -> bool:
             parsed = urlparse(url)
             if parsed.scheme not in {"http", "https"}:
                 return False
-
-        host = (parsed.hostname or "").strip().lower().rstrip(".")
-        if not host:
+        if parsed.username is not None or parsed.password is not None:
             return False
-        if host in _BLOCKED_HOSTS or host.endswith(".localhost"):
+        port = parsed.port
+        expected_port = 443 if parsed.scheme == "https" else 80
+        if port is not None and port != expected_port:
+            return False
+
+        raw_host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not raw_host:
+            return False
+        if raw_host in _BLOCKED_HOSTS or raw_host.endswith(".localhost"):
             return False
 
         try:
-            ip = ipaddress.ip_address(host)
-            if _check_ip(ip):
+            host_obj = parse_host(raw_host)
+        except EgressPolicyError:
+            return False
+
+        if not isinstance(host_obj, str):
+            return is_allowed_ip(host_obj)
+
+        try:
+            addrs = socket.getaddrinfo(host_obj, 80)
+            if not addrs:
                 return False
-            return True
-        except ValueError:
-            pass  # Hostname, not literal IP — must resolve
-
-        try:
-            addrs = socket.getaddrinfo(host, 80)
             for _family, _, _, _, sockaddr in addrs:
                 raw = sockaddr[0]
                 try:
                     ip = ipaddress.ip_address(raw)
-                    if _check_ip(ip):
+                    if not is_allowed_ip(ip):
                         return False
                 except ValueError:
-                    continue
+                    return False
             return True
         except socket.gaierror:
             return False
@@ -113,30 +106,54 @@ def _run_subprocess(cmd: list[str], timeout: int = 1200) -> subprocess.Completed
 
 
 def download_audio_stream(url: str, out_dir: Path, timeout: int = 1800) -> Path:
-    """Download audio from YouTube or media URL using yt-dlp into out_dir."""
+    """Download audio from YouTube or media URL using yt-dlp via the enforced egress gateway."""
+    from ingest.audio_guard import validate_audio_pcm
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+    from services.egress_gateway_client import (
+        EgressDenied,
+        EgressGatewayUnavailable,
+        proxy_url,
+        verify_job_final_url,
+    )
+
+    gateway_url = _require_isolated_egress()
     if not is_safe_public_url(url):
         raise ValueError("URL fails SSRF public security check")
 
     if not shutil.which("yt-dlp"):
         raise RuntimeError("yt-dlp binary not found in PATH")
 
+    job_id = f"aud_{uuid.uuid4().hex[:16]}"
+    gw_proxy: Optional[str] = None
+    if gateway_url:
+        try:
+            gw_proxy = proxy_url(gateway_url, job_id=job_id)
+        except EgressGatewayUnavailable as exc:
+            raise WebFetchEgressUnavailable(str(exc)) from exc
+
     template = out_dir / "audio_source.%(ext)s"
-    cmd = [
-        "yt-dlp",
-        "-x",
-        "--audio-format",
-        "m4a",
-        "--audio-quality",
-        "0",
+    cmd = ["yt-dlp"]
+    if gw_proxy:
+        cmd += ["--proxy", gw_proxy, "--socket-timeout", "15"]
+    if getattr(settings, "media_sandbox_enabled", False):
+        cmd += ["-f", "bestaudio/best"]
+    else:
+        cmd += [
+            "-x",
+            "--audio-format",
+            "m4a",
+            "--audio-quality",
+            "0",
+        ]
+    cmd += [
+        "--no-playlist",
+        "--no-simulate",
+        "--print",
+        "webpage_url",
         "-o",
         str(template),
     ]
 
-    # Same hardening youtube_loader.py's Python-API calls already carry, ported
-    # to this raw-CLI subprocess call: without it, headless servers (Railway
-    # has no browser for cookies, and only probes deno by default even though
-    # node is installed) hit "Sign in to confirm you're not a bot" and
-    # "No supported JavaScript runtime could be found" on every video.
     if shutil.which("node") or shutil.which("deno"):
         cmd += ["--js-runtimes", "node" if shutil.which("node") else "deno"]
     cmd += [
@@ -157,19 +174,54 @@ def download_audio_stream(url: str, out_dir: Path, timeout: int = 1800) -> Path:
         logger.debug(f"Cookie lookup skipped for audio download: {e}")
 
     cmd += ["--", url]
-    _run_subprocess(cmd, timeout=timeout)
+    proc = _run_subprocess(cmd, timeout=timeout)
 
-    files = sorted(out_dir.glob("audio_source.*"))
+    files = [
+        p for p in sorted(out_dir.glob("audio_source.*")) if not p.name.endswith((".part", ".ytdl"))
+    ]
+    if gateway_url:
+        stdout_lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        claimed_url = stdout_lines[-1] if stdout_lines else url
+        try:
+            verify_job_final_url(job_id, claimed_url, gateway_url=gateway_url)
+        except EgressDenied as exc:
+            for f in files:
+                f.unlink(missing_ok=True)
+            raise ValueError(f"Gateway provenance rejected audio download: {exc}") from exc
+        except EgressGatewayUnavailable as exc:
+            for f in files:
+                f.unlink(missing_ok=True)
+            raise WebFetchEgressUnavailable(str(exc)) from exc
+
     if not files:
         raise RuntimeError("yt-dlp produced no audio output file")
+    validate_audio_pcm(files[0])
     return files[0]
 
 
 def compress_audio_to_mono(src: Path, out_dir: Path, timeout: int = 1200) -> Path:
-    """Re-encode audio to mono / 16kHz / 32kbps m4a (downsamples size by >85%)."""
+    """Re-encode audio to mono 16kHz (via isolated media sandbox when enabled)."""
     from ingest.audio_guard import validate_audio_pcm
 
     validate_audio_pcm(src)
+
+    if getattr(settings, "media_sandbox_enabled", False):
+        from ingest.video_pipeline import (
+            MEDIA_MAX_DURATION_S,
+            MEDIA_MAX_WAV_BYTES,
+            run_in_sandbox_sync,
+        )
+
+        dst = out_dir / "compressed_mono.wav"
+        run_in_sandbox_sync(
+            "extract_wav",
+            Path(src),
+            dst,
+            max_duration_s=MEDIA_MAX_DURATION_S,
+            max_out_bytes=MEDIA_MAX_WAV_BYTES,
+        )
+        validate_audio_pcm(dst)
+        return dst
 
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg binary not found in PATH")
@@ -197,10 +249,61 @@ def compress_audio_to_mono(src: Path, out_dir: Path, timeout: int = 1200) -> Pat
     return dst
 
 
+def _split_pcm_wav_segments(src_wav: Path, out_dir: Path, segment_seconds: int) -> list[Path]:
+    """Split an already-validated PCM WAV into fixed-duration WAV segments without ffmpeg."""
+    chunks: list[Path] = []
+    with wave.open(str(src_wav), "rb") as wf:
+        params = wf.getparams()
+        frames_per_chunk = max(1, int(params.framerate) * max(1, int(segment_seconds)))
+        idx = 0
+        while True:
+            frames = wf.readframes(frames_per_chunk)
+            if not frames:
+                break
+            chunk_path = out_dir / f"chunk_{idx:03d}.wav"
+            with wave.open(str(chunk_path), "wb") as out_wf:
+                out_wf.setparams(params)
+                out_wf.writeframes(frames)
+            chunks.append(chunk_path)
+            idx += 1
+    if not chunks:
+        raise RuntimeError("WAV chunking produced no segment files")
+    return chunks
+
+
 def chunk_audio_keyframe_segments(
     src: Path, out_dir: Path, segment_seconds: int = CHUNK_SECONDS, timeout: int = 1200
 ) -> list[Path]:
-    """Split audio file into 10-minute segments aligned to keyframes."""
+    """Split audio file into 10-minute segments (via sandbox + wave split when sandbox enabled)."""
+    if getattr(settings, "media_sandbox_enabled", False):
+        from ingest.audio_guard import parse_wav_header, validate_audio_pcm
+        from ingest.video_pipeline import (
+            MEDIA_MAX_DURATION_S,
+            MEDIA_MAX_WAV_BYTES,
+            run_in_sandbox_sync,
+        )
+
+        validate_audio_pcm(src)
+        run_in_sandbox_sync("probe", Path(src), max_duration_s=MEDIA_MAX_DURATION_S)
+        hdr = parse_wav_header(Path(src))
+        if (
+            hdr is not None
+            and hdr.get("audio_complete")
+            and hdr.get("sample_rate") == 16000
+            and hdr.get("channels") == 1
+            and hdr.get("bits_per_sample") == 16
+        ):
+            return _split_pcm_wav_segments(Path(src), out_dir, segment_seconds)
+        decoded_wav = out_dir / "_chunk_source.wav"
+        run_in_sandbox_sync(
+            "extract_wav",
+            Path(src),
+            decoded_wav,
+            max_duration_s=MEDIA_MAX_DURATION_S,
+            max_out_bytes=MEDIA_MAX_WAV_BYTES,
+        )
+        return _split_pcm_wav_segments(decoded_wav, out_dir, segment_seconds)
+
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg binary not found in PATH")
 

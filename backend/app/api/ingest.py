@@ -7,10 +7,11 @@ import hashlib
 import logging
 import os
 import re
-import subprocess
 import unicodedata
+import uuid
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 from fastapi import (
@@ -33,7 +34,7 @@ from app.sanitization import sanitize_log_input
 from app.security_utils import is_valid_youtube_url
 from ingest.image_loader import is_image_url
 from services.auth_service import require_aal2
-from services.tenant_context import set_tenant_from_request
+from services.tenant_context import TenantContext, set_tenant_from_request
 
 logger = logging.getLogger(__name__)
 
@@ -111,16 +112,6 @@ async def ingest_endpoint(
     if not url:
         raise HTTPException(status_code=400, detail="URL cannot be empty")
 
-    from ingest.pipeline import is_url_safe
-    from services.web_search_guardrails import check_url_safety
-
-    url_safe, url_reason = check_url_safety(url)
-    if not url_safe or not is_url_safe(url):
-        reason = url_reason or "Blocked private or loopback IP address"
-        raise HTTPException(
-            status_code=400, detail=f"URL rejected by security guardrails: {reason}"
-        )
-
     try:
         parsed_url = urlparse(url)
         host = (parsed_url.hostname or "").lower()
@@ -133,9 +124,60 @@ async def ingest_endpoint(
     except Exception:
         is_yt = False
     if is_yt:
+        from ingest.youtube_loader import _require_youtube_egress
+        from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
+        try:
+            _require_youtube_egress()
+        except WebFetchEgressUnavailable as exc:
+            raise HTTPException(
+                status_code=503, detail="YouTube ingestion is temporarily unavailable."
+            ) from exc
+
+    from ingest.pipeline import is_url_safe
+    from services.egress_policy import EgressPolicyError, is_allowed_ip, parse_host
+    from services.web_search_guardrails import check_url_safety
+
+    url_safe, url_reason = check_url_safety(url)
+    if not url_safe or not is_url_safe(url):
+        reason = url_reason or "Blocked private or loopback IP address"
+        raise HTTPException(
+            status_code=400, detail=f"URL rejected by security guardrails: {reason}"
+        )
+
+    try:
+        parsed_check = urlparse(url)
+        if parsed_check.scheme.lower() not in ("http", "https"):
+            raise ValueError(f"Unsupported scheme: {parsed_check.scheme!r}")
+        if parsed_check.username is not None or parsed_check.password is not None:
+            raise ValueError("Embedded credentials are not allowed in URL")
+        port_check = parsed_check.port
+        expected_port = 443 if parsed_check.scheme.lower() == "https" else 80
+        if port_check is not None and port_check != expected_port:
+            raise ValueError(f"Non-standard port {port_check} is not allowed")
+        host_obj = parse_host(parsed_check.hostname or "")
+        if not isinstance(host_obj, str) and not is_allowed_ip(host_obj):
+            raise ValueError(f"Blocked non-public address literal: {host_obj}")
+    except (EgressPolicyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400, detail=f"URL rejected by security guardrails: {exc}"
+        ) from exc
+
+    if is_yt:
         if not is_valid_youtube_url(url):
             raise HTTPException(status_code=400, detail="Invalid YouTube URL format.")
     elif is_image_url(url):
+        from ingestion.web_ingest_pipeline import (
+            WebFetchEgressUnavailable,
+            _require_isolated_egress,
+        )
+
+        try:
+            _require_isolated_egress()
+        except WebFetchEgressUnavailable as exc:
+            raise HTTPException(
+                status_code=503, detail="Image URL ingestion is temporarily unavailable."
+            ) from exc
         if not re.match(r"^https?://[a-zA-Z0-9_.:/?=&%#-]+$", url) or len(url) > 250:
             raise HTTPException(status_code=400, detail="Invalid image URL format.")
     else:
@@ -145,15 +187,22 @@ async def ingest_endpoint(
         )
 
     from ingest.youtube_loader import is_playlist_url
-    from services.tenant_context import get_tenant_id_from_user
 
     tags = list({t.strip().lower() for t in ingest_body.tags if t and t.strip()})
     tags = tags or ["general"]
-    tenant_kwargs = (
-        {"tenant_id": get_tenant_id_from_user(user)}
-        if is_yt and settings.canonical_evidence_timed_caption_intake_enabled
-        else {}
-    )
+    governed_youtube = bool(is_yt and settings.canonical_evidence_timed_caption_intake_enabled)
+    tenant_kwargs: dict[str, str | bool] = {}
+    if governed_youtube:
+        app_metadata = user.get("app_metadata") if isinstance(user, dict) else None
+        explicit_tenant = (user.get("tenant_id") if isinstance(user, dict) else None) or (
+            app_metadata.get("tenant_id") if isinstance(app_metadata, dict) else None
+        )
+        if not isinstance(explicit_tenant, str) or not explicit_tenant.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Governed YouTube ingestion requires an explicit tenant identity.",
+            )
+        tenant_kwargs = {"tenant_id": explicit_tenant.strip(), "require_governed": True}
 
     if is_yt and is_playlist_url(url):
         job_id = None
@@ -170,15 +219,16 @@ async def ingest_endpoint(
                     )
                     .execute()
                 )
-                if resp.data:
-                    job_id = resp.data[0]["id"]
+                if resp.data and isinstance(resp.data[0], Mapping):
+                    raw_id = resp.data[0].get("id")
+                    job_id = str(raw_id) if raw_id is not None else None
             except Exception as e:
                 logger.warning(f"Failed to create parent job in Supabase: {e}")
 
         from tasks.ingest_tasks import ingest_playlist
 
         # Pass job_id as Celery task_id so /ingest/status/{task_id} can match ingest_jobs.id
-        dispatch_kwargs = {"task_id": job_id} if job_id else {}
+        dispatch_kwargs: dict[str, Any] = {"task_id": job_id} if job_id else {}
         if tenant_kwargs:
             dispatch_kwargs["kwargs"] = tenant_kwargs
         ingest_playlist.apply_async(
@@ -207,8 +257,9 @@ async def ingest_endpoint(
                 )
                 .execute()
             )
-            if resp.data:
-                job_id = resp.data[0]["id"]
+            if resp.data and isinstance(resp.data[0], Mapping):
+                raw_id = resp.data[0].get("id")
+                job_id = str(raw_id) if raw_id is not None else None
         except Exception as e:
             logger.warning(f"Failed to create job in Supabase: {e}")
 
@@ -290,7 +341,24 @@ async def ingest_raw_text_endpoint(
 
     import unicodedata
 
-    governed = settings.canonical_evidence_document_intake_enabled and not body.qdrant_collection
+    governed = settings.canonical_evidence_document_intake_enabled
+    tenant_id = None
+    if body.qdrant_collection is not None and (settings.is_production or governed):
+        raise HTTPException(
+            status_code=400,
+            detail="Collection overrides are unavailable in production or governed document intake.",
+        )
+    if governed:
+        app_metadata = user.get("app_metadata")
+        tenant_id = user.get("tenant_id") or (
+            app_metadata.get("tenant_id") if isinstance(app_metadata, dict) else None
+        )
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Governed document ingestion requires an explicit tenant identity.",
+            )
+        tenant_id = tenant_id.strip()
     text = body.text or ""
     if not governed:
         text = unicodedata.normalize("NFC", text.replace("\x00", "")).strip()
@@ -361,7 +429,7 @@ async def ingest_raw_text_endpoint(
                     logger.warning(f"Idempotency check failed entirely: {e2}")
 
         try:
-            insert_payload = {
+            insert_payload: dict[str, Any] = {
                 "source_url": source_url,
                 "status": "pending",
                 "progress_pct": 0,
@@ -376,19 +444,19 @@ async def ingest_raw_text_endpoint(
                 resp = (
                     container.supabase_client.table("ingest_jobs").insert(insert_payload).execute()
                 )
-            if resp.data:
-                job_id = resp.data[0]["id"]
+            if resp.data and isinstance(resp.data[0], Mapping):
+                raw_id = resp.data[0].get("id")
+                job_id = str(raw_id) if raw_id is not None else None
         except Exception as e:
             logger.warning(f"Failed to create job in Supabase: {e}")
 
     from tasks.ingest_tasks import ingest_document_task
 
     dispatch_kwargs = {"task_id": job_id} if job_id else {}
-    task_kwargs = {"qdrant_collection": body.qdrant_collection}
+    task_kwargs: dict[str, Any] = {"qdrant_collection": body.qdrant_collection}
     if governed:
-        from services.tenant_context import get_tenant_id_from_user
-
-        task_kwargs["tenant_id"] = get_tenant_id_from_user(user)
+        task_kwargs["tenant_id"] = tenant_id
+        task_kwargs["require_governed"] = True
 
     ingest_document_task.apply_async(
         args=[text, source_url, title, tag_list, body.max_accuracy, job_id, speaker],
@@ -421,6 +489,18 @@ async def ingest_upload_endpoint(
     """Upload a PDF directly (no public URL required) and ingest it (Admin only)."""
     if not user.get("is_superuser", False):
         raise HTTPException(status_code=403, detail="Admin access required")
+
+    if settings.canonical_evidence_document_intake_enabled:
+        # Default-off flag read at the call site: flag off keeps the original refusal.
+        if not settings.canonical_pdf_intake_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail="PDF upload is unavailable while governed document intake is enabled.",
+            )
+        return await _governed_pdf_upload(file, user, container, request=request)
+    if settings.canonical_pdf_intake_enabled:
+        # Governed PDF registration without governed intake would skip tenant/rights lifecycle.
+        raise HTTPException(status_code=503, detail="Governed PDF intake is misconfigured.")
 
     filename = file.filename or "upload.pdf"
     if not filename.lower().endswith(".pdf"):
@@ -479,8 +559,9 @@ async def ingest_upload_endpoint(
                 )
                 .execute()
             )
-            if resp.data:
-                job_id = resp.data[0]["id"]
+            if resp.data and isinstance(resp.data[0], Mapping):
+                raw_id = resp.data[0].get("id")
+                job_id = str(raw_id) if raw_id is not None else None
         except Exception as e:
             logger.warning(f"Failed to create job in Supabase: {e}")
 
@@ -500,6 +581,97 @@ async def ingest_upload_endpoint(
     )
 
 
+def _resolve_governed_pdf_tenant(user: dict, request: Request | None = None) -> str:
+    """Reconcile the user tenant claim with TenantContext and X-Tenant-ID, failing closed."""
+    app_metadata = user.get("app_metadata")
+    raw_user_tenant = user.get("tenant_id")
+    raw_meta_tenant = app_metadata.get("tenant_id") if isinstance(app_metadata, dict) else None
+    user_tenant = raw_user_tenant.strip() if isinstance(raw_user_tenant, str) else ""
+    meta_tenant = raw_meta_tenant.strip() if isinstance(raw_meta_tenant, str) else ""
+    if user_tenant and meta_tenant and user_tenant != meta_tenant:
+        raise HTTPException(status_code=403, detail="Tenant context mismatch.")
+
+    claim_tenant = user_tenant or meta_tenant
+    if not claim_tenant:
+        raise HTTPException(
+            status_code=400,
+            detail="Governed document ingestion requires an explicit tenant identity.",
+        )
+
+    if request is not None and getattr(request, "headers", None) is not None:
+        raw_header = request.headers.get("X-Tenant-ID")
+        if isinstance(raw_header, str) and raw_header.strip() != claim_tenant:
+            raise HTTPException(status_code=403, detail="Tenant context mismatch.")
+
+    ctx_tenant = (TenantContext.get() or "").strip()
+    if (
+        ctx_tenant
+        and ctx_tenant != settings.default_tenant_id
+        and not TenantContext.is_legacy()
+        and ctx_tenant != claim_tenant
+    ):
+        raise HTTPException(status_code=403, detail="Tenant context mismatch.")
+
+    return claim_tenant
+
+
+async def _governed_pdf_upload(
+    file: UploadFile,
+    user: dict,
+    container: ServiceContainer,
+    request: Request | None = None,
+) -> IngestResponse:
+    """Governed PDF path: stream -> isolated parse -> atomic pending/unlicensed registration.
+
+    Registration enqueues the projection through the SQL outbox in the same transaction, and
+    never licenses the source; a human rights decision is still required before serving.
+    """
+    from ingest import canonical_pdf_intake as pdf_intake
+
+    tenant_id = _resolve_governed_pdf_tenant(user, request)
+    client = container.supabase_client
+    if not client or not settings.canonical_pdf_storage_dir:
+        raise HTTPException(status_code=503, detail="Governed PDF intake is not configured.")
+    filename = file.filename or "upload.pdf"
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF uploads are supported")
+    title = filename.rsplit(".", 1)[0].replace("-", " ").replace("_", " ").title()[:200]
+    with TenantContext.scope(tenant_id):
+        try:
+            tmp, sha, size = await pdf_intake.receive_pdf(
+                file.read, settings.canonical_pdf_storage_dir, tenant_id
+            )
+        except pdf_intake.PDFIntakeError as exc:
+            # Rejected while streaming, before a hash exists: record a typed row without one.
+            await asyncio.to_thread(pdf_intake.record_rejection, client, tenant_id, None, str(exc))
+            raise HTTPException(status_code=422, detail=f"PDF rejected: {exc}") from exc
+        try:
+            # Parsing blocks (child process, bounded by the configured timeout): keep it off the loop.
+            release_id = await asyncio.to_thread(
+                pdf_intake.register_pdf_upload,
+                client,
+                tenant_id=tenant_id,
+                corpus_id=settings.default_corpus_id,
+                tmp_path=tmp,
+                source_sha256=sha,
+                size=size,
+                storage_dir=settings.canonical_pdf_storage_dir,
+                title=title,
+                timeout_s=settings.canonical_pdf_parse_timeout_s,
+            )
+        except pdf_intake.PDFIntakeError as exc:  # rejection row already written by the callee
+            raise HTTPException(status_code=422, detail=f"PDF rejected: {exc}") from exc
+        return IngestResponse(
+            status="registered",
+            message=(
+                f"PDF registered as pending, unlicensed evidence (release {release_id}). "
+                "Rights review is required before it can be served."
+            ),
+            source_url=pdf_intake.source_uri(tenant_id, sha),
+            job_id=None,
+        )
+
+
 MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024  # 500MB
 
 
@@ -512,9 +684,66 @@ def _video_storage_dir() -> str:
     return video_dir
 
 
-def _write_bytes(path: str, data: bytes) -> None:
-    with open(path, "wb") as fh:
-        fh.write(data)
+async def _stream_upload_to_disk(file: UploadFile, dest_dir: str) -> tuple[str, str, int]:
+    """Stream an upload to a temp file with a hard size cap; returns (tmp_path, sha256_hex, size).
+
+    The handler never holds or parses the untrusted bytes: it only copies them to disk in 1 MiB
+    steps (hashing for the content-addressed id) and stops reading at the cap. All decoding
+    happens later, inside the media sandbox.
+    """
+    tmp_path = os.path.join(dest_dir, f".upload-{uuid.uuid4().hex}.part")
+    h = hashlib.sha256()
+    size = 0
+    try:
+        with open(tmp_path, "wb") as fh:
+            while chunk := await file.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_VIDEO_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"File exceeds maximum video limit of {MAX_VIDEO_UPLOAD_BYTES // (1024 * 1024)}MB",
+                    )
+                h.update(chunk)
+                await asyncio.to_thread(fh.write, chunk)
+    except BaseException:
+        os.unlink(tmp_path) if os.path.exists(tmp_path) else None
+        raise
+    if size == 0:
+        os.unlink(tmp_path)
+        raise HTTPException(status_code=400, detail="Uploaded video file is empty")
+    return tmp_path, h.hexdigest(), size
+
+
+def _discard_files(*paths: str) -> None:
+    """Remove an upload that the sandbox rejected: it must never stay reachable via /api/media."""
+    for p in paths:
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning(
+                "Could not remove rejected upload file %s: %s", sanitize_log_input(p), exc
+            )
+
+
+def _record_rejected_upload(container: ServiceContainer, source_url: str, reason: str) -> None:
+    """Persist WHY an upload was refused (typed reason only, never media bytes or ffmpeg stderr)."""
+    if not container.supabase_client:
+        return
+    try:
+        container.supabase_client.table("ingest_jobs").insert(
+            {
+                "source_url": source_url,
+                "status": "failed",
+                "progress_pct": 0,
+                "error_message": reason,
+            }
+        ).execute()
+    except Exception as exc:
+        logger.warning(
+            "Could not record rejected upload %s: %s", sanitize_log_input(source_url), exc
+        )
 
 
 def _resolve_video_file_path(video_id: str) -> Optional[str]:
@@ -679,6 +908,28 @@ async def ingest_upload_video_endpoint(
     if not user.get("is_superuser", False):
         raise HTTPException(status_code=403, detail="Admin access required")
 
+    # Direct uploads have a local ``video:<hash>`` identity and bypass the
+    # canonical release/outbox. A governed video environment must reject them
+    # before saving media or writing any legacy Qdrant/Memgraph projection.
+    if settings.canonical_evidence_timed_caption_intake_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="Direct video upload is unavailable while governed video intake is enabled",
+        )
+
+    from ingest.video_pipeline import (
+        UnsafeMediaProcessingUnavailable,
+        require_isolated_media_processing,
+    )
+
+    try:
+        require_isolated_media_processing()
+    except UnsafeMediaProcessingUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Direct video upload is temporarily unavailable pending secure media processing",
+        ) from exc
+
     from services.first_person_serving_contract import is_protected_upload_target
 
     target_collection = settings.qdrant_collection.strip()
@@ -693,68 +944,50 @@ async def ingest_upload_video_endpoint(
             detail=f"Unsupported video format '{filename}'. Supported extensions: {list(valid_exts)}",
         )
 
-    content = await file.read(MAX_VIDEO_UPLOAD_BYTES + 1)
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded video file is empty")
-    if len(content) > MAX_VIDEO_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"File exceeds maximum video limit of {MAX_VIDEO_UPLOAD_BYTES // (1024 * 1024)}MB",
-        )
+    video_dir = _video_storage_dir()
+    tmp_upload, digest, _size = await _stream_upload_to_disk(file, video_dir)
 
     # Deterministic video_id from content SHA-256
-    video_id = hashlib.sha256(content).hexdigest()[:11]
+    video_id = digest[:11]
     resolved_title = (
         title.strip() or filename.rsplit(".", 1)[0].replace("-", " ").replace("_", " ").title()
     )
     tag_list = list({t.strip().lower() for t in tags.split(",") if t.strip()}) or ["general"]
-
-    video_dir = _video_storage_dir()
+    source_url = f"video:{video_id}"
 
     file_ext = os.path.splitext(filename)[1].lower()
     if file_ext not in {".mp4", ".mov", ".webm", ".mkv"}:
         file_ext = ".mp4"
     base_video_dir = Path(video_dir).resolve()
     video_save_path = str((base_video_dir / f"{video_id}{file_ext}").resolve())
-    # Blocking disk and ffmpeg work runs off the event loop so one upload cannot stall
-    # /api/chat and the health checks (L-DOCKER-18).
-    await asyncio.to_thread(_write_bytes, video_save_path, content)
+    os.replace(tmp_upload, video_save_path)
 
-    # Extract audio to 16kHz mono WAV for Whisper / ECAPA
+    # Extract audio to 16kHz mono WAV for Whisper / ECAPA. Decoding happens ONLY inside the
+    # media sandbox; any refusal, timeout or sandbox outage is terminal (no in-process
+    # fallback, no retry) and the unprocessed upload is deleted rather than left servable.
     wav_save_path = str((base_video_dir / f"{video_id}.wav").resolve())
-    try:
-        extraction = await asyncio.to_thread(
-            subprocess.run,
-            [
-                "ffmpeg",
-                "-y",
-                "-i",
-                video_save_path,
-                "-ar",
-                "16000",
-                "-ac",
-                "1",
-                "-c:a",
-                "pcm_s16le",
-                wav_save_path,
-            ],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=120,
-        )
-        if extraction.returncode != 0:
-            # The pipeline below extracts its own audio, so ingestion continues, but a
-            # failed archive copy must be visible (it used to be dropped silently).
-            logger.warning(
-                "Audio archive extraction failed for %s (ffmpeg exit %s)",
-                sanitize_log_input(video_id),
-                extraction.returncode,
-            )
-    except Exception as exc:
-        logger.warning("Audio extraction warning for %s: %s", sanitize_log_input(video_id), exc)
+    from ingest.video_pipeline import (
+        MEDIA_MAX_DURATION_S,
+        MEDIA_MAX_WAV_BYTES,
+        MediaProcessingRejected,
+        run_in_sandbox,
+    )
 
-    source_url = f"video:{video_id}"
+    try:
+        await run_in_sandbox(
+            "extract_wav",
+            Path(video_save_path),
+            Path(wav_save_path),
+            max_duration_s=MEDIA_MAX_DURATION_S,
+            max_out_bytes=MEDIA_MAX_WAV_BYTES,
+        )
+    except MediaProcessingRejected as exc:
+        _discard_files(video_save_path, wav_save_path)
+        _record_rejected_upload(container, source_url, exc.reason)
+        raise HTTPException(
+            status_code=exc.http_status, detail=f"Video upload rejected: {exc.reason}"
+        ) from exc
+
     media_url = f"/api/media/videos/{video_id}"
 
     job_id = None
@@ -771,8 +1004,9 @@ async def ingest_upload_video_endpoint(
                 )
                 .execute()
             )
-            if resp.data:
-                job_id = resp.data[0]["id"]
+            if resp.data and isinstance(resp.data[0], Mapping):
+                raw_id = resp.data[0].get("id")
+                job_id = str(raw_id) if raw_id is not None else None
         except Exception as e:
             logger.warning(f"Failed to create job in Supabase: {e}")
 
@@ -870,6 +1104,13 @@ async def ingest_upload_video_endpoint(
             video_id=video_id,
             media_url=media_url,
         )
+    except MediaProcessingRejected as e:
+        # The pipeline's own sandbox probe refused: same terminal handling as the extract above.
+        _discard_files(video_save_path, wav_save_path)
+        _record_rejected_upload(container, source_url, e.reason)
+        raise HTTPException(
+            status_code=e.http_status, detail=f"Video upload rejected: {e.reason}"
+        ) from e
     except Exception as e:
         safe_filename = sanitize_log_input(filename)
         logger.error("Direct video ingestion error for %s: %s", safe_filename, e, exc_info=True)
@@ -946,6 +1187,15 @@ async def ingest_task_status_endpoint(
     if result.state == "FAILURE":
         resp.error = str(result.result) if result.result else "Unknown error"
 
+    outcome = result.result if result.state == "SUCCESS" else None
+    application_status = outcome.get("status") if isinstance(outcome, dict) else None
+    awaiting_children = application_status == "queued"
+    if awaiting_children:
+        resp.status = "STARTED"
+    elif application_status in ("rejected", "partial", "error", "failed"):
+        resp.status = "FAILURE"
+        resp.error = f"Ingestion reported {application_status}."
+
     # DB status → Celery vocabulary mapping
     _DB_STATUS_MAP = {
         "running": "STARTED",
@@ -962,18 +1212,35 @@ async def ingest_task_status_endpoint(
                 .eq("id", task_id)
                 .execute()
             )
-            if db.data:
+            if db.data and isinstance(db.data[0], Mapping):
                 row = db.data[0]
-                resp.job_id = row.get("id")
+                raw_id = row.get("id")
+                resp.job_id = str(raw_id) if raw_id is not None else resp.job_id
                 if resp.progress is None:
-                    resp.progress = row.get("progress_pct")
-                resp.stage = row.get("stage") or resp.stage
-                resp.error = row.get("error_message") or resp.error
+                    raw_prog = row.get("progress_pct")
+                    if isinstance(raw_prog, int) and not isinstance(raw_prog, bool):
+                        resp.progress = raw_prog
+                raw_stage = row.get("stage")
+                if isinstance(raw_stage, str) and raw_stage:
+                    resp.stage = raw_stage
+                raw_err = row.get("error_message")
+                if isinstance(raw_err, str) and raw_err:
+                    resp.error = raw_err
                 db_status = row.get("status")
                 # Only let the DB override Celery when Celery is still non-terminal.
                 # Never downgrade a resolved SUCCESS or FAILURE to a stale DB state.
                 _CELERY_TERMINAL = {"SUCCESS", "FAILURE"}
-                if db_status and result.state not in _CELERY_TERMINAL:
+                if (
+                    awaiting_children
+                    and isinstance(db_status, str)
+                    and db_status in {"completed", "failed"}
+                ):
+                    resp.status = _DB_STATUS_MAP[db_status]
+                elif (
+                    isinstance(db_status, str)
+                    and db_status
+                    and result.state not in _CELERY_TERMINAL
+                ):
                     resp.status = _DB_STATUS_MAP.get(db_status, resp.status)
     except Exception as e:
         logger.debug(
@@ -1048,6 +1315,20 @@ async def ingest_federated_endpoint(
         raise HTTPException(status_code=404, detail="Not found")
     if not user.get("is_superuser", False):
         raise HTTPException(status_code=403, detail="Admin access required")
+    if (
+        settings.canonical_evidence_document_intake_enabled
+        or settings.canonical_evidence_timed_caption_intake_enabled
+    ):
+        # This engine writes directly to Qdrant/Memgraph and has no canonical
+        # source identity, tenant, timed-coordinate, or rights lifecycle yet.
+        # Refuse before source inspection or engine construction.
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Federated ingestion is unavailable while canonical evidence intake is enabled; "
+                "use the governed canonical evidence workflow."
+            ),
+        )
 
     source_ref = _validate_federated_source(body.source_type, body.source_ref)
 
@@ -1059,6 +1340,12 @@ async def ingest_federated_endpoint(
     engine = FederatedDataSourceIngestionEngine(
         qdrant_service=qdrant_svc,
         memgraph_driver=memgraph_drv,
+        # Why: the engine raises "no embedder configured" without one, so enabling the
+        # flag could never ingest. container.embedding is the same EmbeddingService the
+        # normal pipeline uses (dense encode(texts), dimension pinned to
+        # settings.embedding_dimension inside the service), so no second model or
+        # fallback dimension can sneak in.
+        embedder=getattr(container, "embedding", None),
     )
 
     try:

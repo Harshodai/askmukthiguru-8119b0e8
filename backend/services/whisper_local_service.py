@@ -15,9 +15,12 @@ Usage:
 import importlib.util
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
+import uuid
+from pathlib import Path
 from typing import Optional
 
 from app.config import settings
@@ -87,21 +90,48 @@ def clear_cached_whisperx_result(video_id: str) -> None:
 
 def download_audio(video_id: str, output_dir: str) -> Optional[str]:
     """
-    Download YouTube audio as mono 16kHz MP3 using yt-dlp.
+    Download YouTube audio using yt-dlp (via egress gateway proxy and media sandbox when enabled).
     Returns the path to the downloaded file, or None on failure.
     """
+    # This is a public leaf helper as well as a dependency of higher-level
+    # ingestion paths. Keep direct callers behind the same enforced egress gate.
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+    from services.egress_gateway_client import (
+        EgressGatewayError,
+        EgressGatewayUnavailable,
+        proxy_url,
+        verify_job_final_url,
+    )
+
+    gateway_url = _require_isolated_egress()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(video_id or "")):
+        raise ValueError(f"Invalid YouTube video ID: {video_id!r}")
+
+    job_id = f"wsp_{uuid.uuid4().hex[:16]}"
+    gw_proxy: Optional[str] = None
+    if gateway_url:
+        try:
+            gw_proxy = proxy_url(gateway_url, job_id=job_id)
+        except EgressGatewayUnavailable as exc:
+            raise WebFetchEgressUnavailable(str(exc)) from exc
+
     from services.cookie_helper import ensure_cookies_file
 
     url = f"https://www.youtube.com/watch?v={video_id}"
-    output_template = os.path.join(output_dir, f"{video_id}.%(ext)s")
+    sandbox_enabled = bool(getattr(settings, "media_sandbox_enabled", False))
+    output_template = (
+        os.path.join(output_dir, f"{video_id}_raw.%(ext)s")
+        if sandbox_enabled
+        else os.path.join(output_dir, f"{video_id}.%(ext)s")
+    )
 
     # Ensure we have a valid cookies.txt file (will unlock keychain and extract if missing)
     cookie_path = ensure_cookies_file()
 
     def run_ytdlp(c_path):
-        cmd = [
-            "yt-dlp",
-        ]
+        cmd = ["yt-dlp"]
+        if gw_proxy:
+            cmd.extend(["--proxy", gw_proxy, "--socket-timeout", "15"])
         if c_path and os.path.exists(c_path):
             cmd.extend(["--cookies", c_path])
             logger.info(f"[{video_id}] Using cookies from: {c_path}")
@@ -127,14 +157,28 @@ def download_audio(video_id: str, output_dir: str) -> Optional[str]:
                 "youtube:player-client=android,web",
                 "--remote-components",
                 "ejs:github",
-                "-x",  # Extract audio only
-                "--audio-format",
-                "mp3",
-                "--audio-quality",
-                "128K",
-                "--postprocessor-args",
-                "ffmpeg:-ar 16000 -ac 1",  # 16kHz mono for STT
+            ]
+        )
+        if sandbox_enabled:
+            cmd.extend(["-f", "bestaudio/best"])
+        else:
+            cmd.extend(
+                [
+                    "-x",  # Extract audio only
+                    "--audio-format",
+                    "mp3",
+                    "--audio-quality",
+                    "128K",
+                    "--postprocessor-args",
+                    "ffmpeg:-ar 16000 -ac 1",  # 16kHz mono for STT
+                ]
+            )
+        cmd.extend(
+            [
                 "--no-playlist",
+                "--no-simulate",
+                "--print",
+                "webpage_url",
                 "--quiet",
                 "--no-warnings",
                 "-o",
@@ -165,11 +209,22 @@ def download_audio(video_id: str, output_dir: str) -> Optional[str]:
             return "format"
         return "unknown"
 
+    def _find_downloaded() -> Optional[Path]:
+        out_p = Path(output_dir)
+        if sandbox_enabled:
+            matches = [
+                p
+                for p in sorted(out_p.glob(f"{video_id}_raw.*"))
+                if not p.name.endswith((".part", ".ytdl"))
+            ]
+            return matches[0] if matches else None
+        mp3 = out_p / f"{video_id}.mp3"
+        return mp3 if mp3.exists() and mp3.stat().st_size > 1000 else None
+
     try:
         result = run_ytdlp(cookie_path)
-
-        mp3_path = os.path.join(output_dir, f"{video_id}.mp3")
-        success = os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 1000
+        downloaded = _find_downloaded()
+        success = downloaded is not None
 
         # Smart retry: only refresh cookies on auth errors, not DNS/format errors
         if not success:
@@ -179,14 +234,12 @@ def download_audio(video_id: str, output_dir: str) -> Optional[str]:
                     f"[{video_id}] [NETWORK DOWN] DNS resolution failed — "
                     f"skipping cookie refresh (cookies are not the problem)"
                 )
-                # Still attempt retry in case network recovered
                 result = run_ytdlp(cookie_path)
             elif err_category == "format":
                 logger.warning(
                     f"[{video_id}] Format not available — "
                     f"skipping cookie refresh (auth is not the problem)"
                 )
-                # Don't retry — format error won't resolve with same config
             elif err_category in ("auth", "unknown"):
                 logger.warning(
                     f"[{video_id}] Auth/unknown error ({err_category}) — "
@@ -194,15 +247,54 @@ def download_audio(video_id: str, output_dir: str) -> Optional[str]:
                 )
                 cookie_path = ensure_cookies_file(force_refresh=True)
                 result = run_ytdlp(cookie_path)
-            success = os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 1000
+            downloaded = _find_downloaded()
+            success = downloaded is not None
 
         if result.returncode != 0:
             logger.warning(f"[{video_id}] yt-dlp warning: {result.stderr[:300]}")
 
-        if success:
-            size_mb = os.path.getsize(mp3_path) / (1024 * 1024)
+        if success and downloaded is not None:
+            if gateway_url:
+                stdout_lines = [
+                    ln.strip() for ln in (result.stdout or "").splitlines() if ln.strip()
+                ]
+                claimed_url = stdout_lines[-1] if stdout_lines else url
+                try:
+                    verify_job_final_url(job_id, claimed_url, gateway_url=gateway_url)
+                except EgressGatewayError as exc:
+                    downloaded.unlink(missing_ok=True)
+                    logger.error(f"[{video_id}] Gateway provenance rejected download: {exc}")
+                    return None
+
+            from ingest.audio_guard import validate_audio_pcm
+
+            if sandbox_enabled:
+                from ingest.video_pipeline import (
+                    MEDIA_MAX_DURATION_S,
+                    MEDIA_MAX_WAV_BYTES,
+                    run_in_sandbox_sync,
+                )
+
+                wav_path = Path(output_dir) / f"{video_id}.wav"
+                try:
+                    run_in_sandbox_sync(
+                        "extract_wav",
+                        downloaded,
+                        wav_path,
+                        max_duration_s=MEDIA_MAX_DURATION_S,
+                        max_out_bytes=MEDIA_MAX_WAV_BYTES,
+                    )
+                    validate_audio_pcm(wav_path)
+                finally:
+                    downloaded.unlink(missing_ok=True)
+                size_mb = wav_path.stat().st_size / (1024 * 1024)
+                logger.info(f"[{video_id}] Audio decoded in sandbox: {size_mb:.1f} MB")
+                return str(wav_path)
+
+            validate_audio_pcm(downloaded)
+            size_mb = downloaded.stat().st_size / (1024 * 1024)
             logger.info(f"[{video_id}] Audio downloaded: {size_mb:.1f} MB")
-            return mp3_path
+            return str(downloaded)
 
         logger.error(f"[{video_id}] Audio download failed — file not found or too small")
         return None

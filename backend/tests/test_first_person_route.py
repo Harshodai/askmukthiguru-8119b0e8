@@ -204,7 +204,8 @@ def test_first_person_route_rechecks_canonical_citations(monkeypatch, evidence_s
         assert resp.status_code == 200
         data = resp.json()
         if governed:
-            resolve.assert_awaited_once_with([evidence_id])
+            resolve.assert_awaited_with([evidence_id])
+            assert resolve.await_count == (2 if evidence_status == "active" else 1)
         else:
             resolve.assert_not_awaited()
         if evidence_status == "withdrawn":

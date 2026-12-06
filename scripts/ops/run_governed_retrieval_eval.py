@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from build_retrieval_review_packet import build_packet
-from collection_fingerprint import fingerprint_from_ids
+from collection_fingerprint import fingerprint_from_points
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,39 +26,26 @@ def collection_fingerprint(vector_store, collection: str, tenant: str, corpus: s
             FieldCondition(key="corpus_id", match=MatchValue(value=corpus)),
         ]
     )
-    digests: dict[str, str] = {}
-    offset = None
-    while True:
-        points, next_offset = vector_store.scroll(
-            collection,
-            scroll_filter=condition,
-            limit=128,
-            offset=offset,
-            with_payload=True,
-            with_vectors=True,
-        )
-        for point in points:
-            point_id = str(point.id)
-            if point_id in digests or point.vector is None or point.payload is None:
-                raise ValueError("Invalid or unstable governed collection page")
-            revision = json.dumps(
-                point.model_dump(mode="json", include={"vector", "payload"}),
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
+
+    def scoped_points():
+        offset = None
+        while True:
+            points, next_offset = vector_store.scroll(
+                collection,
+                scroll_filter=condition,
+                limit=128,
+                offset=offset,
+                with_payload=True,
+                with_vectors=True,
             )
-            digests[point_id] = hashlib.sha256(revision.encode()).hexdigest()
-        if next_offset is None:
-            break
-        if not points or next_offset == offset:
-            raise ValueError("Governed collection scroll did not advance")
-        offset = next_offset
-    ordered = json.dumps(sorted(digests.items()), separators=(",", ":"))
-    return {
-        "collection": collection,
-        **fingerprint_from_ids(digests),
-        "points_sha256": hashlib.sha256(ordered.encode()).hexdigest(),
-    }
+            yield from points
+            if next_offset is None:
+                return
+            if not points or next_offset == offset:
+                raise ValueError("Governed collection scroll did not advance")
+            offset = next_offset
+
+    return {"collection": collection, **fingerprint_from_points(scoped_points())}
 
 
 def implementation_digest(scope: dict) -> str:
@@ -157,6 +144,16 @@ def run(args: argparse.Namespace) -> dict:
         )
         if not fingerprint["points"]:
             raise ValueError("The requested tenant and corpus have no collection points")
+        build_report_path = getattr(args, "shadow_build_report", None)
+        if build_report_path:
+            build = json.loads(build_report_path.read_text(encoding="utf-8"))
+            if (
+                build.get("status") != "shadow_built_and_verified"
+                or build.get("tenant_id") != args.tenant
+                or build.get("corpus_id") != args.corpus
+                or build.get("collection_fingerprint") != fingerprint
+            ):
+                raise ValueError("Governed collection differs from the verified shadow build")
         harness = UnifiedEvidenceHarness(
             qdrant_adapter=QdrantEvidenceAdapter(
                 vector_store, args.collection, tenant_id=args.tenant, corpus_id=args.corpus
@@ -175,11 +172,7 @@ def run(args: argparse.Namespace) -> dict:
             ablation = evaluate_vector_vs_graph_ablation(
                 items, encode_fn, harness, research_mode=True
             )
-            report = ablation["combined_report"]
-            report["graph_ablation"] = {
-                "summary": ablation["summary"],
-                "per_item": ablation["per_item"],
-            }
+            report = _ablation_report(ablation)
         else:
             report = evaluate_candidates(items, encode_fn, harness, research_mode=True)
         final_fingerprint = collection_fingerprint(
@@ -194,7 +187,9 @@ def run(args: argparse.Namespace) -> dict:
     if implementation_digest(scope) != digest:
         report["mechanical_failures"].append({"reason": "implementation_changed"})
     observed: dict[str, set[str]] = {}
-    for item in report["observations"]:
+    for item in report["observations"] + report.get("graph_ablation", {}).get(
+        "vector_only_observations", []
+    ):
         for evidence_id, revision in item["evidence_fingerprints"].items():
             observed.setdefault(evidence_id, set()).add(revision)
     observed_ids = list(observed)
@@ -217,6 +212,19 @@ def run(args: argparse.Namespace) -> dict:
     return report
 
 
+def _ablation_report(ablation: dict) -> dict:
+    report = ablation["combined_report"]
+    summary = ablation["summary"]
+    report["graph_ablation"] = {
+        "summary": summary,
+        "per_item": ablation["per_item"],
+        "vector_only_observations": ablation["vector_only_observations"],
+    }
+    if summary["comparable_cases"] != summary["total_cases"]:
+        report["mechanical_failures"].append({"reason": "incomplete_ablation"})
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, required=True, help="JSONL cases with id and query")
@@ -227,6 +235,9 @@ def main() -> int:
     parser.add_argument("--memgraph-url", required=True)
     parser.add_argument("--output", type=Path, required=True, help="New JSON output file")
     parser.add_argument("--packet-dir", type=Path, help="New directory for independent review")
+    parser.add_argument(
+        "--shadow-build-report", type=Path, help="Require an exact match to the verified build"
+    )
     parser.add_argument(
         "--ablation",
         action="store_true",

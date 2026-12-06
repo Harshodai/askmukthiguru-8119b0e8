@@ -9,7 +9,7 @@ import inspect
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional, cast
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -161,7 +161,7 @@ async def fetch_prompts(
         return []
     try:
         res = client.table("prompt_versions").select("*").execute()
-        return res.data or []
+        return [r for r in (res.data or []) if isinstance(r, dict)]
     except Exception as e:
         logger.error(f"Failed to fetch prompts: {e}")
         return []
@@ -207,18 +207,20 @@ async def upsert_doctrine_term(
     if not client:
         raise HTTPException(status_code=503, detail="Database service unavailable")
     try:
-        await (
-            client.table("doctrine_terms")
-            .upsert(
-                {
-                    "canonical": body.canonical.strip(),
-                    "variants": body.variants,
-                    "enabled": body.enabled,
-                    "updated_by": user.get("email") or user.get("id"),
-                },
-                on_conflict="canonical",
+        await asyncio.to_thread(
+            lambda: (
+                client.table("doctrine_terms")
+                .upsert(
+                    {
+                        "canonical": body.canonical.strip(),
+                        "variants": body.variants,
+                        "enabled": body.enabled,
+                        "updated_by": user.get("email") or user.get("id"),
+                    },
+                    on_conflict="canonical",
+                )
+                .execute()
             )
-            .execute()
         )
     except Exception as e:
         logger.error(f"Failed to upsert doctrine term: {e}")
@@ -629,7 +631,7 @@ async def list_ingest_jobs_endpoint(
             .limit(limit)
             .execute()
         )
-        return resp.data or []
+        return [r for r in (resp.data or []) if isinstance(r, dict)]
     except (RuntimeError, ValueError, TypeError, OSError) as exc:
         logger.warning("Failed to fetch ingest_jobs: %s", exc)
         return []
@@ -679,10 +681,10 @@ async def upsert_alert_rule(
         }
         clean_id = (body.id or "").strip()
         if clean_id:
-            client.table("alert_rules").update(payload).eq("id", clean_id).execute()
+            client.table("alert_rules").update(cast(Any, payload)).eq("id", clean_id).execute()
             return {"ok": True, "id": clean_id, "message": "Alert rule updated"}
         else:
-            result = client.table("alert_rules").insert(payload).execute()
+            result = client.table("alert_rules").insert(cast(Any, payload)).execute()
             new_id = (getattr(result, "data", None) or [{}])[0].get("id")
             return {"ok": True, "id": new_id, "message": "Alert rule created"}
     except Exception as e:
@@ -1021,7 +1023,8 @@ async def activate_prompt_version(
         )
         if not target_rows:
             raise HTTPException(status_code=404, detail="Prompt version not found")
-        prompt_name = target_rows[0]["name"]
+        first_row = target_rows[0]
+        prompt_name = first_row["name"] if isinstance(first_row, dict) else ""
         client.table("prompt_versions").update({"active": False}).eq("name", prompt_name).execute()
         client.table("prompt_versions").update({"active": True}).eq("id", prompt_id).execute()
         return {"ok": True, "message": "Prompt version activated", "id": prompt_id}
@@ -1165,6 +1168,7 @@ async def _openrouter_budget_snapshot() -> dict[str, Any]:
         if (guard_enabled and spent_month is not None and monthly_cap > 0)
         else None
     )
+    budget_remaining: float | None
     if daily_rem is not None and monthly_rem is not None:
         budget_remaining = min(daily_rem, monthly_rem)
     else:
@@ -1347,7 +1351,10 @@ def _load_approved_okf_review_titles() -> dict[str, dict[str, Any]]:
 
     verified: dict[str, dict[str, Any]] = {}
     for row in res.data or []:
-        entry = row.get("entry_json") or {}
+        if not isinstance(row, dict):
+            continue
+        raw_entry = row.get("entry_json")
+        entry = raw_entry if isinstance(raw_entry, dict) else {}
         title = str(entry.get("title", "")).strip()
         if not title:
             continue
@@ -1359,30 +1366,116 @@ def _load_approved_okf_review_titles() -> dict[str, dict[str, Any]]:
     return verified
 
 
+_OKF_LIFECYCLE_STATES = frozenset(
+    {"draft", "extracted", "reviewed", "approved", "compiled", "published", "revoked"}
+)
+
+
+def _load_compiled_okf_titles(okf_dir: Path) -> set[str]:
+    """Return normalized titles currently present in ``okf_dir / 'compiled.json'``."""
+    import json
+
+    compiled_path = okf_dir / "compiled.json"
+    if not compiled_path.is_file():
+        return set()
+    try:
+        raw = json.loads(compiled_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return set()
+    entries = raw.get("entries") if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+    if not isinstance(entries, list):
+        return set()
+    return {
+        str(item.get("title") or "").strip()
+        for item in entries
+        if isinstance(item, dict) and str(item.get("title") or "").strip()
+    }
+
+
+def _resolve_okf_lifecycle_state(
+    meta: dict[str, Any],
+    *,
+    is_verified: bool,
+    is_compiled: bool,
+    queue_status: Optional[str] = None,
+) -> str:
+    """Resolve canonical OKF lifecycle_state from metadata, review status, and compile index."""
+    explicit = str(meta.get("lifecycle_state") or "").strip().lower()
+    raw_status = str(meta.get("status") or "").strip().lower()
+    if (
+        queue_status == "revoked"
+        or explicit == "revoked"
+        or raw_status == "revoked"
+        or meta.get("revoked_by")
+    ):
+        return "revoked"
+    if queue_status == "rejected":
+        return "reviewed"
+    if queue_status == "pending":
+        if explicit in {"draft", "extracted", "reviewed"}:
+            return explicit
+        if meta.get("generated") or meta.get("extracted_at"):
+            return "extracted"
+        return "draft"
+    if is_compiled and is_verified:
+        return "published"
+    if is_compiled:
+        return "compiled"
+    if is_verified:
+        return "approved"
+    if explicit in _OKF_LIFECYCLE_STATES:
+        return explicit
+    if meta.get("generated") or meta.get("extracted_at"):
+        return "extracted"
+    return "draft"
+
+
 @admin_router.get("/okf")
 async def list_okf_entries(
     type_filter: Optional[str] = Query(None),
+    lifecycle_state: Optional[str] = Query(None),
     user: dict = Depends(_require_admin),
 ):
-    """List OKF knowledge entries (optionally filtered by type). Admin only."""
+    """List OKF knowledge entries (optionally filtered by type/lifecycle_state). Admin only."""
     from services.memory.okf_store import OKFStore
 
     store = OKFStore()
     entries = store.by_type(type_filter) if type_filter else store.list_entries()
     verified_by_title = _load_approved_okf_review_titles()
-    return {
-        "entries": [
+    compiled_titles = _load_compiled_okf_titles(store.dir)
+    requested_state = (
+        lifecycle_state.strip().lower()
+        if isinstance(lifecycle_state, str) and lifecycle_state.strip()
+        else None
+    )
+
+    items: list[dict[str, Any]] = []
+    for e in entries:
+        title_key = e.title.strip()
+        verified = verified_by_title.get(title_key)
+        is_verified = bool(verified or e.verified)
+        state = _resolve_okf_lifecycle_state(
+            e.meta,
+            is_verified=is_verified,
+            is_compiled=title_key in compiled_titles,
+        )
+        if requested_state and state != requested_state:
+            continue
+        items.append(
             {
+                "review_id": e.path.name,
                 "title": e.title,
                 "type": e.type,
                 "source": e.source,
                 "tags": e.tags,
                 "body_preview": e.body[:200],
-                "verified": verified_by_title.get(e.title.strip()),
+                "verified": verified,
+                "lifecycle_state": state,
             }
-            for e in entries
-        ],
-        "total": len(entries),
+        )
+    return {
+        "entries": items,
+        "total": len(items),
     }
 
 
@@ -1392,7 +1485,7 @@ async def compile_okf_index(
     user: dict = Depends(_require_admin),
 ) -> dict[str, Any]:
     """Rebuild the OKF compiled index. Admin only."""
-    from services.memory.compiler import compile_okf
+    from services.memory import compiler
 
     eager = bool(getattr(celery_app.conf, "task_always_eager", False))
     if not sync and not eager:
@@ -1411,7 +1504,7 @@ async def compile_okf_index(
         except (OSError, RuntimeError, ValueError, TypeError, ImportError, KombuError) as exc:
             logger.warning("Celery compile dispatch unavailable, falling back to sync: %s", exc)
 
-    path = await asyncio.to_thread(compile_okf)
+    path = await asyncio.to_thread(compiler.compile_okf)
     return {"ok": True, "task_id": None, "status": "ok", "mode": "sync", "path": str(path)}
 
 
@@ -1609,8 +1702,9 @@ async def get_admin_settings(
 
     try:
         res = client.table("app_settings").select("*").eq("key", "global").execute()
-        if res.data and len(res.data) > 0:
-            val = res.data[0].get("value") or {}
+        if res.data and len(res.data) > 0 and isinstance(res.data[0], dict):
+            raw_val = res.data[0].get("value")
+            val = raw_val if isinstance(raw_val, dict) else {}
             return {
                 "web_search_allowed_domains": val.get(
                     "web_search_allowed_domains", defaults["web_search_allowed_domains"]
@@ -1672,7 +1766,7 @@ async def update_admin_settings(
             "value": existing_val,
             "updated_at": "now()",
         }
-        client.table("app_settings").upsert(data).execute()
+        client.table("app_settings").upsert(cast(Any, data)).execute()
 
         # Dynamic hot-reload in memory
         if payload.web_search_allowed_domains is not None:
@@ -1809,20 +1903,18 @@ async def list_okf_review_queue(
 ) -> list[dict[str, Any]]:
     """List items in the OKF review queue (Admin only)."""
     from services.memory.okf_store import (
+        NON_CONCEPT_FILENAMES,
+        OKF_DIR,
         RESERVED_FILENAMES,
         STAGING_DIR,
         _parse_frontmatter,
         _video_id_from_source,
     )
 
-    base = STAGING_DIR / "_rejected" if status == "rejected" else STAGING_DIR
-    if not base.exists():
-        return []
+    normalized_status = (status or "pending").strip().lower()
+    compiled_titles = _load_compiled_okf_titles(OKF_DIR)
 
-    items: list[dict[str, Any]] = []
-    for p in sorted(base.glob("*.md")):
-        if p.name in RESERVED_FILENAMES:
-            continue
+    def _read_review_file(p: Path, item_status: str) -> Optional[dict[str, Any]]:
         try:
             text = p.read_text(encoding="utf-8")
             meta, body = _parse_frontmatter(text)
@@ -1836,28 +1928,84 @@ async def list_okf_review_queue(
             )
             guru_slug = str(meta.get("guru_slug") or meta.get("teacher") or "default")
             created_at = datetime.fromtimestamp(p.stat().st_mtime, tz=UTC).isoformat()
-            items.append(
-                {
-                    "id": p.name,
-                    "status": status,
-                    "source_video_id": source_video_id,
-                    "source_video_title": source_video_title,
-                    "guru_slug": guru_slug,
-                    "created_at": created_at,
-                    "entry_json": {
-                        "type": meta.get("type", ""),
-                        "title": meta.get("title", p.stem),
-                        "description": meta.get("description", ""),
-                        "source": source,
-                        "tags": meta.get("tags", []),
-                        "teacher": meta.get("teacher", "both"),
-                        "body": body,
-                    },
-                    "reviewer_notes": meta.get("reviewer_notes"),
-                }
+            title = str(meta.get("title") or p.stem).strip()
+            is_compiled = title in compiled_titles
+            lifecycle_state = _resolve_okf_lifecycle_state(
+                meta,
+                is_verified=item_status in {"approved", "compiled", "published"}
+                or bool(meta.get("verified")),
+                is_compiled=is_compiled,
+                queue_status=item_status,
             )
+            return {
+                "id": p.name,
+                "status": item_status,
+                "lifecycle_state": lifecycle_state,
+                "source_video_id": source_video_id,
+                "source_video_title": source_video_title,
+                "guru_slug": guru_slug,
+                "created_at": created_at,
+                "entry_json": {
+                    "type": meta.get("type", ""),
+                    "title": meta.get("title", p.stem),
+                    "description": meta.get("description", ""),
+                    "source": source,
+                    "tags": meta.get("tags", []),
+                    "teacher": meta.get("teacher", "both"),
+                    "body": body,
+                },
+                "reviewer_notes": meta.get("reviewer_notes"),
+            }
         except Exception as e:
             logger.warning("Failed to read staged OKF entry %s: %s", p, e)
+            return None
+
+    items: list[dict[str, Any]] = []
+    if normalized_status in {"pending", "all"} and STAGING_DIR.exists():
+        for p in sorted(STAGING_DIR.glob("*.md")):
+            if p.name in RESERVED_FILENAMES:
+                continue
+            item = _read_review_file(p, "pending")
+            if item is not None:
+                items.append(item)
+
+    if normalized_status in {"rejected", "all"}:
+        rejected_dir = STAGING_DIR / "_rejected"
+        if rejected_dir.exists():
+            for p in sorted(rejected_dir.glob("*.md")):
+                if p.name in RESERVED_FILENAMES:
+                    continue
+                item = _read_review_file(p, "rejected")
+                if item is not None:
+                    items.append(item)
+
+    if normalized_status in {"revoked", "all"}:
+        revoked_dir = STAGING_DIR / "_revoked"
+        if revoked_dir.exists():
+            for p in sorted(revoked_dir.glob("*.md")):
+                if p.name in RESERVED_FILENAMES:
+                    continue
+                item = _read_review_file(p, "revoked")
+                if item is not None:
+                    items.append(item)
+
+    if normalized_status in {"approved", "compiled", "published", "all"} and OKF_DIR.exists():
+        excluded = frozenset({"staging", "_scripts"})
+        for p in sorted(OKF_DIR.rglob("*.md")):
+            if any(part in p.parts for part in excluded):
+                continue
+            if p.name in RESERVED_FILENAMES or p.name in NON_CONCEPT_FILENAMES:
+                continue
+            item = _read_review_file(p, "approved")
+            if item is None:
+                continue
+            if normalized_status in {"compiled", "published"} and item["lifecycle_state"] not in {
+                "compiled",
+                "published",
+            }:
+                continue
+            items.append(item)
+
     return items
 
 
@@ -1870,6 +2018,7 @@ async def approve_okf_entry(
     record the approval in okf_review_queue, and recompile the index (Admin only)."""
     import shutil
 
+    from services.memory import compiler
     from services.memory.okf_store import OKF_DIR, STAGING_DIR, _parse_frontmatter
 
     filename = _safe_staging_filename(review_id)
@@ -1879,26 +2028,32 @@ async def approve_okf_entry(
         raise HTTPException(status_code=404, detail="Review entry not found")
 
     source_path = matched_entry
+
+    def _approve_and_compile() -> Path:
+        with compiler.lock_okf_lifecycle():
+            if not source_path.is_file():
+                raise HTTPException(status_code=404, detail="Review entry not found")
+            raw_text = source_path.read_text(encoding="utf-8")
+            meta, body = _parse_frontmatter(raw_text)
+
+            OKF_DIR.mkdir(parents=True, exist_ok=True)
+            target_file = OKF_DIR / source_path.name
+            shutil.move(str(source_path), str(target_file))
+
+            _record_okf_review_audit(
+                filename=source_path.name,
+                meta=meta,
+                body=body,
+                status="approved",
+                user=user,
+                reviewer_notes=meta.get("reviewer_notes"),
+            )
+
+            compiler.compile_okf()
+            return target_file
+
     try:
-        raw_text = source_path.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(raw_text)
-
-        OKF_DIR.mkdir(parents=True, exist_ok=True)
-        target_file = OKF_DIR / source_path.name
-        shutil.move(str(source_path), str(target_file))
-
-        _record_okf_review_audit(
-            filename=source_path.name,
-            meta=meta,
-            body=body,
-            status="approved",
-            user=user,
-            reviewer_notes=meta.get("reviewer_notes"),
-        )
-
-        from services.memory.compiler import compile_okf
-
-        compile_okf()
+        target_file = await asyncio.to_thread(_approve_and_compile)
 
         logger.info(
             "OKF entry approved by %s: %s -> %s",
@@ -1906,7 +2061,7 @@ async def approve_okf_entry(
             sanitize_log_input(source_path.name),
             sanitize_log_input(str(target_file)),
         )
-        return {"status": "success", "file": str(target_file)}
+        return {"status": "success", "lifecycle_state": "published", "file": str(target_file)}
     except HTTPException:
         raise
     except Exception as e:
@@ -1940,6 +2095,7 @@ async def reject_okf_entry(
         meta, body = _parse_frontmatter(text)
         meta["reviewer_notes"] = reviewer_notes or ""
         meta["rejected_by"] = user.get("id")
+        meta["lifecycle_state"] = "reviewed"
         import yaml
 
         content = "---\n" + yaml.safe_dump(meta, default_flow_style=False) + "---\n\n" + body + "\n"
@@ -1960,12 +2116,122 @@ async def reject_okf_entry(
             sanitize_log_input(str(user.get("id"))),
             sanitize_log_input(source_path.name),
         )
-        return {"status": "success"}
+        return {"status": "success", "lifecycle_state": "reviewed"}
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to reject OKF entry: {e}")
         raise HTTPException(status_code=500, detail="Failed to reject entry. Please try again.")
+
+
+@admin_router.post("/okf/review/{review_id}/revoke")
+async def revoke_okf_entry(
+    review_id: str,
+    reviewer_notes: Optional[str] = Body(None, embed=True),
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Revoke an approved/live OKF entry: quarantine it into staging/_revoked,
+    record the revocation in okf_review_queue, and recompile compiled.json (Admin only)."""
+    import yaml
+
+    from services.memory import compiler
+    from services.memory.okf_store import (
+        NON_CONCEPT_FILENAMES,
+        OKF_DIR,
+        RESERVED_FILENAMES,
+        STAGING_DIR,
+        _parse_frontmatter,
+        invalidate_compiled_index_cache,
+    )
+
+    filename = _safe_staging_filename(review_id)
+    excluded = frozenset({"staging", "_scripts"})
+    direct_candidate = OKF_DIR / filename
+    if direct_candidate.is_file() and filename not in (RESERVED_FILENAMES | NON_CONCEPT_FILENAMES):
+        matched_entry: Optional[Path] = direct_candidate
+    else:
+        matched_entry = next(
+            (
+                p
+                for p in sorted(OKF_DIR.rglob("*.md"))
+                if p.name == filename
+                and not any(part in p.parts for part in excluded)
+                and p.name not in RESERVED_FILENAMES
+                and p.name not in NON_CONCEPT_FILENAMES
+            ),
+            None,
+        )
+    if matched_entry is None or not matched_entry.is_file():
+        raise HTTPException(status_code=404, detail="Live OKF entry not found")
+
+    def _revoke_and_recompile() -> dict[str, Any]:
+        with compiler.lock_okf_lifecycle():
+            if not matched_entry.is_file():
+                raise HTTPException(status_code=404, detail="Live OKF entry not found")
+
+            revoked_dir = STAGING_DIR / "_revoked"
+            revoked_dir.mkdir(parents=True, exist_ok=True)
+            target_path = revoked_dir / matched_entry.name
+            if target_path.exists():
+                raise HTTPException(status_code=409, detail="Revoked OKF entry already exists")
+
+            compiled_path = compiler._COMPILED_PATH
+            # A failed rebuild must never leave the old index serving the entry being revoked.
+            # If invalidation fails, abort before moving the recoverable source file.
+            compiled_path.unlink(missing_ok=True)
+            invalidate_compiled_index_cache()
+
+            text = matched_entry.read_text(encoding="utf-8")
+            meta, body = _parse_frontmatter(text)
+            meta["lifecycle_state"] = "revoked"
+            meta["status"] = "revoked"
+            meta["reviewer_notes"] = reviewer_notes or ""
+            meta["revoked_by"] = user.get("id")
+            meta["revoked_at"] = datetime.now(UTC).isoformat()
+            meta["original_relative_path"] = str(matched_entry.relative_to(OKF_DIR))
+
+            content = (
+                "---\n" + yaml.safe_dump(meta, default_flow_style=False) + "---\n\n" + body + "\n"
+            )
+            target_path.write_text(content, encoding="utf-8")
+            matched_entry.unlink()
+
+            _record_okf_review_audit(
+                filename=matched_entry.name,
+                meta=meta,
+                body=body,
+                status="revoked",
+                user=user,
+                reviewer_notes=reviewer_notes or "",
+            )
+
+            rebuilt_path = compiler.compile_okf()
+            invalidate_compiled_index_cache()
+            return {
+                "status": "revoked",
+                "lifecycle_state": "revoked",
+                "review_id": matched_entry.name,
+                "quarantined_path": str(target_path),
+                "compiled_path": str(rebuilt_path),
+            }
+
+    try:
+        result = await asyncio.to_thread(_revoke_and_recompile)
+
+        logger.info(
+            "OKF entry revoked by %s: %s -> %s",
+            sanitize_log_input(str(user.get("id"))),
+            sanitize_log_input(matched_entry.name),
+            sanitize_log_input(str(result["quarantined_path"])),
+        )
+        return result
+    except HTTPException:
+        raise
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        logger.error("Failed to revoke OKF entry %s: %s", sanitize_log_input(filename), exc)
+        raise HTTPException(
+            status_code=500, detail="Failed to revoke entry. Please try again."
+        ) from exc
 
 
 # ── Governed OKF Reviews & Projection Outbox ─────────────────────────────────
@@ -2199,6 +2465,203 @@ async def drain_okf_outbox_endpoint(
         raise HTTPException(status_code=500, detail="Failed to drain OKF outbox") from exc
 
 
+class GovernedProjectionReplayRequest(BaseModel):
+    delivery_ids: list[int] = Field(default_factory=list)
+    release_id: Optional[str] = None
+    target: Optional[str] = Field(None, pattern=r"^(qdrant|memgraph|okf)$")
+    limit: int = Field(default=50, ge=1, le=200)
+    sync: bool = False
+
+
+def _drain_governed_outbox_sync(
+    client: Any,
+    container: ServiceContainer,
+    *,
+    targets: list[str] | None = None,
+    max_per_target: int = 50,
+) -> dict[str, Any]:
+    from services.embedding_service import get_embedding_service
+    from services.evidence_adapters.memgraph_projection import GovernedMemgraphProjection
+    from services.evidence_adapters.okf_projection import GovernedOKFProjection
+    from services.evidence_adapters.qdrant_projection import (
+        GovernedQdrantProjection,
+        governed_collection_name,
+    )
+    from services.evidence_governance import EvidenceGovernanceStore
+
+    collection = governed_collection_name()
+    selected = targets or [
+        t
+        for t, enabled in (
+            ("qdrant", bool(collection)),
+            ("memgraph", bool(settings.canonical_evidence_memgraph_projection_enabled)),
+            ("okf", bool(settings.canonical_evidence_okf_projection_enabled)),
+        )
+        if enabled
+    ]
+    store = EvidenceGovernanceStore(client)
+    emb_svc = get_embedding_service()
+
+    def embed(text: str) -> list[float]:
+        return emb_svc.encode_single(text)
+
+    embed_sparse = None
+    if getattr(settings, "canonical_evidence_sparse_enabled", False) and hasattr(
+        emb_svc, "encode_single_full"
+    ):
+
+        def embed_sparse(text: str) -> dict[str, Any] | None:
+            full = emb_svc.encode_single_full(text)
+            raw_sp = full.get("sparse") if isinstance(full, dict) else None
+            if isinstance(raw_sp, dict) and raw_sp:
+                if "indices" in raw_sp and "values" in raw_sp:
+                    return raw_sp
+                return {
+                    "indices": [int(k) for k in raw_sp.keys()],
+                    "values": [float(v) for v in raw_sp.values()],
+                }
+            return None
+
+    counts: dict[str, int] = {}
+    modes: dict[str, str] = {}
+    for target in selected:
+        if target == "qdrant":
+            if not collection:
+                raise HTTPException(
+                    status_code=400,
+                    detail="CANONICAL_EVIDENCE_COLLECTION must be configured for Qdrant projection",
+                )
+            qdrant_client = getattr(container, "qdrant_client", None)
+            if qdrant_client is None:
+                raise HTTPException(status_code=503, detail="Qdrant client unavailable")
+            proj = GovernedQdrantProjection(
+                client,
+                qdrant_client,
+                collection,
+                embed,
+                embed_sparse=embed_sparse,
+            )
+            modes["qdrant"] = proj.projection_mode
+            handler = proj.apply
+        elif target == "memgraph":
+            driver = getattr(container, "memgraph_driver", None)
+            if driver is None:
+                raise HTTPException(status_code=503, detail="Memgraph driver unavailable")
+            mg = GovernedMemgraphProjection(client, driver)
+            mg.verify_target()
+            handler = mg.apply
+            modes["memgraph"] = "graph"
+        else:
+            handler = GovernedOKFProjection(client, embed).apply
+            modes["okf"] = "dense_only"
+
+        delivered = 0
+        while delivered < max_per_target and store.dispatch_one(target, handler, lease_seconds=120):
+            delivered += 1
+        counts[target] = delivered
+
+    return {"collection": collection or None, "counts": counts, "modes": modes}
+
+
+@admin_router.post("/evidence/outbox/drain")
+async def drain_governed_evidence_outbox(
+    target: Optional[str] = Query(None, pattern=r"^(qdrant|memgraph|okf)$"),
+    sync: bool = Query(False),
+    limit: int = Query(50, ge=1, le=200),
+    user: dict = Depends(_require_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    """Drain governed evidence outbox targets independently of legacy QdrantIndexer (OPEN-ENG-19)."""
+    from services.evidence_adapters.qdrant_projection import governed_collection_name
+
+    collection = governed_collection_name()
+    eager = bool(getattr(celery_app.conf, "task_always_eager", False))
+    if not sync and not eager and target is None:
+        try:
+            from kombu.exceptions import KombuError
+
+            from tasks.evidence_outbox_tasks import drain_evidence_outbox
+
+            task = drain_evidence_outbox.delay()
+            return {
+                "ok": True,
+                "status": "queued",
+                "task_id": task.id,
+                "mode": "celery",
+                "collection": collection or None,
+            }
+        except (OSError, RuntimeError, ValueError, TypeError, ImportError, KombuError) as exc:
+            logger.warning("Celery governed outbox drain unavailable, running sync: %s", exc)
+
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+
+    targets = [target] if target else None
+    result = await asyncio.to_thread(
+        _drain_governed_outbox_sync,
+        client,
+        container,
+        targets=targets,
+        max_per_target=limit,
+    )
+    return {"ok": True, "status": "ok", "mode": "sync", **result}
+
+
+@admin_router.post("/evidence/projection/replay")
+async def replay_governed_evidence_projection(
+    body: GovernedProjectionReplayRequest,
+    user: dict = Depends(_require_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    """Requeue and optionally replay governed outbox deliveries independently (OPEN-ENG-19)."""
+    from services.evidence_governance import EvidenceGovernanceStore
+
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+
+    def _requeue() -> list[int]:
+        store = EvidenceGovernanceStore(client)
+        ids = list(dict.fromkeys(body.delivery_ids))
+        if not ids and body.release_id:
+            query = (
+                client.table("corpus_sync_outbox")
+                .select("id")
+                .eq("release_id", body.release_id.strip())
+            )
+            if body.target:
+                query = query.eq("target_store", body.target)
+            rows = query.limit(body.limit).execute().data or []
+            ids = [
+                int(cast(Any, r["id"]))
+                for r in rows
+                if isinstance(r, dict) and r.get("id") is not None
+            ]
+        requeued: list[int] = []
+        for delivery_id in ids[: body.limit]:
+            if store.requeue(delivery_id):
+                requeued.append(delivery_id)
+        return requeued
+
+    requeued_ids = await asyncio.to_thread(_requeue)
+    drained: dict[str, Any] = {}
+    if body.sync and requeued_ids:
+        drained = await asyncio.to_thread(
+            _drain_governed_outbox_sync,
+            client,
+            container,
+            targets=[body.target] if body.target else None,
+            max_per_target=body.limit,
+        )
+    return {
+        "ok": True,
+        "requeued_count": len(requeued_ids),
+        "requeued_ids": requeued_ids,
+        **drained,
+    }
+
+
 # ---- Ingestion quality staging queue (Apache Iceberg-style staged validation) ----
 # ingest/quality_gate.py's StagingQueue.submit() writes here on Tier-3 reject;
 # StagingQueuePage.tsx expected these routes to exist but they never did — the
@@ -2226,7 +2689,7 @@ async def list_staging_queue(
             .limit(200)
             .execute()
         )
-        return res.data or []
+        return [r for r in (res.data or []) if isinstance(r, dict)]
     except Exception as e:
         logger.error(f"Failed to list staging queue: {e}")
         raise HTTPException(status_code=500, detail="Failed to load staging queue.")
@@ -2313,13 +2776,40 @@ async def list_admin_logs(
         if search:
             query = query.ilike("message", f"%{search}%")
         response = query.order("created_at", desc=True).limit(200).execute()
-        return response.data or []
+        return [r for r in (response.data or []) if isinstance(r, dict)]
     except Exception as e:
         logger.error(f"Failed to fetch admin logs: {e}")
         return []
 
 
 # ── Web Ingestion ─────────────────────────────────────────────────
+
+
+def _governed_web_ingest_tenant(user: dict) -> str | None:
+    """Return the authenticated tenant only when canonical web intake is on."""
+    if not settings.canonical_evidence_document_intake_enabled:
+        return None
+    app_metadata = user.get("app_metadata") if isinstance(user, dict) else None
+    tenant_id = (user.get("tenant_id") if isinstance(user, dict) else None) or (
+        app_metadata.get("tenant_id") if isinstance(app_metadata, dict) else None
+    )
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise HTTPException(
+            status_code=403,
+            detail="Canonical web ingestion requires an authenticated tenant.",
+        )
+    return tenant_id.strip()
+
+
+def _require_web_ingest_egress() -> None:
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
+
+    try:
+        _require_isolated_egress()
+    except WebFetchEgressUnavailable as exc:
+        raise HTTPException(
+            status_code=503, detail="Web ingestion is temporarily unavailable."
+        ) from exc
 
 
 @admin_router.post("/ingest-url")
@@ -2330,6 +2820,7 @@ async def admin_ingest_url(
     user=Depends(_require_admin),
 ):
     """Admin-only: trigger web ingestion for a URL."""
+    tenant_id = _governed_web_ingest_tenant(user)
     valid_modes = {"auto", "static", "dynamic", "stealth"}
     if mode not in valid_modes:
         raise HTTPException(
@@ -2343,9 +2834,11 @@ async def admin_ingest_url(
         url = await _validate_and_normalize(url)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=f"Invalid URL: {e}")
+    _require_web_ingest_egress()
     from tasks.web_ingest_tasks import ingest_url_task
 
-    task = ingest_url_task.delay(url, mode=mode)
+    task_kwargs = {"tenant_id": tenant_id} if tenant_id else {}
+    task = ingest_url_task.delay(url, mode=mode, **task_kwargs)
     return {"task_id": task.id, "url": url, "status": "queued"}
 
 
@@ -2398,15 +2891,18 @@ async def admin_reingest(
     """
     mode = body.mode.lower().strip()
     if mode == "url":
+        tenant_id = _governed_web_ingest_tenant(user)
         from ingestion.web_ingest_pipeline import _validate_and_normalize
 
         try:
             normalized_url = await _validate_and_normalize(body.source)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=f"Invalid URL: {e}")
+        _require_web_ingest_egress()
         from tasks.web_ingest_tasks import ingest_url_task
 
-        task = ingest_url_task.delay(normalized_url, mode="auto")
+        task_kwargs = {"tenant_id": tenant_id} if tenant_id else {}
+        task = ingest_url_task.delay(normalized_url, mode="auto", **task_kwargs)
         return {"task_id": task.id, "source": normalized_url, "mode": "url", "status": "queued"}
 
     if mode == "contextual":
@@ -2533,7 +3029,7 @@ def _source_release_registry():
     return CorpusReleaseRegistry.from_settings(settings)
 
 
-def _raise_source_release_error(exc: Exception) -> None:
+def _raise_source_release_error(exc: Exception) -> NoReturn:
     from app.corpus_release_registry import (
         CorpusReleaseRegistryDisabled,
         CorpusReleaseRegistryUnavailable,
@@ -2641,6 +3137,18 @@ async def ingest_book_endpoint(
     (baked in via Dockerfile.railway's `COPY backend/ .`); runs in
     celery-worker so LightRAG can reach Neo4j over Railway's internal network.
     """
+    if (
+        settings.canonical_evidence_document_intake_enabled
+        or settings.canonical_evidence_timed_caption_intake_enabled
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Legacy book ingestion is unavailable while canonical evidence intake is enabled; "
+                "use the governed canonical evidence workflow."
+            ),
+        )
+
     from tasks.ingest_tasks import ingest_book_task
 
     task = ingest_book_task.apply_async(args=[json_path, collection])
@@ -2670,11 +3178,11 @@ def _source_release_readiness() -> dict[str, Any]:
     readiness["available"] = True
     for release in releases:
         if release.status == "active":
-            readiness["active_count"] += 1
+            readiness["active_count"] = int(cast(Any, readiness["active_count"])) + 1
         elif release.status == "pending":
-            readiness["pending_count"] += 1
+            readiness["pending_count"] = int(cast(Any, readiness["pending_count"])) + 1
         elif release.status == "approved":
-            readiness["approved_count"] += 1
+            readiness["approved_count"] = int(cast(Any, readiness["approved_count"])) + 1
         if release.activated_at:
             previous = readiness["last_activated_at"]
             if previous is None or release.activated_at > previous:

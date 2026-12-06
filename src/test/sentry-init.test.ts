@@ -18,6 +18,10 @@ const { mockSentry, mockWebVitals } = vi.hoisted(() => ({
     ),
     browserTracingIntegration: vi.fn(() => ({ name: 'browserTracing' })),
     replayIntegration: vi.fn(() => ({ name: 'replay' })),
+    getDefaultIntegrations: vi.fn(() => [
+      { name: 'BrowserSession' },
+      { name: 'GlobalHandlers' },
+    ]),
   },
   mockWebVitals: {
     onLCP: vi.fn(),
@@ -42,6 +46,7 @@ async function loadWebVitals() {
 const DSN = 'https://abc@sentry.io/123';
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
 });
 
@@ -79,7 +84,11 @@ describe('initSentry', () => {
     const { initSentry } = await loadSentry();
     initSentry();
     expect(mockSentry.init).toHaveBeenCalledTimes(1);
-    expect(mockSentry.init).toHaveBeenCalledWith(expect.objectContaining({ dsn: DSN }));
+    expect(mockSentry.init).toHaveBeenCalledWith(expect.objectContaining({
+      dsn: DSN,
+      defaultIntegrations: [{ name: 'GlobalHandlers' }],
+      sendClientReports: false,
+    }));
   });
 
   it('does not call Sentry.init when disabled', async () => {
@@ -90,12 +99,22 @@ describe('initSentry', () => {
 });
 
 describe('trackPageview', () => {
-  it('adds a breadcrumb only when enabled', async () => {
+  it('adds a breadcrumb when enabled and analytics consent is accepted', async () => {
+    localStorage.setItem('askmukthiguru_consent_v1', 'accepted');
     vi.stubEnv('VITE_SENTRY_DSN', DSN);
     vi.stubEnv('PROD', true);
     const { trackPageview } = await loadSentry();
     trackPageview('/chat');
     expect(mockSentry.addBreadcrumb).toHaveBeenCalledTimes(1);
+  });
+
+  it('no-ops when enabled in prod without accepted analytics consent', async () => {
+    localStorage.setItem('askmukthiguru_consent_v1', 'rejected');
+    vi.stubEnv('VITE_SENTRY_DSN', DSN);
+    vi.stubEnv('PROD', true);
+    const { trackPageview } = await loadSentry();
+    trackPageview('/chat');
+    expect(mockSentry.addBreadcrumb).not.toHaveBeenCalled();
   });
 
   it('no-ops when disabled', async () => {
@@ -106,7 +125,8 @@ describe('trackPageview', () => {
 });
 
 describe('captureFeatureError', () => {
-  it('reports to Sentry with a feature tag when enabled', async () => {
+  it('reports to Sentry with a feature tag only when analytics consent is granted', async () => {
+    localStorage.setItem('askmukthiguru_consent_v1', 'accepted');
     vi.stubEnv('VITE_SENTRY_DSN', DSN);
     vi.stubEnv('PROD', true);
     const { captureFeatureError } = await loadSentry();
@@ -115,6 +135,19 @@ describe('captureFeatureError', () => {
     expect(mockSentry.withScope).toHaveBeenCalledTimes(1);
     expect(mockSentry.captureException).toHaveBeenCalledWith(err);
   });
+
+  it.each([undefined, 'rejected'] as const)(
+    'does not report errors when consent is %s',
+    async (choice) => {
+      if (choice) localStorage.setItem('askmukthiguru_consent_v1', choice);
+      vi.stubEnv('VITE_SENTRY_DSN', DSN);
+      vi.stubEnv('PROD', true);
+      const { captureFeatureError } = await loadSentry();
+      captureFeatureError(new Error('private error'), 'chat', { query: 'private text' });
+      expect(mockSentry.withScope).not.toHaveBeenCalled();
+      expect(mockSentry.captureException).not.toHaveBeenCalled();
+    },
+  );
 
   it('falls back to console.error when disabled', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -125,7 +158,7 @@ describe('captureFeatureError', () => {
   });
 });
 
-describe('initWebVitals (same DSN+PROD gate)', () => {
+describe('initWebVitals (DSN+PROD and analytics consent gate)', () => {
   it('does not register web-vitals listeners when Sentry disabled', async () => {
     const { initWebVitals } = await loadWebVitals();
     initWebVitals();
@@ -134,7 +167,18 @@ describe('initWebVitals (same DSN+PROD gate)', () => {
     }
   });
 
-  it('registers web-vitals listeners when Sentry enabled', async () => {
+  it('does not register web-vitals listeners when consent is unset or rejected', async () => {
+    vi.stubEnv('VITE_SENTRY_DSN', DSN);
+    vi.stubEnv('PROD', true);
+    const { initWebVitals } = await loadWebVitals();
+    initWebVitals();
+    for (const fn of Object.values(mockWebVitals)) {
+      expect(fn).not.toHaveBeenCalled();
+    }
+  });
+
+  it('registers web-vitals listeners when Sentry enabled and analytics consent accepted', async () => {
+    localStorage.setItem('askmukthiguru_consent_v1', 'accepted');
     vi.stubEnv('VITE_SENTRY_DSN', DSN);
     vi.stubEnv('PROD', true);
     const { initWebVitals } = await loadWebVitals();

@@ -451,7 +451,11 @@ class LegacyStoreServingMixin:
         verified_clips = apply_injection_screen(verified_clips, lane="legacy")
         from services.chat_evidence import filter_current_verbatim_clips_sync
 
-        governed_kept = filter_current_verbatim_clips_sync(verified_clips)
+        # raise_on_unavailable: a registry outage must abstain as
+        # system_unavailable (caller below), not look like "no clip found".
+        governed_kept = filter_current_verbatim_clips_sync(
+            verified_clips, raise_on_unavailable=True
+        )
         if len(governed_kept) < len(verified_clips):
             dropped = len(verified_clips) - len(governed_kept)
             n_quarantined += dropped
@@ -1250,14 +1254,47 @@ class LegacyStoreServingMixin:
 
         # Step 4: serve-time integrity gate, then the allowlist/blocklist quarantine,
         # then per-video deduplication (T4-01 / RET-01).
-        verified_clips, n_quarantined, t_integrity_ms = self._verify_candidates(
-            raw_clips=raw_clips,
-            teacher_id=teacher_id,
-            query=query,
-            retrieval_query=retrieval_query,
-            dedup_limit=max(40, effective_max_clips * 8),
-            allow_same_video_distinct_spans=has_practice_intent,
-        )
+        from services.chat_evidence import CanonicalRegistryUnavailable
+
+        try:
+            verified_clips, n_quarantined, t_integrity_ms = self._verify_candidates(
+                raw_clips=raw_clips,
+                teacher_id=teacher_id,
+                query=query,
+                retrieval_query=retrieval_query,
+                dedup_limit=max(40, effective_max_clips * 8),
+                allow_same_video_distinct_spans=has_practice_intent,
+            )
+        except CanonicalRegistryUnavailable:
+            # Live outage matrix 2026-12-04: PostgREST down used to abstain as
+            # no_evidence ("no teaching exists"). The registry check did not run,
+            # so this is an availability failure: nothing is served and the
+            # reason maps to system_unavailable in answer_contract.
+            import time as _time  # module imports time per-function; keep it local
+
+            # Runtime import: the module-level one is TYPE_CHECKING only (import cycle).
+            from services.first_person_pipeline import FirstPersonPipelineResult
+
+            latency = round((_time.monotonic() - start_time) * 1000.0, 2)
+            # Counted like every other withhold path (pinned reason vocabulary).
+            self._log_and_count(
+                "abstained",
+                latency,
+                0.0,
+                0,
+                0,
+                "canonical_evidence_unavailable",
+                sum(fp_llm_tokens),
+            )
+            return FirstPersonPipelineResult(
+                answer_text="No verified first-person discourse found for this question.",
+                citations=[],
+                status="abstained",
+                is_direct_answer=False,
+                latency_ms=latency,
+                abstain_reason="canonical_evidence_unavailable",
+                stage_timings={"retrieval_ms": round(t_retrieval_ms, 2), "total_ms": latency},
+            )
 
         # Served text is the stored verbatim_text, byte for byte (invariants 2
         # and 13). An earlier serve-time pass rewrote verbatim_text with the ASR

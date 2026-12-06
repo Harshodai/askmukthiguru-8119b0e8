@@ -9,9 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.dependencies import ServiceContainer, get_container_async
 from app.schemas import ProfileUpdate
 from services.auth_service import get_current_user_from_supabase
+from services.personalization.restore_fence import require_restore_replay_complete
 from services.user_profile_service import LanguagePreference, SpiritualLevel
 
-router = APIRouter(tags=["Profile"])
+# Restore fence (section 26.5.6): user_profiles is in the erasure set, so a
+# restored-but-unreplayed profile must not be served or overwritten.
+router = APIRouter(tags=["Profile"], dependencies=[Depends(require_restore_replay_complete)])
 
 
 @router.get("/profile")

@@ -3,10 +3,12 @@ import App from "./App.tsx";
 import { RootErrorBoundary } from "./components/common/RootErrorBoundary";
 import { I18nextProvider } from "react-i18next";
 import i18n from "./i18n";
+import { applyConsentSignals, getConsent } from "./lib/cookieConsent";
 import { initSentry } from "./lib/sentry";
 import { initWebVitals } from "./lib/webVitals";
 import "./index.css";
 
+applyConsentSignals(getConsent());
 initSentry();
 initWebVitals();
 

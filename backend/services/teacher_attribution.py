@@ -59,6 +59,11 @@ logger = logging.getLogger(__name__)
 # source_url, value is the teacher id ("sadhguru" | "amma_bhagavan" | "iskcon").
 EXTERNAL_TEACHER_SOURCE_REGISTRY: dict[str, str] = {}
 
+# Stored in place of a teacher id when no source metadata identified the
+# teacher. It is not a registered guru id, so teacher-scoped retrieval and the
+# speaker/teacher serving gates never match it.
+UNATTRIBUTED_TEACHER_ID = "unattributed"
+
 # Identity aliases and organization names are sourced only from gurus.yaml.
 # They match source metadata (title/speaker/source_url), never transcript text.
 
@@ -148,18 +153,20 @@ def resolve_teacher_attribution(
                 [str(value).lower() for value in org_attributed],
             )
 
-    # The shared-corpus defaults are configuration, not a hardcoded teacher list.
-    # If the registry is unavailable, return no identity rather than invent one.
-    if shared_primary and shared_ids:
-        return teacher_tags, shared_primary, shared_ids
-    logger.error("Teacher attribution skipped because shared registry config is incomplete")
+    # No source metadata matched a known teacher or organization. Return NO
+    # identity (G15, ADR multi-guru-evidence-isolation): defaulting to the
+    # shared P&K teacher would silently store a new guru's source as a P&K
+    # teaching. Callers must treat ("", []) as attribution-pending and store it
+    # as UNATTRIBUTED_TEACHER_ID so serving's teacher gates exclude it.
     return teacher_tags, "", []
 
 
 if __name__ == "__main__":
     # ponytail: smallest runnable self-check, not a full suite (see
     # tests/test_teacher_attribution.py for the real coverage)
-    assert resolve_teacher_attribution("u1", title="digital platforms")[1] == "preethaji_krishnaji"
+    # An unmatched source must not be labelled as any teacher.
+    unmatched = resolve_teacher_attribution("u1", title="digital platforms")
+    assert unmatched[1] == "" and unmatched[2] == []
     assert (
         "teacher:sadhguru"
         not in resolve_teacher_attribution("u2", title="the demon Mahishasura")[0]

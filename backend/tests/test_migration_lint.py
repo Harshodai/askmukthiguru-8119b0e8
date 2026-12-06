@@ -44,6 +44,16 @@ def test_no_duplicate_tables_after_baseline():
     assert violations == [], f"Found unexpected duplicate tables after baseline: {violations}"
 
 
+def test_migration_versions_are_unique():
+    # Supabase keys schema_migrations on the 14-digit version prefix, so two
+    # files sharing one (seen 2026-12-04 with 20261204020000) make `db push`
+    # fail or silently skip one migration on a fresh database.
+    migrations_dir = REPO_ROOT / "supabase" / "migrations"
+    versions = [path.name.split("_", 1)[0] for path in migrations_dir.glob("*.sql")]
+    duplicates = sorted({version for version in versions if versions.count(version) > 1})
+    assert duplicates == [], f"Duplicate migration versions: {duplicates}"
+
+
 def test_audit_flags_duplicate_after_baseline(tmp_path):
     # Migration 1: baseline
     m1 = tmp_path / "20261030000000_first.sql"

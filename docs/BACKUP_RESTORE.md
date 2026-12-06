@@ -50,6 +50,36 @@ neo4j-admin database load neo4j --from-path=/var/backups/mukthiguru/neo4j --over
 # Cypher-format backups replay through cypher-shell against a running instance.
 ```
 
+## Erasure after snapshot — recovery safety gate
+
+A valid point-in-time restore can resurrect a user erased after that snapshot.
+Before any restored store is connected to application traffic, restore and then
+replay every erasure recorded after the snapshot watermark. Verify the erased
+subject is absent from SQL, Redis, Qdrant, Memgraph and any personal graph/key
+store, while a second synthetic subject remains intact. Keep the replay ledger
+outside the backup's recovery point; a receipt stored only in the restored
+database cannot prove which erasures happened after that backup.
+
+The local recovery drills now exercise this ordering with disposable records.
+The four-store drill snapshots PostgreSQL, Qdrant, Memgraph and Redis, records
+synthetic erasures afterward, restores the stale snapshots, and replays the
+erasure markers before verifying restored state. It requires the erased
+synthetic subject/key/point/node to be absent while unrelated synthetic records
+remain. PostgreSQL also verifies that the replayed tombstone remains present.
+Run the full four-store drill with:
+
+```bash
+python3 scripts/ops/drill_evidence_recovery.py
+```
+
+The markers and records are synthetic and confined to disposable containers;
+the drill does not invoke the account-erasure service or claim to test the
+production receipt format. The current account-erasure receipt is written to
+`memory_deletion_receipts` in PostgreSQL, so an external, independently retained
+ledger/export and an adapter-backed, fenced replay procedure for actual personal
+records are still required before a hosted or full-body recovery can be
+considered safe. Never run a recovery drill against resident or hosted data.
+
 ## Scratch-restore proof — 2026-09-13 (local stack, Qdrant 1.18.0)
 
 Qdrant — real artifact `backups/qdrant/guru_tone_podcast_20260801_094334.snapshot`
@@ -418,4 +448,3 @@ Supabase Pro includes built-in leaked password checks, but on the Free plan, thi
 - **Test Coverage**:
   - `src/lib/passwordBreachCheck.test.ts`: 9 unit tests verifying k-anonymity contract, prefix extraction, breach detection on "password123", and clean password acceptance.
   - `src/test/AuthPageBreachCheck.test.tsx`: Component integration tests verifying rejection before signup call.
-

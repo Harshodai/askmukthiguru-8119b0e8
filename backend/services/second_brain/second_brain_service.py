@@ -387,6 +387,19 @@ class SecondBrainService:
         weight: float = 1.0,
     ) -> str:
         """Store an encrypted relationship between two of the user's nodes."""
+        # The edge table is user-scoped, but its src/dst columns are plain IDs.
+        # Validate both endpoints here as well as in the bi-temporal helper so
+        # any future caller cannot create a cross-user relationship by guessing
+        # another user's node ID.
+        owned = {
+            r["id"]
+            for r in await self._fetch_nodes(
+                user_id, ids=[src_id, dst_id], limit=2, active_only=False
+            )
+        }
+        missing = {src_id, dst_id} - owned
+        if missing:
+            raise KeyError(f"item(s) not found for this user: {sorted(missing)}")
         edge_id = uuid.uuid4().hex
         blob = encrypt_payload(vault.dek, relation.encode(), aad=_aad(user_id, "edge", edge_id))
         row = {

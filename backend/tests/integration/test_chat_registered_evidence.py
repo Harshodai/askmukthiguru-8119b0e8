@@ -96,6 +96,9 @@ async def test_chat_citation_replay_after_withdrawal(monkeypatch):
                             "source_title": "Synthetic reflection",
                             "content_hash": checksum,
                             "tags": [],
+                            # M4 (G13) refuses unattributed evidence at retrieval, so the fixture
+                            # carries a teacher and a speaker review like real registered evidence.
+                            "teacher_id": "chat_fixture_guru",
                         }
                     ],
                 },
@@ -113,6 +116,15 @@ async def test_chat_citation_replay_after_withdrawal(monkeypatch):
             }
         ).eq("id", release).execute()
         db.rpc("activate_source_release", {"p_release_id": release}).execute()
+        db.table("evidence_speaker_reviews").insert(
+            {
+                "evidence_id": evidence_id,
+                "tenant_id": tenant,
+                "teacher_id": "chat_fixture_guru",
+                "reviewer_id": reviewer,
+                "evidence_ref": "synthetic speaker attribution",
+            }
+        ).execute()
         store = EvidenceGovernanceStore(db)
         writer = GovernedQdrantProjection(db, qdrant, collection, lambda _: [1, 0, 0])
         while store.dispatch_one("qdrant", writer.apply):

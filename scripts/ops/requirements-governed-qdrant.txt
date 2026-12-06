@@ -1,0 +1,3 @@
+# Additional driver for the governed release planner and disposable builder.
+# Apply to the operator/test environment alongside the backend dependencies.
+psycopg[binary]==3.3.9

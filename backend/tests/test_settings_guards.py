@@ -148,6 +148,9 @@ _ENV_READ_BASELINE = frozenset(
         "services/confidence_calibrator.py::CONFIDENCE_CALIBRATION_PATH",
         "services/config_watcher.py::HOTRELOAD_WATCH_PATHS",
         "services/cookie_helper.py::KEYCHAIN_PASS",
+        # Stdlib-only on purpose: the drill client container copies this one file without
+        # app/ on its path, so it cannot import Settings. Everything else reads settings.egress_*.
+        "services/egress_gateway_client.py::EGRESS_GATEWAY_URL",
         "services/embedding_service.py::HF_HOME",
         "services/embedding_service.py::HF_REVISION",
         "services/embedding_service.py::PRUNE_UNUSED_HF_VARIANTS",

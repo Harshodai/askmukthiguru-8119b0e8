@@ -72,7 +72,11 @@ from services.crisis_helplines import format_helplines_block
 from services.first_person_context_selector import select_span_ids
 from services.first_person_evidence_policy import first_person_evidence_policy
 from services.first_person_facet_planner import get_default_planner
-from services.first_person_graph_expansion import expand_query_concepts, expand_teaching_units
+from services.first_person_graph_expansion import (
+    expand_query_concepts,
+    expand_teaching_units,
+    record_graph_degraded,
+)
 from services.first_person_legacy import LegacyStoreServingMixin
 from services.first_person_rights import source_is_authoritatively_licensed
 from services.first_person_serving_contract import legacy_slot_aliases_context
@@ -1429,7 +1433,24 @@ async def _relevance_select_jev_async(
             "HTTP-Referer": settings.openrouter_http_referer,
             "X-Title": settings.openrouter_x_title,
         }
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
+        client_kwargs: dict[str, Any] = {}
+        egress_role = (settings.egress_role or "").strip()
+        gateway_url = (settings.egress_gateway_url or "").strip()
+        if egress_role or gateway_url:
+            from services.egress_attestation import EgressAttestationError, require_gateway_url
+            from services.egress_gateway_client import EgressGatewayUnavailable, httpx_proxy_kwargs
+
+            try:
+                if egress_role:
+                    gateway_url = await asyncio.to_thread(require_gateway_url)
+                client_kwargs.update(httpx_proxy_kwargs(gateway_url, job_id="fp_jev"))
+            except (EgressAttestationError, EgressGatewayUnavailable) as exc:
+                logger.info("Jev clip selection blocked by egress gate: %s", type(exc).__name__)
+                return _RELEVANCE_INDETERMINATE
+
+        async with httpx.AsyncClient(
+            timeout=timeout_s, follow_redirects=False, **client_kwargs
+        ) as client:
             resp = await client.post(
                 endpoint_url,
                 json=payload,
@@ -2775,6 +2796,22 @@ def _build_related_clip(clip: dict[str, Any], score: float) -> Optional[dict[str
     verified = cit.get("speaker_verified") is True
     entry: dict[str, Any] = {
         "point_id": cit.get("point_id"),
+        **{
+            key: cit[key]
+            for key in (
+                "evidence_id",
+                "source_version",
+                "source_id",
+                "tenant_id",
+                "corpus_id",
+                "teacher_id",
+                "start_ms",
+                "end_ms",
+                "source_url",
+                "verbatim_text",
+            )
+            if key in cit
+        },
         "video_id": cit.get("video_id"),
         "title": cit.get("title"),
         # Raw speaker only when voice-verified; otherwise the resolved label alone
@@ -3303,10 +3340,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     ),
                 )
             except Exception as exc:
-                logger.debug(
-                    "[FirstPersonPipeline] expand_query_concepts failed: %s; no graph concepts",
-                    type(exc).__name__,
-                )
+                # Fail-open: serving continues without the graph; count it so it is visible.
+                record_graph_degraded("expand_query", "error", type(exc).__name__)
                 return [], []
             if not concepts:
                 return [], []
@@ -3321,10 +3356,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 )
                 return concepts, extra_contexts
             except Exception as exc:
-                logger.debug(
-                    "[FirstPersonPipeline] graph-expanded retrieval failed: %s; keeping primary contexts",
-                    type(exc).__name__,
-                )
+                # Fail-open: serving continues without the graph; count it so it is visible.
+                record_graph_degraded("graph_retrieval", "error", type(exc).__name__)
                 return concepts, []
 
         run_okf = bool(okf_enabled and query_dense_vector)
@@ -3427,10 +3460,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                         ),
                     )
                 except Exception as exc:
-                    logger.debug(
-                        "[FirstPersonPipeline] expand_teaching_units failed: %s; no TU expansion",
-                        type(exc).__name__,
-                    )
+                    # Fail-open: serving continues without the graph; count it so it is visible.
+                    record_graph_degraded("expand_teaching_units", "error", type(exc).__name__)
                     tu_neighbors = []
 
                 if tu_neighbors:
@@ -3444,10 +3475,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                             span_ids=tu_neighbors,
                         )
                     except Exception as exc:
-                        logger.debug(
-                            "[FirstPersonPipeline] TU graph retrieval failed: %s",
-                            type(exc).__name__,
-                        )
+                        # Fail-open: serving continues without the graph; count it so it is visible.
+                        record_graph_degraded("tu_retrieval", "error", type(exc).__name__)
                         tu_contexts = []
 
                     tu_appended = _dedupe_bounded(tu_contexts)
@@ -3940,6 +3969,13 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 if span.evidence_id
                 else {}
             ),
+            # ADR G8: a scoped span's scope travels with the citation so the delivery
+            # fence (chat_evidence) can refuse it outside that scope. Absent = legacy.
+            **{
+                key: getattr(span, key)
+                for key in ("source_id", "tenant_id", "corpus_id")
+                if getattr(span, key, None)
+            },
             "source_asset_id": span.source_asset_id,
             "parent_unit_id": span.parent_unit_id,
             "source_span_index": span.source_span_index,

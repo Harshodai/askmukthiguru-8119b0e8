@@ -144,6 +144,9 @@ def test_okf_review_includes_metadata_and_approve_reject_write_audit(
 
     monkeypatch.setattr("services.memory.okf_store.STAGING_DIR", staging)
     monkeypatch.setattr("services.memory.okf_store.OKF_DIR", okf_dir)
+    # The lifecycle lock belongs beside the compiled index; keep this test's
+    # lock file inside its disposable directory rather than the checkout.
+    monkeypatch.setattr("services.memory.compiler._COMPILED_PATH", tmp_path / "compiled.json")
 
     list_resp = client.get("/api/admin/okf/review")
     assert list_resp.status_code == 200
@@ -346,6 +349,7 @@ def test_ingest_jobs_and_ingest_url_route_paths(admin_user):
             "ingestion.web_ingest_pipeline._validate_and_normalize",
             new=AsyncMock(return_value="https://example.com/guide"),
         ),
+        patch("ingestion.web_ingest_pipeline._require_isolated_egress"),
         patch("tasks.web_ingest_tasks.ingest_url_task", mock_task),
     ):
         url_resp = client.post("/api/admin/ingest-url", json={"url": "https://example.com/guide"})

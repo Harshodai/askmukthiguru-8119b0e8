@@ -20,7 +20,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from domain.evidence_contract import (
     ClaimEvidenceMapping,
@@ -127,7 +127,11 @@ class ContentOpportunity(BaseModel):
 
     topic: str
     opportunity_type: Literal[
-        "high_demand_low_coverage", "cross_source_synthesis", "missing_source_ingestion"
+        "high_demand_low_coverage",
+        "cross_source_synthesis",
+        "missing_source_ingestion",
+        "coverage_unknown",
+        "single_source_depth",
     ]
     seeker_query_count: int = 0
     abstain_rate: float = 0.0
@@ -200,6 +204,42 @@ class EditorialOutline(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
+class ProgramSession(BaseModel):
+    """One session of a program: an ordered list of teachings, each bound to an evidence ID.
+
+    Only IDs are stored (never teaching text) so withdrawn evidence drops out on the next read.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(default_factory=lambda: str(uuid.uuid4()), max_length=80)
+    title: str = Field(min_length=1, max_length=200)
+    notes: str = Field(default="", max_length=1000)
+    evidence_ids: list[str] = Field(min_length=1, max_length=8)
+
+
+class ProgramPlan(BaseModel):
+    """Ordered sessions for a retreat/program; list order is the session order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sessions: list[ProgramSession] = Field(min_length=1, max_length=24)
+
+    @model_validator(mode="after")
+    def _unique(self) -> ProgramPlan:
+        # A teaching used twice would make "complementary" meaningless, and duplicate session IDs
+        # would make per-session edits ambiguous, so both are rejected at the model boundary.
+        sessions = [s.session_id for s in self.sessions]
+        evidence = [e for s in self.sessions for e in s.evidence_ids]
+        if len(sessions) != len(set(sessions)) or len(evidence) != len(set(evidence)):
+            raise ValueError("Program sessions and teachings must be unique")
+        return self
+
+
+class ProgramEvidenceError(ValueError):
+    """A program referenced evidence that is not currently available to this tenant."""
+
+
 class EditorialProject(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -214,6 +254,8 @@ class EditorialProject(BaseModel):
     brief: EditorialBrief | None = None
     outline: EditorialOutline | None = None
     script: EditorialScript | None = None
+    # Default None keeps every snapshot written before programs existed valid under extra="forbid".
+    program: ProgramPlan | None = None
     author_id: str | None = None
     approved_by: str | None = None
     approved_at: datetime | None = None
@@ -303,7 +345,7 @@ class EditorialIntelligenceService:
         angles: list[str] = []
         if "book" not in type_counts:
             angles.append(
-                "Cross-reference relevant chapters from The Four Sacred Secrets / Sufkor (books not yet in active first-person index)."
+                "No book passages appeared in this result; check available licensed sources before drawing a coverage conclusion."
             )
         if len(teacher_counts) > 1:
             angles.append(
@@ -333,12 +375,24 @@ class EditorialIntelligenceService:
     def discover_opportunities(self, *, limit: int = 10) -> list[ContentOpportunity]:
         demand_rows = self._seeker_demand_fn() if self._seeker_demand_fn else []
         ingest_meta = self._ingestion_status_fn() if self._ingestion_status_fn else {}
-        books_indexed = bool(ingest_meta.get("books_indexed", False))
-        completeness_note = (
-            "All registered source formats (videos + books) indexed."
-            if books_indexed
-            else "Ingestion incomplete: books/websites not yet fully indexed in first-person store; absence may reflect indexing gaps rather than lack of teachings."
-        )
+        registration = ingest_meta.get("book_registration", "unknown")
+        projection = ingest_meta.get("book_projection", "unknown")
+        if registration == "none":
+            completeness_note = (
+                "No active licensed book evidence was found in the scanned tenant and corpus."
+            )
+        elif registration != "present":
+            completeness_note = (
+                "Current book registration could not be established; coverage is unknown."
+            )
+        elif projection == "present":
+            completeness_note = "Some active licensed book evidence is projected; overall source coverage is unknown."
+        elif projection == "none":
+            completeness_note = "Active licensed book evidence exists, but none was found in the governed projection."
+        else:
+            completeness_note = (
+                "Active licensed book evidence exists; governed projection availability is unknown."
+            )
 
         opportunities: list[ContentOpportunity] = []
         for row in demand_rows[:limit]:
@@ -350,15 +404,23 @@ class EditorialIntelligenceService:
             abstain_rate = float(row.get("abstain_rate", 0.0))
             ev_cnt = len(evidence)
 
-            if ev_cnt == 0 and not books_indexed:
+            source_count = len({item.source_id for item in evidence if item.source_id})
+
+            if ev_cnt == 0 and getattr(evidence, "lane_errors", []):
+                opp_type = "coverage_unknown"
+                rationale = f"{q_cnt} seeker queries; retrieval was degraded, so evidence coverage is unknown."
+            elif ev_cnt == 0 and registration == "none":
                 opp_type = "missing_source_ingestion"
                 rationale = f"{q_cnt} seeker queries with 0 indexed first-person hits; verify uningested books/talks before concluding a teaching gap."
             elif abstain_rate >= 0.4 or ev_cnt <= 2:
                 opp_type = "high_demand_low_coverage"
                 rationale = f"{q_cnt} seeker queries (abstain rate {abstain_rate:.0%}) backed by only {ev_cnt} indexed evidence passages."
-            else:
+            elif source_count >= 2:
                 opp_type = "cross_source_synthesis"
-                rationale = f"{q_cnt} seeker queries with {ev_cnt} verified passages across {len({e.source_id for e in evidence})} sources."
+                rationale = f"{q_cnt} seeker queries with {ev_cnt} verified passages across {source_count} sources."
+            else:
+                opp_type = "single_source_depth"
+                rationale = f"{q_cnt} seeker queries with {ev_cnt} passages; no independent second source was established."
 
             opportunities.append(
                 ContentOpportunity(
@@ -486,10 +548,25 @@ class EditorialIntelligenceService:
         objective: str = "",
         target_format: str = "youtube_video",
         author_id: str | None = None,
+        project_id: str | None = None,
     ) -> EditorialProject:
         author = author_id.strip() if author_id and author_id.strip() else None
+        if project_id is not None:
+            # A client-chosen ID makes a retried create idempotent: if the first attempt did
+            # land, return it instead of failing on the duplicate insert. The lookup is
+            # tenant-scoped by the store, so another tenant's project is never returned.
+            existing = self._store.get(project_id)
+            if existing is not None:
+                if (existing.title, existing.topic, existing.objective, existing.author_id) != (
+                    title,
+                    topic,
+                    objective,
+                    author,
+                ) or existing.target_format != target_format:
+                    raise EditorialStoreConflict("Editorial project ID already used")
+                return existing
         proj = EditorialProject(
-            project_id=str(uuid.uuid4()),
+            project_id=project_id or str(uuid.uuid4()),
             title=title,
             topic=topic,
             objective=objective,
@@ -699,6 +776,56 @@ class EditorialIntelligenceService:
             {"outline": outline, "status": "outline"},
             outline_id=outline.outline_id,
         )
+
+    def set_program(
+        self, project_id: str, sessions: list[ProgramSession], *, actor_id: str | None = None
+    ) -> EditorialProject:
+        """Replace the program plan after proving every bound teaching is currently available."""
+        plan = ProgramPlan(sessions=sessions)
+        if self._evidence_resolver is None:
+            raise EvidenceGovernanceUnavailable("Evidence verification unavailable")
+        ids = [e for s in plan.sessions for e in s.evidence_ids]
+        current = self._evidence_resolver(ids)
+        if set(current) != set(ids):
+            raise ProgramEvidenceError("Program references evidence that is not available")
+        # "program_updated" deliberately does not end in "_attached": a program edit must not
+        # clear a script approval, which _commit does for every *_attached event.
+        return self._commit(
+            self._require_project(project_id),
+            "program_updated",
+            actor_id,
+            {"program": plan},
+            session_count=len(plan.sessions),
+        )
+
+    def resume_retreat(self, project_id: str, *, actor_id: str | None = None) -> EditorialProject:
+        """Run only the missing preparation stages so a retry after failure never redoes work.
+
+        The project snapshot is the durable draft: its topic/objective hold the request and the
+        presence of dossier/brief/outline holds the progress.
+        """
+        proj = self._require_project(project_id)
+        if proj.target_format != "retreat_session":
+            raise ValueError("Only retreat session projects can be resumed")
+        if proj.dossier is None:
+            proj = self.attach_dossier(
+                project_id,
+                self.generate_dossier(topic=proj.topic, objective=proj.objective, max_evidence=15),
+                actor_id=actor_id,
+            )
+        if proj.brief is None:
+            proj = self.attach_brief(
+                project_id,
+                self.generate_brief(dossier=proj.dossier, target_format=proj.target_format),
+                actor_id=actor_id,
+            )
+        if proj.outline is None:
+            proj = self.attach_outline(
+                project_id,
+                self.generate_outline(title=proj.title, dossier=proj.dossier, brief=proj.brief),
+                actor_id=actor_id,
+            )
+        return proj
 
     def attach_script_revision(
         self,

@@ -37,10 +37,24 @@ class CaptionTimingIntakeError(ValueError):
         *,
         reasons: list[str] | None = None,
         cue_index: int | None = None,
+        cue_start_time_ms: int | None = None,
+        cue_end_time_ms: int | None = None,
     ) -> None:
         super().__init__(message)
         self.reasons = list(reasons or [])
         self.cue_index = cue_index
+        self.cue_start_time_ms = cue_start_time_ms
+        self.cue_end_time_ms = cue_end_time_ms
+
+
+def _exact_cue_time(cue: Any, key: str) -> int | None:
+    """Return explicit integer source timing without coercing bools or lossy values."""
+    if not isinstance(cue, dict):
+        return None
+    value = cue.get(key)
+    if type(value) is int and -(2**63) <= value <= 2**63 - 1:
+        return value
+    return None
 
 
 def parse_caption_timestamp_ms(raw: str, *, fmt: str = "vtt") -> int:
@@ -218,6 +232,9 @@ def _validate_span_cues(
         if start_ms < 0 or end_ms <= start_ms:
             rejected.append({"index": idx, "reason": "invalid_cue_duration", "cue": raw_cue})
             continue
+        if "\0" in cue_text or len(cue_text) > 1200:
+            rejected.append({"index": idx, "reason": "cue_text_out_of_bounds", "cue": raw_cue})
+            continue
         if start_ms < span.start_time_ms or end_ms > span.end_time_ms:
             rejected.append({"index": idx, "reason": "cue_outside_span_bounds", "cue": raw_cue})
             continue
@@ -282,6 +299,11 @@ def attach_grounded_caption_cues(
             raise CaptionTimingIntakeError(
                 f"Rejected caption cues for {span.evidence_id}: {', '.join(reasons)}",
                 reasons=reasons,
+                cue_index=(
+                    int(rejected[0]["index"]) if isinstance(rejected[0].get("index"), int) else None
+                ),
+                cue_start_time_ms=_exact_cue_time(rejected[0].get("cue"), "start_time_ms"),
+                cue_end_time_ms=_exact_cue_time(rejected[0].get("cue"), "end_time_ms"),
             )
         for item in rejected:
             all_rejections.append({"evidence_id": span.evidence_id, **item})
@@ -385,6 +407,7 @@ def register_video_caption_track(
         raise CaptionTimingIntakeError("A bounded nonempty caption track is required")
     normalized = []
     previous_start = -1
+    previous_end: int | None = None
     for index, cue in enumerate(cues):
         if not isinstance(cue, dict):
             raise CaptionTimingIntakeError(
@@ -407,8 +430,19 @@ def register_video_caption_track(
                 "Invalid or out-of-order source cue",
                 reasons=["malformed_cue_fields"],
                 cue_index=index,
+                cue_start_time_ms=_exact_cue_time(cue, "start_time_ms"),
+                cue_end_time_ms=_exact_cue_time(cue, "end_time_ms"),
+            )
+        if previous_end is not None and start < previous_end:
+            raise CaptionTimingIntakeError(
+                "Overlapping source cues cannot be registered as separate caption sub-cues",
+                reasons=["overlapping_or_out_of_order_cue"],
+                cue_index=index,
+                cue_start_time_ms=start,
+                cue_end_time_ms=end,
             )
         previous_start = start
+        previous_end = end
         normalized.append({"start_time_ms": start, "end_time_ms": end, "text": text.strip()})
 
     source_url = f"https://www.youtube.com/watch?v={video_id}"
@@ -424,8 +458,7 @@ def register_video_caption_track(
     current_chars = 0
     for cue in normalized:
         if current and (
-            cue["start_time_ms"] < current[-1]["end_time_ms"]
-            or cue["end_time_ms"] - current[0]["start_time_ms"] > 30_000
+            cue["end_time_ms"] - current[0]["start_time_ms"] > 30_000
             or current_chars + 1 + len(cue["text"]) > 1200
         ):
             groups.append(current)

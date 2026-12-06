@@ -8,6 +8,7 @@ statements, user_profiles, conversation_memories, and the canonical Qdrant index
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.dependencies import get_container
@@ -15,6 +16,16 @@ from app.main import app, get_current_user_from_supabase
 from services.memory_service_v2 import MemoryServiceV2
 
 USER_ID = "00000000-0000-0000-0000-00000000abcd"
+
+
+@pytest.fixture(autouse=True)
+def confirmed_restore_mirror(monkeypatch):
+    # These tests exercise store coverage, not the independently tested mirror.
+    from services.personalization import restore_fence
+
+    monkeypatch.setattr(restore_fence, "retry_user_mirrors", lambda *_: None)
+    monkeypatch.setattr(restore_fence, "mirror_receipt", lambda *_: None)
+
 
 MUST_ERASE = {
     "canonical_memories",
@@ -94,7 +105,11 @@ def test_delete_all_erases_canonical_memory_and_profiles():
 
     outbox = AsyncMock()
     outbox.delete_user_rows.return_value = 4
-    outbox.write_deletion_receipt.return_value = {"id": "delete-receipt-1"}
+    outbox.write_deletion_receipt.return_value = {
+        "id": "delete-receipt-1",
+        "deleted_at": "2026-12-05T00:00:00+00:00",
+        "status": "completed",
+    }
 
     qdrant = MagicMock()
     qdrant.get_collections.return_value = SimpleNamespace(
@@ -120,6 +135,7 @@ def test_delete_all_erases_canonical_memory_and_profiles():
         memory_outbox=outbox,
         memory_service=memory_service,
         second_brain=second_brain,
+        compliance_logger=SimpleNamespace(pseudonymize_user=MagicMock(return_value=0)),
         canonical_memory_integration=SimpleNamespace(
             memory_retriever=SimpleNamespace(_vector_index=index)
         ),

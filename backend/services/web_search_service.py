@@ -23,17 +23,15 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import ipaddress
+import json
 import logging
-import re
-import time
-from html import unescape as html_unescape
+import uuid
 from html.parser import HTMLParser
-from typing import Optional
-from urllib.parse import parse_qs, unquote, urlencode, urlparse
-from urllib.request import Request, urlopen
-
-from defusedxml import ElementTree as ET
+from typing import Any, Optional
+from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlsplit
+from urllib.request import Request, urlopen  # noqa: F401 - kept for test monkeypatch compatibility
 
 from app.sanitization import sanitize_log_input
 from services.circuit_breaker import (
@@ -41,7 +39,6 @@ from services.circuit_breaker import (
     CircuitOpenException,
     DefaultCircuitBreaker,
 )
-from services.guru_registry import requested_gurus
 from services.web_search_guardrails import (
     SearchRateLimiter,
     apply_input_guardrails,
@@ -251,151 +248,14 @@ def _normalise_ddg_href(href: str) -> str:
     return candidate
 
 
-_SITEMAP_CACHE: dict[str, tuple[float, list[str]]] = {}
-_SITEMAP_CACHE_TTL_S = 900.0
-_OFFICIAL_SEARCH_HOSTS: dict[str, str] = {
-    "ekam.org": "https://www.ekam.org",
-    "theonenessmovement.org": "https://www.theonenessmovement.org",
-}
-_SEARCH_STOPWORDS = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "at",
-        "can",
-        "check",
-        "current",
-        "for",
-        "from",
-        "how",
-        "i",
-        "in",
-        "is",
-        "it",
-        "latest",
-        "me",
-        "of",
-        "official",
-        "on",
-        "or",
-        "right",
-        "now",
-        "site",
-        "the",
-        "to",
-        "upcoming",
-        "website",
-        "websites",
-        "what",
-        "when",
-        "where",
-        "with",
-    }
-)
-
-
 def _official_sitemap_sync_search(query: str, max_results: int) -> list[dict]:
-    """Search live sitemap URLs and metadata on approved official Ekam domains.
+    """Fail closed until sitemap and page fetches have connection-bound egress controls.
 
-    Used when DuckDuckGo returns HTTP 202 anti-bot challenges or zero HTML hits
-    so teacher website queries still surface verified, up-to-date pages under
-    APPROVED_SOURCE_DOMAINS.
+    An official origin can redirect or supply arbitrary sitemap locations; DNS
+    validation before a request alone does not prevent rebinding.
     """
-    site_matches = re.findall(r"\bsite:([a-z0-9.-]+)", query, flags=re.IGNORECASE)
-    target_domains = [
-        d.lower().removeprefix("www.")
-        for d in site_matches
-        if d.lower().removeprefix("www.") in _OFFICIAL_SEARCH_HOSTS
-    ]
-    if not target_domains:
-        target_domains = list(_OFFICIAL_SEARCH_HOSTS.keys())
-    else:
-        target_domains = list(dict.fromkeys(target_domains))
-
-    clean_q = re.sub(r"\(\s*site:[^)]+\)", " ", query, flags=re.IGNORECASE)
-    clean_q = re.sub(r"\bsite:\S+", " ", clean_q, flags=re.IGNORECASE)
-    tokens = [t for t in re.findall(r"[a-z0-9]{2,}", clean_q.lower()) if t not in _SEARCH_STOPWORDS]
-    if "events" in tokens and "event" not in tokens:
-        tokens.extend(["festival", "summit", "tapas", "darshan", "deeksha"])
-    if requested_gurus(clean_q):
-        tokens.extend(["oneness", "ekam", "guru", "darshan"])
-
-    now = time.monotonic()
-    candidate_urls: list[tuple[int, str]] = []
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (compatible; AskMukthiGuru/1.0; +https://www.ekam.org/robots.txt)"
-        )
-    }
-
-    for domain in target_domains:
-        base_url = _OFFICIAL_SEARCH_HOSTS.get(domain)
-        if not base_url:
-            continue
-        cached = _SITEMAP_CACHE.get(domain)
-        if cached and (now - cached[0]) < _SITEMAP_CACHE_TTL_S:
-            locs = cached[1]
-        else:
-            locs = []
-            try:
-                req = Request(f"{base_url}/sitemap.xml", headers=headers)
-                with urlopen(req, timeout=5) as resp:  # nosec B310 - fixed official allowlist
-                    xml_bytes = resp.read(1_500_000)
-                root = ET.fromstring(xml_bytes)
-                locs = [
-                    el.text.strip()
-                    for el in root.iter()
-                    if el.tag.endswith("loc") and el.text and el.text.strip().startswith("https://")
-                ]
-                _SITEMAP_CACHE[domain] = (now, locs)
-            except Exception as exc:
-                logger.warning("Official sitemap fetch failed for %s: %s", domain, exc)
-
-        for url in locs:
-            slug = urlparse(url).path.lower()
-            if slug in {"", "/", "/r", "/r/r"} or "thank-you" in slug or "/signup" in slug:
-                continue
-            score = sum(
-                3 if f"/{tok}" in slug or f"-{tok}" in slug or f"{tok}-" in slug else 1
-                for tok in tokens
-                if tok in slug
-            )
-            if "2026" in slug or "2025" in slug or "facts" in slug or "events" in slug:
-                score += 1
-            if score > 0 or not tokens:
-                candidate_urls.append((score, url))
-
-    candidate_urls.sort(key=lambda item: (-item[0], item[1]))
-    results: list[dict] = []
-    for _score, url in candidate_urls[: max(1, min(max_results, 4))]:
-        title = url.rstrip("/").rsplit("/", 1)[-1].replace("-", " ").title()
-        snippet = ""
-        try:
-            page_req = Request(url, headers=headers)
-            with urlopen(page_req, timeout=4) as page_resp:  # nosec B310 - allowlisted official domain
-                page_html = page_resp.read(200_000).decode("utf-8", errors="replace")
-            title_match = re.search(
-                r"<title[^>]*>(.*?)</title>", page_html, flags=re.IGNORECASE | re.DOTALL
-            )
-            if title_match:
-                parsed_title = " ".join(html_unescape(title_match.group(1)).split())
-                if parsed_title:
-                    title = parsed_title
-            desc_match = re.search(
-                r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',
-                page_html,
-                flags=re.IGNORECASE | re.DOTALL,
-            )
-            if desc_match:
-                snippet = " ".join(html_unescape(desc_match.group(1)).split())
-        except Exception as exc:
-            logger.debug("Official page metadata fetch skipped for %s: %s", url, exc)
-        if not snippet:
-            snippet = f"Official Ekam resource: {title}"
-        results.append({"title": title, "url": url, "snippet": snippet[:500]})
-    return results
+    logger.warning("Official sitemap fallback disabled: isolated egress is unavailable")
+    return []
 
 
 class DuckDuckGoProvider(SearchProvider):
@@ -410,26 +270,48 @@ class DuckDuckGoProvider(SearchProvider):
         return await loop.run_in_executor(None, self._ddg_sync_search, query, max_results)
 
     def _ddg_sync_search(self, query: str, max_results: int) -> list[dict]:
+        from ingestion.web_ingest_pipeline import (
+            WebFetchEgressUnavailable,
+            _require_isolated_egress,
+        )
+        from services.egress_gateway_client import EgressGatewayUnavailable, proxy_url
+
+        gateway_url = _require_isolated_egress()
+        ddgs_cls: Any
         try:
-            from ddgs import DDGS
+            from ddgs import DDGS as ddgs_cls
         except ImportError:
             try:
-                from duckduckgo_search import DDGS as LegacyDDGS
+                from duckduckgo_search import DDGS as ddgs_cls
             except ImportError:
                 return self._ddg_html_sync_search(query, max_results)
-            DDGS = LegacyDDGS
+
+        gw_proxy: Optional[str] = None
+        if gateway_url:
+            try:
+                gw_proxy = proxy_url(gateway_url, job_id=f"ddg_{uuid.uuid4().hex[:12]}")
+            except EgressGatewayUnavailable as exc:
+                raise WebFetchEgressUnavailable(str(exc)) from exc
 
         results = []
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
 
+        ddgs_kwargs: dict[str, Any] = {}
         try:
-            # New ddgs package constructor does not accept headers parameter
-            ddgs_client = DDGS()
-        except TypeError:
-            # Old duckduckgo_search constructor accepts headers
-            ddgs_client = DDGS(headers=headers)
+            params = inspect.signature(ddgs_cls).parameters
+            if gw_proxy and "proxy" in params:
+                ddgs_kwargs["proxy"] = gw_proxy
+            elif gw_proxy and "proxies" in params:
+                ddgs_kwargs["proxies"] = gw_proxy
+            if "headers" in params:
+                ddgs_kwargs["headers"] = headers
+        except (TypeError, ValueError):
+            if gw_proxy:
+                ddgs_kwargs["proxy"] = gw_proxy
+
+        ddgs_client = ddgs_cls(**ddgs_kwargs)
 
         with ddgs_client as ddgs:
             for i, r in enumerate(ddgs.text(query, max_results=max_results * 3)):
@@ -447,19 +329,26 @@ class DuckDuckGoProvider(SearchProvider):
     @staticmethod
     def _ddg_html_sync_search(query: str, max_results: int) -> list[dict]:
         """Fallback for minimal production images without ddgs packages."""
-        request = Request(
-            "https://html.duckduckgo.com/html/?" + urlencode({"q": query}),
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
-                )
-            },
+        from ingestion.web_ingest_pipeline import (
+            WebFetchEgressUnavailable,
+            _require_isolated_egress,
         )
-        # B310: request.full_url is assembled from a fixed DuckDuckGo origin;
-        # the only user-controlled value is URL-encoded query text, never the
-        # scheme or host. Keep the explicit timeout and bounded read below.
-        with urlopen(request, timeout=10) as response:  # nosec B310
-            html = response.read(2_000_000).decode("utf-8", errors="replace")
+        from services.egress_gateway_client import EgressGatewayUnavailable, fetch
+
+        gateway_url = _require_isolated_egress()
+        ddg_url = "https://html.duckduckgo.com/html/?" + urlencode({"q": query})
+        try:
+            gw_resp = fetch(
+                ddg_url,
+                gateway_url=gateway_url,
+                job_id=f"ddgh_{uuid.uuid4().hex[:12]}",
+                max_bytes=2_000_000,
+                accept=["text/html", "text/plain"],
+                timeout=10.0,
+            )
+        except EgressGatewayUnavailable as exc:
+            raise WebFetchEgressUnavailable(str(exc)) from exc
+        html = gw_resp.content.decode("utf-8", errors="replace")
         parser = _DuckDuckGoHtmlParser()
         parser.feed(html)
         results = []
@@ -520,10 +409,44 @@ class SearXNGProvider(SearchProvider):
         self.base_url = base_url.rstrip("/")
 
     async def search(self, query: str, max_results: int) -> list[dict]:
+        from ingestion.web_ingest_pipeline import (
+            WebFetchEgressUnavailable,
+            _require_isolated_egress,
+        )
+        from services.egress_gateway_client import EgressGatewayUnavailable, afetch
+
+        gateway_url = _require_isolated_egress()
+        params: dict[str, Any] = {"q": query, "format": "json", "pageno": 1}
+        url = f"{self.base_url}/search"
+
+        if urlsplit(self.base_url).scheme == "https" and gateway_url:
+            try:
+                gw_resp = await afetch(
+                    f"{url}?{urlencode(params)}",
+                    gateway_url=gateway_url,
+                    job_id=f"sx_{uuid.uuid4().hex[:12]}",
+                    max_bytes=2_000_000,
+                    accept=["application/json"],
+                    timeout=10.0,
+                )
+            except EgressGatewayUnavailable as exc:
+                raise WebFetchEgressUnavailable(str(exc)) from exc
+            if gw_resp.status >= 400:
+                raise RuntimeError(f"SearXNG returned HTTP {gw_resp.status}")
+            data = json.loads(gw_resp.content.decode("utf-8"))
+            results = []
+            for r in data.get("results", [])[:max_results]:
+                results.append(
+                    {
+                        "title": r.get("title", ""),
+                        "url": r.get("url", ""),
+                        "snippet": r.get("content", ""),
+                    }
+                )
+            return results
+
         import aiohttp
 
-        url = f"{self.base_url}/search"
-        params = {"q": query, "format": "json", "pageno": 1}
         # Network/API failures propagate to the caller (WebSearchService.search)
         # so its circuit breaker can see them -- swallowing here made the breaker
         # see nothing but zero-result "successes".
