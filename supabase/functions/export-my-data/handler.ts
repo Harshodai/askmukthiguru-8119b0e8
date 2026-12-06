@@ -304,7 +304,10 @@ export async function exportMyData(
           .order("id").range(start, end), track("meditation_sessions")
       ),
       readExportPages((start, end) =>
-        supabase.rpc("export_own_account_roles").order(
+        // Why exact count: without it `roles` always reports total_count=null, so
+        // section_completeness can never be complete=true and export_complete is
+        // permanently false for every account (found by the real Settings journey).
+        supabase.rpc("export_own_account_roles", undefined, { count: "exact" }).order(
           "role",
         ).range(start, end), track("roles")
       ),

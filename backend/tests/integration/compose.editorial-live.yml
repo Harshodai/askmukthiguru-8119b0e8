@@ -110,6 +110,8 @@ services:
       CELERY_BROKER_URL: redis://media-redis:6379/5
       SUPABASE_URL: ${EDITORIAL_LIVE_SUPABASE_URL:-http://host.docker.internal:54321}
       SUPABASE_KEY: ${EDITORIAL_LIVE_SUPABASE_ANON_KEY:?EDITORIAL_LIVE_SUPABASE_ANON_KEY is required}
+      # Only a non-54321 scratch Supabase needs this: auth_service hardcodes the :54321 local issuers.
+      SUPABASE_JWT_ISSUER: ${EDITORIAL_LIVE_SUPABASE_JWT_ISSUER:-}
       EDITORIAL_LIVE_POSTGREST_URL: http://editorial-integration-rest:3000
       EDITORIAL_LIVE_QDRANT_URL: http://qdrant:6333
       EDITORIAL_LIVE_MEMGRAPH_URI: bolt://memgraph:7687

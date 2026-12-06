@@ -71,7 +71,7 @@ Owners: "Eng lane" names are Claude Sonnet lanes; "Claude independent review" is
 | 26.5.3 | Understanding/confusion feedback | Closed | REAL feedback journey; incognito denial | None for stated scope | Eng: seeker/privacy lane |
 | 26.5.4 | Explanations adapt to learning state | Closed | REAL signed journey | None for stated scope | Eng: seeker/privacy lane |
 | 26.5.5 | Personal knowledge separate from teacher knowledge | Open-engineering | REAL signed Chromium personal subgraph; tenant history browser | Final candidate and hosted Auth | Eng: seeker/privacy lane |
-| 26.5.6 | Deletion, export, retention, isolation verified | Open-engineering | REAL real-DB DSAR export (keyset paging, scope, truncation); REAL erasure restore replay; REAL restore-mirror sweeper drill; Edge export 200 / delete 200 on REAL local Supabase (backend purge stubbed); Playwright Settings deletion spec committed, no recorded run | Hosted ledger authenticity and backup replay; approved retention (PV6); signed Settings browser journey (OPEN-ENG-12) | Eng: seeker/privacy lane; Harsha and legal for retention |
+| 26.5.6 | Deletion, export, retention, isolation verified | Open-engineering | REAL real-DB DSAR export (keyset paging, scope, truncation); REAL erasure restore replay; REAL restore-mirror sweeper drill; Edge export 200 / delete 200 on REAL local Supabase (backend purge stubbed); REAL signed Settings deletion browser journey passes 2/2 (export, delete, retry on failure; run_settings_account_deletion.sh) | Hosted ledger authenticity and backup replay; approved retention (PV6); assistant-race migration hosted apply (OPEN-HUM-07) | Eng: seeker/privacy lane; Harsha and legal for retention |
 | 26.5.7 | Temporary conversations do not contaminate memory | Closed | REAL incognito journey | None for stated scope | Eng: seeker/privacy lane |
 | 26.6.1 | Editorial projects persist | Closed | REAL PostgreSQL/PostgREST | None for stated scope | Eng: editorial/media lane |
 | 26.6.2 | Dossiers use server-authoritative evidence | Closed | REAL stale/revoked rejection | None for stated scope | Eng: editorial/media lane |
@@ -80,7 +80,7 @@ Owners: "Eng lane" names are Claude Sonnet lanes; "Claude independent review" is
 | 26.6.5 | Claim-level evidence mapping | Closed | REAL; exact quotes against registry | Semantic fidelity is 26.3.5 | Eng: editorial/media lane |
 | 26.6.6 | Human approval authenticated and auditable | Closed | REAL AAL2 browser Auth | None for stated scope | Eng: editorial/media lane |
 | 26.6.7 | Revisions survive restarts | Closed | REAL `run_editorial_media.sh` (2 passed) | None for stated scope | Eng: editorial/media lane |
-| 26.6.8 | Secure export and handoff | Open-engineering | REAL MP4/VTT/SRT/JSON downloads; idle preview withdrawal; M5 bounded polling and idle withdrawal (Vitest, FIXTURE) | Hosted delivery; remaining idle consumers (OPEN-ENG-20); physical-device suspend/wake | Eng: editorial/media lane; device testers |
+| 26.6.8 | Secure export and handoff | Open-engineering | REAL MP4/VTT/SRT/JSON downloads; idle preview withdrawal; M5 bounded polling and idle withdrawal (REAL browser idle-withdrawal spec for research excerpts, Program Plan, Workbench evidence) | Hosted delivery; physical-device suspend/wake | Eng: editorial/media lane; device testers |
 | 26.7.1 | Clip discovery on approved evidence | Open-engineering | REAL live Workbench, synthetic evidence | Approved release corpus | Eng: editorial/media lane |
 | 26.7.2 | Pedagogical sequencing explainable | Open-engineering | Sequence, offsets, provenance (REAL) | Learning objectives and pacing | Eng: editorial/media lane; Harsha |
 | 26.7.3 | Async rendering in test environment | Closed | REAL Celery and FFmpeg | None for stated scope | Eng: editorial/media lane |
@@ -124,7 +124,7 @@ Owners: "Eng lane" names are Claude Sonnet lanes; "Claude independent review" is
 |---|---|---|---|---|---|
 | X1 | Guided learning paths | Open-engineering | REAL learning-path progress browser journey (1); reviewed-path authoring on PostgREST | Consent-bound progress export and erasure on candidate; curriculum review; native review | Eng: seeker/privacy lane; curriculum reviewers |
 | X2 | Retreat and program intelligence | Open-engineering | Synthetic AAL2 journey (disposable) | Program planning, facilitator follow-up, durable retry, curated content | Eng: editorial/media lane; Harsha |
-| X3 | Research and discovery workspace | Open-engineering | REAL research collections security drill; dossier download and withdrawal | Idle excerpt withdrawal browser proof (OPEN-ENG-20); hosted | Eng: editorial/media lane |
+| X3 | Research and discovery workspace | Open-engineering | REAL research collections security drill; dossier download and withdrawal; REAL idle excerpt withdrawal in browser | hosted | Eng: editorial/media lane |
 | X4 | Organization workspaces | Open-engineering | REAL organization browser (2), org membership (containerised) | Shared collections/project writes; learner-space isolation; hosted roles (admin-role lookup is a fixture) | Eng: seeker/privacy lane; Harsha |
 
 ## E. Privacy overlay (GDPR/DPDP engineering controls; not a legal-compliance claim)
@@ -132,7 +132,7 @@ Owners: "Eng lane" names are Claude Sonnet lanes; "Claude independent review" is
 | ID | Requirement | Status | Evidence | Remaining proof | Owner |
 |---|---|---|---|---|---|
 | PV1 | Lawful basis, purposes, age-aware processing | Open-human-legal | Consent boundaries and inventory | Signed purpose and basis assessment by a qualified reviewer | Harsha; qualified privacy/legal reviewer |
-| PV2 | Consent, refusal, withdrawal | Open-engineering | REAL consent journeys | Every purpose and deployed behavior; Settings journey (OPEN-ENG-12) | Eng: seeker/privacy lane |
+| PV2 | Consent, refusal, withdrawal | Open-engineering | REAL consent journeys | Every purpose and deployed behavior; Settings journey now REAL (OPEN-ENG-12 browser part closed) | Eng: seeker/privacy lane |
 | PV3 | Data minimization and telemetry | Open-engineering | Redacted tracing tests (FIXTURE) | Field-by-field inventory; candidate runtime | Eng: seeker/privacy and reliability lanes |
 | PV4 | Access and portable export | Open-engineering | REAL real-DB DSAR export; Edge export on REAL local Supabase (completeness disclosed, `snapshot_consistent` false) | Every personal-data plane; deployed access | Eng: seeker/privacy lane |
 | PV5 | Erasure across stores, queues, caches, backups | Open-engineering | REAL erasure restore replay; Edge delete on REAL local Supabase (backend purge stubbed); sweeper | Hosted deletion journal; hosted backups | Eng: seeker/privacy lane |
@@ -157,7 +157,7 @@ Owners: "Eng lane" names are Claude Sonnet lanes; "Claude independent review" is
 | OPEN-ENG-09 | Tenant-scoped forget abort | Closed | REAL real-DB export/erasure/receipt race test; Edge delete on REAL local Supabase | None for stated scope | Eng: seeker/privacy lane |
 | OPEN-ENG-10 | Honest export completeness flag | Closed | REAL DSAR test; Edge export 200 with completeness disclosed | None for stated scope | Eng: seeker/privacy lane |
 | OPEN-ENG-11 | Remove offset paging fallback | Closed | Keyset-only paths exercised by REAL DSAR and learning-path pagination tests | None for stated scope | Eng: seeker/privacy lane |
-| OPEN-ENG-12 | Signed Settings deletion browser journey; hosted migration | Open-engineering | Playwright spec committed (35a729b11), no recorded run; Edge delete verified at API level on REAL local Supabase; mocked component tests | Run the browser journey on real Auth; hosted migration (OPEN-HUM-07) | Eng: seeker/privacy lane |
+| OPEN-ENG-12 | Signed Settings deletion browser journey; hosted migration | Open-engineering | REAL signed browser journey passes 2/2 (run_settings_account_deletion.sh); Edge delete on REAL local Supabase; mocked component tests | Hosted migration (OPEN-HUM-07) | Eng: seeker/privacy lane |
 | OPEN-ENG-13 | Research-view expiry strings | Closed | Translations in six locales; i18n check passes | Native review is OPEN-HUM-01 | Eng: frontend/UX lane |
 | OPEN-ENG-14 | Local full stack on this candidate | Open-engineering | 23 disposable drills pass on this tree (REAL); persistent local stack not rebuilt | Persistent candidate stack; real-DB first-person parity run | Eng: reliability/ops lane |
 | OPEN-ENG-15 | Shared artifact storage on Railway | Open-needs-release-authorization | Read-only inspection | Provision and prove worker-to-app delivery | Eng: reliability/ops lane; Harsha |
@@ -165,7 +165,7 @@ Owners: "Eng lane" names are Claude Sonnet lanes; "Claude independent review" is
 | OPEN-ENG-17 | Worker cadence | Open-needs-release-authorization | One scheduled drain verified (read-only) | Decide cadence and verify | Eng: reliability/ops lane; Harsha |
 | OPEN-ENG-18 | Rollback rehearsal, stale patch, tracing off | Open-needs-release-authorization | Read-only inspection | Rehearsal; owner-approved tracing | Eng: reliability/ops lane; Harsha |
 | OPEN-ENG-19 | Governed collection cutover | Open-needs-release-authorization | Collection modes and admin replay (offline, FIXTURE); REAL versioned projection replay (3) | Hosted cutover on an approved corpus | Eng: evidence/lifecycle lane; Harsha |
-| OPEN-ENG-20 | Idle withdrawal for remaining consumers | Open-engineering | M5 code (210863587) with Vitest (FIXTURE); REAL idle editorial preview withdrawal | Real browser proof for research excerpts, Program Plan, Workbench evidence panel | Eng: editorial/media lane |
+| OPEN-ENG-20 | Idle withdrawal for remaining consumers | Closed in browser (device suspend/wake remains human) | M5 code (210863587) with Vitest (FIXTURE); REAL idle editorial preview withdrawal; REAL `editorial-idle-withdrawal-live.spec.ts` passes for research excerpts, Program Plan, Workbench evidence | Physical-device suspend/wake | Eng: editorial/media lane |
 | OPEN-ENG-21 | Claude independent final whole-goal review | Open-engineering | Security reviews of gateway/sandbox: PASS | Final verdict on exact diff | Claude independent review |
 | OPEN-ENG-22 | ADR G1 neutral-bucket widening | Closed | Fix in 301e67036; REAL multi-guru drill (neutral decoy excluded); ADR test 2 | None for stated scope | Eng: evidence/lifecycle lane |
 | OPEN-ENG-23 | ADR G2 `both` scope | Closed | REAL drill: `both` without allowed teachers abstains (`ambiguous_teacher_scope`) | None for stated scope | Eng: evidence/lifecycle lane |

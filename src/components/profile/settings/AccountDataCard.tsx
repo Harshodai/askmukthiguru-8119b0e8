@@ -235,7 +235,10 @@ export const AccountDataCard = () => {
                     <Trash2 className="w-4 h-4" /> {t('profile.danger.deleteAccountBtn', 'Delete Account')}
                   </Button>
                 </DialogTrigger>
-                <DialogContent className="max-w-md rounded-2xl">
+                {/* The survey stage (8 reasons + notes) is taller than a 720px laptop viewport; the centred
+                    dialog does not scroll by itself, which pushed Continue and the title off-screen
+                    and made the deletion flow unfinishable. Cap the height and scroll inside. */}
+                <DialogContent className="max-w-md rounded-2xl max-h-[90dvh] overflow-y-auto">
                   <DialogHeader>
                     <DialogTitle>{t('cancelFlow.dialogTitle', 'Cancel your account')}</DialogTitle>
                     <DialogDescription>

@@ -14,7 +14,10 @@ if ! command -v supabase >/dev/null 2>&1; then
     exit 1
 fi
 
-supa_json="$(cd "$repo_root" && supabase status --output json 2>/dev/null || true)"
+# EDITORIAL_LIVE_SUPABASE_WORKDIR points at a throwaway Supabase (own project_id/ports) so the run
+# never creates users in a developer's long-lived stack; default keeps the repo-root stack.
+supa_workdir="${EDITORIAL_LIVE_SUPABASE_WORKDIR:-$repo_root}"
+supa_json="$(cd "$repo_root" && supabase status --workdir "$supa_workdir" --output json 2>/dev/null || true)"
 if [[ -z "$supa_json" ]]; then
     echo "ERROR: Local Supabase status returned no configuration." >&2
     exit 1
@@ -42,6 +45,16 @@ if [[ ! "$supa_api_url" =~ ^http://(127\.0\.0\.1|localhost):[0-9]+$ ]]; then
     exit 1
 fi
 
+if [[ -n "${EDITORIAL_LIVE_SUPABASE_WORKDIR:-}" ]]; then
+    # Why: this harness gives the backend the ANON key (the long-lived stack has an implicit
+    # authenticated SELECT on user_roles from older default privileges). A fresh stack from the
+    # current Supabase CLI has no such default, so the admin-role check is denied and every admin
+    # route 403s. Grant exactly that one privilege on the throwaway DB; no migration is changed.
+    scratch_project_id="$(sed -n 's/^project_id *= *"\(.*\)"/\1/p' "$EDITORIAL_LIVE_SUPABASE_WORKDIR/supabase/config.toml")"
+    docker exec "supabase_db_$scratch_project_id" psql -U postgres -v ON_ERROR_STOP=1 \
+        -c 'GRANT SELECT ON public.user_roles TO authenticated;' >/dev/null
+fi
+
 docker_supa_url="${supa_api_url/127.0.0.1/host.docker.internal}"
 docker_supa_url="${docker_supa_url/localhost/host.docker.internal}"
 
@@ -61,6 +74,7 @@ vite_port="${EDITORIAL_LIVE_VITE_PORT:-$(pick_free_port)}"
 export EDITORIAL_LIVE_API_PORT="$api_port"
 export EDITORIAL_LIVE_SUPABASE_URL="$docker_supa_url"
 export EDITORIAL_LIVE_SUPABASE_ANON_KEY="$supa_anon_key"
+export EDITORIAL_LIVE_SUPABASE_JWT_ISSUER="${supa_api_url}/auth/v1"
 
 compose=(
     docker compose --project-name "$project" --env-file /dev/null
@@ -68,7 +82,14 @@ compose=(
 )
 
 preview_pid=""
+results_dir="$(mktemp -d "${TMPDIR:-/tmp}/amg-editorial-live-results.XXXXXX")"
 cleanup() {
+    local rc=$?
+    # Failure artifacts survive only when the caller names a directory.
+    if (( rc != 0 )) && [[ -n "${EDITORIAL_LIVE_KEEP_RESULTS:-}" ]]; then
+        cp -R "$results_dir" "$EDITORIAL_LIVE_KEEP_RESULTS" || true
+    fi
+    rm -rf -- "$results_dir"
     if [[ -n "$preview_pid" ]] && kill -0 "$preview_pid" 2>/dev/null; then
         kill "$preview_pid" >/dev/null 2>&1 || true
         wait "$preview_pid" >/dev/null 2>&1 || true
@@ -131,5 +152,5 @@ E2E_BACKEND_URL="http://127.0.0.1:$api_port" \
 EDITORIAL_LIVE_PROJECT="$project" \
 EDITORIAL_LIVE_COMPOSE_FILE="$compose_file" \
 EDITORIAL_LIVE_SEED_JSON="$seed_json" \
-    ./node_modules/.bin/playwright test tests/e2e/editorial-live-worker.spec.ts --project=chromium
+    ./node_modules/.bin/playwright test tests/e2e/editorial-idle-withdrawal-live.spec.ts tests/e2e/editorial-live-worker.spec.ts --project=chromium --workers=1 --retries=0 --reporter=list --output="$results_dir"
 popd >/dev/null

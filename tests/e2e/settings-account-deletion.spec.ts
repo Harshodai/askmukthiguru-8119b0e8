@@ -126,6 +126,38 @@ async function adminInsert(
   return rows[0] ?? row;
 }
 
+/**
+ * The memory-consent triggers refuse user_profiles / canonical_memories rows without an
+ * active receipt, so fixtures record the same grant a seeker gives in the consent flow.
+ */
+async function grantMemoryConsent(cfg: SupabaseConfig, userId: string): Promise<void> {
+  await adminInsert(cfg, 'memory_consent_receipts', {
+    user_id: userId,
+    tenant_id: 'oneness',
+    consent_version: 'memory-v1',
+    granted: true,
+    source: 'user_explicit',
+  });
+}
+
+// user_profiles.created_at/updated_at are NOT NULL float8 epoch seconds with no default
+// (20260516190000_user_memory.sql), so a fixture row must supply them.
+const nowEpochSeconds = (): number => Date.now() / 1000;
+
+/**
+ * Fixture only: mirror the Auth user into the disposable backend DB's auth.users shell so the
+ * backend's erasure receipt (FK to auth.users) can be written. The purge route itself is real.
+ */
+async function mirrorUserIntoBackendDb(backendUrl: string, userId: string): Promise<void> {
+  const res = await fetch(`${backendUrl}/__test/mirror-auth-user/${userId}`, {
+    method: 'POST',
+    headers: { 'X-Fixture-Key': 'settings-deletion-fixture-only' },
+  });
+  if (!res.ok) {
+    throw new Error(`mirrorUserIntoBackendDb failed: ${res.status} ${await res.text()}`);
+  }
+}
+
 async function adminSelect(
   cfg: SupabaseConfig,
   table: string,
@@ -178,6 +210,23 @@ async function signInViaAuthUI(page: Page, email: string, password: string): Pro
   await page.waitForURL((url) => !/^\/auth(\/|$)/.test(url.pathname), { timeout: 15_000 });
 }
 
+/** Walk the retention flow to the final "Permanently Delete" step, as a seeker would. */
+async function openImmediateDeleteDialog(page: Page) {
+  await page.locator('details summary', { hasText: /delete account/i }).click();
+  await page.getByRole('button', { name: /delete account/i }).click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: /continue to cancellation/i }).click();
+  await dialog.getByRole('radio', { name: /completed my journey/i }).click();
+  await dialog.getByRole('button', { name: /^continue$/i }).click();
+  await dialog.getByRole('button', { name: /no thanks, continue cancellation/i }).click();
+
+  await dialog.getByRole('radio', { name: /delete immediately/i }).click();
+  await dialog.locator('#confirm-box').click();
+  return dialog;
+}
+
 test.use({ serviceWorkers: 'block', acceptDownloads: true });
 
 test('signed browser Settings DSAR export and immediate Edge account deletion cascade cleanly', async ({
@@ -186,7 +235,8 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
   test.setTimeout(90_000);
   const cfg = discoverLocalSupabaseConfig();
   const authPort = Number(new URL(cfg.supabaseUrl).port);
-  if (![54321, 55321].includes(authPort)) {
+  // 56321 is the throwaway scratch stack of run_settings_account_deletion.sh (loopback-only, checked above).
+  if (![54321, 55321, 56321].includes(authPort)) {
     throw new Error(`Refusing non-local Supabase Auth port ${authPort}.`);
   }
   const backendUrl = requireLoopbackOrigin(
@@ -214,6 +264,9 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
 
   const owner = await createSyntheticUser(cfg, 'settings-del-owner');
   const other = await createSyntheticUser(cfg, 'settings-del-other');
+  await mirrorUserIntoBackendDb(backendUrl, owner.id);
+  await grantMemoryConsent(cfg, owner.id);
+  await grantMemoryConsent(cfg, other.id);
   const runSuffix = randomUUID().replace(/-/g, '').slice(0, 10);
   const ownerMemoryStatement = `Owner private reflection ${runSuffix}`;
   const otherMemoryStatement = `Other private reflection ${runSuffix}`;
@@ -231,7 +284,7 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
         user_id: owner.id,
         tenant_id: 'oneness',
         preferred_language: 'en',
-        spiritual_level: 'seeker',
+        spiritual_level: 'seeker', created_at: nowEpochSeconds(), updated_at: nowEpochSeconds(),
       },
       'user_id',
     );
@@ -242,7 +295,7 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
         user_id: other.id,
         tenant_id: 'oneness',
         preferred_language: 'hi',
-        spiritual_level: 'beginner',
+        spiritual_level: 'beginner', created_at: nowEpochSeconds(), updated_at: nowEpochSeconds(),
       },
       'user_id',
     );
@@ -268,13 +321,13 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
       id: randomUUID(),
       user_id: owner.id,
       title: `Owner note ${runSuffix}`,
-      content: 'Owner reflection note',
+      body: 'Owner reflection note',
     });
     await adminInsert(cfg, 'notes', {
       id: randomUUID(),
       user_id: other.id,
       title: `Other note ${runSuffix}`,
-      content: 'Other reflection note',
+      body: 'Other reflection note',
     });
 
     await adminInsert(cfg, 'canonical_memories', {
@@ -353,6 +406,7 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
     expect(downloadPath).toBeTruthy();
     const exported = JSON.parse(await readFile(downloadPath!, 'utf8')) as {
       export_complete?: boolean;
+      section_completeness?: Record<string, unknown>;
       user?: { id?: string; email?: string };
       user_profiles?: Array<{ user_id?: string }>;
       canonical_memories?: Array<{ statement?: string }>;
@@ -362,7 +416,10 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
     };
 
     expect(exported.user).toEqual({ id: owner.id, email: owner.email });
-    expect(exported.export_complete).toBe(true);
+    expect(
+      exported.export_complete,
+      `export must be complete; sections: ${JSON.stringify(exported.section_completeness)}`,
+    ).toBe(true);
     expect(exported.user_profiles?.some((row) => row.user_id === owner.id)).toBe(true);
     expect(exported.canonical_memories?.some((m) => m.statement === ownerMemoryStatement)).toBe(
       true,
@@ -382,18 +439,7 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
     ).toBe(true);
 
     // 2. Signed browser Settings immediate account deletion via CancelFlow + Edge delete-my-account.
-    await page.locator('details summary', { hasText: /delete account/i }).click();
-    await page.getByRole('button', { name: /delete account/i }).click();
-
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole('button', { name: /continue to cancellation/i }).click();
-    await dialog.getByRole('radio', { name: /completed my journey/i }).click();
-    await dialog.getByRole('button', { name: /^continue$/i }).click();
-    await dialog.getByRole('button', { name: /no thanks, continue cancellation/i }).click();
-
-    await dialog.getByRole('radio', { name: /delete immediately/i }).click();
-    await dialog.locator('#confirm-box').click();
+    const dialog = await openImmediateDeleteDialog(page);
 
     const [deleteResponse] = await Promise.all([
       page.waitForResponse(
@@ -469,5 +515,84 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
     await adminDeleteByFilter(cfg, 'meditation_sessions', { user_id: `eq.${other.id}` });
     await adminDeleteUser(cfg, owner.id);
     await adminDeleteUser(cfg, other.id);
+  }
+});
+
+test('failed Edge deletion keeps the account, shows the error with retry, and the retry then deletes it', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const cfg = discoverLocalSupabaseConfig();
+  const backendUrl = requireLoopbackOrigin(
+    process.env.SETTINGS_DELETION_BACKEND_URL ?? process.env.VITE_BACKEND_URL,
+    'SETTINGS_DELETION_BACKEND_URL',
+  );
+  // The fault switch lives on the loopback Edge runner, so this path needs it.
+  const edgeOrigin = requireLoopbackOrigin(
+    process.env.SETTINGS_DELETION_EDGE_URL,
+    'SETTINGS_DELETION_EDGE_URL',
+  );
+  expect((await page.request.get(`${backendUrl}/api/health`)).ok()).toBe(true);
+  await page.route(`${cfg.supabaseUrl}/functions/v1/*`, async (route) => {
+    const fnName = new URL(route.request().url()).pathname.split('/').pop() ?? '';
+    await route.fulfill({ response: await route.fetch({ url: `${edgeOrigin}/${fnName}` }) });
+  });
+
+  const owner = await createSyntheticUser(cfg, 'settings-del-retry');
+  try {
+    await mirrorUserIntoBackendDb(backendUrl, owner.id);
+    await grantMemoryConsent(cfg, owner.id);
+    await adminInsert(
+      cfg,
+      'user_profiles',
+      { user_id: owner.id, tenant_id: 'oneness', preferred_language: 'en', spiritual_level: 'seeker', created_at: nowEpochSeconds(), updated_at: nowEpochSeconds() },
+      'user_id',
+    );
+    await signInViaAuthUI(page, owner.email, owner.password);
+    await page.goto('/profile?tab=settings');
+    await dismissSafetyDisclaimer(page);
+    await dismissCookieBanner(page);
+
+    // Make the real handler's backend memory purge fail (refused connection): the
+    // account must survive because erasure was not confirmed.
+    expect((await fetch(`${edgeOrigin}/__backend-down`)).ok).toBe(true);
+    const dialog = await openImmediateDeleteDialog(page);
+    const [failed] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.url().includes('/functions/v1/delete-my-account') &&
+          res.request().method() === 'POST',
+      ),
+      dialog.getByRole('button', { name: /permanently delete/i }).click(),
+    ]);
+    expect(failed.status()).toBe(500);
+    await expect(dialog.getByTestId('cancel-flow-error')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: /permanently delete/i })).toBeEnabled();
+    const stillThere = await fetch(`${cfg.supabaseUrl}/auth/v1/admin/users/${owner.id}`, {
+      headers: adminHeaders(cfg),
+    });
+    expect(stillThere.status, 'account must survive a failed purge').toBe(200);
+    expect(await adminSelect(cfg, 'user_profiles', { user_id: `eq.${owner.id}` })).toHaveLength(1);
+
+    // Retry through the same dialog once the backend is reachable again.
+    expect((await fetch(`${edgeOrigin}/__backend-up`)).ok).toBe(true);
+    const [retried] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.url().includes('/functions/v1/delete-my-account') &&
+          res.request().method() === 'POST',
+      ),
+      dialog.getByRole('button', { name: /permanently delete/i }).click(),
+    ]);
+    expect(retried.status()).toBe(200);
+    await page.waitForURL((url) => url.pathname === '/', { timeout: 15_000 });
+    const gone = await fetch(`${cfg.supabaseUrl}/auth/v1/admin/users/${owner.id}`, {
+      headers: adminHeaders(cfg),
+    });
+    expect(gone.status).toBe(404);
+    expect(await adminSelect(cfg, 'user_profiles', { user_id: `eq.${owner.id}` })).toEqual([]);
+  } finally {
+    await fetch(`${edgeOrigin}/__backend-up`).catch(() => undefined);
+    await adminDeleteUser(cfg, owner.id);
   }
 });
