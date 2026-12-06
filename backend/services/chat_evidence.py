@@ -66,24 +66,60 @@ def _current(citation: dict, record: EvidenceCandidate, *, verbatim: bool) -> bo
     )
 
 
+def _allowed_legacy_pnk_teachers() -> set[str]:
+    from services.guru_registry import label_for, shared_attribution
+
+    primary, shared_ids = shared_attribution()
+    allowed: set[str] = set()
+    for tid in [*shared_ids, *([primary] if primary else [])]:
+        if tid:
+            allowed.add(tid.strip().lower())
+            lbl = label_for(tid)
+            if lbl:
+                allowed.add(lbl.strip().lower())
+    return allowed
+
+
 def _canonical_evidence_enforced(items: list) -> bool:
     """Return True when PostgreSQL canonical_evidence validation must govern delivery.
 
     Enforced whenever a governed collection is configured, local canonical chat
-    is explicitly enabled, or any candidate/citation carries an ``evidence_id``.
-    When ``CANONICAL_EVIDENCE_COLLECTION`` is unprovisioned and the items are
-    legacy/shadow ``fp-context-v1`` spans without ``evidence_id``, serving
-    falls through to ``FPContextHarness`` and its integrity/speaker/rights gates
-    rather than rejecting 100% of production responses.
+    is explicitly enabled, any candidate/citation carries an ``evidence_id``, or
+    the active tenant/teacher is outside the frozen P&K legacy corpus (ADR G14).
     """
-    if (settings.canonical_evidence_collection or "").strip():
+    from services.evidence_adapters.qdrant_projection import governed_collection_name
+    from services.guru_registry import canonical_guru_id
+    from services.tenant_context import TenantContext
+
+    if governed_collection_name():
         return True
     if settings.canonical_chat_local_enabled:
         return True
-    return any(
-        isinstance(item, dict) and bool(str(item.get("evidence_id") or "").strip())
-        for item in items
-    )
+    default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    if TenantContext.is_explicit() and TenantContext.get().strip().lower() != default_tenant:
+        return True
+    allowed_pnk = _allowed_legacy_pnk_teachers()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("evidence_id") or "").strip():
+            return True
+        item_tenant = str(item.get("tenant_id") or "").strip().lower()
+        if item_tenant and item_tenant != default_tenant:
+            return True
+        for key in ("teacher_id", "guru_id"):
+            raw_t = str(item.get(key) or "").strip()
+            if not raw_t:
+                continue
+            canon = canonical_guru_id(raw_t)
+            if raw_t.lower() not in allowed_pnk and (canon is None or canon not in allowed_pnk):
+                return True
+        speaker = str(item.get("speaker") or "").strip()
+        if speaker and not speaker.lower().startswith("shared in "):
+            canon_sp = canonical_guru_id(speaker)
+            if canon_sp is not None and canon_sp not in allowed_pnk:
+                return True
+    return False
 
 
 CURRENT = "current"
@@ -317,16 +353,12 @@ async def queued_evidence_current(payload: dict, user: dict) -> bool:
 
 async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget_s):
     """Run the shared retrieval harness with the authenticated chat scope."""
+    import services.unified_evidence_harness as harness_module
     from app.dependencies import get_container
     from app.telemetry_db import _get_client
-    from services.evidence_adapters import (
-        MemgraphEvidenceAdapter,
-        QdrantEvidenceAdapter,
-    )
-    from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
+    from services.evidence_adapters.qdrant_projection import governed_collection_name
     from services.qdrant.utils import QdrantUtils
     from services.tenant_context import TenantContext
-    from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
     container = get_container()
     deadline = asyncio.get_running_loop().time() + budget_s
@@ -350,33 +382,47 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
         dense, sparse = [], None
 
     def resolve(ids):
-        return asyncio.run(resolve_active_candidates(ids, corpus_id=scope.corpus_id))
+        return asyncio.run(
+            resolve_active_candidates(
+                ids,
+                corpus_id=scope.corpus_id,
+                tenant_id=scope.tenant_id,
+                require_explicit_scope=True,
+            )
+        )
 
-    collection = (settings.canonical_evidence_collection or "").strip()
+    collection = governed_collection_name()
     client = getattr(container, "qdrant_client", None)
     driver = getattr(container, "memgraph_driver", None)
-    okf = None
-    if dense and settings.canonical_evidence_okf_projection_enabled:
-        db = await asyncio.to_thread(_get_client)
-        if db is not None:
-            okf = GovernedOKFEvidenceAdapter(
-                db, tenant_id=scope.tenant_id, corpus_id=scope.corpus_id
+    include_okf = bool(dense and settings.canonical_evidence_okf_projection_enabled)
+    db = await asyncio.to_thread(_get_client) if include_okf else None
+    from services.guru_registry import registered_teacher_ids, shared_attribution
+
+    default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    allowed_teachers: tuple[str, ...] = ()
+    if str(getattr(scope, "tenant_id", "") or "").strip().lower() == default_tenant:
+        primary_shared, _ = shared_attribution()
+        allowed_teachers = tuple(
+            dict.fromkeys(
+                t.strip().lower()
+                for t in [*registered_teacher_ids(), *([primary_shared] if primary_shared else [])]
+                if t
             )
-    harness = UnifiedEvidenceHarness(
-        qdrant_adapter=QdrantEvidenceAdapter(
-            client, collection, tenant_id=scope.tenant_id, corpus_id=scope.corpus_id
         )
-        if client is not None and collection
-        else None,
-        memgraph_adapter=MemgraphEvidenceAdapter(driver, tenant_id=scope.tenant_id)
-        if driver is not None
-        else None,
-        okf_adapter=okf,
+    harness = harness_module.build_governed_evidence_harness(
+        qdrant_client=client,
+        memgraph_driver=driver,
+        db_client=db,
+        collection=collection,
+        tenant_id=scope.tenant_id,
+        corpus_id=scope.corpus_id,
         resolve_candidates=resolve,
-        config=HarnessConfig(
+        config=harness_module.HarnessConfig(
             store_timeout_s=max(0, deadline - asyncio.get_running_loop().time()),
             qdrant_configured=bool(collection),
+            allowed_teachers=allowed_teachers,
         ),
+        include_okf_projection=include_okf,
     )
     with TenantContext.scope(scope.tenant_id):
         package = await asyncio.to_thread(
@@ -430,11 +476,16 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
         for conflict in package.source_discovery.get("potential_conflicts", [])
         if {conflict["evidence_a"], conflict["evidence_b"]} <= evidence_ids
     ]
+    retrieval_meta = getattr(package, "replay_provenance", None)
+    retrieval_cfg = (
+        retrieval_meta.get("retrieval_config", {}) if isinstance(retrieval_meta, dict) else {}
+    )
     trace = {
         "retrieval_strategy": package.retrieval_strategy,
         "degraded_stores": degraded + package.degraded_stores,
         "abstain_reason": package.abstain_reason,
         "retrieved_count": len(documents),
         "potential_source_conflicts": conflicts,
+        "qdrant_retrieval_mode": retrieval_cfg.get("qdrant_retrieval_mode"),
     }
     return documents, trace

@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
 from collections.abc import Mapping
-from typing import Any
+from pathlib import Path
+from typing import Any, TypeGuard
 
 #: ECAPA scored the exact served window (``start_ms-250`` to ``end_ms+250``)
 #: against the pinned calibration. Needs the full provenance set below.
@@ -99,22 +101,93 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 #: A human listen shorter than this cannot carry a speaker judgement (review D2).
 HUMAN_LISTEN_MIN_MS = 2000
 
-#: Which blind choice confirms which teacher. Anything else is not a confirmation.
-CONFIRMING_CHOICE = {"krishnaji": "sri_krishnaji", "preethaji": "sri_preethaji"}
+_DEFAULT_GURUS_CONFIG = Path(__file__).resolve().parents[1] / "config" / "gurus.yaml"
 
 
-def teacher_code(*names: Any) -> str | None:
-    """Map ``"Sri Krishnaji"`` / ``"krishnaji"`` / ``"sri_krishnaji"`` to ``"krishnaji"``.
+def _load_confirming_choices(config_path: Path | None = None) -> dict[str, str]:
+    """Load canonical teacher -> human-listen confirming choice from config/gurus.yaml.
 
-    Returns the first name that resolves, or None. Used by the human-listen rule so the
-    choice is compared with the span's own teacher, not just present.
+    Stdlib-only parser so dependency-free host scripts can import this module
+    without pydantic or PyYAML while staying single-sourced on gurus.yaml (ADR G3).
     """
+    path = config_path or Path(os.environ.get("GURU_REGISTRY_PATH") or _DEFAULT_GURUS_CONFIG)
+    if not path.exists():
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+
+    choices: dict[str, str] = {}
+    in_gurus = False
+    current_id: str | None = None
+    current_label: str | None = None
+    current_choice: str | None = None
+
+    def _flush() -> None:
+        if not current_id:
+            return
+        choice = current_choice
+        if not choice and current_label:
+            choice = re.sub(r"[^a-z0-9]+", "_", current_label.strip().casefold()).strip("_")
+        if choice:
+            choices[current_id] = choice
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.split("#", 1)[0].rstrip()
+        if not stripped.strip():
+            continue
+        indent = len(stripped) - len(stripped.lstrip(" "))
+        token = stripped.strip()
+        if indent == 0:
+            if in_gurus:
+                _flush()
+                current_id = None
+                current_label = None
+                current_choice = None
+            in_gurus = token.startswith("gurus:")
+            continue
+        if not in_gurus:
+            continue
+        if token.startswith("- id:"):
+            _flush()
+            current_id = token.split(":", 1)[1].strip().strip("'\"").casefold()
+            current_label = None
+            current_choice = None
+        elif current_id is not None:
+            if token.startswith("label:"):
+                current_label = token.split(":", 1)[1].strip().strip("'\"")
+            elif token.startswith("confirming_review_choice:"):
+                current_choice = token.split(":", 1)[1].strip().strip("'\"").casefold()
+    if in_gurus:
+        _flush()
+    return choices
+
+
+#: Which blind choice confirms which teacher. Derived from gurus.yaml (ADR G3).
+CONFIRMING_CHOICE: dict[str, str] = _load_confirming_choices()
+
+
+def teacher_code(*names: Any, confirming_choices: Mapping[str, str] | None = None) -> str | None:
+    """Resolve a display/slug teacher name to its canonical registry ID.
+
+    Returns the first name that resolves against ``CONFIRMING_CHOICE`` (or an
+    injected mapping), or None. Used by the human-listen rule so the choice is
+    compared with the span's own teacher, not just present.
+    """
+    choices = confirming_choices if confirming_choices is not None else CONFIRMING_CHOICE
     for name in names:
-        text = re.sub(r"[\s_]+", " ", str(name or "")).strip().casefold()
-        if text.startswith("sri "):
-            text = text[4:].strip()
-        if text in CONFIRMING_CHOICE:
+        text = re.sub(r"[\s_-]+", " ", str(name or "")).strip().casefold()
+        if text in choices:
             return text
+        if text.startswith("sri "):
+            stripped = text[4:].strip()
+            if stripped in choices:
+                return stripped
+        underscored = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
+        for tid, choice in choices.items():
+            if underscored == choice:
+                return tid
     return None
 
 
@@ -127,7 +200,7 @@ def _blank(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
-def _finite(value: Any) -> bool:
+def _finite(value: Any) -> TypeGuard[int | float]:
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)

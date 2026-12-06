@@ -140,7 +140,7 @@ def _make_rerank_fn(embedding: Any, loop: asyncio.AbstractEventLoop, timeout_s: 
         asyncio.run_coroutine_threadsafe(
             embedding.rerank(query, docs, top_k=len(docs), min_score=0.0), loop
         ).result(timeout=timeout_s)
-        return [d["rerank_score"] for d in docs]  # rerank() scores the dicts in place
+        return [float(d["rerank_score"]) for d in docs]  # rerank() scores the dicts in place
 
     return rerank
 
@@ -366,6 +366,15 @@ async def query_first_person_teaching(
     fp_acc = TokenAccumulator()
     fp_acc_token = token_accumulator_var.set(fp_acc)
     fp_tenant_id = get_tenant_id_from_user(user)
+    default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    if (
+        fp_tenant_id.strip().lower() != default_tenant
+        and not (settings.canonical_evidence_collection or "").strip()
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Frozen legacy first-person collection is restricted to default tenant",
+        )
     try:
         retrieval_query = await _english_query(req.query, container)
 
@@ -580,9 +589,11 @@ async def _crisis_redirect_level(query: str, retrieval_query: str, container: An
             return "KERNEL"
         engine = SereneMindEngine()
         assessment = max((engine.assess_distress(t) for t in texts), key=lambda a: a.level.value)
-        assessment = await DistressStage()._maybe_llm_escalate_below_crisis(
+        escalated = await DistressStage()._maybe_llm_escalate_below_crisis(
             SimpleNamespace(container=container), retrieval_query, assessment, {}
         )
+        if escalated is not None:
+            assessment = escalated
         if assessment.level.value >= DistressLevel.SEVERE.value:
             return assessment.level.name
         return None

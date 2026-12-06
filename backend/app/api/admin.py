@@ -9,7 +9,7 @@ import inspect
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional, cast
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -161,7 +161,7 @@ async def fetch_prompts(
         return []
     try:
         res = client.table("prompt_versions").select("*").execute()
-        return res.data or []
+        return [r for r in (res.data or []) if isinstance(r, dict)]
     except Exception as e:
         logger.error(f"Failed to fetch prompts: {e}")
         return []
@@ -207,18 +207,20 @@ async def upsert_doctrine_term(
     if not client:
         raise HTTPException(status_code=503, detail="Database service unavailable")
     try:
-        await (
-            client.table("doctrine_terms")
-            .upsert(
-                {
-                    "canonical": body.canonical.strip(),
-                    "variants": body.variants,
-                    "enabled": body.enabled,
-                    "updated_by": user.get("email") or user.get("id"),
-                },
-                on_conflict="canonical",
+        await asyncio.to_thread(
+            lambda: (
+                client.table("doctrine_terms")
+                .upsert(
+                    {
+                        "canonical": body.canonical.strip(),
+                        "variants": body.variants,
+                        "enabled": body.enabled,
+                        "updated_by": user.get("email") or user.get("id"),
+                    },
+                    on_conflict="canonical",
+                )
+                .execute()
             )
-            .execute()
         )
     except Exception as e:
         logger.error(f"Failed to upsert doctrine term: {e}")
@@ -629,7 +631,7 @@ async def list_ingest_jobs_endpoint(
             .limit(limit)
             .execute()
         )
-        return resp.data or []
+        return [r for r in (resp.data or []) if isinstance(r, dict)]
     except (RuntimeError, ValueError, TypeError, OSError) as exc:
         logger.warning("Failed to fetch ingest_jobs: %s", exc)
         return []
@@ -679,10 +681,10 @@ async def upsert_alert_rule(
         }
         clean_id = (body.id or "").strip()
         if clean_id:
-            client.table("alert_rules").update(payload).eq("id", clean_id).execute()
+            client.table("alert_rules").update(cast(Any, payload)).eq("id", clean_id).execute()
             return {"ok": True, "id": clean_id, "message": "Alert rule updated"}
         else:
-            result = client.table("alert_rules").insert(payload).execute()
+            result = client.table("alert_rules").insert(cast(Any, payload)).execute()
             new_id = (getattr(result, "data", None) or [{}])[0].get("id")
             return {"ok": True, "id": new_id, "message": "Alert rule created"}
     except Exception as e:
@@ -1021,7 +1023,8 @@ async def activate_prompt_version(
         )
         if not target_rows:
             raise HTTPException(status_code=404, detail="Prompt version not found")
-        prompt_name = target_rows[0]["name"]
+        first_row = target_rows[0]
+        prompt_name = first_row["name"] if isinstance(first_row, dict) else ""
         client.table("prompt_versions").update({"active": False}).eq("name", prompt_name).execute()
         client.table("prompt_versions").update({"active": True}).eq("id", prompt_id).execute()
         return {"ok": True, "message": "Prompt version activated", "id": prompt_id}
@@ -1165,6 +1168,7 @@ async def _openrouter_budget_snapshot() -> dict[str, Any]:
         if (guard_enabled and spent_month is not None and monthly_cap > 0)
         else None
     )
+    budget_remaining: float | None
     if daily_rem is not None and monthly_rem is not None:
         budget_remaining = min(daily_rem, monthly_rem)
     else:
@@ -1347,7 +1351,10 @@ def _load_approved_okf_review_titles() -> dict[str, dict[str, Any]]:
 
     verified: dict[str, dict[str, Any]] = {}
     for row in res.data or []:
-        entry = row.get("entry_json") or {}
+        if not isinstance(row, dict):
+            continue
+        raw_entry = row.get("entry_json")
+        entry = raw_entry if isinstance(raw_entry, dict) else {}
         title = str(entry.get("title", "")).strip()
         if not title:
             continue
@@ -1695,8 +1702,9 @@ async def get_admin_settings(
 
     try:
         res = client.table("app_settings").select("*").eq("key", "global").execute()
-        if res.data and len(res.data) > 0:
-            val = res.data[0].get("value") or {}
+        if res.data and len(res.data) > 0 and isinstance(res.data[0], dict):
+            raw_val = res.data[0].get("value")
+            val = raw_val if isinstance(raw_val, dict) else {}
             return {
                 "web_search_allowed_domains": val.get(
                     "web_search_allowed_domains", defaults["web_search_allowed_domains"]
@@ -1758,7 +1766,7 @@ async def update_admin_settings(
             "value": existing_val,
             "updated_at": "now()",
         }
-        client.table("app_settings").upsert(data).execute()
+        client.table("app_settings").upsert(cast(Any, data)).execute()
 
         # Dynamic hot-reload in memory
         if payload.web_search_allowed_domains is not None:
@@ -2457,6 +2465,203 @@ async def drain_okf_outbox_endpoint(
         raise HTTPException(status_code=500, detail="Failed to drain OKF outbox") from exc
 
 
+class GovernedProjectionReplayRequest(BaseModel):
+    delivery_ids: list[int] = Field(default_factory=list)
+    release_id: Optional[str] = None
+    target: Optional[str] = Field(None, pattern=r"^(qdrant|memgraph|okf)$")
+    limit: int = Field(default=50, ge=1, le=200)
+    sync: bool = False
+
+
+def _drain_governed_outbox_sync(
+    client: Any,
+    container: ServiceContainer,
+    *,
+    targets: list[str] | None = None,
+    max_per_target: int = 50,
+) -> dict[str, Any]:
+    from services.embedding_service import get_embedding_service
+    from services.evidence_adapters.memgraph_projection import GovernedMemgraphProjection
+    from services.evidence_adapters.okf_projection import GovernedOKFProjection
+    from services.evidence_adapters.qdrant_projection import (
+        GovernedQdrantProjection,
+        governed_collection_name,
+    )
+    from services.evidence_governance import EvidenceGovernanceStore
+
+    collection = governed_collection_name()
+    selected = targets or [
+        t
+        for t, enabled in (
+            ("qdrant", bool(collection)),
+            ("memgraph", bool(settings.canonical_evidence_memgraph_projection_enabled)),
+            ("okf", bool(settings.canonical_evidence_okf_projection_enabled)),
+        )
+        if enabled
+    ]
+    store = EvidenceGovernanceStore(client)
+    emb_svc = get_embedding_service()
+
+    def embed(text: str) -> list[float]:
+        return emb_svc.encode_single(text)
+
+    embed_sparse = None
+    if getattr(settings, "canonical_evidence_sparse_enabled", False) and hasattr(
+        emb_svc, "encode_single_full"
+    ):
+
+        def embed_sparse(text: str) -> dict[str, Any] | None:
+            full = emb_svc.encode_single_full(text)
+            raw_sp = full.get("sparse") if isinstance(full, dict) else None
+            if isinstance(raw_sp, dict) and raw_sp:
+                if "indices" in raw_sp and "values" in raw_sp:
+                    return raw_sp
+                return {
+                    "indices": [int(k) for k in raw_sp.keys()],
+                    "values": [float(v) for v in raw_sp.values()],
+                }
+            return None
+
+    counts: dict[str, int] = {}
+    modes: dict[str, str] = {}
+    for target in selected:
+        if target == "qdrant":
+            if not collection:
+                raise HTTPException(
+                    status_code=400,
+                    detail="CANONICAL_EVIDENCE_COLLECTION must be configured for Qdrant projection",
+                )
+            qdrant_client = getattr(container, "qdrant_client", None)
+            if qdrant_client is None:
+                raise HTTPException(status_code=503, detail="Qdrant client unavailable")
+            proj = GovernedQdrantProjection(
+                client,
+                qdrant_client,
+                collection,
+                embed,
+                embed_sparse=embed_sparse,
+            )
+            modes["qdrant"] = proj.projection_mode
+            handler = proj.apply
+        elif target == "memgraph":
+            driver = getattr(container, "memgraph_driver", None)
+            if driver is None:
+                raise HTTPException(status_code=503, detail="Memgraph driver unavailable")
+            mg = GovernedMemgraphProjection(client, driver)
+            mg.verify_target()
+            handler = mg.apply
+            modes["memgraph"] = "graph"
+        else:
+            handler = GovernedOKFProjection(client, embed).apply
+            modes["okf"] = "dense_only"
+
+        delivered = 0
+        while delivered < max_per_target and store.dispatch_one(target, handler, lease_seconds=120):
+            delivered += 1
+        counts[target] = delivered
+
+    return {"collection": collection or None, "counts": counts, "modes": modes}
+
+
+@admin_router.post("/evidence/outbox/drain")
+async def drain_governed_evidence_outbox(
+    target: Optional[str] = Query(None, pattern=r"^(qdrant|memgraph|okf)$"),
+    sync: bool = Query(False),
+    limit: int = Query(50, ge=1, le=200),
+    user: dict = Depends(_require_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    """Drain governed evidence outbox targets independently of legacy QdrantIndexer (OPEN-ENG-19)."""
+    from services.evidence_adapters.qdrant_projection import governed_collection_name
+
+    collection = governed_collection_name()
+    eager = bool(getattr(celery_app.conf, "task_always_eager", False))
+    if not sync and not eager and target is None:
+        try:
+            from kombu.exceptions import KombuError
+
+            from tasks.evidence_outbox_tasks import drain_evidence_outbox
+
+            task = drain_evidence_outbox.delay()
+            return {
+                "ok": True,
+                "status": "queued",
+                "task_id": task.id,
+                "mode": "celery",
+                "collection": collection or None,
+            }
+        except (OSError, RuntimeError, ValueError, TypeError, ImportError, KombuError) as exc:
+            logger.warning("Celery governed outbox drain unavailable, running sync: %s", exc)
+
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+
+    targets = [target] if target else None
+    result = await asyncio.to_thread(
+        _drain_governed_outbox_sync,
+        client,
+        container,
+        targets=targets,
+        max_per_target=limit,
+    )
+    return {"ok": True, "status": "ok", "mode": "sync", **result}
+
+
+@admin_router.post("/evidence/projection/replay")
+async def replay_governed_evidence_projection(
+    body: GovernedProjectionReplayRequest,
+    user: dict = Depends(_require_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    """Requeue and optionally replay governed outbox deliveries independently (OPEN-ENG-19)."""
+    from services.evidence_governance import EvidenceGovernanceStore
+
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+
+    def _requeue() -> list[int]:
+        store = EvidenceGovernanceStore(client)
+        ids = list(dict.fromkeys(body.delivery_ids))
+        if not ids and body.release_id:
+            query = (
+                client.table("corpus_sync_outbox")
+                .select("id")
+                .eq("release_id", body.release_id.strip())
+            )
+            if body.target:
+                query = query.eq("target_store", body.target)
+            rows = query.limit(body.limit).execute().data or []
+            ids = [
+                int(cast(Any, r["id"]))
+                for r in rows
+                if isinstance(r, dict) and r.get("id") is not None
+            ]
+        requeued: list[int] = []
+        for delivery_id in ids[: body.limit]:
+            if store.requeue(delivery_id):
+                requeued.append(delivery_id)
+        return requeued
+
+    requeued_ids = await asyncio.to_thread(_requeue)
+    drained: dict[str, Any] = {}
+    if body.sync and requeued_ids:
+        drained = await asyncio.to_thread(
+            _drain_governed_outbox_sync,
+            client,
+            container,
+            targets=[body.target] if body.target else None,
+            max_per_target=body.limit,
+        )
+    return {
+        "ok": True,
+        "requeued_count": len(requeued_ids),
+        "requeued_ids": requeued_ids,
+        **drained,
+    }
+
+
 # ---- Ingestion quality staging queue (Apache Iceberg-style staged validation) ----
 # ingest/quality_gate.py's StagingQueue.submit() writes here on Tier-3 reject;
 # StagingQueuePage.tsx expected these routes to exist but they never did — the
@@ -2484,7 +2689,7 @@ async def list_staging_queue(
             .limit(200)
             .execute()
         )
-        return res.data or []
+        return [r for r in (res.data or []) if isinstance(r, dict)]
     except Exception as e:
         logger.error(f"Failed to list staging queue: {e}")
         raise HTTPException(status_code=500, detail="Failed to load staging queue.")
@@ -2571,7 +2776,7 @@ async def list_admin_logs(
         if search:
             query = query.ilike("message", f"%{search}%")
         response = query.order("created_at", desc=True).limit(200).execute()
-        return response.data or []
+        return [r for r in (response.data or []) if isinstance(r, dict)]
     except Exception as e:
         logger.error(f"Failed to fetch admin logs: {e}")
         return []
@@ -2824,7 +3029,7 @@ def _source_release_registry():
     return CorpusReleaseRegistry.from_settings(settings)
 
 
-def _raise_source_release_error(exc: Exception) -> None:
+def _raise_source_release_error(exc: Exception) -> NoReturn:
     from app.corpus_release_registry import (
         CorpusReleaseRegistryDisabled,
         CorpusReleaseRegistryUnavailable,
@@ -2973,11 +3178,11 @@ def _source_release_readiness() -> dict[str, Any]:
     readiness["available"] = True
     for release in releases:
         if release.status == "active":
-            readiness["active_count"] += 1
+            readiness["active_count"] = int(cast(Any, readiness["active_count"])) + 1
         elif release.status == "pending":
-            readiness["pending_count"] += 1
+            readiness["pending_count"] = int(cast(Any, readiness["pending_count"])) + 1
         elif release.status == "approved":
-            readiness["approved_count"] += 1
+            readiness["approved_count"] = int(cast(Any, readiness["approved_count"])) + 1
         if release.activated_at:
             previous = readiness["last_activated_at"]
             if previous is None or release.activated_at > previous:

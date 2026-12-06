@@ -184,6 +184,27 @@ _UNREGISTERED_TEACHER_RE = re.compile(
 )
 
 
+def _shared_scope_aliases() -> set[str]:
+    """Build canonical shared-scope pair aliases dynamically from gurus.yaml (ADR G3)."""
+    primary, shared_ids = shared_attribution()
+    aliases: set[str] = set()
+    if primary:
+        aliases.add(primary)
+        aliases.add(primary.replace("_", "-"))
+    if len(shared_ids) >= 2:
+        forward = "_".join(shared_ids)
+        reverse = "_".join(reversed(shared_ids))
+        for item in (forward, reverse):
+            aliases.add(item)
+            aliases.add(item.replace("_", "-"))
+    return aliases
+
+
+def registered_teacher_ids() -> tuple[str, ...]:
+    """Return all registered individual guru IDs from gurus.yaml."""
+    return tuple(g.id for g in get_gurus())
+
+
 def resolve_guru_id(value: str | None) -> str | None:
     """Resolve a configured teacher ID, label, or registered alias to its ID.
 
@@ -193,14 +214,9 @@ def resolve_guru_id(value: str | None) -> str | None:
     candidate = unicodedata.normalize("NFKC", value or "").strip().lower()
     if not candidate:
         return None
-    if candidate in {
-        "preethaji_krishnaji",
-        "krishnaji_preethaji",
-        "preethaji-krishnaji",
-        "krishnaji-preethaji",
-    }:
-        primary, _ = shared_attribution()
-        return primary or "preethaji_krishnaji"
+    primary, _ = shared_attribution()
+    if primary and candidate in _shared_scope_aliases():
+        return primary
     for guru in get_gurus():
         slug_values = {
             guru.id.lower(),
@@ -234,23 +250,16 @@ def resolve_guru_id(value: str | None) -> str | None:
 def canonical_guru_id(value: str | None) -> str | None:
     """Resolve any raw teacher/guru identifier across stores to its canonical ID (DATA-13, GURU-013).
 
-    Handles store vocabulary drift across chat payloads, v8/v10 schemas, and OKF:
-      - 'sri-krishnaji', 'sri_krishnaji', 'krishnaji' -> 'krishnaji'
-      - 'sri-preethaji', 'sri_preethaji', 'preethaji' -> 'preethaji'
-      - 'preethaji_krishnaji', 'both', 'shared' -> 'preethaji_krishnaji'
-      - 'ekam', 'oneworld academy' -> 'ekam'
+    Wildcards ('both', 'all', 'shared') return None rather than silently
+    collapsing to a single tenant's shared attribution (ADR G2). Explicit shared
+    pair IDs from gurus.yaml (e.g. 'preethaji_krishnaji') resolve via
+    resolve_guru_id().
     """
     if not value:
         return None
     candidate = unicodedata.normalize("NFKC", value).strip().lower()
-    if is_shared_guru_scope(candidate) or candidate in {
-        "preethaji_krishnaji",
-        "krishnaji_preethaji",
-        "preethaji-krishnaji",
-        "krishnaji-preethaji",
-    }:
-        primary, _ = shared_attribution()
-        return primary or "preethaji_krishnaji"
+    if candidate in {"both", "all", "shared"}:
+        return None
     return resolve_guru_id(candidate)
 
 

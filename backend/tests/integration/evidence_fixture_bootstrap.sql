@@ -86,6 +86,7 @@ VALUES ('00000000-0000-4000-8000-000000000003', 'Pre-scope fixture', 'fixture');
 \i /migrations/20261205190000_sync_first_person_span_release_version.sql
 \i /migrations/20261205200000_canonical_pdf_page_locators.sql
 \i /migrations/20261205220000_pdf_source_registration.sql
+\i /migrations/20261206000000_multi_guru_evidence_isolation.sql
 \i /migrations/20261204030000_organization_membership_foundation.sql
 \i /migrations/20261204040000_organization_discovery.sql
 \i /migrations/20261204090000_research_collections.sql

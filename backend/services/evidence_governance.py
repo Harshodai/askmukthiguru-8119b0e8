@@ -15,6 +15,7 @@ from domain.speaker_provenance import (
     speaker_write_violations,
     teacher_code,
 )
+from services.tenant_context import TenantScopeError, resolve_corpus_scope
 
 
 class EvidenceGovernanceUnavailable(RuntimeError):
@@ -40,6 +41,10 @@ class EvidenceGovernanceStore:
         pdf_source: dict[str, Any] | None = None,
     ) -> str:
         """Create or replay an immutable pending release. Rights and review are separate decisions."""
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise TenantScopeError("Source registration requires an explicit tenant_id")
+        if not isinstance(corpus_id, str) or not corpus_id.strip():
+            raise TenantScopeError("Source registration requires an explicit corpus_id")
         if not spans:
             raise ValueError("A source registration requires at least one span")
         first = spans[0]
@@ -237,6 +242,10 @@ class EvidenceGovernanceStore:
     def resolve(
         self, evidence_ids: list[str], *, corpus_id: str, tenant_id: str
     ) -> dict[str, EvidenceCandidate]:
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise TenantScopeError("Canonical evidence resolution requires an explicit tenant_id")
+        if not isinstance(corpus_id, str) or not corpus_id.strip():
+            raise TenantScopeError("Canonical evidence resolution requires an explicit corpus_id")
         response = self.client.rpc(
             "resolve_active_evidence",
             {"p_ids": evidence_ids, "p_corpus_id": corpus_id, "p_tenant_id": tenant_id},
@@ -322,7 +331,11 @@ class EvidenceGovernanceStore:
 
 
 async def resolve_active_candidates(
-    evidence_ids: Iterable[str], *, corpus_id: str | None = None
+    evidence_ids: Iterable[str],
+    *,
+    corpus_id: str | None = None,
+    tenant_id: str | None = None,
+    require_explicit_scope: bool = False,
 ) -> dict[str, EvidenceCandidate]:
     ids: list[str] = []
     for evidence_id in evidence_ids:
@@ -335,21 +348,25 @@ async def resolve_active_candidates(
     if not ids:
         return {}
 
+    eff_tenant, eff_corpus = resolve_corpus_scope(
+        tenant_id=tenant_id,
+        corpus_id=corpus_id,
+        require_explicit=require_explicit_scope,
+    )
+
     def read() -> dict[str, EvidenceCandidate]:
-        from app.config import settings
         from app.telemetry_db import _get_client
-        from services.tenant_context import TenantContext
 
         client = _get_client()
         if client is None:
             raise EvidenceGovernanceUnavailable("Canonical evidence store is unavailable")
         return EvidenceGovernanceStore(client).resolve(
-            ids, corpus_id=corpus_id or settings.default_corpus_id, tenant_id=TenantContext.get()
+            ids, corpus_id=eff_corpus, tenant_id=eff_tenant
         )
 
     try:
         return await asyncio.to_thread(read)
-    except EvidenceGovernanceUnavailable:
+    except (EvidenceGovernanceUnavailable, TenantScopeError):
         raise
     except Exception as exc:
         raise EvidenceGovernanceUnavailable("Canonical evidence lookup failed") from exc

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
@@ -49,15 +50,18 @@ from services.evidence_adapters import (
     QdrantEvidenceAdapter,
 )
 from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
-from services.evidence_adapters.qdrant_projection import GOVERNED_QDRANT_PREFIX
+from services.evidence_adapters.qdrant_projection import (
+    GOVERNED_QDRANT_PREFIX,
+    governed_collection_name,
+)
 from services.evidence_governance import (
     EvidenceGovernanceStore,
     EvidenceGovernanceUnavailable,
     resolve_active_candidates,
 )
 from services.organization_access import require_organization_permission
-from services.tenant_context import TenantContext, get_tenant_collection, get_tenant_id_from_user
-from services.unified_evidence_harness import UnifiedEvidenceHarness
+from services.tenant_context import TenantContext, get_tenant_id_from_user, resolve_corpus_scope
+from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +181,7 @@ def _book_coverage_status(
     if client is None:
         return status
     try:
-        ids = []
+        ids: list[str] = []
         # Refuse to call a truncated scan complete. Candidate resolution checks
         # current rights, source version, checksum and corpus scope.
         for offset in range(0, 1000, 100):
@@ -255,7 +259,7 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
     def _search_fn(topic: str, teacher_scope: str | None, limit: int) -> list[EvidenceCandidate]:
         lane_errors: list[str] = []
         embedding = getattr(container, "embedding", None)
-        vector = []
+        vector: list[float] = []
         if embedding is None:
             lane_errors.append("embedding: service unavailable")
         else:
@@ -263,32 +267,60 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
                 _guarded("embedding", lane_errors, lambda: list(embedding.encode([topic])[0])) or []
             )
 
-        tenant_id = TenantContext.get()
-        collection = settings.canonical_evidence_collection or get_tenant_collection(
-            settings.first_person_context_collection or settings.first_person_collection,
-            tenant_id,
-        )
+        tenant_id, corpus_id = resolve_corpus_scope()
+        collection = governed_collection_name()
         qdrant = getattr(container, "qdrant_client", None)
         graph = getattr(container, "memgraph_driver", None)
-        okf = None
+        okf: GovernedOKFEvidenceAdapter | OKFEvidenceAdapter | None = None
         if settings.canonical_evidence_okf_projection_enabled:
             client = getattr(getattr(container, "telemetry_sink", None), "client", None)
             if client is not None:
-                okf = GovernedOKFEvidenceAdapter(
-                    client, tenant_id=tenant_id, corpus_id=settings.default_corpus_id
-                )
+                okf = GovernedOKFEvidenceAdapter(client, tenant_id=tenant_id, corpus_id=corpus_id)
         elif vector:
             okf = OKFEvidenceAdapter()
+
+        from services.guru_registry import registered_teacher_ids, shared_attribution
+
+        default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+        allowed_teachers: tuple[str, ...] = ()
+        if tenant_id.strip().lower() == default_tenant:
+            primary_shared, _ = shared_attribution()
+            allowed_teachers = tuple(
+                dict.fromkeys(
+                    t.strip().lower()
+                    for t in [
+                        *registered_teacher_ids(),
+                        *([primary_shared] if primary_shared else []),
+                    ]
+                    if t
+                )
+            )
+
+        def _resolve_harness_candidates(ids: list[str]) -> dict[str, EvidenceCandidate]:
+            if not ids:
+                return {}
+            import services.evidence_governance as evidence_governance_mod
+
+            fn = evidence_governance_mod.resolve_active_candidates
+            sig = inspect.signature(fn)
+            if "tenant_id" in sig.parameters or "corpus_id" in sig.parameters:
+                return asyncio.run(fn(ids, tenant_id=tenant_id, corpus_id=corpus_id))
+            return asyncio.run(fn(ids))
+
         harness = UnifiedEvidenceHarness(
             qdrant_adapter=QdrantEvidenceAdapter(
-                qdrant, collection, tenant_id=tenant_id, corpus_id=settings.default_corpus_id
+                qdrant, collection, tenant_id=tenant_id, corpus_id=corpus_id
             )
             if qdrant is not None
             else None,
-            memgraph_adapter=MemgraphEvidenceAdapter(graph, tenant_id=tenant_id)
+            memgraph_adapter=MemgraphEvidenceAdapter(
+                graph, tenant_id=tenant_id, corpus_id=corpus_id
+            )
             if graph is not None
             else None,
             okf_adapter=okf,
+            resolve_candidates=_resolve_harness_candidates,
+            config=HarnessConfig(allowed_teachers=allowed_teachers),
         )
         package = harness.retrieve_and_verify(
             query=topic, query_dense=vector, teacher_scope=teacher_scope, research_mode=True
@@ -307,20 +339,26 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
         )
 
     def _ingestion_status_fn() -> dict[str, Any]:
-        tenant = TenantContext.get()
+        tenant, corpus = resolve_corpus_scope()
         client = telemetry_db._get_client()
-        collection = (settings.canonical_evidence_collection or "").strip()
+        collection = governed_collection_name()
         return _book_coverage_status(
             client,
             getattr(container, "qdrant_client", None),
             collection,
             tenant,
-            settings.default_corpus_id,
+            corpus,
         )
 
     def _resolve_evidence(ids: list[str]) -> dict[str, EvidenceCandidate]:
         if not ids:
             return {}
+        tenant_id, corpus_id = resolve_corpus_scope()
+        sig = inspect.signature(resolve_active_candidates)
+        if "tenant_id" in sig.parameters or "corpus_id" in sig.parameters:
+            return asyncio.run(
+                resolve_active_candidates(ids, tenant_id=tenant_id, corpus_id=corpus_id)
+            )
         return asyncio.run(resolve_active_candidates(ids))
 
     sink = getattr(container, "telemetry_sink", None)
@@ -597,8 +635,12 @@ async def build_and_attach_brief(
     proj = await asyncio.to_thread(svc.get_project, project_id)
     if proj is None:
         raise HTTPException(status_code=404, detail="Editorial project not found")
-    dossier = proj.dossier or await asyncio.to_thread(
-        svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
+    dossier = (
+        proj.dossier
+        if proj.dossier is not None
+        else await asyncio.to_thread(
+            svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
+        )
     )
     brief = svc.generate_brief(dossier=dossier, target_format=proj.target_format)
     updated = await asyncio.to_thread(svc.attach_brief, project_id, brief, actor_id=scope.actor)
@@ -615,8 +657,12 @@ async def build_and_attach_outline(
     proj = await asyncio.to_thread(svc.get_project, project_id)
     if proj is None:
         raise HTTPException(status_code=404, detail="Editorial project not found")
-    dossier = proj.dossier or await asyncio.to_thread(
-        svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
+    dossier = (
+        proj.dossier
+        if proj.dossier is not None
+        else await asyncio.to_thread(
+            svc.generate_dossier, topic=proj.topic, objective=proj.objective, max_evidence=15
+        )
     )
     outline = svc.generate_outline(title=proj.title, dossier=dossier, brief=proj.brief)
     updated = await asyncio.to_thread(svc.attach_outline, project_id, outline, actor_id=scope.actor)
@@ -750,9 +796,11 @@ async def queue_editorial_render(
 @router.get("/projects/{project_id}/renders")
 async def list_editorial_renders(
     project_id: UUID,
+    response: Response,
     _admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
     renders = await asyncio.to_thread(
         _media_store(container).list_jobs, str(project_id), TenantContext.get()
     )

@@ -37,7 +37,9 @@ from services.qdrant.source_policy import is_blocked_source
 from services.web_search_service import WebSearchService
 
 try:
-    from postgrest.exceptions import APIError as _PostgrestAPIError
+    from postgrest.exceptions import APIError as _PgAPIError
+
+    _PostgrestAPIError: type[Exception] = _PgAPIError
 except ImportError:  # pragma: no cover
     _PostgrestAPIError = RuntimeError
 
@@ -277,14 +279,29 @@ async def inspect_source(
     qdrant_failed = False
 
     try:
-        qdrant_client = container.qdrant.get_client() if container.qdrant else None
-        collection_name = (
+        from services.evidence_adapters.qdrant_projection import governed_collection_name
+        from services.tenant_context import TenantContext, get_tenant_id_from_user
+
+        governed_col = governed_collection_name()
+        req_tenant = (
+            TenantContext.get() if TenantContext.is_explicit() else get_tenant_id_from_user(user)
+        ).strip()
+        default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+        if not governed_col and req_tenant.lower() != default_tenant:
+            raise HTTPException(
+                status_code=403,
+                detail="Frozen legacy source collection is restricted to default tenant",
+            )
+        qdrant_client = getattr(container, "qdrant_client", None) or (
+            container.qdrant.get_client() if container.qdrant else None
+        )
+        collection_name = governed_col or (
             container.qdrant.collection_name if container.qdrant else "spiritual_wisdom_contextual"
         )
 
         if qdrant_client:
             # Match by source_url or video_id
-            filter_conditions = [
+            filter_conditions: list[qmodels.Condition] = [
                 qmodels.FieldCondition(key="source_url", match=qmodels.MatchValue(value=clean_url))
             ]
             if video_id:
@@ -300,9 +317,32 @@ async def inspect_source(
                     )
                 )
 
+            must_scope: list[qmodels.Condition] = []
+            if (
+                governed_col
+                and collection_name == governed_col
+                and (
+                    TenantContext.is_explicit()
+                    or (getattr(settings, "multitenancy_guard_mode", "log") or "log")
+                    .strip()
+                    .lower()
+                    == "enforce"
+                )
+            ):
+                must_scope.append(
+                    qmodels.FieldCondition(
+                        key="tenant_id",
+                        match=qmodels.MatchValue(value=req_tenant),
+                    )
+                )
+            scroll_filter = (
+                qmodels.Filter(must=must_scope, should=filter_conditions)
+                if must_scope
+                else qmodels.Filter(should=filter_conditions)
+            )
             scroll_result, _ = qdrant_client.scroll(
                 collection_name=collection_name,
-                scroll_filter=qmodels.Filter(should=filter_conditions),
+                scroll_filter=scroll_filter,
                 limit=150,
                 with_payload=True,
                 with_vectors=False,
@@ -457,6 +497,8 @@ async def inspect_source(
                         "raptor_level": payload.get("raptor_level", 0),
                     }
                 )
+    except HTTPException:
+        raise
     except Exception as exc:
         qdrant_failed = True
         logger.warning(f"Failed to scroll Qdrant for source {sanitize_log_input(clean_url)}: {exc}")

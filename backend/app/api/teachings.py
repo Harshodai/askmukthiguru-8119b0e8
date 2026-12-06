@@ -367,9 +367,10 @@ def _harvest_tip_pool(qdrant) -> list[dict]:
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            raw_meta = row.get("metadata")
+            meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
             raw_content = row.get("content") or row.get("text") or meta.get("verbatim_text") or ""
-            text = _first_sentences(_clean_tip_text(raw_content), TIP_MAX_CHARS)
+            text = _first_sentences(_clean_tip_text(str(raw_content)), TIP_MAX_CHARS)
             fingerprint = text[:80].lower()
             if not _looks_like_complete_thought(text) or fingerprint in seen:
                 continue
@@ -705,8 +706,10 @@ async def regenerate_wisdom_tips(
 
 
 def _library_collection_name() -> str:
+    from services.evidence_adapters.qdrant_projection import governed_collection_name
+
     return (
-        (getattr(settings, "canonical_evidence_collection", None) or "").strip()
+        governed_collection_name()
         or (
             (getattr(settings, "first_person_context_collection", None) or "").strip()
             if getattr(settings, "first_person_context_harness_enabled", False)
@@ -819,6 +822,16 @@ async def _fetch_library_candidates(
     canonical_col = (getattr(settings, "canonical_evidence_collection", None) or "").strip()
     prefer_canonical_scroll = bool(canonical_col and collection_name == canonical_col)
 
+    from services.tenant_context import TenantContext
+
+    default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    if (
+        not prefer_canonical_scroll
+        and TenantContext.is_explicit()
+        and TenantContext.get().strip().lower() != default_tenant
+    ):
+        raise PermissionError("Frozen legacy library collections are restricted to default tenant")
+
     if (
         dense
         and not prefer_canonical_scroll
@@ -876,6 +889,17 @@ async def _fetch_library_candidates(
         ),
         qmodels.FieldCondition(key="speaker_verified", match=qmodels.MatchValue(value=True)),
     ]
+    if prefer_canonical_scroll and (
+        TenantContext.is_explicit()
+        or (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+        == "enforce"
+    ):
+        must_conditions.append(
+            qmodels.FieldCondition(
+                key="tenant_id",
+                match=qmodels.MatchValue(value=TenantContext.require()),
+            )
+        )
     if teacher_str and teacher_str.lower() not in ("all", "both") and hasattr(qmodels, "MatchAny"):
         teacher_variants = _teacher_filter_variants(teacher_str)
         if teacher_variants:
@@ -892,6 +916,48 @@ async def _fetch_library_candidates(
     qfilter = qmodels.Filter(must=must_conditions)
 
     if dense and hasattr(client, "query_points"):
+        if (
+            prefer_canonical_scroll
+            and sparse
+            and sparse.get("indices")
+            and sparse.get("values")
+            and hasattr(qmodels, "Prefetch")
+            and hasattr(qmodels, "FusionQuery")
+            and hasattr(qmodels, "SparseVector")
+        ):
+            try:
+                sp = qmodels.SparseVector(
+                    indices=[int(i) for i in sparse["indices"]],
+                    values=[float(v) for v in sparse["values"]],
+                )
+                res = await asyncio.to_thread(
+                    client.query_points,
+                    collection_name=target_collection,
+                    prefetch=[
+                        qmodels.Prefetch(
+                            query=dense,
+                            using="passage_dense",
+                            filter=qfilter,
+                            limit=fetch_limit * 2,
+                        ),
+                        qmodels.Prefetch(
+                            query=sp,
+                            using="passage_sparse",
+                            filter=qfilter,
+                            limit=fetch_limit * 2,
+                        ),
+                    ],
+                    query=qmodels.FusionQuery(fusion=qmodels.Fusion.RRF),
+                    limit=fetch_limit,
+                    with_payload=True,
+                )
+                points = list(getattr(res, "points", None) or [])
+                return [
+                    (str(getattr(p, "id", "")), dict(getattr(p, "payload", None) or {}))
+                    for p in points
+                ], True
+            except (ApiException, ValueError, TypeError):
+                pass
         try:
             res = await asyncio.to_thread(
                 client.query_points,
@@ -1001,6 +1067,7 @@ async def get_teachings_library(
         TimeoutError,
         AttributeError,
         KeyError,
+        PermissionError,
     ) as exc:
         logger.warning("Teachings library store query unavailable: %s", type(exc).__name__)
         return {
@@ -1009,6 +1076,7 @@ async def get_teachings_library(
             "available": False,
             "degraded_reason": f"store_unavailable:{type(exc).__name__}",
             "available_teachers": available_teachers,
+            "retrieval_mode": "unavailable",
         }
 
     canonical_active = bool(
@@ -1201,4 +1269,11 @@ async def get_teachings_library(
         "available": True,
         "degraded_reason": None,
         "available_teachers": available_teachers,
+        "retrieval_mode": (
+            "hybrid_rrf"
+            if (
+                used_vector_search and getattr(settings, "canonical_evidence_sparse_enabled", False)
+            )
+            else ("dense_only" if used_vector_search else "scroll")
+        ),
     }

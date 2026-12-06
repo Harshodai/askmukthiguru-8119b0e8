@@ -890,6 +890,7 @@ class Settings(BaseSettings):
 
     # --- Qdrant ---
     canonical_evidence_collection: str = ""
+    canonical_evidence_sparse_enabled: bool = False
     canonical_evidence_document_intake_enabled: bool = False
     # Governed PDF upload (default off). Needs document intake on and a storage dir; the dir is a
     # local filesystem path because Railway has no object bucket yet (recorded gap, not hosted).

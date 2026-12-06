@@ -19,10 +19,11 @@ import logging
 import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Optional, TypedDict, overload
+from typing import Any, Optional, TypedDict, cast, overload
 
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import (
+    Condition,
     FieldCondition,
     Filter,
     Fusion,
@@ -55,7 +56,7 @@ from domain.speaker_provenance import (
 from ingest.verbatim.boundaries import boundary_defects
 from services.first_person_rights import source_is_authoritatively_licensed
 from services.first_person_video_decisions import blocked_video_ids_or_none, video_is_blocked
-from services.guru_registry import canonical_guru_id
+from services.guru_registry import canonical_guru_id, shared_attribution
 from services.text_quality_filter import find_artifact
 
 logger = logging.getLogger(__name__)
@@ -145,7 +146,7 @@ def _span_promise_clip(span: SourceSpan) -> _PromiseClip:
         "point_id": point_id,
         "id": point_id,
         "clip_id": point_id,
-        "transcript_hash": span.transcript_hash,
+        "transcript_hash": span.transcript_hash or "",
         "start_ms": span.start_ms,
         "end_ms": span.end_ms,
         "verbatim_text": span.verbatim_text,
@@ -440,12 +441,65 @@ def deduplicate_contained_contexts(contexts: list[ParentContext]) -> list[Parent
 
 class FirstPersonContextStore:
     def __init__(
-        self, client: QdrantClient, collection: str, *, check_health: bool = False
+        self,
+        client: QdrantClient,
+        collection: str,
+        *,
+        check_health: bool = False,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> None:
         self._client = client
         self._collection = collection
+        self._tenant_id = (
+            tenant_id.strip().lower() if isinstance(tenant_id, str) and tenant_id.strip() else None
+        )
+        self._corpus_id = (
+            corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+        )
+        self._assert_collection_scope(self._tenant_id, self._corpus_id)
         if check_health:
             self._check_alias_health()
+
+    def _allowed_legacy_pnk_teachers(self) -> tuple[str, ...]:
+        primary, shared_ids = shared_attribution()
+        allowed = list(dict.fromkeys([*shared_ids, *([primary] if primary else [])]))
+        return tuple(allowed)
+
+    def _is_frozen_legacy_pnk_collection(self) -> bool:
+        try:
+            from services.first_person_serving_contract import (
+                default_contract_path,
+                load_contract_cached,
+            )
+
+            contract = load_contract_cached(str(default_contract_path()))
+            entry = contract.get(self._collection)
+            if entry is not None:
+                return bool(getattr(entry, "frozen_legacy_pnk_only", True))
+        except Exception:
+            pass
+        return self._collection.startswith("first_person")
+
+    def _assert_collection_scope(
+        self, tenant_id: Optional[str], corpus_id: Optional[str] = None
+    ) -> None:
+        from app.config import settings
+
+        default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+        default_corpus = (settings.default_corpus_id or "askmukthiguru").strip()
+        if not self._is_frozen_legacy_pnk_collection():
+            return
+        if tenant_id is not None and tenant_id.strip().lower() != default_tenant:
+            raise ValueError(
+                f"Frozen P&K collection {self._collection!r} is restricted to tenant "
+                f"{default_tenant!r}; got {tenant_id!r}"
+            )
+        if corpus_id is not None and corpus_id.strip() != default_corpus:
+            raise ValueError(
+                f"Frozen P&K collection {self._collection!r} is restricted to corpus "
+                f"{default_corpus!r}; got {corpus_id!r}"
+            )
 
     def _check_alias_health(self) -> None:
         """Fail loudly if the (aliased) collection is empty or unreachable (C7).
@@ -489,7 +543,7 @@ class FirstPersonContextStore:
                 self._client.create_payload_index(
                     collection_name=self._collection,
                     field_name=key,
-                    field_schema=schema,
+                    field_schema=cast(Any, schema),
                     wait=True,
                 )
                 created.append(key)
@@ -514,6 +568,21 @@ class FirstPersonContextStore:
             raise FirstPersonContextStoreError("cannot upsert a parent with no spans")
         if tuple(s.source_span_id for s in span_list) != parent.ordered_source_span_ids:
             raise FirstPersonContextStoreError("spans must be the parent's ordered_source_span_ids")
+        if self._is_frozen_legacy_pnk_collection():
+            allowed = set(self._allowed_legacy_pnk_teachers())
+            parent_canon = canonical_guru_id(parent.guru_id)
+            if parent_canon is None or parent_canon not in allowed:
+                raise FirstPersonContextStoreError(
+                    f"Frozen P&K collection {self._collection!r} refuses non-P&K parent guru_id "
+                    f"{parent.guru_id!r}"
+                )
+            for span in span_list:
+                span_canon = canonical_guru_id(span.guru_id)
+                if span_canon is None or span_canon not in allowed:
+                    raise FirstPersonContextStoreError(
+                        f"Frozen P&K collection {self._collection!r} refuses non-P&K span guru_id "
+                        f"{span.guru_id!r}"
+                    )
         for span in span_list:
             self._assert_belongs(parent, span)
             self._assert_verified_has_method(span)
@@ -588,6 +657,8 @@ class FirstPersonContextStore:
         spans_per_parent: int = 8,
         concept_ids: Optional[Sequence[str]] = None,
         span_ids: Optional[Sequence[str]] = None,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> list[ParentContext]:
         """Search children, group by parent, then hydrate whole parents.
 
@@ -607,32 +678,70 @@ class FirstPersonContextStore:
             and isinstance(query_dense[0], (list, tuple))
         ):
             query_dense = list(query_dense[0])
-        conditions = [
+        conditions: list[Condition] = [
             FieldCondition(key="record_type", match=MatchValue(value=RECORD_TYPE_CHILD)),
             FieldCondition(key="rights_cleared", match=MatchValue(value=True)),
             FieldCondition(key="domain_rights_status", match=MatchValue(value="licensed")),
         ]
         from app.config import settings
+        from services.tenant_context import TenantContext
+
+        eff_tenant = (
+            tenant_id.strip().lower()
+            if isinstance(tenant_id, str) and tenant_id.strip()
+            else (
+                self._tenant_id
+                if self._tenant_id is not None
+                else (TenantContext.get().strip().lower() if TenantContext.is_explicit() else None)
+            )
+        )
+        eff_corpus = (
+            corpus_id.strip()
+            if isinstance(corpus_id, str) and corpus_id.strip()
+            else self._corpus_id
+        )
+        self._assert_collection_scope(eff_tenant, eff_corpus)
 
         require_speaker_verified = getattr(settings, "first_person_require_speaker_verified", False)
         if require_speaker_verified:
             conditions.append(FieldCondition(key="speaker_verified", match=MatchValue(value=True)))
-        if guru_id and guru_id.lower() not in ("both", "all", ""):
-            canonical = canonical_guru_id(guru_id) or guru_id.lower()
+        allowed_pnk = self._allowed_legacy_pnk_teachers()
+        raw_guru = guru_id.strip() if isinstance(guru_id, str) else ""
+        if raw_guru and raw_guru.lower() not in ("both", "all", "shared"):
+            canonical = canonical_guru_id(raw_guru)
+            if canonical is None:
+                raise ValueError(f"Unregistered or unknown guru_id {guru_id!r} refused")
+            if self._is_frozen_legacy_pnk_collection() and canonical not in set(allowed_pnk):
+                raise ValueError(
+                    f"Frozen P&K collection {self._collection!r} refuses non-P&K guru_id {guru_id!r}"
+                )
             conditions.append(FieldCondition(key="guru_id", match=MatchValue(value=canonical)))
+        elif raw_guru.lower() in ("both", "all", "shared"):
+            if not self._is_frozen_legacy_pnk_collection():
+                raise ValueError(
+                    f"Wildcard guru_id {guru_id!r} is forbidden on non-legacy collection {self._collection!r}"
+                )
+            if allowed_pnk:
+                conditions.append(
+                    FieldCondition(key="guru_id", match=MatchAny(any=sorted(allowed_pnk)))
+                )
+        elif self._is_frozen_legacy_pnk_collection() and allowed_pnk:
+            conditions.append(
+                FieldCondition(key="guru_id", match=MatchAny(any=sorted(allowed_pnk)))
+            )
         # Videos the owner rejected on the admin page are excluded here so they cannot crowd
         # real candidates out of the top-k. An invalid decisions file fails closed: no results.
         blocked_videos = blocked_video_ids_or_none()
         if blocked_videos is None:
             return []
-        must_not = (
+        must_not: list[Condition] | None = (
             [FieldCondition(key="video_id", match=MatchAny(any=sorted(blocked_videos)))]
             if blocked_videos
             else None
         )
         concepts = _clean_concept_ids(concept_ids)
         clean_spans = _clean_concept_ids(span_ids)
-        should_conditions: list[FieldCondition] = []
+        should_conditions: list[Condition] = []
         if concepts:
             should_conditions.extend(
                 [
@@ -718,7 +827,7 @@ class FirstPersonContextStore:
         has_sparse = parsed_sparse is not None
         if hasattr(self._client, "query_points_groups"):
             try:
-                if has_sparse:
+                if parsed_sparse is not None:
                     prefetch_limit = max(limit_parents * spans_per_parent * 4, 80)
                     indices, values = parsed_sparse
                     sp_vector = SparseVector(
@@ -799,7 +908,7 @@ class FirstPersonContextStore:
     ) -> list[tuple[str, tuple[str, ...], float]]:
         parsed_sparse = _normalize_sparse_query(query_sparse)
         has_sparse = parsed_sparse is not None
-        if has_sparse:
+        if parsed_sparse is not None:
             prefetch_limit = max(limit_parents * spans_per_parent * 4, 80)
             indices, values = parsed_sparse
             sp_vector = SparseVector(
@@ -1128,7 +1237,8 @@ class FirstPersonContextStore:
         """
         if not isinstance(current_span, SourceSpan) or after_end_ms is not None:
             return None
-        return self._fetch_adjacent_span(current_span, direction=1)
+        res = self._fetch_adjacent_span(current_span, direction=1)
+        return res if isinstance(res, SourceSpan) else None
 
     def _fetch_adjacent_span(
         self, current_span: SourceSpan, *, direction: int
@@ -1680,11 +1790,11 @@ class FirstPersonContextStore:
             return {}
         out: dict[str, list[float]] = {}
         for record in records or ():
-            span_id = by_point.get(str(getattr(record, "id", "")))
+            resolved_span_id = by_point.get(str(getattr(record, "id", "")))
             raw = getattr(record, "vector", None)
             dense = raw.get("passage_dense") if isinstance(raw, dict) else None
-            if span_id and dense:
-                out[span_id] = [float(x) for x in dense]
+            if resolved_span_id and dense:
+                out[resolved_span_id] = [float(x) for x in dense]
         return out
 
     def _get_record(self, point_id: str) -> Any:
@@ -1786,7 +1896,7 @@ if __name__ == "__main__":
             return matching[:limit], None
 
     _fake = _SelfCheckFakeClient()
-    _store = FirstPersonContextStore(client=_fake, collection="self_check")
+    _store = FirstPersonContextStore(client=cast(QdrantClient, _fake), collection="self_check")
 
     _text = "Awakening is a shift in consciousness."
     _hash = clip_text_hash(_text)
