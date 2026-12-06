@@ -89,10 +89,7 @@ const TrustPage = () => {
                 <li>{t('trust.transcriptSources')}</li>
                 <li>{t('trust.dailySource')}</li>
                 <li>
-                  {t(
-                    'trust.independenceNote',
-                    'AskMukthiGuru is an independent companion referencing publicly available teachings — not an official channel and not endorsed by Sri Preethaji, Sri Krishnaji, or Ekam.',
-                  )}
+                  {t('trust.independenceNote')}
                 </li>
               </ul>
               <p>

@@ -191,8 +191,17 @@ class OCRService:
                         f"URL resolves to a non-public/private/internal address: {host_obj}"
                     )
 
-            gateway_url = os.environ.get("EGRESS_GATEWAY_URL", "").strip()
-            egress_role = os.environ.get("EGRESS_ROLE", "").strip()
+            from app.config import settings
+
+            gateway_url = settings.egress_gateway_url.strip()
+            egress_role = settings.egress_role.strip()
+            # DESIGN NOTE (docs/architecture/egress-gateway-and-media-sandbox-design-2026-12-05.md,
+            # table row 0 and s1.7): OCR's image fetch is request-path API traffic, "not gated
+            # today", and the API container keeps direct egress until phase 3. So when neither
+            # EGRESS_ROLE nor EGRESS_GATEWAY_URL is set (non-isolated API) the existing
+            # connection-time-SSRF-checked direct fetch below is the intended behaviour, not an
+            # accidental fallback. Once either is set, the gateway is mandatory and any gateway
+            # failure raises (no direct retry). Revisit when phase 3 lands.
 
             async with asyncio.timeout(OCR_OPERATION_TIMEOUT_SECONDS):
                 if egress_role or gateway_url:

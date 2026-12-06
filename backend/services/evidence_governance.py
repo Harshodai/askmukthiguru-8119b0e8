@@ -58,6 +58,11 @@ class EvidenceGovernanceStore:
                     "source_type",
                     "source_title",
                     "canonical_uri",
+                    # Why: register_evidence_spans (M4) writes canonical_evidence.teacher_id from
+                    # span->>'teacher_id'. Dropping it here left plain (non-first-person) spans
+                    # unattributed, which silently disabled the speaker-review teacher binding
+                    # trigger (a review for the wrong guru inserted without error).
+                    "teacher_id",
                     "original_text",
                     "start_time_ms",
                     "end_time_ms",

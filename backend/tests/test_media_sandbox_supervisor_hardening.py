@@ -134,6 +134,49 @@ def test_client_rejects_invalid_job_ids(tmp_path, bad_id):
 
 def test_supervisor_valid_job_id_pattern(monkeypatch, tmp_path):
     sup, _inbox, outbox, _work = _load_supervisor(monkeypatch, tmp_path)
-    sup.validate_job_id("Abc123_def-456")
-    resolved = sup._resolve_inside(outbox, "Abc123_def-456")
+    jid = "0123456789abcdef0123456789abcdef"  # uuid4().hex, the only shape the client emits
+    sup.validate_job_id(jid)
+    resolved = sup._resolve_inside(outbox, jid)
     assert resolved.parent == outbox.resolve()
+    # Looser ids the old pattern accepted must now be refused, same as the client does.
+    for loose in ("Abc123_def-456", "valid123", "A" * 32):
+        with pytest.raises(sup.JobError, match="bad_job"):
+            sup.validate_job_id(loose)
+        with pytest.raises(ValueError, match="job_id"):
+            validate_job_id(loose)
+
+
+def test_supervisor_refuses_symlinked_input_and_job_dir(monkeypatch, tmp_path):
+    """is_symlink() must run before resolve(); the old post-resolve check was always False."""
+    sup, inbox, _outbox, _work = _load_supervisor(monkeypatch, tmp_path)
+    secret = tmp_path / "secret.bin"
+    secret.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 200)
+    jid = "0123456789abcdef0123456789abcdef"
+    (inbox / jid).mkdir()
+    (inbox / jid / "input.bin").symlink_to(secret)
+    with pytest.raises(sup.JobError, match="symlink"):
+        sup.process(jid, {"op": "probe"})
+    (inbox / jid / "input.bin").unlink()
+    (inbox / jid).rmdir()
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (real / "input.bin").write_bytes(secret.read_bytes())
+    (inbox / jid).symlink_to(real, target_is_directory=True)
+    with pytest.raises(sup.JobError, match="symlink"):
+        sup.process(jid, {"op": "probe"})
+
+
+def test_supervisor_survives_write_result_failure(monkeypatch, tmp_path, caplog):
+    sup, inbox, outbox, _work = _load_supervisor(monkeypatch, tmp_path)
+    jid = "0123456789abcdef0123456789abcdef"
+    job = inbox / f"{jid}.job.json"
+    job.write_text("{}")  # no op -> JobError bad_job -> a result must be written
+
+    def boom(*_a, **_k):
+        raise OSError("outbox full")
+
+    monkeypatch.setattr(sup, "write_result", boom)
+    with caplog.at_level(logging.ERROR):
+        sup.handle(job)  # must not raise
+    assert (outbox / f"{jid}.claimed").exists()  # claim kept: job is not re-run
+    assert any("could not write result" in r.message for r in caplog.records)

@@ -34,9 +34,7 @@ pytestmark = pytest.mark.skipif(
 
 PLAYLIST_URL = "https://www.youtube.com/playlist?list=PLScheduledFixture"
 PARTIAL_PLAYLIST_URL = "https://www.youtube.com/playlist?list=PLScheduledPartial"
-SCHEDULED_PARTIAL_PLAYLIST_URL = (
-    "https://www.youtube.com/playlist?list=PLScheduledPartial2"
-)
+SCHEDULED_PARTIAL_PLAYLIST_URL = "https://www.youtube.com/playlist?list=PLScheduledPartial2"
 SCHEDULED_PARTIAL_VIDEO_IDS = ("WeekOk00001", "WeekBad0001")
 TENANT_ID = "scheduled-playlist-fixture-tenant"
 CORPUS_ID = "scheduled-playlist-fixture"
@@ -185,6 +183,18 @@ async def test_governed_scheduler_registers_evidence_projects_and_is_weekly_idem
             #    the same RPCs/tables the editorial workflow uses, then the real
             #    outbox consumer projects to Qdrant.
             reviewer = str(uuid4())
+            # Why (fixture): the M4 speaker-review trigger refuses a P&K teacher id for a
+            # foreign tenant, so this tenant owns its registry row (production check intact).
+            db.table("teacher_registry").upsert(
+                {
+                    "tenant_id": TENANT_ID,
+                    "teacher_id": "preethaji",
+                    "display_name": "Sri Preethaji",
+                    "confirming_review_choice": "sri_preethaji",
+                    "aliases": ["preethaji"],
+                },
+                on_conflict="tenant_id,teacher_id",
+            ).execute()
             for item in evidence_by_video.values():
                 db.table("evidence_speaker_reviews").insert(
                     {
@@ -269,6 +279,10 @@ def test_admin_playlist_with_rejected_member_reports_partial_completion(monkeypa
     # The disposable internal network cannot resolve YouTube. Caption and playlist
     # transports are already supplied by the worker fixture.
     monkeypatch.setattr(pipeline, "is_url_safe", lambda url: url == PARTIAL_PLAYLIST_URL)
+    # Why (fixture): the admin route runs the M2 egress attestation before enqueueing a
+    # YouTube URL; this drill has no gateway (transport is fixture-backed in the worker),
+    # so stub only that call, as test_caption_batch_real_broker.py does.
+    monkeypatch.setattr("ingest.youtube_loader._require_youtube_egress", lambda: None)
     monkeypatch.setattr(ingest.settings, "canonical_evidence_timed_caption_intake_enabled", True)
     with TestClient(app) as http:
         accepted = http.post("/api/ingest", json={"url": PARTIAL_PLAYLIST_URL})
@@ -349,6 +363,7 @@ async def test_governed_scheduler_dispatches_partial_batch_and_preserves_rejecti
         assert redis.get(claim_key) == f"queued:weekly-youtube-sync-{slot}"
 
         with SyncPostgrestClient(POSTGREST_URL) as db:
+
             def completion():
                 for raw in redis.lrange(COMPLETE_KEY, 0, -1):
                     report = json.loads(raw)
@@ -369,9 +384,7 @@ async def test_governed_scheduler_dispatches_partial_batch_and_preserves_rejecti
                 ]
                 return matches if len(matches) == 2 else None
 
-            child_reports = _wait_for(
-                scheduled_child_reports, "both scheduled child tasks", 30
-            )
+            child_reports = _wait_for(scheduled_child_reports, "both scheduled child tasks", 30)
             assert {item["kwargs"]["tenant_id"] for item in child_reports} == {TENANT_ID}
             assert all(item["kwargs"]["require_governed"] is True for item in child_reports)
 
@@ -380,9 +393,7 @@ async def test_governed_scheduler_dispatches_partial_batch_and_preserves_rejecti
                 "accepted member registration",
                 45,
             )
-            rejected_video_url = (
-                "https://www.youtube.com/watch?v=" + SCHEDULED_PARTIAL_VIDEO_IDS[1]
-            )
+            rejected_video_url = "https://www.youtube.com/watch?v=" + SCHEDULED_PARTIAL_VIDEO_IDS[1]
             rejection = _wait_for(
                 lambda: (
                     db.table("corpus_gate_rejections")

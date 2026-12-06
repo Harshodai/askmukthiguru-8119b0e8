@@ -421,6 +421,10 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
             store_timeout_s=max(0, deadline - asyncio.get_running_loop().time()),
             qdrant_configured=bool(collection),
             allowed_teachers=allowed_teachers,
+            # Why: only the default (P&K) tenant is bounded to the gurus.yaml registry
+            # above; any other tenant is isolated by its tenant+corpus scope instead.
+            tenant_scoped_teachers=str(getattr(scope, "tenant_id", "") or "").strip().lower()
+            != default_tenant,
         ),
         include_okf_projection=include_okf,
     )

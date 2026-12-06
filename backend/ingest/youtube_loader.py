@@ -177,14 +177,15 @@ def _get_js_runtime_opts() -> dict:
 
 
 def _apply_proxy(gateway_url: str | None = None, *, job_id: str | None = None) -> None:
-    """Configure HTTP(S)_PROXY strictly from the attested egress gateway URL."""
-    if not gateway_url:
-        return
-    from services.egress_gateway_client import proxy_url
+    """Deprecated no-op, deliberately NOT mutating os.environ.
 
-    gw_proxy = proxy_url(gateway_url, job_id=job_id)
-    os.environ["HTTP_PROXY"] = gw_proxy
-    os.environ["HTTPS_PROXY"] = gw_proxy
+    It used to export HTTP(S)_PROXY process-wide and never restore it, so every later
+    client in the worker (including non-ingest ones) silently inherited the gateway.
+    Every remote path here already passes its own proxy (requests.Session.proxies,
+    yt-dlp ``proxy``, ``proxy_url`` for httpx). Kept only because three owned-elsewhere
+    tests monkeypatch this name; delete it together with those patches.
+    """
+    return None
 
 
 # ============================================================
@@ -522,7 +523,6 @@ def fetch_timed_youtube_captions(video_id: str, *, allow_auto: bool) -> tuple[st
 
     from ingest.caption_timing_intake import CaptionTimingIntakeError
 
-    _apply_proxy()
     languages = settings.transcript_languages_list
     try:
         transcripts = _build_youtube_transcript_api(
@@ -941,10 +941,8 @@ def fetch_transcript_hybrid(
             logger.warning(f"[{video_id}] Error reading {transcript_md_path}: {e}")
 
     # Local transcript paths above remain usable without network access.
-    gateway_url = _require_youtube_egress()
-    # Do not mutate process-wide proxy state until a remote path has passed the
-    # enforced egress policy. Local transcript reads must remain side-effect free.
-    _apply_proxy(gateway_url)
+    _require_youtube_egress()  # gate only
+    # No process-wide proxy env: each remote client below carries its own gateway proxy.
     # ── Step 1: YouTube Captions (Tier 1 + Tier 2) ──
     youtube_text = None
 

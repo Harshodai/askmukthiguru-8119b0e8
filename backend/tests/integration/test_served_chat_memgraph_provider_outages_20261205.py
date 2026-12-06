@@ -90,7 +90,7 @@ def _fixture_stats() -> dict:
 
 def _provider_preflight() -> dict:
     """Prove the API container can resolve and use the exact local fixture endpoint."""
-    script = r'''
+    script = r"""
 import json
 import urllib.request
 
@@ -109,7 +109,7 @@ with urllib.request.urlopen(request, timeout=3) as response:
     body = json.loads(response.read())
 assert body["choices"][0]["message"]["content"] == "3", body
 print(json.dumps(body))
-'''
+"""
     command = ["docker", "compose", "--project-name", PROJECT, "--env-file", "/dev/null"]
     for compose_file in COMPOSE_FILES:
         command += ["-f", compose_file]

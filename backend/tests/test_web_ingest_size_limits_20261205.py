@@ -1,18 +1,60 @@
 import asyncio
+import hashlib
 import sys
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 import pytest
 
 from ingestion import web_ingest_pipeline as web
+from services import egress_gateway_client as gwc
+
+# UNIT-TEST STUBS, NOT EGRESS PROOF. Since M2 every fetch goes through the egress gateway, so
+# these tests stub (a) the attestation gate and (b) a fake gateway that serves canned responses
+# and models the two gateway behaviours the pipeline relies on: follow redirects by hand,
+# refuse hosts outside its allowlist. Real isolation is proven only by the disposable drill
+# (backend/tests/integration/run_egress_drill_disposable.sh).
+_FAKE_GATEWAY_URL = "http://egress-gateway:3128"
 
 
 @pytest.fixture(autouse=True)
 def isolate_fetch_logic_from_unavailable_egress(monkeypatch):
-    # These mock-transport tests exercise fetch logic, not the production egress gate.
-    monkeypatch.setattr(web, "_require_isolated_egress", lambda: None)
+    monkeypatch.setattr(web, "_require_isolated_egress", lambda: _FAKE_GATEWAY_URL)
+    # Browser final-URL provenance is a gateway round trip; pipeline-level validation
+    # (_validate_redirect) still runs before it, which is what these tests assert.
+    monkeypatch.setattr(gwc, "verify_job_final_url", lambda *a, **k: a[1])
+
+
+def _fake_gateway(monkeypatch, respond, *, allowed_hosts=("www.youtube.com",)):
+    """Install a fake `afetch`; `respond(httpx.Request) -> httpx.Response`. Returns request log."""
+    requests: list[str] = []
+
+    async def fake_afetch(url, *, max_bytes=None, **_kwargs):
+        cur, chain = url, []
+        for _ in range(6):  # gateway max_redirects=5 -> 6 hops
+            if urlsplit(cur).hostname not in allowed_hosts:
+                raise gwc.EgressDenied(f"host_not_allowed: {cur}", "denied", chain)
+            requests.append(cur)
+            resp = respond(httpx.Request("GET", cur))
+            chain.append({"url": cur, "status": resp.status_code})
+            if 300 <= resp.status_code < 400 and "location" in resp.headers:
+                cur = urljoin(cur, resp.headers["location"])
+                continue
+            body = resp.content
+            return gwc.FetchResult(
+                cur,
+                resp.status_code,
+                body,
+                resp.headers.get("content-type", "text/html"),
+                hashlib.sha256(body).hexdigest(),
+                chain,
+            )
+        raise gwc.EgressBudgetExceeded("max_redirects", "budget_exceeded", chain)
+
+    monkeypatch.setattr(gwc, "afetch", fake_afetch)
+    return requests
 
 
 @pytest.mark.asyncio
@@ -20,12 +62,8 @@ def isolate_fetch_logic_from_unavailable_egress(monkeypatch):
 async def test_static_fetch_does_not_register_a_truncated_response(monkeypatch, payload, accepted):
     from app.config import settings
 
-    original_client = httpx.AsyncClient
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=payload))
+    _fake_gateway(monkeypatch, lambda request: httpx.Response(200, content=payload))
     monkeypatch.setattr(settings, "web_ingest_max_response_bytes", 5)
-    monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs)
-    )
 
     if accepted:
         document = await web.fetch_static(
@@ -119,17 +157,13 @@ def test_governed_worker_retries_transient_fetch_failure(monkeypatch):
 )
 async def test_static_rejected_redirect_never_requests_target_or_falls_back(monkeypatch, target):
     start = "https://www.youtube.com/channel/UCgpnCoXhTWbkblGdEGVHqGQ"
-    requests = []
 
     def respond(request):
-        requests.append(str(request.url))
-        return httpx.Response(302, headers={"location": target})
+        if str(request.url) == start:
+            return httpx.Response(302, headers={"location": target})
+        return httpx.Response(200, text="<main>page</main>")  # same-host target resolves
 
-    original_client = httpx.AsyncClient
-    transport = httpx.MockTransport(respond)
-    monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs)
-    )
+    requests = _fake_gateway(monkeypatch, respond)
     dynamic, stealth = AsyncMock(), AsyncMock()
     monkeypatch.setattr(web, "fetch_dynamic", dynamic)
     monkeypatch.setattr(web, "fetch_stealth", stealth)
@@ -137,7 +171,12 @@ async def test_static_rejected_redirect_never_requests_target_or_falls_back(monk
     with pytest.raises(web.UnsafeSourceTargetError):
         await web.fetch_document(start, mode="auto")
 
-    assert requests == [start]
+    # Off-allowlist targets are refused by the (fake) gateway BEFORE being requested; same-host
+    # targets that the pipeline's own policy rejects are fetched by the gateway but still
+    # rejected afterwards. Either way nothing falls back to a browser.
+    assert requests[0] == start
+    if "youtube.com" not in target or "127.0.0.1" in target:
+        assert requests == [start]
     dynamic.assert_not_awaited()
     stealth.assert_not_awaited()
 
@@ -146,19 +185,13 @@ async def test_static_rejected_redirect_never_requests_target_or_falls_back(monk
 async def test_static_allowed_redirect_is_followed(monkeypatch):
     start = "https://www.youtube.com/channel/UCgpnCoXhTWbkblGdEGVHqGQ"
     target = start + "/videos"
-    requests = []
 
     def respond(request):
-        requests.append(str(request.url))
-        if len(requests) == 1:
+        if str(request.url) == start:
             return httpx.Response(302, headers={"location": target})
         return httpx.Response(200, text="<main>" + "source text " * 50 + "</main>")
 
-    original_client = httpx.AsyncClient
-    transport = httpx.MockTransport(respond)
-    monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs)
-    )
+    requests = _fake_gateway(monkeypatch, respond)
     dynamic = AsyncMock()
     monkeypatch.setattr(web, "fetch_dynamic", dynamic)
 
@@ -181,11 +214,7 @@ def test_governed_worker_registers_validated_effective_url(monkeypatch):
             return httpx.Response(302, headers={"location": target})
         return httpx.Response(200, text="<main>" + "source text " * 50 + "</main>")
 
-    original_client = httpx.AsyncClient
-    transport = httpx.MockTransport(respond)
-    monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs)
-    )
+    _fake_gateway(monkeypatch, respond)
     monkeypatch.setattr(
         web_ingest_tasks.settings, "canonical_evidence_document_intake_enabled", True
     )
@@ -269,27 +298,31 @@ def test_source_policy_accepts_https_default_port(port):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["too_many", "invalid_url", "bad_join"])
-async def test_redirect_transport_errors_never_fall_back_to_browser(monkeypatch, failure):
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        # Gateway policy refusal (bad/hostile redirect hop) -> unsafe target.
+        ("denied", web.UnsafeSourceTargetError),
+        # Redirect-count budget is reported by the gateway as budget_exceeded, which the
+        # pipeline maps to SourceTooLargeError. Pinned so a mapping change is deliberate.
+        ("too_many", web.SourceTooLargeError),
+    ],
+)
+async def test_gateway_failures_never_fall_back_to_browser(monkeypatch, failure, expected):
     start = "https://www.youtube.com/channel/UCgpnCoXhTWbkblGdEGVHqGQ"
+    if failure == "too_many":
+        _fake_gateway(monkeypatch, lambda request: httpx.Response(302, headers={"location": start}))
+    else:
 
-    def respond(request):
-        if failure == "too_many":
-            return httpx.Response(302, headers={"location": start})
-        if failure == "invalid_url":
-            raise httpx.InvalidURL("malformed")
-        return httpx.Response(302, headers={"location": "https://[invalid"})
+        async def refuse(url, **_kwargs):
+            raise gwc.EgressDenied("bad redirect hop", "denied")
 
-    original_client = httpx.AsyncClient
-    transport = httpx.MockTransport(respond)
-    monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs)
-    )
+        monkeypatch.setattr(gwc, "afetch", refuse)
     dynamic, stealth = AsyncMock(), AsyncMock()
     monkeypatch.setattr(web, "fetch_dynamic", dynamic)
     monkeypatch.setattr(web, "fetch_stealth", stealth)
 
-    with pytest.raises(web.UnsafeSourceTargetError):
+    with pytest.raises(expected):
         await web.fetch_document(start, mode="auto")
 
     dynamic.assert_not_awaited()

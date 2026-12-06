@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 import threading
 from typing import Optional
@@ -134,8 +133,8 @@ class YouTubeAvailabilityService:
 
         # Query keyless oEmbed
         url = OEMBED_URL_TEMPLATE.format(video_id=video_id)
-        egress_role = os.environ.get("EGRESS_ROLE", "").strip()
-        gateway_url = os.environ.get("EGRESS_GATEWAY_URL", "").strip()
+        egress_role = (settings.egress_role or "").strip()
+        gateway_url = (settings.egress_gateway_url or "").strip()
         if egress_role or gateway_url:
             from services.egress_attestation import EgressAttestationError, require_gateway_url
             from services.egress_gateway_client import (
@@ -224,8 +223,8 @@ class YouTubeAvailabilityService:
 
         # Query keyless oEmbed
         url = OEMBED_URL_TEMPLATE.format(video_id=video_id)
-        egress_role = os.environ.get("EGRESS_ROLE", "").strip()
-        gateway_url = os.environ.get("EGRESS_GATEWAY_URL", "").strip()
+        egress_role = (settings.egress_role or "").strip()
+        gateway_url = (settings.egress_gateway_url or "").strip()
         if egress_role or gateway_url:
             from services.egress_attestation import EgressAttestationError, require_gateway_url
             from services.egress_gateway_client import (

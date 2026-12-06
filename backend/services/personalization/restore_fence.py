@@ -21,7 +21,10 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
+import redis
 from fastapi import Depends, HTTPException, Request
+from postgrest.exceptions import APIError as PostgrestAPIError
 
 from app.dependencies import ServiceContainer, get_container_async
 
@@ -39,6 +42,22 @@ DETAIL_UNREADABLE = "restore replay pending: fence state unreadable"
 
 class RestoreFenceError(RuntimeError):
     """The fence cannot be read, set or cleared safely."""
+
+
+# Why: the fence and mirror paths talk to PostgREST and Redis only. Naming those
+# failure families (instead of ``except Exception``) keeps the exception ratchet
+# honest and lets a genuine programming error (AttributeError, etc.) surface.
+STORE_ERRORS: tuple[type[BaseException], ...] = (
+    RuntimeError,  # base of RestoreFenceError; store wrappers also raise it for unconfirmed writes
+    RestoreFenceError,
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    redis.RedisError,
+    httpx.HTTPError,
+    PostgrestAPIError,
+)
 
 
 def _rows(result: Any) -> list[dict[str, Any]]:
@@ -68,7 +87,7 @@ def read_fence(client: Any) -> dict[str, Any]:
         rows = _rows(client.table(FENCE_TABLE).select("*").limit(2).execute())
     except RestoreFenceError:
         raise
-    except Exception as exc:
+    except STORE_ERRORS as exc:
         # Re-raised with context, not swallowed: the caller fails closed.
         raise RestoreFenceError(f"Fence state unreadable: {type(exc).__name__}") from exc
     if len(rows) != 1 or rows[0].get("state") not in {"fenced", "clear"}:
@@ -238,7 +257,7 @@ def sweep_pending_mirrors(
             try:
                 mirror_receipt(client, redis_url, receipt_id)
                 mirrored += 1
-            except Exception as exc:
+            except STORE_ERRORS as exc:
                 failed += 1
                 logger.warning(
                     "Restore mirror sweep stopped on %s after %d mirrored",
@@ -319,7 +338,7 @@ class RestoreMirrorSweeper:
                 max_batches=self._max_batches,
                 batch_size=self._batch_size,
             )
-        except Exception as exc:
+        except STORE_ERRORS as exc:
             logger.warning("Restore mirror sweeper pass failed (%s)", type(exc).__name__)
             return None
 
@@ -568,7 +587,9 @@ async def _is_consent_revocation(request: Request) -> bool:
     try:
         # Starlette caches the body, so FastAPI can still parse it afterwards.
         body = await request.json()
-    except Exception:
+    except (ValueError, RuntimeError):
+        # ValueError covers JSONDecodeError/UnicodeDecodeError; RuntimeError is
+        # Starlette's "stream consumed" case.
         # Unparseable body is not provably a revocation: stay fenced (the
         # route itself will answer 422 once the fence is open).
         return False

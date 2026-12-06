@@ -44,6 +44,20 @@ def test_editorial_http_lifecycle_with_durable_governed_evidence(
     evidence_id, source_id = str(uuid4()), str(uuid4())
     author, reviewer = str(uuid4()), str(uuid4())
     tenant = "editorial-integration"
+    # Why (fixture, not code): the M4 trigger validate_evidence_speaker_review
+    # rejects a teacher registered only under another tenant ('oneness') for
+    # this synthetic tenant.  The tenant must own its teacher row, exactly as
+    # a real second guru would; the production check stays untouched.
+    client.table("teacher_registry").upsert(
+        {
+            "tenant_id": tenant,
+            "teacher_id": "preethaji",
+            "display_name": "Sri Preethaji",
+            "confirming_review_choice": "sri_preethaji",
+            "aliases": ["preethaji"],
+        },
+        on_conflict="tenant_id,teacher_id",
+    ).execute()
     quote = "Be still and know."
     source_url = f"https://example.invalid/{source_id}"
     release = (
@@ -433,6 +447,23 @@ def test_editorial_multi_clip_sequence_render_recovery_and_withdrawal(
     monkeypatch.setattr(editorial, "_dispatch_editorial_render_drain", lambda: None)
 
     tenant = "editorial-integration"
+    # Why (fixture, not code): the M4 trigger validate_evidence_speaker_review
+    # rejects a teacher registered only under another tenant ('oneness') for
+    # this synthetic tenant.  The tenant must own its teacher row, exactly as
+    # a real second guru would; the production check stays untouched.
+    client.table("teacher_registry").upsert(
+        [
+            {
+                "tenant_id": tenant,
+                "teacher_id": code,
+                "display_name": f"Sri {code.title()}",
+                "confirming_review_choice": f"sri_{code}",
+                "aliases": [code],
+            }
+            for code in ("preethaji", "krishnaji")
+        ],
+        on_conflict="tenant_id,teacher_id",
+    ).execute()
     author, reviewer = str(uuid4()), str(uuid4())
     ev_a, src_a = str(uuid4()), str(uuid4())
     ev_b, src_b = str(uuid4()), str(uuid4())

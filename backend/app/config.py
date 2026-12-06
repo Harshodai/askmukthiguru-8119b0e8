@@ -529,6 +529,14 @@ class Settings(BaseSettings):
     # sandbox container and never falls back to in-process ffmpeg. Env: MEDIA_SANDBOX_ENABLED
     # (plus MEDIA_SANDBOX_INBOX_DIR / MEDIA_SANDBOX_OUTBOX_DIR, read by the client factory).
     media_sandbox_enabled: bool = False
+    media_sandbox_inbox_dir: str = ""
+    media_sandbox_outbox_dir: str = ""
+    # Egress gateway attestation (design 2026-12-05 s1.6). Empty role/URL = not isolated, so
+    # every remote fetch refuses (fail closed). Env: EGRESS_ROLE, EGRESS_GATEWAY_URL,
+    # EGRESS_ATTESTATION_TTL_S (0 disables the positive-result cache).
+    egress_role: str = ""
+    egress_gateway_url: str = ""
+    egress_attestation_ttl_s: float = Field(default=60.0, ge=0)
     first_person_llm_fallback_enabled: bool = False
     # Mode 2 Grounded Synthesis (2026-11-23): when True and first_person_llm_fallback_enabled
     # is True, eligible speech spans from FirstPersonBridgeStage may be synthesized with

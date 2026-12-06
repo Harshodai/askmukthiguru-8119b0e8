@@ -75,6 +75,9 @@ class Config:
     max_job_connections: int = 200
     tunnel_idle_s: float = 30.0
     tunnel_max_bytes: int = 200 * 1024 * 1024
+    # Wall-clock cap per CONNECT tunnel. Idle (30 s) and byte caps alone let a client
+    # trickle one byte every 29 s and hold a concurrency slot indefinitely.
+    tunnel_max_s: float = 300.0
     max_concurrent: int = 64
 
 
@@ -105,6 +108,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         ("EGRESS_HARD_MAX_BYTES", int),
         ("EGRESS_MAX_JOB_CONNECTIONS", int),
         ("EGRESS_GATEWAY_MAX_CONCURRENT", int),
+        ("EGRESS_TUNNEL_MAX_S", float),
     ):
         if env.get(key):
             overrides[
@@ -114,6 +118,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
                     "EGRESS_HARD_MAX_BYTES": "hard_max_bytes",
                     "EGRESS_MAX_JOB_CONNECTIONS": "max_job_connections",
                     "EGRESS_GATEWAY_MAX_CONCURRENT": "max_concurrent",
+                    "EGRESS_TUNNEL_MAX_S": "tunnel_max_s",
                 }[key]
             ] = cast(env[key])
     max_concurrent = overrides.get("max_concurrent", 64)
@@ -178,9 +183,21 @@ def _host_allowed(host: str, cfg: Config) -> bool:
     return any(fnmatch.fnmatchcase(host, pat) for pat in cfg.allowlist)
 
 
+_RESOLVE_TIMEOUT_S = Config.connect_timeout  # same budget as a TCP connect (5 s)
+
+
 async def resolve(host: str) -> list[str]:
     """Name -> validated pinned IPs. Module attribute so unit tests can stub DNS only."""
-    return await asyncio.get_running_loop().run_in_executor(None, policy.resolve_pinned, host)
+    # Why wait_for: resolve_pinned runs getaddrinfo in a thread, which has no timeout of its
+    # own; a stalled resolver would otherwise pin the request (and its concurrency slot)
+    # until the outer total_timeout. The abandoned thread finishes harmlessly on its own.
+    try:
+        return await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(None, policy.resolve_pinned, host),
+            _RESOLVE_TIMEOUT_S,
+        )
+    except TimeoutError as exc:
+        raise GatewayError("dns resolution timed out") from exc
 
 
 async def validate_target(host: str, cfg: Config) -> tuple[str, list[str]]:
@@ -545,7 +562,16 @@ async def connect_tunnel(target: str, headers: dict[str, str], reader, writer, c
         budget = [cfg.tunnel_max_bytes]
         JOBS.record_host(job, host)
         _log(event="tunnel", job=job, host=host, ip=ips[0])
-        await asyncio.gather(_pipe(reader, up_w, budget, cfg), _pipe(up_r, writer, budget, cfg))
+        # Why wait_for around the pair: a hard wall-clock ceiling per tunnel; on expiry
+        # gather() is cancelled and each _pipe's finally closes its destination.
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(_pipe(reader, up_w, budget, cfg), _pipe(up_r, writer, budget, cfg)),
+                cfg.tunnel_max_s,
+            )
+        except TimeoutError:
+            _count("egress_budget_exceeded_total", budget="tunnel_seconds")
+            _log(event="tunnel_lifetime_cap", job=job, host=host)
     finally:
         remaining = JOBS.conns.get(job, 0) - 1
         if remaining <= 0:
@@ -718,7 +744,7 @@ async def handle(
         writer.close()
 
 
-async def serve(host: str = "0.0.0.0", port: int = 3128) -> None:
+async def serve(host: str, port: int = 3128) -> None:
     cfg = load_config()
     gate = _ConcurrencyGate(cfg.max_concurrent)
     server = await asyncio.start_server(lambda r, w: handle(r, w, cfg, gate=gate), host, port)
@@ -738,4 +764,10 @@ if __name__ == "__main__":
             raise AssertionError(name)
         print("egress_gateway self-check OK")
     else:
-        asyncio.run(serve(port=int(os.environ.get("EGRESS_PORT", "3128"))))
+        # Why required, no 0.0.0.0 default: the gateway container also sits on the
+        # "outside" networks; binding all interfaces would expose the fetch door there.
+        # Fail closed: the operator must name the client-side (internal) interface address.
+        bind = os.environ.get("EGRESS_BIND_ADDR", "").strip()
+        if not bind:
+            raise SystemExit("EGRESS_BIND_ADDR is required (the gateway's client-side address)")
+        asyncio.run(serve(bind, port=int(os.environ.get("EGRESS_PORT", "3128"))))

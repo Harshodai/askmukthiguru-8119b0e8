@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from pydantic import ValidationError
+
 from domain.evidence_contract import CanonicalEvidenceRecord, EvidenceCandidate
 from domain.first_person_context import SourceSpan
 from domain.speaker_provenance import (
@@ -204,7 +206,7 @@ def source_span_from_active_record(
 
     try:
         span = SourceSpan.model_validate(raw_span)
-    except Exception as exc:  # Pydantic reports exact required-field and contract failures.
+    except ValidationError as exc:  # Pydantic reports exact required-field and contract failures.
         raise CanonicalFirstPersonMappingError("registered first-person span is invalid") from exc
 
     exact_hash = _hash_text(original_text)

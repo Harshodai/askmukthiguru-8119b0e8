@@ -32,13 +32,20 @@ services:
     dns: [45.200.200.53]
     environment:
       EGRESS_PROFILE: drill
+      # Bind ONLY the gwnet address (gateway.py refuses to start without this): the
+      # gateway also sits on pubnet/privnet/metanet and must not listen there.
+      EGRESS_BIND_ADDR: 172.29.99.2
       EGRESS_DRILL_CONFIRM: disposable-drill
       DRILL_CA_PEM: "${DRILL_CA_PEM:?}"
       # Shortened budgets so the slow/endless cases finish quickly; production defaults are in gateway.py.
       EGRESS_SLOW_WINDOW_S: "3"
       EGRESS_TOTAL_TIMEOUT_S: "12"
       EGRESS_HARD_MAX_BYTES: "2097152"
-    networks: [gwnet, pubnet, privnet, metanet]
+    networks:
+      gwnet: { ipv4_address: 172.29.99.2 }
+      pubnet: {}
+      privnet: {}
+      metanet: {}
 
   client:
     <<: *tools
@@ -95,7 +102,9 @@ services:
       metanet: { ipv4_address: 169.254.169.254 }
 
 networks:
-  gwnet: { internal: true }
+  gwnet:
+    internal: true
+    ipam: { config: [{ subnet: 172.29.99.0/24 }] }
   pubnet:
     internal: true
     ipam: { config: [{ subnet: 45.200.200.0/24 }] }

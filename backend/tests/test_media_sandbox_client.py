@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app.config import settings
 from services.media_sandbox_client import (
     MediaOutputInvalid,
     MediaRejected,
@@ -158,10 +159,10 @@ def test_invalid_output_leaves_no_dest_file(box):
 def test_client_from_env_requires_both_dirs(monkeypatch, tmp_path):
     from services.media_sandbox_client import client_from_env
 
-    monkeypatch.delenv("MEDIA_SANDBOX_INBOX_DIR", raising=False)
-    monkeypatch.delenv("MEDIA_SANDBOX_OUTBOX_DIR", raising=False)
+    monkeypatch.setattr(settings, "media_sandbox_inbox_dir", "")
+    monkeypatch.setattr(settings, "media_sandbox_outbox_dir", "")
     with pytest.raises(MediaSandboxUnavailable):
         client_from_env()
-    monkeypatch.setenv("MEDIA_SANDBOX_INBOX_DIR", str(tmp_path))
-    monkeypatch.setenv("MEDIA_SANDBOX_OUTBOX_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "media_sandbox_inbox_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "media_sandbox_outbox_dir", str(tmp_path))
     assert client_from_env().inbox == tmp_path

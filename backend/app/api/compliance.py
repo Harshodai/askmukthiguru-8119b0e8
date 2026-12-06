@@ -35,6 +35,7 @@ from app.schemas.compliance_provenance import (
     WatermarkType,
 )
 from services.auth_service import require_aal2
+from services.personalization.restore_fence import STORE_ERRORS
 from services.provenance_ontology_service import get_provenance_ontology_service
 from services.tenant_context import TenantContext, set_tenant_from_request
 
@@ -245,7 +246,7 @@ async def _recent_failed_tenants(container: Any, user_id: str) -> set[str]:
         return set()
     try:
         tenants = await asyncio.to_thread(lookup, user_id)
-    except Exception:
+    except STORE_ERRORS:
         return set()
     if not isinstance(tenants, (set, list, tuple)):
         return set()
@@ -315,7 +316,7 @@ async def _resolve_target_tenant(
                             tid = str(row["tenant_id"]).strip()
                             if tid:
                                 found_tenants.add(tid)
-            except Exception as exc:
+            except STORE_ERRORS as exc:
                 last_exc_name = type(exc).__name__
                 logger.warning("Tenant lookup failed on %s (error=%s)", table, last_exc_name)
 
@@ -412,7 +413,7 @@ async def request_data_deletion(
             getattr(settings, "redis_url", None),
             user_id,
         )
-    except Exception as exc:
+    except STORE_ERRORS as exc:
         logger.error("Admin receipt mirror retry pending (%s)", type(exc).__name__)
         await asyncio.to_thread(
             write_audit_record,
@@ -504,7 +505,7 @@ async def request_data_deletion(
             if type(scrubbed_count) is not int or scrubbed_count < 0:
                 raise ValueError("invalid compliance erasure count")
             audit_scrub_count = scrubbed_count
-        except Exception as pseudo_exc:
+        except (*STORE_ERRORS, ValueError) as pseudo_exc:
             logger.warning(
                 "Compliance audit pseudonymization failed (%s)",
                 type(pseudo_exc).__name__,
@@ -555,13 +556,13 @@ async def request_data_deletion(
                         getattr(settings, "redis_url", None),
                         str(receipt_res["id"]),
                     )
-                except Exception as mirror_exc:
+                except STORE_ERRORS as mirror_exc:
                     logger.error("Admin receipt mirror pending (%s)", type(mirror_exc).__name__)
                     all_errors.append("restore_protection: Mirror pending")
                     failed_tenants.update(
                         {tenant: "restore_protection_pending" for tenant in target_tenants}
                     )
-        except Exception as outbox_exc:
+        except STORE_ERRORS as outbox_exc:
             logger.error(
                 "Failed to mirror admin deletion receipt (%s)",
                 type(outbox_exc).__name__,

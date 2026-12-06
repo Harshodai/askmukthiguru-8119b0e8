@@ -110,7 +110,10 @@ services:
       HOME: /tmp
     volumes:
       - ../../..:/workspace:ro
-    tmpfs: ["/tmp:mode=1777", "/workspace/backend/data:mode=1777"]
+    # Why: ComplianceLogger always scrubs the relative "logs" fallback dir too (erasure fails
+    # closed if it cannot); the read-only repo mount made that mkdir fail, so give cwd a
+    # throwaway writable logs dir exactly like data/.
+    tmpfs: ["/tmp:mode=1777", "/workspace/backend/data:mode=1777", "/workspace/backend/logs:mode=1777"]
     working_dir: /workspace/backend
     entrypoint: ["uvicorn"]
     command:

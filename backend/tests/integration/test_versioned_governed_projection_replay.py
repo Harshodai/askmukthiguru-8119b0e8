@@ -482,6 +482,19 @@ def test_timed_first_person_span_version_tracks_active_release():
     qdrant_context.__enter__()
     try:
         store = EvidenceGovernanceStore(db)
+        # Why (fixture): M4 resolves a first-person teacher through teacher_registry for the
+        # span's own tenant. TENANT is not P&K's, so it must own its "preethaji" row (the
+        # production guard is unchanged); krishnaji stays unregistered here on purpose.
+        db.table("teacher_registry").upsert(
+            {
+                "tenant_id": TENANT,
+                "teacher_id": "preethaji",
+                "display_name": "Sri Preethaji",
+                "confirming_review_choice": "sri_preethaji",
+                "aliases": ["preethaji"],
+            },
+            on_conflict="tenant_id,teacher_id",
+        ).execute()
         _assert_invalid_speaker_rejected(db, "krishnaji", "sri_krishnaji")
         _assert_invalid_speaker_rejected(db, "speaker_17", "sri_krishnaji")
         versions = (
@@ -706,6 +719,11 @@ def test_timed_first_person_span_version_tracks_active_release():
             "Ordinary registration rejects mismatched nested provenance.", evidence_version=4
         )
         rpc_payload = rpc_record.model_dump(mode="json")
+        # Why (fixture): EvidenceGovernanceStore drops a null pdf_page_locator before the RPC
+        # (the PDF-locator guard rejects the key even when null); mirror that so this call
+        # reaches the first-person guard it is meant to exercise.
+        if rpc_payload.get("pdf_page_locator") is None:
+            rpc_payload.pop("pdf_page_locator", None)
         rpc_payload["teacher_id"] = rpc_record.teacher_id
         rpc_payload["source_artifact_sha256"] = rpc_record.provenance["source_artifact_sha256"]
         rpc_payload["first_person_span"] = deepcopy(rpc_record.provenance["first_person_span"])
@@ -924,12 +942,14 @@ async def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotent
             "attention",
             source_identity="versioned-replay-source-teacher-b",
             source_url="https://example.invalid/versioned-replay/teacher-b",
-            teacher_id="krishnaji",
+            # Why (fixture): TENANT is not the P&K tenant, and the M4 speaker-review trigger
+            # refuses a P&K teacher id ("krishnaji") for a foreign tenant; use a tenant-local id.
+            teacher_id="fixture-teacher-b",
         )
         _drain(task)
         docs, _ = await normal_chat()
         assert {doc["evidence_id"] for doc in docs} == {v1["evidence_id"], teacher_b["evidence_id"]}
-        assert {doc["teacher_id"] for doc in docs} == {"fixture-teacher", "krishnaji"}
+        assert {doc["teacher_id"] for doc in docs} == {"fixture-teacher", "fixture-teacher-b"}
         _assert_all_active(
             db,
             qdrant,

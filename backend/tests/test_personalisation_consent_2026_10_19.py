@@ -37,6 +37,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.chat_engine import ChatEngine
@@ -56,6 +57,19 @@ from services.tenant_context import TenantContext
 
 USER_A = "00000000-0000-0000-0000-00000000000a"
 USER_B = "00000000-0000-0000-0000-00000000000b"
+
+
+@pytest.fixture(autouse=True)
+def confirmed_restore_mirror(monkeypatch):
+    # Unit stub of the restore-mirror layer (needs a real mirror row + Redis ledger and fails
+    # closed otherwise). These tests cover cache/signal erasure, NOT restore protection; that
+    # is covered by tests/test_restore_mirror_retry.py.
+    from services.personalization import restore_fence
+
+    monkeypatch.setattr(restore_fence, "retry_user_mirrors", lambda *_: None)
+    monkeypatch.setattr(restore_fence, "mirror_receipt", lambda *_: None)
+
+
 CLIP_BODY = SimpleNamespace(
     personalize_teaching=SimpleNamespace(video_id="valid123456", timestamp_seconds=10.0)
 )

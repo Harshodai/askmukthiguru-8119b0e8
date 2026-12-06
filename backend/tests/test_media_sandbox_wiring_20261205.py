@@ -123,8 +123,8 @@ def test_sandbox_failure_is_terminal_typed_single_attempt(
 
 def test_unconfigured_sandbox_dirs_are_terminal(monkeypatch, tmp_path, no_inprocess_decode):
     monkeypatch.setattr(settings, "media_sandbox_enabled", True)
-    monkeypatch.delenv("MEDIA_SANDBOX_INBOX_DIR", raising=False)
-    monkeypatch.delenv("MEDIA_SANDBOX_OUTBOX_DIR", raising=False)
+    monkeypatch.setattr(settings, "media_sandbox_inbox_dir", "")
+    monkeypatch.setattr(settings, "media_sandbox_outbox_dir", "")
     with pytest.raises(MediaProcessingRejected) as e:
         asyncio.run(run_in_sandbox("probe", tmp_path / "x"))
     assert e.value.reason == "sandbox_unavailable"

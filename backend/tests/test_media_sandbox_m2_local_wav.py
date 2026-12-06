@@ -52,6 +52,11 @@ def _wav_86_byte_stub() -> bytes:
     return header
 
 
+# Job ids must be uuid4().hex-shaped (supervisor and client share that pattern).
+_JID_STUB = "5" * 32
+_JID_VALID = "a" * 32
+
+
 def _load_supervisor(monkeypatch, tmp_path: Path):
     spec = importlib.util.spec_from_file_location(
         "media_sandbox_supervisor_wav_test",
@@ -72,7 +77,7 @@ def _load_supervisor(monkeypatch, tmp_path: Path):
 
 def test_supervisor_rejects_86_byte_wav_stub_on_probe_and_extract(monkeypatch, tmp_path):
     sup, inbox, outbox, _work = _load_supervisor(monkeypatch, tmp_path)
-    stub_job = inbox / "stub86"
+    stub_job = inbox / _JID_STUB
     stub_job.mkdir()
     (stub_job / "input.bin").write_bytes(_wav_86_byte_stub())
 
@@ -81,15 +86,15 @@ def test_supervisor_rejects_86_byte_wav_stub_on_probe_and_extract(monkeypatch, t
 
     for op in ("probe", "extract_wav"):
         with pytest.raises(sup.JobError) as exc:
-            sup.process("stub86", {"op": op, "max_duration_s": 60, "max_out_bytes": 1 << 20})
+            sup.process(_JID_STUB, {"op": op, "max_duration_s": 60, "max_out_bytes": 1 << 20})
         assert exc.value.code == "audio_stub"
     run_spy.assert_not_called()
-    assert not (outbox / "stub86" / "out.wav").exists()
+    assert not (outbox / _JID_STUB / "out.wav").exists()
 
 
 def test_supervisor_accepts_valid_pcm_wav_input(monkeypatch, tmp_path):
     sup, inbox, _outbox, _work = _load_supervisor(monkeypatch, tmp_path)
-    valid_job = inbox / "validwav"
+    valid_job = inbox / _JID_VALID
     valid_job.mkdir()
     (valid_job / "input.bin").write_bytes(_pcm_wav(0.25, rate=44100, channels=2))
 
@@ -102,7 +107,7 @@ def test_supervisor_accepts_valid_pcm_wav_input(monkeypatch, tmp_path):
             "streams": [{"codec_type": "audio", "codec_name": "pcm_s16le"}],
         },
     )
-    res = sup.process("validwav", {"op": "probe", "max_duration_s": 60, "max_out_bytes": 0})
+    res = sup.process(_JID_VALID, {"op": "probe", "max_duration_s": 60, "max_out_bytes": 0})
     assert res["ok"] is True
     assert res["probe"]["duration_s"] == 0.25
 

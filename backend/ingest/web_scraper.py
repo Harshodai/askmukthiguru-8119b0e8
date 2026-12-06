@@ -223,12 +223,11 @@ async def scrape_and_clean_web_article(
     )
     raw_text = unicodedata.normalize("NFC", raw_text).strip()
 
-    try:
-        from services.doctrine_terms import apply_corrections
+    # Why no try/except: a failing doctrine-term correction used to be swallowed and the
+    # uncorrected text shipped silently. Let it raise so the ingest job fails visibly.
+    from services.doctrine_terms import apply_corrections
 
-        return apply_corrections(raw_text)
-    except Exception:
-        return raw_text
+    return apply_corrections(raw_text)
 
 
 def parse_rss_feed(

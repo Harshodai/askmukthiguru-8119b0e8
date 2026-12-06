@@ -87,6 +87,20 @@ def _seed() -> dict:
     urls = [f"https://example.invalid/learning-fixture/{source_id}" for source_id in source_ids]
     releases: list[str] = []
 
+    # Why (fixture, not code): the M4 speaker-review trigger refuses a teacher
+    # registered only for another tenant ('oneness'); give this synthetic
+    # tenant its own registry row instead of loosening the trigger.
+    db.table("teacher_registry").upsert(
+        {
+            "tenant_id": tenant,
+            "teacher_id": "preethaji",
+            "display_name": "Sri Preethaji",
+            "confirming_review_choice": "sri_preethaji",
+            "aliases": ["preethaji"],
+        },
+        on_conflict="tenant_id,teacher_id",
+    ).execute()
+
     for index, (source_id, evidence_id, title, url) in enumerate(
         zip(source_ids, evidence_ids, titles, urls, strict=True)
     ):

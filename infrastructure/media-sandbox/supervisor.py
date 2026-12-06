@@ -35,7 +35,9 @@ OUTBOX = Path(os.environ.get("MEDIA_OUTBOX", "/outbox"))
 WORK = Path(os.environ.get("MEDIA_WORK", "/work"))
 POLL_S = float(os.environ.get("MEDIA_POLL_S", "0.25"))
 
-JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+# Must equal media_sandbox_client's JOB_ID_RE: the only producer emits uuid4().hex, so anything
+# else in the inbox is not ours and is refused rather than interpreted as a path component.
+JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _MAX_SEEN_INVALID = 4096
 _SEEN_INVALID_JOB_FILES: set[str] = set()
 
@@ -213,9 +215,15 @@ def process(job_id: str, job: dict) -> dict:
         raise JobError("bad_job", f"op {op!r}")
     max_dur = min(float(job.get("max_duration_s", MAX_DURATION_S)), MAX_DURATION_S)
     max_out = min(int(job.get("max_out_bytes", MAX_OUT_BYTES)), MAX_OUT_BYTES)
+    # Symlink checks must run on the UNRESOLVED paths: resolve() follows links, so testing
+    # is_symlink() on its result is always False. Check the job dir and the file first.
+    raw_dir = INBOX / job_id
+    raw_inp = raw_dir / "input.bin"
+    if raw_dir.is_symlink() or raw_inp.is_symlink():
+        raise JobError("bad_job", "job dir or input.bin is a symlink")
     inp = _resolve_inside(INBOX, job_id, "input.bin")
-    if not inp.is_file() or inp.is_symlink():
-        raise JobError("bad_job", "input.bin missing or a symlink")
+    if not inp.is_file():
+        raise JobError("bad_job", "input.bin missing")
     fmt_kind = sniff(inp)
     if fmt_kind == "wav":
         _check_wav_input_not_stub(inp)
@@ -323,7 +331,13 @@ def handle(job_file: Path) -> None:
         result = {"ok": False, "error": "internal", "detail": repr(e)[:300]}
     finally:
         shutil.rmtree(work_job_dir, ignore_errors=True)
-    write_result(job_id, result)
+    # Why guarded: an OSError/JobError here (full or read-only outbox, bad path) must not
+    # kill the supervisor loop. The .claimed marker stays, so the job is not re-run; the
+    # caller times out instead of getting a result.
+    try:
+        write_result(job_id, result)
+    except (OSError, JobError) as exc:
+        logger.error("could not write result for %s: %r", job_id, exc)
 
 
 def heartbeat() -> None:

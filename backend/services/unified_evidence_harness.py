@@ -170,6 +170,10 @@ class HarnessConfig:
     allowed_teachers: tuple[str, ...] = ()
     allow_unattributed: bool = False
     strict_teacher_registry: bool = False
+    # Why: for a non-default (non-P&K) tenant the tenant+corpus filter is the isolation
+    # boundary. Bounding an unscoped query to the P&K registry (gurus.yaml) would hide
+    # every span of such a tenant, so the caller opts out of that P&K bound explicitly.
+    tenant_scoped_teachers: bool = False
 
 
 class UnifiedEvidenceHarness:
@@ -292,7 +296,7 @@ class UnifiedEvidenceHarness:
                     latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                     trace=[*trace, "abstain:ambiguous_teacher_scope"],
                 )
-            else:
+            elif not self._config.tenant_scoped_teachers:
                 from services.guru_registry import registered_teacher_ids, shared_attribution
 
                 primary_shared, _ = shared_attribution()

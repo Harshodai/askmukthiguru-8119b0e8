@@ -174,7 +174,11 @@ def evaluate_vector_vs_graph_ablation(
         return list(value)
 
     vector_report = evaluate_candidates(
-        items, embed_once, vector_harness, research_mode=research_mode, enforce_expected_status=False
+        items,
+        embed_once,
+        vector_harness,
+        research_mode=research_mode,
+        enforce_expected_status=False,
     )
     combined_report = evaluate_candidates(items, embed_once, harness, research_mode=research_mode)
 

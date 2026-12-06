@@ -40,8 +40,10 @@ def test_canonical_guru_id_resolution():
     # Shared scope variants
     assert canonical_guru_id("preethaji_krishnaji") == "preethaji_krishnaji"
     assert canonical_guru_id("krishnaji_preethaji") == "preethaji_krishnaji"
-    assert canonical_guru_id("both") == "preethaji_krishnaji"
-    assert canonical_guru_id("shared") == "preethaji_krishnaji"
+    # Wildcards must abstain (ADR multi-guru-evidence-isolation G2): collapsing
+    # "both"/"shared" to one tenant's pair would silently drop a teacher filter.
+    assert canonical_guru_id("both") is None
+    assert canonical_guru_id("shared") is None
 
     # Organization / unknown
     assert canonical_guru_id("ekam") == "ekam"

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import socket
 import threading
 import time
@@ -161,22 +160,19 @@ def probe_gateway_health(
 
 
 def _ttl_seconds() -> float:
-    raw = os.environ.get("EGRESS_ATTESTATION_TTL_S", "").strip()
-    if not raw:
-        return DEFAULT_ATTESTATION_TTL_S
-    try:
-        val = float(raw)
-        return max(0.0, val)
-    except ValueError:
-        return DEFAULT_ATTESTATION_TTL_S
+    from app.config import settings
+
+    return float(settings.egress_attestation_ttl_s)
 
 
 def check(*, force: bool = False, timeout_s: float = DEFAULT_PROBE_TIMEOUT_S) -> AttestationResult:
     """Run (or return cached positive) egress isolation attestation."""
     global _CACHED_RESULT
 
-    role = os.environ.get("EGRESS_ROLE", "").strip()
-    gateway_url = os.environ.get("EGRESS_GATEWAY_URL", "").strip().rstrip("/")
+    from app.config import settings
+
+    role = settings.egress_role.strip()
+    gateway_url = settings.egress_gateway_url.strip().rstrip("/")
     exp_ver = expected_policy_version()
     now = time.monotonic()
 

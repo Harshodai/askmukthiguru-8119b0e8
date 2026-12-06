@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -110,7 +109,10 @@ def _load_confirming_choices(config_path: Path | None = None) -> dict[str, str]:
     Stdlib-only parser so dependency-free host scripts can import this module
     without pydantic or PyYAML while staying single-sourced on gurus.yaml (ADR G3).
     """
-    path = config_path or Path(os.environ.get("GURU_REGISTRY_PATH") or _DEFAULT_GURUS_CONFIG)
+    # Why no env override: this module is stdlib-only (cannot import Settings) and the
+    # config guard forbids direct env reads outside Settings. GURU_REGISTRY_PATH was read
+    # nowhere else and set by no env file, script or test; callers pass config_path instead.
+    path = config_path or _DEFAULT_GURUS_CONFIG
     if not path.exists():
         return {}
     try:

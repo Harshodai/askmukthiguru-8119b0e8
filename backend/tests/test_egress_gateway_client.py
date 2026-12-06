@@ -299,6 +299,23 @@ def test_max_concurrent_config_validation():
             gateway.load_config({"EGRESS_GATEWAY_MAX_CONCURRENT": bad})
 
 
+def test_tunnel_lifetime_cap_default_and_override():
+    assert gateway.load_config({}).tunnel_max_s == 300.0
+    assert gateway.load_config({"EGRESS_TUNNEL_MAX_S": "7"}).tunnel_max_s == 7.0
+
+
+def test_resolve_times_out_instead_of_hanging(monkeypatch):
+    """A stalled resolver thread must not pin the request past the connect budget."""
+    import time
+
+    monkeypatch.setattr(
+        gateway.policy, "resolve_pinned", lambda host: time.sleep(1.0) or ["1.1.1.1"]
+    )
+    monkeypatch.setattr(gateway, "_RESOLVE_TIMEOUT_S", 0.05)
+    with pytest.raises(gateway.GatewayError, match="timed out"):
+        asyncio.run(gateway.resolve("slow.example"))
+
+
 def test_client_maps_over_capacity_to_unavailable(stub):
     _Stub.reply = (
         503,

@@ -554,6 +554,9 @@ def test_unrelated_gurus_fuse_without_rights_or_tenant_leakage(monkeypatch):
             "content_hash": fp_hash,
             "teacher_id": fp_guru,
             "source_artifact_sha256": fp_art_hash,
+            # Why (fixture): register_evidence_timed_source requires reviewed
+            # caption cues that resolve to exactly the span text and range.
+            "caption_cues": [{"start_time_ms": 1000, "end_time_ms": 4000, "text": fp_text}],
             "first_person_span": {
                 "evidence_id": fp_eid,
                 "source_version": "1",
@@ -576,6 +579,16 @@ def test_unrelated_gurus_fuse_without_rights_or_tenant_leakage(monkeypatch):
                 "language": "en",
                 "chunker_version": "boundary_v1:youtube_captions",
                 "source_artifact_sha256": fp_art_hash,
+                # Why (fixture): the production timed-source guard
+                # (20261205190000) requires these span coordinates on every
+                # first-person span; the M4 fixture omitted them. Synthetic
+                # values only -- the guard itself is untouched.
+                "source_asset_id": "fixture-asset",
+                "source_span_id": "fixture-span",
+                "parent_unit_id": "fixture-parent",
+                "turn_id": "fixture-turn",
+                "word_start": 0,
+                "word_end": 5,
             },
         }
         fp_rel = (
@@ -612,7 +625,10 @@ def test_unrelated_gurus_fuse_without_rights_or_tenant_leakage(monkeypatch):
                 {
                     "p_corpus_id": other_corpus,
                     "p_tenant_id": other_tenant,
-                    "p_source_url": f"{fp_url}x",
+                    # Why (fixture): span canonical_uri must equal the release URL, so keep
+                    # the URL and vary only the identity; the old "x" suffix tripped the
+                    # coordinate guard before the teacher guard under test could run.
+                    "p_source_url": fp_url,
                     "p_source_identity": f"fp:{fp_vid}x",
                     "p_checksum": fp_hash,
                     "p_spans": [bad_span],

@@ -23,7 +23,8 @@ from pathlib import Path
 
 HEARTBEAT_MAX_AGE_S = 30.0
 POLL_S = 0.1
-JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+# Exactly uuid4().hex (what _submit emits); the supervisor uses the identical pattern.
+JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 class MediaSandboxError(Exception):
@@ -74,10 +75,9 @@ class ExtractResult:
 
 def client_from_env() -> MediaSandboxClient:
     """Build the client from MEDIA_SANDBOX_{INBOX,OUTBOX}_DIR; unset means the sandbox is not deployed."""
-    inbox, outbox = (
-        os.environ.get("MEDIA_SANDBOX_INBOX_DIR"),
-        os.environ.get("MEDIA_SANDBOX_OUTBOX_DIR"),
-    )
+    from app.config import settings
+
+    inbox, outbox = settings.media_sandbox_inbox_dir, settings.media_sandbox_outbox_dir
     if not inbox or not outbox:
         raise MediaSandboxUnavailable("MEDIA_SANDBOX_INBOX_DIR/OUTBOX_DIR not configured")
     return MediaSandboxClient(Path(inbox), Path(outbox))

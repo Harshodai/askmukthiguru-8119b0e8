@@ -76,7 +76,13 @@ async function createUser(cfg: ReturnType<typeof discoverSupabaseConfig>) {
   const data = await res.json();
   const userId = String(data.id);
   if (!/^[0-9a-f-]{36}$/i.test(userId)) throw new Error('Invalid fixture user ID');
-  runFixtureSql(`INSERT INTO auth.users(id) VALUES ('${userId}') ON CONFLICT DO NOTHING;`);
+  // Why (fixture): production creates `profiles` through the handle_new_user trigger on
+  // Supabase Auth; this disposable DB only mirrors auth.users, so mirror the profile too.
+  // The M3 export route (correctly) answers 503 "Account state changed" without that row.
+  runFixtureSql(
+    `INSERT INTO auth.users(id) VALUES ('${userId}') ON CONFLICT DO NOTHING; `
+    + `INSERT INTO public.profiles(id) VALUES ('${userId}') ON CONFLICT DO NOTHING;`,
+  );
   return { id: userId, email, password: PASSWORD };
 }
 

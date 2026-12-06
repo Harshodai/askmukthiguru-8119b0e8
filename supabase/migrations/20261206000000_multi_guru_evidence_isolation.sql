@@ -1,3 +1,22 @@
+-- REVERT (manual, human-reviewed, never run automatically; see docs/runbooks/MIGRATION_ROLLBACK.md).
+-- Why a comment block: the repo's migration-revert-check requires one per changed migration,
+-- and rollback must be a reviewed decision, not an automatic down-migration.
+-- Order: triggers, indexes, columns, then tables. Functions this file REPLACED must be restored
+-- (re-run their CREATE from the migration that last defined them), not removed:
+--   remove trigger guard_source_release_isolation_before_write on public.source_releases
+--   remove trigger validate_evidence_speaker_review_before_write on public.evidence_speaker_reviews
+--   remove functions public.guard_source_release_isolation() and public.validate_evidence_speaker_review()
+--   remove indexes source_releases_tenant_corpus_idx and evidence_speaker_reviews_tenant_idx
+--   remove columns source_releases(tenant_id, rights_holder, licensed_teacher_ids, rights_basis),
+--     evidence_speaker_reviews(tenant_id), evidence_okf_projection(embedding_model)
+--   restore register_evidence_spans, write_evidence_okf_projection, search_evidence_okf_projection
+--     from 20261126130000_evidence_governance.sql / 20261126134000_evidence_okf_reviews.sql
+--   restore resolve_active_evidence from 20261205200000_canonical_pdf_page_locators.sql
+--   restore guard_first_person_speaker_provenance from 20261205190000_sync_first_person_span_release_version.sql
+--   remove functions validate_first_person_speaker_provenance(jsonb), normalize_teacher_code(text)
+--   remove table public.teacher_registry only after confirming no tenant depends on its rows
+-- Data note: the added columns are backfilled; removing them loses tenant/rights-scope metadata.
+
 -- Multi-Guru Evidence Isolation & Governance Migration (ADR G3, G4, G5, G11)
 -- Additive migration preserving backward compatibility for legacy P&K tenant
 -- while enforcing tenant/teacher binding, rights scope, and embedding profiles.
@@ -74,7 +93,11 @@ BEGIN
     SELECT tr.* INTO reg_teacher
     FROM public.teacher_registry tr
     WHERE tr.status = 'active'
-      AND tr.teacher_id = canonical_teacher
+      -- Why: canonical_teacher is normalize_teacher_code() output (underscores become
+      -- spaces), but registry ids are stored in raw lowercase form (e.g. guru_fp_x), so
+      -- compare normalized-to-normalized. The speaker-review trigger already accepts both
+      -- forms; without this an underscore guru id could never pass first-person provenance.
+      AND public.normalize_teacher_code(tr.teacher_id) = canonical_teacher
       AND (prov_tenant IS NULL OR tr.tenant_id = prov_tenant)
     ORDER BY (tr.tenant_id = 'oneness') DESC, tr.tenant_id ASC
     LIMIT 1;
@@ -87,7 +110,7 @@ BEGIN
         SELECT 1
         FROM public.teacher_registry tr
         WHERE tr.status = 'active'
-          AND tr.teacher_id = nested_speaker
+          AND public.normalize_teacher_code(tr.teacher_id) = nested_speaker
           AND (prov_tenant IS NULL OR tr.tenant_id = prov_tenant)
     ) INTO known_speaker;
 

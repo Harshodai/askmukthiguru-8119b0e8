@@ -27,6 +27,22 @@ USER_ID = "00000000-0000-4000-8000-00000000e123"
 OTHER_USER_ID = "00000000-0000-4000-8000-00000000e999"
 
 
+@pytest.fixture(autouse=True)
+def mirror_calls(monkeypatch):
+    """Unit stub for the restore-mirror (fence) layer; NOT restore-protection proof.
+
+    Why: these tests cover erasure parity. The mirror needs a real
+    restore_receipt_mirror row + Redis ledger, and fails closed (restore_protection_pending)
+    without them; that behaviour is covered by tests/test_restore_mirror_retry.py.
+    """
+    from services.personalization import restore_fence
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(restore_fence, "retry_user_mirrors", lambda *_: None)
+    monkeypatch.setattr(restore_fence, "mirror_receipt", lambda *a: calls.append(a))
+    return calls
+
+
 def test_compliance_logger_pseudonymize_user_preserves_counts_and_strips_raw_id(tmp_path):
     logger = ComplianceLogger(audit_dir=tmp_path)
     # Seed a legacy file directly because current writes intentionally strip
@@ -351,7 +367,7 @@ def test_cascade_erasure_fails_closed_when_assistant_rows_cannot_be_verified():
 
 
 def test_admin_deletion_erases_signals_shreds_vault_mirrors_receipt_and_pseudonymizes(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, mirror_calls
 ):
     audit_logger = ComplianceLogger(audit_dir=tmp_path)
     audit_logger.write_record(
@@ -384,11 +400,6 @@ def test_admin_deletion_erases_signals_shreds_vault_mirrors_receipt_and_pseudony
     second_brain = SimpleNamespace(crypto_shred=AsyncMock(return_value={"shredded": True}))
     memory_service = SimpleNamespace(purge_all_user_data=AsyncMock(return_value={"qdrant": 2}))
 
-    ledger_calls: list[tuple[object, object]] = []
-    monkeypatch.setattr(
-        "services.personalization.restore_fence.record_ledger_high_water",
-        lambda url, ts: ledger_calls.append((url, ts)),
-    )
     erase_calls: list[tuple[str, str]] = []
 
     async def _fake_erase_signals(_container, uid: str, tid: str) -> None:
@@ -422,7 +433,8 @@ def test_admin_deletion_erases_signals_shreds_vault_mirrors_receipt_and_pseudony
     assert erase_calls == [(USER_ID, "oneness")]
     second_brain.crypto_shred.assert_awaited_once_with(USER_ID)
     outbox.write_deletion_receipt.assert_awaited_once()
-    assert len(ledger_calls) == 1
+    # Mirror ack is attempted exactly once, for the receipt the outbox returned.
+    assert [c[-1] for c in mirror_calls] == ["rec-admin-1"]
     assert audit_logger.list_sessions_for_user(USER_ID) == []
 
 
@@ -639,7 +651,12 @@ def test_edge_functions_erasure_and_export_parity_contracts():
         "user_profiles",
     ):
         assert export_table in export_fn, f"{export_table} missing from export-my-data"
-    assert '.from("user_profiles").select("*").eq("user_id", userId).order(' in export_fn
+    # Why: export is now paginated (readExportPages + count:"exact" + stable order + range),
+    # so the old single-shot `.select("*").eq(...).order(` shape no longer exists.
+    assert (
+        '.from("user_profiles").select("*", { count: "exact" }).eq("user_id", userId).order('
+        in export_fn
+    )
     assert '"user_id"' in export_fn
     assert "CASCADE_LEDGER_TABLES" in delete_fn
     assert "auth.admin.deleteUser" in delete_fn

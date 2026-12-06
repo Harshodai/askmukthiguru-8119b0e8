@@ -12,6 +12,9 @@ from fastapi import BackgroundTasks, HTTPException, Request
 
 from app.api import capabilities, ingest
 from app.config import settings
+
+# Why only setattr(settings): every egress reader (attestation, ocr, youtube_availability,
+# first_person_pipeline, contextual_reingest) now reads the Settings singleton, not os.environ.
 from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
 from services import (
     egress_attestation,
@@ -26,7 +29,9 @@ from services.youtube_transcript import downloader as yt_dl
 @pytest.fixture(autouse=True)
 def _reset_attestation_cache(monkeypatch):
     egress_attestation.clear_cache()
+    monkeypatch.setattr(settings, "egress_role", "")
     monkeypatch.delenv("EGRESS_ROLE", raising=False)
+    monkeypatch.setattr(settings, "egress_gateway_url", "")
     monkeypatch.delenv("EGRESS_GATEWAY_URL", raising=False)
     yield
     egress_attestation.clear_cache()
@@ -36,12 +41,12 @@ def test_egress_attestation_fails_closed_when_unset_or_unisolated(monkeypatch):
     res_unset = egress_attestation.check()
     assert res_unset.ok is False and res_unset.reason == "egress_role_unset"
 
-    monkeypatch.setenv("EGRESS_ROLE", "ingest_worker")
+    monkeypatch.setattr(settings, "egress_role", "ingest_worker")
     res_no_gw = egress_attestation.check()
     assert res_no_gw.ok is False and res_no_gw.reason == "gateway_url_unset"
 
     # Healthy gateway but direct egress succeeds -> must fail closed and never cache
-    monkeypatch.setenv("EGRESS_GATEWAY_URL", "http://egress-gateway:3128")
+    monkeypatch.setattr(settings, "egress_gateway_url", "http://egress-gateway:3128")
     exp_ver = egress_attestation.expected_policy_version()
     monkeypatch.setattr(
         egress_attestation, "probe_gateway_health", lambda *_a, **_k: (True, exp_ver, "ok")
@@ -58,8 +63,8 @@ def test_egress_attestation_fails_closed_when_unset_or_unisolated(monkeypatch):
 
 
 def test_egress_attestation_succeeds_when_gateway_and_probes_pass(monkeypatch):
-    monkeypatch.setenv("EGRESS_ROLE", "ingest_worker")
-    monkeypatch.setenv("EGRESS_GATEWAY_URL", "http://egress-gateway:3128")
+    monkeypatch.setattr(settings, "egress_role", "ingest_worker")
+    monkeypatch.setattr(settings, "egress_gateway_url", "http://egress-gateway:3128")
     exp_ver = egress_attestation.expected_policy_version()
     health_spy = Mock(return_value=(True, exp_ver, "ok"))
     probe_spy = Mock(return_value=(True, "isolated"))
@@ -115,7 +120,7 @@ def test_youtube_availability_routes_through_gateway_and_fails_closed(monkeypatc
     svc.clear_caches()
 
     # When EGRESS_ROLE is set and attestation fails -> fail closed (False), no raw httpx call
-    monkeypatch.setenv("EGRESS_ROLE", "ingest_worker")
+    monkeypatch.setattr(settings, "egress_role", "ingest_worker")
     httpx_spy = Mock(side_effect=AssertionError("raw httpx must not be called"))
     monkeypatch.setattr("httpx.Client.get", httpx_spy)
     monkeypatch.setattr("httpx.AsyncClient.get", httpx_spy)
@@ -126,7 +131,7 @@ def test_youtube_availability_routes_through_gateway_and_fails_closed(monkeypatc
 
     # When gateway is attested -> uses egress_gateway_client.fetch / afetch
     svc.clear_caches()
-    monkeypatch.setenv("EGRESS_GATEWAY_URL", "http://egress-gateway:3128")
+    monkeypatch.setattr(settings, "egress_gateway_url", "http://egress-gateway:3128")
     monkeypatch.setattr(
         "services.egress_attestation.require_gateway_url",
         lambda: "http://egress-gateway:3128",
@@ -188,7 +193,7 @@ def test_web_search_providers_route_through_gateway_never_urlopen(monkeypatch):
 
 
 def test_jev_and_contextualizer_fail_closed_under_egress_role(monkeypatch):
-    monkeypatch.setenv("EGRESS_ROLE", "ingest_worker")
+    monkeypatch.setattr(settings, "egress_role", "ingest_worker")
     monkeypatch.setattr(settings, "jev_enabled", True)
     monkeypatch.setattr(settings, "first_person_relevance_jev_enabled", True)
     monkeypatch.setattr(settings, "openrouter_api_key", "sk-test")

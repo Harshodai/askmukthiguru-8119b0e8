@@ -14,6 +14,7 @@ from pypdf import PdfReader, PdfWriter
 
 from ingest import canonical_pdf_intake as intake
 from services.evidence_governance import EvidenceGovernanceStore
+from services.tenant_context import TenantScopeError
 
 CORPUS = "pdf-source-corpus"
 
@@ -120,13 +121,13 @@ def test_register_pdf_source_is_atomic_idempotent_tenant_scoped_and_never_licens
         assert not list(Path(root).glob("*.part"))
         assert (Path(root) / f"tenant-a/{sha[:2]}/{sha}.pdf").read_bytes() == content
 
-        # Atomicity: an RPC refusal on a brand-new upload aborts the transaction and leaves
-        # zero orphaned PDF or temp bytes on disk.
+        # Fail-closed Python tenant/corpus guard and RPC-refusal atomicity: both abort before
+        # promoting bytes and leave zero orphaned PDF or temp bytes on disk.
         bad = _synthetic_pdf("Atomicity probe page")
         bad_sha = hashlib.sha256(bad).hexdigest()
         bad_tmp = Path(root) / "atomicity-probe.part"
         bad_tmp.write_bytes(bad)
-        with pytest.raises(APIError, match="valid tenant, corpus"):
+        with pytest.raises(TenantScopeError, match="corpus_id"):
             intake.register_pdf_upload(
                 db,
                 tenant_id="tenant-a",
@@ -140,6 +141,24 @@ def test_register_pdf_source_is_atomic_idempotent_tenant_scoped_and_never_licens
             )
         assert not bad_tmp.exists()
         assert not (Path(root) / f"tenant-a/{bad_sha[:2]}/{bad_sha}.pdf").exists()
+
+        bad_tmp.write_bytes(bad)
+        with pytest.raises(APIError, match="byte_size"):
+            intake.register_pdf_upload(
+                db,
+                tenant_id="tenant-a",
+                corpus_id=CORPUS,
+                tmp_path=bad_tmp,
+                source_sha256=bad_sha,
+                size=0,
+                storage_dir=root,
+                title="Synthetic",
+                timeout_s=60,
+            )
+        assert not bad_tmp.exists()
+        assert not (Path(root) / f"tenant-a/{bad_sha[:2]}/{bad_sha}.pdf").exists()
+        assert _count(db, "pdf_source_objects", source_sha256=bad_sha) == 0
+        assert _count(db, "source_releases", content_checksum=bad_sha) == 0
 
         with pytest.raises(APIError):
             db.rpc(

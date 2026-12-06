@@ -245,8 +245,8 @@ def wired(monkeypatch, tmp_path):
     from app.api import ingest
     from app.config import settings
 
-    monkeypatch.setenv("MEDIA_SANDBOX_INBOX_DIR", str(INBOX))
-    monkeypatch.setenv("MEDIA_SANDBOX_OUTBOX_DIR", str(OUTBOX))
+    monkeypatch.setattr(settings, "media_sandbox_inbox_dir", str(INBOX))
+    monkeypatch.setattr(settings, "media_sandbox_outbox_dir", str(OUTBOX))
     monkeypatch.setattr(settings, "media_sandbox_enabled", True)
     monkeypatch.setattr(settings, "canonical_evidence_timed_caption_intake_enabled", False)
     monkeypatch.setattr(settings, "qdrant_collection", "scratch_upload_test")

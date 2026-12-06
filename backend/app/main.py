@@ -1163,6 +1163,8 @@ async def lifespan(app: FastAPI):
 
         warm_task = asyncio.create_task(run_in_process(), name="warm_cache")
     restore_mirror_sweeper = None
+    from app import dependencies as _health_flags
+
     try:
         from services.personalization.restore_fence import RestoreMirrorSweeper
 
@@ -1173,15 +1175,18 @@ async def lifespan(app: FastAPI):
         restore_mirror_sweeper.start()
         app.state.restore_mirror_sweeper = restore_mirror_sweeper
         logger.info("Lifespan: restore mirror sweeper started")
-    except Exception as exc:
-        logger.warning("Lifespan: restore mirror sweeper failed to start (%s)", type(exc).__name__)
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError) as exc:
+        # Not fatal (the fence itself still fails closed), but surfaced: the flag
+        # makes /api/health report restore_mirror_sweeper as degraded.
+        _health_flags.restore_mirror_sweeper_error = type(exc).__name__
+        logger.error("Lifespan: restore mirror sweeper failed to start (%s)", type(exc).__name__)
     yield
     if warm_task is not None and not warm_task.done():
         warm_task.cancel()
     if restore_mirror_sweeper is not None:
         try:
             await restore_mirror_sweeper.stop()
-        except Exception as exc:
+        except (RuntimeError, OSError) as exc:
             logger.warning("Restore mirror sweeper shutdown error: %s", type(exc).__name__)
 
     logger.info("Shutting down — waiting for in-flight requests (R3 graceful drain)...")

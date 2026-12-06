@@ -381,14 +381,11 @@ async def hard_cascade_account_erasure(
                 # If table does not exist in a given migration version, log and record
                 err_msg = str(exc)
                 err_low = err_msg.lower()
-                if (
-                    table not in REQUIRED_ERASURE_TABLES
-                    and (
-                        ("relation" in err_msg and "does not exist" in err_msg)
-                        or "pgrst205" in err_low
-                        or "42p01" in err_low
-                        or "could not find the table" in err_low
-                    )
+                if table not in REQUIRED_ERASURE_TABLES and (
+                    ("relation" in err_msg and "does not exist" in err_msg)
+                    or "pgrst205" in err_low
+                    or "42p01" in err_low
+                    or "could not find the table" in err_low
                 ):
                     tables_wiped[table] = 0
                 else:

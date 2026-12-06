@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -40,6 +41,7 @@ from rag.graph_strategies import build_cached  # noqa: E402
 from services.anon_quota_service import AnonQuotaService  # noqa: E402
 from services.cache.memory_adapter import InMemoryCacheAdapter  # noqa: E402
 from services.canonical_memory.vector_index import CanonicalMemoryVectorIndex  # noqa: E402
+from services.compliance_logger import ComplianceLogger  # noqa: E402
 from services.embedding_service import EmbeddingService  # noqa: E402
 from services.first_person_pipeline import FirstPersonPipeline  # noqa: E402
 from services.first_person_store import FirstPersonStore  # noqa: E402
@@ -188,6 +190,12 @@ def create_live_app() -> FastAPI:
         standard_graph=graph,
         deep_graph=graph,
         telemetry_sink=SimpleNamespace(client=db, log_query_trace=AsyncMock()),
+        # Why (fixture): the real ServiceContainer always owns a compliance_logger and the
+        # erasure route refuses "completed" without its pseudonymize_user scrub (fail closed).
+        # Use the real logger, pointed at a throwaway directory inside this disposable container.
+        compliance_logger=ComplianceLogger(
+            audit_dir=Path(tempfile.mkdtemp(prefix="seeker-audit-"))
+        ),
     )
     # Routes may import get_container before this fixture is configured.
     # Populate the singleton so those imports also use the disposable services.

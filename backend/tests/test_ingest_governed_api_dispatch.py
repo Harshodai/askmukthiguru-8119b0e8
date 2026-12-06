@@ -102,6 +102,33 @@ async def test_governed_youtube_refuses_missing_explicit_auth_tenant(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_image_url_ingest_refuses_503_without_isolated_egress(monkeypatch):
+    """Fail closed: with no EGRESS_ROLE / attested gateway an image URL is never dispatched."""
+    from tasks.ingest_tasks import orchestrate_ingestion
+
+    monkeypatch.setattr(settings, "egress_role", "")
+    monkeypatch.setattr(settings, "egress_gateway_url", "")
+    monkeypatch.setattr(ingest_api, "is_valid_youtube_url", lambda url: False)
+    monkeypatch.setattr(ingest_api, "is_image_url", lambda url: url.endswith(".png"))
+    monkeypatch.setattr("ingest.pipeline.is_url_safe", lambda _url: True)
+    monkeypatch.setattr("services.web_search_guardrails.check_url_safety", lambda _url: (True, ""))
+    dispatched = []
+    monkeypatch.setattr(orchestrate_ingestion, "apply_async", lambda **kw: dispatched.append(kw))
+
+    with pytest.raises(HTTPException) as exc:
+        await ingest_api.ingest_endpoint(
+            _request(),
+            ingest_api.IngestRequest(url="https://example.org/image.png"),
+            BackgroundTasks(),
+            user={"is_superuser": True, "tenant_id": "tenant-a"},
+            container=SimpleNamespace(supabase_client=None),
+            _tenant="tenant-a",
+        )
+    assert exc.value.status_code == 503
+    assert dispatched == []
+
+
+@pytest.mark.asyncio
 async def test_disabled_governed_intake_keeps_legacy_and_image_dispatch(monkeypatch):
     from tasks.ingest_tasks import ingest_playlist, orchestrate_ingestion
 
@@ -111,6 +138,13 @@ async def test_disabled_governed_intake_keeps_legacy_and_image_dispatch(monkeypa
     monkeypatch.setattr("ingest.pipeline.is_url_safe", lambda _url: True)
     monkeypatch.setattr("services.web_search_guardrails.check_url_safety", lambda _url: (True, ""))
     monkeypatch.setattr("ingest.youtube_loader.is_playlist_url", lambda url: "playlist" in url)
+    # Image-URL ingestion now refuses unless the egress boundary is attested (M2, correct
+    # fail-closed behaviour; see the 503 test below). UNIT-TEST STUB of the attestation gate
+    # only so this test can keep covering dispatch; it is not egress proof.
+    monkeypatch.setattr(
+        "ingestion.web_ingest_pipeline._require_isolated_egress",
+        lambda: "http://egress-gateway:3128",
+    )
 
     playlist_call, video_calls = {}, []
     monkeypatch.setattr(

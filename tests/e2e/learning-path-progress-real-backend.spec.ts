@@ -102,7 +102,10 @@ test('learner progress persists after reload and disappears when memory consent 
     });
     expect(revoked.ok()).toBe(true);
     await page.getByRole('button', { name: /refresh source availability/i }).tap();
-    await expect(page.getByText('0 of 2 teachings complete')).toBeVisible();
+    // Why (stale spec, UI is right): d0b22e50a deliberately hides the count while
+    // consent is off (src/test/LearningPaths.test.tsx asserts it); a "0 of 2"
+    // would falsely read as "you completed nothing" rather than "not stored".
+    await expect(page.getByText(/teachings complete/i)).toHaveCount(0);
     await expect(page.getByText(/turn on memory consent to save learning progress/i)).toBeVisible();
     await expect(page.getByRole('button', { name: /mark teaching complete/i }).first()).toBeDisabled();
     const replay = await page.request.post(progressUrl, {

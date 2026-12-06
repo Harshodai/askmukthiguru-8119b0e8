@@ -477,8 +477,15 @@ class FirstPersonContextStore:
             entry = contract.get(self._collection)
             if entry is not None:
                 return bool(getattr(entry, "frozen_legacy_pnk_only", True))
-        except Exception:
-            pass
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+            # Why: an unreadable serving (RuntimeError = FirstPersonServingContractError) contract falls back to the name prefix,
+            # but visibly (silent swallow forbidden in first_person*): a corrupt
+            # contract should show in logs, not quietly change the scope rule.
+            logger.warning(
+                "Serving contract unreadable for %s (%s); using collection-name prefix",
+                self._collection,
+                type(exc).__name__,
+            )
         return self._collection.startswith("first_person")
 
     def _assert_collection_scope(

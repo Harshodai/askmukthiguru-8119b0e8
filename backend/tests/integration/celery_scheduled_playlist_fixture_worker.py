@@ -145,6 +145,12 @@ def _install_caption_and_embedding_fixtures() -> None:
         ]
 
     youtube_loader.fetch_timed_youtube_captions = timed_captions
+    # Why (fixture, production gate untouched): M2's attestation gate rightly refuses
+    # YouTube work without a real egress gateway. This journey never touches YouTube
+    # (captions/playlist are substituted above), and the worker's entrypoint already
+    # pins every endpoint to this Compose project, so only the gate *call* is stubbed
+    # here -- same pattern as celery_caption_fixture_worker.py.
+    youtube_loader._require_youtube_egress = lambda: None
 
     class FixtureEmbeddingService:
         def encode_single(self, _text: str) -> list[float]:

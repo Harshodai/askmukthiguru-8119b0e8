@@ -144,7 +144,11 @@ async def test_doctrine_service(mock_supabase):
 
 @patch("tasks.ingest_tasks.orchestrate_ingestion")
 @patch("ingest.youtube_loader.get_playlist_video_urls")
-def test_ingest_playlist_chord(mock_get_urls, mock_orchestrate, mock_supabase):
+def test_ingest_playlist_chord(mock_get_urls, mock_orchestrate, mock_supabase, monkeypatch):
+    # Unit stub of the M2 YouTube egress gate (fails closed without an isolated gateway);
+    # this test covers chord fan-out only and is NOT egress proof. The gate itself is
+    # covered by the egress tests.
+    monkeypatch.setattr("ingest.youtube_loader._require_youtube_egress", lambda: None)
     mock_get_urls.return_value = [
         {"url": "https://youtube.com/watch?v=v1", "title": "Video 1"},
         {"url": "https://youtube.com/watch?v=v2", "title": "Video 2"},
@@ -566,9 +570,7 @@ async def test_run_chunks_persists_a_rejection_with_a_real_tier(monkeypatch):
     assert rows[0]["chunk_index"] == 0
     assert rows[0]["reason"] == "junk"
     assert rows[0]["matched_span"] == "bad text"
-    assert rows[0]["point_id"] == str(
-        uuid.uuid5(uuid.NAMESPACE_URL, "https://x/watch?v=a_0_0")
-    )
+    assert rows[0]["point_id"] == str(uuid.uuid5(uuid.NAMESPACE_URL, "https://x/watch?v=a_0_0"))
 
 
 @pytest.mark.asyncio

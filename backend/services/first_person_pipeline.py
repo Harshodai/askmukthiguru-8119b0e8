@@ -1434,8 +1434,8 @@ async def _relevance_select_jev_async(
             "X-Title": settings.openrouter_x_title,
         }
         client_kwargs: dict[str, Any] = {}
-        egress_role = os.environ.get("EGRESS_ROLE", "").strip()
-        gateway_url = os.environ.get("EGRESS_GATEWAY_URL", "").strip()
+        egress_role = (settings.egress_role or "").strip()
+        gateway_url = (settings.egress_gateway_url or "").strip()
         if egress_role or gateway_url:
             from services.egress_attestation import EgressAttestationError, require_gateway_url
             from services.egress_gateway_client import EgressGatewayUnavailable, httpx_proxy_kwargs

@@ -133,10 +133,7 @@ const PrivacyPage = () => {
               <h2>{t('privacy.aiDisclosure')}</h2>
               <p>{t('privacy.aiDisclosureText')}</p>
               <p>
-                {t(
-                  'privacy.aiBoundariesNote',
-                  'Where recorded discourse passages are available, verbatim excerpts appear with their source links separately from assistant-authored reflections. AskMukthiGuru does not invent quotes and is not officially affiliated with or endorsed by Sri Preethaji, Sri Krishnaji, or Ekam.',
-                )}
+                {t('privacy.aiBoundariesNote')}
               </p>
               <p>
                 {t(

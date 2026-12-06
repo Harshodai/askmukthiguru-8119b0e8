@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 from qdrant_client.models import (
     Distance,
     FieldCondition,
@@ -26,6 +27,16 @@ from qdrant_client.models import (
 
 GOVERNED_QDRANT_PREFIX = "governed_evidence_"
 
+# Why: a missing/unreachable collection is the only expected failure when probing
+# its config; naming the Qdrant client's error families (not ``except Exception``)
+# keeps the exception ratchet honest and lets real bugs surface.
+_QDRANT_PROBE_ERRORS: tuple[type[BaseException], ...] = (
+    UnexpectedResponse,
+    ResponseHandlingException,
+    OSError,
+    ValueError,
+)
+
 
 def governed_collection_name() -> str:
     """Single source of truth for the governed Qdrant reader/writer collection (OPEN-ENG-19)."""
@@ -38,10 +49,12 @@ def has_sparse_vector_config(qdrant: Any, collection: str) -> bool:
     """Return True when Qdrant reports a ``passage_sparse`` vector config on ``collection``."""
     try:
         info = qdrant.get_collection(collection)
-    except Exception:
+    except _QDRANT_PROBE_ERRORS:
         return False
-    config = getattr(info, "config", None)
-    params = getattr(config, "params", None)
+    # Why not "config": scripts/guards/config_lint.py treats a variable named
+    # config as the settings object, so this Qdrant info attribute is named differently.
+    collection_cfg = getattr(info, "config", None)
+    params = getattr(collection_cfg, "params", None)
     sparse_cfg = getattr(params, "sparse_vectors", None)
     return isinstance(sparse_cfg, dict) and "passage_sparse" in sparse_cfg
 
@@ -63,10 +76,10 @@ def _collection_dense_dimension(qdrant: Any, collection: str) -> int | None:
     """Return configured dense vector size when Qdrant reports an explicit integer dimension."""
     try:
         info = qdrant.get_collection(collection)
-    except Exception:
+    except _QDRANT_PROBE_ERRORS:
         return None
-    config = getattr(info, "config", None)
-    params = getattr(config, "params", None)
+    collection_cfg = getattr(info, "config", None)
+    params = getattr(collection_cfg, "params", None)
     vectors = getattr(params, "vectors", None)
     if isinstance(vectors, dict):
         vp = vectors.get("passage_dense") or vectors.get("dense")

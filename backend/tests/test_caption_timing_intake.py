@@ -38,7 +38,9 @@ def test_source_loader_preserves_manual_caption_timing(monkeypatch):
     api = Mock()
     api.list.return_value = listing
     monkeypatch.setattr(youtube_loader, "_apply_proxy", lambda: None)
-    monkeypatch.setattr("youtube_transcript_api.YouTubeTranscriptApi", lambda: api)
+    # Since M2 the loader builds the client through the egress gateway builder, which
+    # refuses when no gateway is configured; stub the builder (unit test, not egress proof).
+    monkeypatch.setattr(youtube_loader, "_build_youtube_transcript_api", lambda *_a, **_k: api)
 
     language, actual = fetch_timed_youtube_captions("synthetic01", allow_auto=False)
 
@@ -81,7 +83,9 @@ def test_source_loader_rejections_keep_recoverable_rounded_coordinates(
     api = Mock()
     api.list.return_value = listing
     monkeypatch.setattr(youtube_loader, "_apply_proxy", lambda: None)
-    monkeypatch.setattr("youtube_transcript_api.YouTubeTranscriptApi", lambda: api)
+    # Since M2 the loader builds the client through the egress gateway builder, which
+    # refuses when no gateway is configured; stub the builder (unit test, not egress proof).
+    monkeypatch.setattr(youtube_loader, "_build_youtube_transcript_api", lambda *_a, **_k: api)
 
     with pytest.raises(CaptionTimingIntakeError) as exc:
         fetch_timed_youtube_captions("synthetic01", allow_auto=False)
