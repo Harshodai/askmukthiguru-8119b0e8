@@ -1,6 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
-import EditorialWorkbenchPage from "@/admin/pages/EditorialWorkbenchPage";
+import EditorialWorkbenchPage, {
+  RENDER_POLL_INITIAL_INTERVAL_MS,
+  RENDER_POLL_MAX_ATTEMPTS,
+  RENDER_POLL_MAX_INTERVAL_MS,
+  WORKBENCH_EVIDENCE_IDLE_TTL_MS,
+} from "@/admin/pages/EditorialWorkbenchPage";
 
 const mockFetchWithAuth = vi.fn();
 const mockFetchWithAuthResponse = vi.fn();
@@ -20,6 +25,109 @@ vi.mock("@/admin/lib/api", () => ({
 describe("EditorialWorkbenchPage research selection, revision visibility, and export controls", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("withdraws idle workbench evidence and recovers focus onto the alert", async () => {
+    vi.useFakeTimers();
+    mockFetchWithAuth.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/research") {
+        return {
+          dossier_id: "dos-idle",
+          topic: "Stillness",
+          existing_coverage_count: 1,
+          teacher_coverage: { preethaji: 1 },
+          source_type_coverage: { video: 1 },
+          underexplored_angles: [],
+          evidence_items: [{
+            evidence_id: "ev-idle-1",
+            source_title: "Idle Talk",
+            source_url: "https://example.invalid/idle",
+            source_type: "video",
+            teacher_id: "preethaji",
+            text: "Sensitive idle excerpt.",
+          }],
+        };
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+    render(<EditorialWorkbenchPage />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /build research dossier/i })); });
+    const useBtn = screen.getByRole("button", { name: /use in script/i });
+    useBtn.focus();
+    expect(document.activeElement).toBe(useBtn);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(WORKBENCH_EVIDENCE_IDLE_TTL_MS); });
+    expect(screen.queryByText(/Sensitive idle excerpt/)).not.toBeInTheDocument();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/cleared after inactivity/i);
+    expect(document.activeElement).toBe(alert);
+  });
+
+  it("bounds render status polling and allows manual retry after timeout", async () => {
+    vi.useFakeTimers();
+    let renderGets = 0;
+    mockFetchWithAuth.mockImplementation(async (path: string) => {
+      if (path === "/api/editorial/projects") {
+        return {
+          projects: [{
+            project_id: "proj-poll",
+            title: "Poll Project",
+            topic: "Stillness",
+            status: "approved",
+            script_evidence_status: "eligible",
+            approved_script_id: "scr-1",
+            script: {
+              script_id: "scr-1",
+              blocks: [{ block_id: "b1", block_type: "exact_quote", text: "Quote", teacher_attributed: "preethaji", evidence_ids: ["ev-1"] }],
+              verification: { passed: true, unsupported_count: 0, misattributed_count: 0, quote_mismatch_count: 0, summary: "Verified" },
+            },
+          }],
+        };
+      }
+      if (path === "/api/editorial/projects/proj-poll/renders") {
+        renderGets += 1;
+        return {
+          renders: [{
+            id: "job-poll",
+            script_id: "scr-1",
+            evidence_id: "ev-1",
+            job_kind: "single",
+            state: renderGets > RENDER_POLL_MAX_ATTEMPTS + 1 ? "completed" : "rendering",
+          }],
+        };
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+
+    render(<EditorialWorkbenchPage />);
+    await act(async () => { await Promise.resolve(); });
+    const scriptTab = screen.getByRole("tab", { name: /script & fact-check/i });
+    await act(async () => {
+      fireEvent.mouseDown(scriptTab, { button: 0 });
+      fireEvent.click(scriptTab);
+    });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /load projects/i })); });
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText(/choose an editorial project/i), { target: { value: "proj-poll" } });
+    });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /refresh renders/i })); });
+    expect(renderGets).toBe(1);
+
+    // Advance well beyond max attempts/deadline and verify polling stops bounded.
+    for (let i = 0; i < 20; i += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(RENDER_POLL_MAX_INTERVAL_MS + RENDER_POLL_INITIAL_INTERVAL_MS); });
+    }
+    expect(renderGets).toBeLessThanOrEqual(RENDER_POLL_MAX_ATTEMPTS + 1);
+    const timeoutBanner = screen.getByTestId("render-poll-timeout");
+    expect(timeoutBanner).toBeVisible();
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /retry status check/i })); });
+    expect(screen.queryByTestId("render-poll-timeout")).not.toBeInTheDocument();
   });
 
   it("prepares a retreat draft using the existing governed project workflow", async () => {

@@ -111,13 +111,13 @@ export const SourcePlatformBadge: React.FC<SourcePlatformBadgeProps> = ({
     return (
       <span
         className={cn(
-          'inline-flex items-center gap-1.5 rounded-full border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400 font-medium select-none shadow-2xs transition-colors',
+          'inline-flex items-center gap-1.5 rounded-full border border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400 font-medium select-none shadow-2xs transition-colors',
           size === 'sm' ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-xs',
           className
         )}
         title={channelName ? `YouTube · ${channelName}` : 'Recorded Discourse on YouTube'}
       >
-        <Youtube className={cn('shrink-0 text-red-600 dark:text-red-400', size === 'sm' ? 'w-3 h-3' : 'w-3.5 h-3.5')} />
+        <Youtube className={cn('shrink-0 text-red-700 dark:text-red-400', size === 'sm' ? 'w-3 h-3' : 'w-3.5 h-3.5')} />
         <span className="font-semibold">YouTube</span>
         {showTimestamp && timeLabel && (
           <>

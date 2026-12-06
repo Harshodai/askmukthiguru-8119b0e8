@@ -3052,8 +3052,18 @@
         "moveUp": "Move up",
         "remove": "Remove session",
         "addSession": "Add session",
-        "save": "Save program"
-      }
+        "save": "Save program",
+        "unauthorized": "Session expired. Please sign in again to access this program.",
+        "forbidden": "You do not have permission to access or save this program.",
+        "notFound": "This project or program was not found.",
+        "conflict": "The program changed elsewhere. Load the program again before saving.",
+        "validationError": "Some session details or evidence IDs are invalid or unavailable.",
+        "excerptsExpired": "Displayed teaching excerpts expired. Load program again to verify current evidence access.",
+        "viewExpired": "This program plan view expired due to inactivity. Load the program again to continue."
+      },
+      "evidenceWithdrawnIdle": "Displayed evidence was cleared after inactivity. Re-run research or reload projects to verify current evidence access.",
+      "renderPollTimeout": "Automatic render status polling stopped after reaching the check limit. Check again manually to refresh.",
+      "retryRenderStatus": "Retry status check"
     }
   }
 }

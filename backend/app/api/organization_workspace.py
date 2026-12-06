@@ -156,9 +156,13 @@ def _issue_evidence_view_token(scope: WorkspaceScope, evidence: Any) -> str | No
         source_id = row.get("source_id")
         source_version = row.get("source_version")
         content_hash = row.get("content_hash")
-        if not all(
-            isinstance(v, str) and 0 < len(v) <= 256
-            for v in (evidence_id, source_id, source_version)
+        if not (
+            isinstance(evidence_id, str)
+            and 0 < len(evidence_id) <= 256
+            and isinstance(source_id, str)
+            and 0 < len(source_id) <= 256
+            and isinstance(source_version, str)
+            and 0 < len(source_version) <= 256
         ):
             raise EvidenceGovernanceUnavailable("Evidence view is missing stable identity")
         if not isinstance(content_hash, str) or not 0 < len(content_hash) <= 128:

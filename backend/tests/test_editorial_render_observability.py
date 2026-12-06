@@ -131,6 +131,7 @@ def test_preview_policy_rechecks_source_without_reading_media(monkeypatch, kind,
 @pytest.mark.asyncio
 async def test_preview_authorization_endpoint_is_scoped_and_no_store(monkeypatch):
     from uuid import uuid4
+
     from app.api import editorial
 
     project_id, job_id = uuid4(), uuid4()

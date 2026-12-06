@@ -187,9 +187,9 @@ describe("ResearchWorkspacePanel", () => {
     expect(screen.getByText(/Old excerpt/)).toBeVisible();
     fireEvent.change(screen.getByLabelText("Evidence ID"), { target: { value: "new-evidence" } });
     fireEvent.click(screen.getByRole("button", { name: /add evidence/i }));
-    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections/c1/items", {
-      method: "POST", headers: H, body: JSON.stringify({ kind: "evidence", evidence_id: "new-evidence" }),
-    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections/c1/items", expect.objectContaining({
+      method: "POST", headers: H, body: JSON.stringify({ kind: "evidence", evidence_id: "new-evidence" }), signal: expect.any(AbortSignal),
+    }));
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     expect(screen.queryByText(/Old excerpt/)).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(/view expired/i);
@@ -218,7 +218,7 @@ describe("ResearchWorkspacePanel", () => {
     await screen.findByText(/shared text/);
     expect(screen.getByText(/only two/)).toBeInTheDocument();
     expect(screen.getByText(/Withdrawn or changed: 1/)).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections", { headers: H });
+    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections", expect.objectContaining({ headers: H, signal: expect.any(AbortSignal) }));
     const comparisonCall = fetchMock.mock.calls.find(([path]) => path === "/api/editorial/comparisons")!;
     expect(JSON.parse(comparisonCall[1].body).sets).toEqual([
       { label: "One", collection_id: "c1" }, { label: "Two", collection_id: "c2" }]);
@@ -238,7 +238,7 @@ describe("ResearchWorkspacePanel", () => {
     fireEvent.change(screen.getByLabelText("Evidence ID"), { target: { value: " e9 " } });
     fireEvent.click(screen.getByRole("button", { name: /add evidence/i }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections/c1/items",
-      { method: "POST", headers: H, body: JSON.stringify({ kind: "evidence", evidence_id: "e9" }) }));
+      expect.objectContaining({ method: "POST", headers: H, body: JSON.stringify({ kind: "evidence", evidence_id: "e9" }), signal: expect.any(AbortSignal) })));
   });
 
   it("ignores a completed write after the user switches organizations", async () => {
@@ -258,11 +258,12 @@ describe("ResearchWorkspacePanel", () => {
     const { rerender } = render(<ResearchWorkspacePanel organizationId={ORG} canWrite />);
     fireEvent.change(screen.getByLabelText("Collection name"), { target: { value: "First organization draft" } });
     fireEvent.click(screen.getByRole("button", { name: /create collection/i }));
-    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections", {
+    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/collections", expect.objectContaining({
       method: "POST",
       headers: H,
       body: JSON.stringify({ name: "First organization draft" }),
-    });
+      signal: expect.any(AbortSignal),
+    }));
 
     rerender(<ResearchWorkspacePanel organizationId={secondOrg} canWrite />);
     expect(screen.getByLabelText("Collection name")).toHaveValue("");
@@ -298,10 +299,32 @@ describe("ResearchWorkspacePanel", () => {
     expect(screen.queryByText("Source: Private excerpt")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Private collection" })).not.toBeInTheDocument();
   });
+
+  it("prunes deleted collection selections when collections reload", async () => {
+    fetchMock
+      .mockResolvedValueOnce({ collections: [
+        { id: "c1", name: "One", description: "", item_count: 1 },
+        { id: "c2", name: "Two", description: "", item_count: 1 },
+      ] })
+      .mockResolvedValueOnce({ collections: [
+        { id: "c1", name: "One", description: "", item_count: 1 },
+      ] });
+    render(<ResearchWorkspacePanel organizationId={ORG} canWrite={false} />);
+    fireEvent.click(screen.getByRole("button", { name: /load collections/i }));
+    fireEvent.click(await screen.findByLabelText("One"));
+    fireEvent.click(screen.getByLabelText("Two"));
+    const compareBtn = screen.getByRole("button", { name: /compare selected/i });
+    expect(compareBtn).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /load collections/i }));
+    await waitFor(() => expect(screen.queryByLabelText("Two")).not.toBeInTheDocument());
+    expect(compareBtn).toBeDisabled();
+  });
 });
 
 describe("ProgramPlanPanel", () => {
   beforeEach(() => { fetchMock.mockReset(); });
+  afterEach(() => { vi.useRealTimers(); });
 
   it("cannot replace an existing plan until a load succeeds", async () => {
     fetchMock.mockRejectedValueOnce(new Error("Temporary failure"))
@@ -330,9 +353,66 @@ describe("ProgramPlanPanel", () => {
     await screen.findByText(/live text/);
     expect(screen.getByText(/withdrawn or no longer eligible/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /save program/i }));
-    await waitFor(() => expect(fetchMock).toHaveBeenLastCalledWith("/api/editorial/projects/p1/program", {
+    await waitFor(() => expect(fetchMock).toHaveBeenLastCalledWith("/api/editorial/projects/p1/program", expect.objectContaining({
       headers: H, method: "PUT",
-      body: JSON.stringify({ sessions: [{ session_id: "s1", title: "Opening", notes: "Keep the facilitator notes.", evidence_ids: ["e1", "e2"] }] }) }));
+      body: JSON.stringify({ sessions: [{ session_id: "s1", title: "Opening", notes: "Keep the facilitator notes.", evidence_ids: ["e1", "e2"] }] }),
+      signal: expect.any(AbortSignal),
+    })));
+  });
+
+  it("handles 401/403/404/409/422 errors, aborts on unmount, and clears idle drafts while recovering focus", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => ({
+      program: { sessions: [{ session_id: "s1", title: "Opening", notes: "", teachings: [{ evidence_id: "e1", status: "available", source_title: "S", text: "Live teaching" }] }] },
+    }));
+    const view = render(<ProgramPlanPanel projectId="p1" organizationId={ORG} canWrite />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /load program/i })); });
+    const titleInput = screen.getByLabelText(/session title/i);
+    titleInput.focus();
+    expect(document.activeElement).toBe(titleInput);
+
+    // Editing extends idle deadline while excerpts expire at the 30s ceiling.
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    fireEvent.change(titleInput, { target: { value: "Edited opening" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+    expect(screen.queryByText(/Live teaching/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/session title/i)).toHaveValue("Edited opening");
+    expect(screen.getByRole("alert")).toHaveTextContent(/excerpts expired/i);
+
+    // Idle expiry clears drafts and moves focus from the removed input onto the alert.
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.queryByLabelText(/session title/i)).not.toBeInTheDocument();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/expired due to inactivity/i);
+    expect(document.activeElement).toBe(alert);
+
+    // 409 conflict keeps drafts disabled until reloaded; 403 clears drafts.
+    fetchMock.mockResolvedValueOnce({
+      program: { sessions: [{ session_id: "s1", title: "Opening", notes: "", teachings: [] }] },
+    });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /load program/i })); });
+    const conflictErr = Object.assign(new Error("API error: 409 Conflict"), { status: 409 });
+    fetchMock.mockRejectedValueOnce(conflictErr);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /save program/i })); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/i);
+    expect(screen.getByRole("button", { name: /save program/i })).toBeDisabled();
+
+    const forbiddenErr = Object.assign(new Error("Admin access denied"), { status: 403 });
+    fetchMock.mockRejectedValueOnce(forbiddenErr);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /load program/i })); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/permission/i);
+    expect(screen.queryByLabelText(/session title/i)).not.toBeInTheDocument();
+
+    // Unmount aborts an in-flight request.
+    let capturedSignal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce((_u: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise(() => {});
+    });
+    fireEvent.click(screen.getByRole("button", { name: /load program/i }));
+    expect(capturedSignal?.aborted).toBe(false);
+    view.unmount();
+    expect(capturedSignal?.aborted).toBe(true);
   });
 });
 
@@ -348,7 +428,8 @@ describe("organization project writes in the workbench", () => {
     fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: ORG } });
     fireEvent.change(screen.getByLabelText("Project title"), { target: { value: " Spring retreat " } });
     fireEvent.click(screen.getByRole("button", { name: /create project/i }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/editorial/projects", {
-      method: "POST", headers: H, body: JSON.stringify({ title: "Spring retreat", topic: "Spring retreat" }) }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/editorial/projects", expect.objectContaining({
+      method: "POST", headers: H, body: JSON.stringify({ title: "Spring retreat", topic: "Spring retreat" }), signal: expect.any(AbortSignal),
+    })));
   });
 });

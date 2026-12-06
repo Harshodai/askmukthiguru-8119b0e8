@@ -2556,6 +2556,16 @@
   "editorial.workspace.program.moveUp": "c66feb5eb8f2",
   "editorial.workspace.program.remove": "21dddb48eec4",
   "editorial.workspace.program.addSession": "1685c9321690",
-  "editorial.workspace.program.save": "049c7d6bd044"
+  "editorial.workspace.program.save": "049c7d6bd044",
+  "editorial.workspace.program.unauthorized": "045234490845",
+  "editorial.workspace.program.forbidden": "13f13e70e6c2",
+  "editorial.workspace.program.notFound": "b3fc11e5479d",
+  "editorial.workspace.program.conflict": "c7f6f4669740",
+  "editorial.workspace.program.validationError": "a603058f9a47",
+  "editorial.workspace.program.excerptsExpired": "a6631342c747",
+  "editorial.workspace.program.viewExpired": "3d38ade82104",
+  "editorial.workspace.evidenceWithdrawnIdle": "dad7abd4baf2",
+  "editorial.workspace.renderPollTimeout": "863e5be9d948",
+  "editorial.workspace.retryRenderStatus": "791a61ea0a1a"
  }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BookOpen, CheckCircle2, FileSearch, FileText, Lightbulb, ShieldAlert, Sparkles } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -123,6 +123,17 @@ interface EditorialProject {
   outline?: { outline_id: string; sections: OutlineSectionSummary[] } | null;
 }
 
+export const WORKBENCH_EVIDENCE_IDLE_TTL_MS = 120_000;
+export const RENDER_POLL_INITIAL_INTERVAL_MS = 1_000;
+export const RENDER_POLL_MAX_INTERVAL_MS = 8_000;
+export const RENDER_POLL_MAX_ATTEMPTS = 12;
+export const RENDER_POLL_DEADLINE_MS = 60_000;
+const RENDER_POLL_REQUEST_TIMEOUT_MS = 10_000;
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
 function safeResearchSource(url: string): string | null {
   try {
     const parsed = new URL(url);
@@ -161,15 +172,50 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   const dossierDownloadGeneration = useRef(0);
   const renderDownloadGeneration = useRef(0);
   const renderDownloadPending = useRef(false);
+  const activeControllers = useRef<Set<AbortController>>(new Set());
+  const dossierDownloadController = useRef<AbortController | null>(null);
+  const renderDownloadController = useRef<AbortController | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  const evidenceAreaRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusToError = useRef(false);
+  const [idleExpiresAt, setIdleExpiresAt] = useState<number | null>(null);
+  const [renderPollTimedOut, setRenderPollTimedOut] = useState(false);
+  const [renderPollNonce, setRenderPollNonce] = useState(0);
+
+  const registerController = useCallback((controller: AbortController) => {
+    activeControllers.current.add(controller);
+    return () => {
+      activeControllers.current.delete(controller);
+    };
+  }, []);
+
+  const abortAllRequests = useCallback(() => {
+    dossierDownloadController.current?.abort();
+    dossierDownloadController.current = null;
+    renderDownloadController.current?.abort();
+    renderDownloadController.current = null;
+    for (const controller of activeControllers.current) {
+      controller.abort();
+    }
+    activeControllers.current.clear();
+  }, []);
+
   useEffect(() => {
     renderDownloadGeneration.current += 1;
+    renderDownloadController.current?.abort();
+    renderDownloadController.current = null;
+    setRenderPollTimedOut(false);
     if (renderDownloadPending.current) {
       renderDownloadPending.current = false;
       setLoading(false);
     }
   }, [activeProject?.project_id]);
-  useEffect(() => () => { renderDownloadGeneration.current += 1; }, []);
-  useEffect(() => { dossierDownloadGeneration.current += 1; }, [activeProject?.project_id]);
+  useEffect(() => () => { renderDownloadGeneration.current += 1; abortAllRequests(); }, [abortAllRequests]);
+  useEffect(() => {
+    dossierDownloadGeneration.current += 1;
+    dossierDownloadController.current?.abort();
+    dossierDownloadController.current = null;
+  }, [activeProject?.project_id]);
   useEffect(() => () => { dossierDownloadGeneration.current += 1; }, []);
   const [approvalNotes, setApprovalNotes] = useState("");
   const [projects, setProjects] = useState<EditorialProject[]>([]);
@@ -180,13 +226,31 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   useEffect(() => { onBusyChange(loading); }, [loading, onBusyChange]);
   const [error, setError] = useState<string | null>(null);
 
+  const hasDisplayedEvidence = Boolean(
+    dossier || activeProject?.dossier || activeProject?.script || factCheck || renders.length > 0,
+  );
+
+  const touchEvidenceActivity = useCallback(() => {
+    setIdleExpiresAt(Date.now() + WORKBENCH_EVIDENCE_IDLE_TTL_MS);
+  }, []);
+
+  useEffect(() => {
+    if (error && pendingFocusToError.current && errorRef.current) {
+      pendingFocusToError.current = false;
+      errorRef.current.focus({ preventScroll: true });
+    }
+  }, [error]);
+
   const runResearch = async () => {
     const selectionGeneration = ++evidenceSelectionGeneration.current;
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
     try {
       const res = await fetchWithAuth<DossierResponse>("/api/editorial/research", {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({
           topic,
           objective,
@@ -194,8 +258,10 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
           max_evidence: 15,
         }),
       });
+      if (controller.signal.aborted) return;
       setDossier(res);
       setSavedDossier(false);
+      touchEvidenceActivity();
       if (res.lane_errors && res.lane_errors.length > 0) {
         setError(`Some evidence lanes failed: ${res.lane_errors.join("; ")}`);
       }
@@ -203,24 +269,32 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
         setSelectedEvidenceId(res.evidence_items[0].evidence_id);
       }
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Failed to generate research dossier");
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
   const loadOpportunities = async () => {
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
     try {
       const res = await fetchWithAuth<{ opportunities: OpportunityItem[] }>("/api/editorial/opportunities", {
         method: "POST",
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       setOpportunities(res.opportunities || []);
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Failed to load content opportunities");
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -230,6 +304,8 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       setError("Attributed teacher is required for an exact quote.");
       return;
     }
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
     try {
@@ -242,20 +318,27 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       };
       const res = await fetchWithAuth<FactCheckResponse>("/api/editorial/fact-check", {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({
           blocks: [block],
         }),
       });
+      if (controller.signal.aborted) return;
       setFactCheck(res);
+      touchEvidenceActivity();
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Fact-check failed");
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
   const createAndBuildProjectBrief = async (context?: { topic: string; objective: string; targetFormat: string }) => {
     const selectionGeneration = ++evidenceSelectionGeneration.current;
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
     try {
@@ -271,9 +354,11 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
         ? retreatAttempt.current.project
         : await fetchWithAuth<EditorialProject>("/api/editorial/projects", {
           method: "POST",
+          signal: controller.signal,
           body: JSON.stringify({ title: projectTopic, topic: projectTopic, objective: projectObjective,
             ...(context ? { target_format: context.targetFormat } : {}) }),
         });
+      if (controller.signal.aborted) return;
       if (context && retreatAttempt.current) { retreatAttempt.current.project = created; retreatAttempt.current.uncertain = false; }
       setActiveProject(created);
       setRenders([]);
@@ -282,13 +367,16 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       setProjects((current) => [created, ...current.filter((project) => project.project_id !== created.project_id)]);
       const researched = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/dossier`, {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({ topic: projectTopic, objective: projectObjective, teacher_scope: teacherScope || null, max_evidence: 15 }),
       });
+      if (controller.signal.aborted) return;
       setActiveProject(researched);
       if (researched.dossier) {
         const projectDossier = researched.dossier;
         setDossier(projectDossier);
         setSavedDossier(true);
+        touchEvidenceActivity();
         if (evidenceSelectionGeneration.current === selectionGeneration) {
           setSelectedEvidenceId((current) => projectDossier.evidence_items.some(
             (item) => item.evidence_id === current,
@@ -297,20 +385,27 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       }
       const briefed = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/brief`, {
         method: "POST",
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       setActiveProject(briefed);
       const outlined = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${created.project_id}/outline`, {
         method: "POST",
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       setActiveProject(outlined);
       setProjects((current) => current.map((project) =>
         project.project_id === outlined.project_id ? outlined : project
       ));
+      touchEvidenceActivity();
       if (context) setActiveTab("script");
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Failed to create editorial brief & outline");
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -335,17 +430,29 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   // so a reload or a failed run is resumed from what was already saved instead of starting over.
   const unfinishedRetreats = projects.filter((project) => project.target_format === "retreat_session" && !project.outline);
   const resumeRetreat = async (projectId: string) => {
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
     try {
-      await fetchWithAuth(`/api/editorial/projects/${encodeURIComponent(projectId)}/retreat/resume`, { method: "POST" });
-      const refreshed = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${encodeURIComponent(projectId)}`);
+      await fetchWithAuth(`/api/editorial/projects/${encodeURIComponent(projectId)}/retreat/resume`, {
+        method: "POST",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      const refreshed = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${encodeURIComponent(projectId)}`, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
       setActiveProject(refreshed);
       setProjects((current) => current.map((project) => project.project_id === refreshed.project_id ? refreshed : project));
+      touchEvidenceActivity();
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : t('editorial.retreat.resumeError', 'The draft could not be resumed. Try again.'));
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -356,6 +463,8 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       setError("Attributed teacher is required for an exact quote.");
       return;
     }
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
     try {
@@ -368,6 +477,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       };
       const updated = await fetchWithAuth<EditorialProject>(`/api/editorial/projects/${activeProject.project_id}/script`, {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({
           title: activeProject.title,
           topic: activeProject.topic,
@@ -375,6 +485,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
           ...(activeProject.script ? { expected_script_id: activeProject.script.script_id } : {}),
         }),
       });
+      if (controller.signal.aborted) return;
       setActiveProject(updated);
       setRenders([]);
       setPreviewRenderId(null);
@@ -382,33 +493,47 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       setProjects((current) => current.map((project) =>
         project.project_id === updated.project_id ? updated : project
       ));
+      touchEvidenceActivity();
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Failed to attach script");
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
   const loadProjects = async () => {
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
     try {
-      const result = await fetchWithAuth<{ projects: EditorialProject[] }>("/api/editorial/projects");
+      const result = await fetchWithAuth<{ projects: EditorialProject[] }>("/api/editorial/projects", {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
       setProjects(result.projects);
-      setActiveProject((current) => result.projects.find(
-        (project) => project.project_id === current?.project_id
-      ) ?? null);
+      const nextActive = result.projects.find(
+        (project) => project.project_id === activeProjectId,
+      ) ?? null;
+      setActiveProject(nextActive);
+      if (nextActive?.dossier || nextActive?.script) touchEvidenceActivity();
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setProjects((current) => current.map(withUnavailableScriptEvidence));
       setActiveProject((current) => current && withUnavailableScriptEvidence(current));
       setError(e instanceof Error ? e.message : "Failed to load editorial projects");
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
   const transitionProject = async (action: "approve" | "publish") => {
     if (!activeProject) return;
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
     try {
@@ -416,47 +541,65 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
         `/api/editorial/projects/${activeProject.project_id}/${action}`,
         {
           method: "POST",
+          signal: controller.signal,
           ...(action === "approve" ? { body: JSON.stringify({ script_id: activeProject.script?.script_id, notes: approvalNotes }) } : {}),
         },
       );
+      if (controller.signal.aborted) return;
       setActiveProject(updated);
       setProjects((current) => current.map((project) =>
         project.project_id === updated.project_id ? updated : project
       ));
       setApprovalNotes("");
+      touchEvidenceActivity();
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Editorial transition failed");
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
   const loadRenders = async (evidenceId?: string) => {
     if (!activeProject?.script) return;
     const path = `/api/editorial/projects/${activeProject.project_id}/renders`;
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
+    setRenderPollTimedOut(false);
     try {
       if (evidenceId) {
         await fetchWithAuth<EditorialRender>(path, {
           method: "POST",
+          signal: controller.signal,
           body: JSON.stringify({ script_id: activeProject.script.script_id, evidence_id: evidenceId }),
         });
       }
-      const result = await fetchWithAuth<{ renders: EditorialRender[] }>(path);
+      if (controller.signal.aborted) return;
+      const result = await fetchWithAuth<{ renders: EditorialRender[] }>(path, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setRenders(result.renders);
+      setRenderPollNonce((n) => n + 1);
+      touchEvidenceActivity();
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "The editorial renders could not be loaded");
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
   const queueSequenceRender = async () => {
     if (!activeProject?.script || sequenceDraft.length < 2) return;
     const path = `/api/editorial/projects/${activeProject.project_id}/renders`;
+    const controller = new AbortController();
+    const unregister = registerController(controller);
     setLoading(true);
     setError(null);
+    setRenderPollTimedOut(false);
     try {
       const segments = sequenceDraft.map((item, index) => {
         const start = item.start_time_ms.trim();
@@ -472,19 +615,27 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       });
       await fetchWithAuth<EditorialRender>(path, {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({ script_id: activeProject.script.script_id, segments }),
       });
-      const result = await fetchWithAuth<{ renders: EditorialRender[] }>(path);
+      if (controller.signal.aborted) return;
+      const result = await fetchWithAuth<{ renders: EditorialRender[] }>(path, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setRenders(result.renders);
+      setRenderPollNonce((n) => n + 1);
+      touchEvidenceActivity();
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "The multi-clip sequence render could not be queued");
     } finally {
-      setLoading(false);
+      unregister();
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
   const addBlockToSequence = (block: ScriptBlock) => {
     if (block.block_type !== "exact_quote" || block.evidence_ids.length !== 1) return;
+    touchEvidenceActivity();
     setSequenceDraft((current) => current.length >= 16 ? current : [
       ...current,
       {
@@ -497,6 +648,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   };
 
   const moveSequenceItem = (index: number, delta: -1 | 1) => {
+    touchEvidenceActivity();
     setSequenceDraft((current) => {
       const nextIndex = index + delta;
       if (nextIndex < 0 || nextIndex >= current.length) return current;
@@ -510,14 +662,17 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   const downloadRender = async (renderId: string) => {
     if (!activeProject) return;
     const generation = ++renderDownloadGeneration.current;
+    renderDownloadController.current?.abort();
+    const controller = new AbortController();
+    renderDownloadController.current = controller;
     renderDownloadPending.current = true;
     setLoading(true);
     setError(null);
     try {
       const path = `/api/editorial/projects/${activeProject.project_id}/renders/${renderId}/artifact`;
-      const response = await fetchWithAuthResponse(path);
+      const response = await fetchWithAuthResponse(path, { signal: controller.signal });
       const blob = await response.blob();
-      if (generation !== renderDownloadGeneration.current) return;
+      if (generation !== renderDownloadGeneration.current || controller.signal.aborted) return;
       const href = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = href;
@@ -525,9 +680,10 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
     } catch (e) {
-      if (generation !== renderDownloadGeneration.current) return;
+      if (generation !== renderDownloadGeneration.current || controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "The editorial artifact could not be downloaded");
     } finally {
+      if (renderDownloadController.current === controller) renderDownloadController.current = null;
       if (generation === renderDownloadGeneration.current) {
         renderDownloadPending.current = false;
         setLoading(false);
@@ -539,12 +695,17 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
     if (!activeProject || !savedDossier) return;
     const projectId = activeProject.project_id;
     const generation = ++dossierDownloadGeneration.current;
+    dossierDownloadController.current?.abort();
+    const controller = new AbortController();
+    dossierDownloadController.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const response = await fetchWithAuthResponse(`/api/editorial/projects/${projectId}/dossier/export`);
+      const response = await fetchWithAuthResponse(`/api/editorial/projects/${projectId}/dossier/export`, {
+        signal: controller.signal,
+      });
       const blob = await response.blob();
-      if (generation !== dossierDownloadGeneration.current) return;
+      if (generation !== dossierDownloadGeneration.current || controller.signal.aborted) return;
       const href = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = href;
@@ -552,23 +713,29 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
     } catch (e) {
-      if (generation !== dossierDownloadGeneration.current) return;
+      if (generation !== dossierDownloadGeneration.current || controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "The dossier could not be exported.");
-    } finally { if (generation === dossierDownloadGeneration.current) setLoading(false); }
+    } finally {
+      if (dossierDownloadController.current === controller) dossierDownloadController.current = null;
+      if (generation === dossierDownloadGeneration.current) setLoading(false);
+    }
   };
 
   const downloadCaptions = async (renderId: string, format: "vtt" | "srt" | "json" = "vtt") => {
     if (!activeProject) return;
     const generation = ++renderDownloadGeneration.current;
+    renderDownloadController.current?.abort();
+    const controller = new AbortController();
+    renderDownloadController.current = controller;
     renderDownloadPending.current = true;
     setLoading(true);
     setError(null);
     try {
       const suffix = format === "vtt" ? "" : `?format=${format}`;
       const path = `/api/editorial/projects/${activeProject.project_id}/renders/${renderId}/captions${suffix}`;
-      const response = await fetchWithAuthResponse(path);
+      const response = await fetchWithAuthResponse(path, { signal: controller.signal });
       const blob = await response.blob();
-      if (generation !== renderDownloadGeneration.current) return;
+      if (generation !== renderDownloadGeneration.current || controller.signal.aborted) return;
       const href = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = href;
@@ -576,9 +743,10 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
     } catch (e) {
-      if (generation !== renderDownloadGeneration.current) return;
+      if (generation !== renderDownloadGeneration.current || controller.signal.aborted || isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "The editorial captions could not be downloaded");
     } finally {
+      if (renderDownloadController.current === controller) renderDownloadController.current = null;
       if (generation === renderDownloadGeneration.current) {
         renderDownloadPending.current = false;
         setLoading(false);
@@ -594,14 +762,69 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   );
 
   useEffect(() => {
+    if (!hasDisplayedEvidence || idleExpiresAt === null || hasPendingRender) return;
+    const expire = () => {
+      if (Date.now() < idleExpiresAt) return;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      if (active && evidenceAreaRef.current?.contains(active)) {
+        pendingFocusToError.current = true;
+      }
+      evidenceSelectionGeneration.current += 1;
+      dossierDownloadGeneration.current += 1;
+      renderDownloadGeneration.current += 1;
+      abortAllRequests();
+      setLoading(false);
+      setDossier(null);
+      setSavedDossier(false);
+      setFactCheck(null);
+      setRenders([]);
+      setPreviewRenderId(null);
+      setSequenceDraft([]);
+      setActiveProject(null);
+      setProjects([]);
+      setScriptText("");
+      setSelectedEvidenceId("");
+      setAttributedTeacher("");
+      setRenderPollTimedOut(false);
+      setIdleExpiresAt(null);
+      setError(t(
+        "editorial.workspace.evidenceWithdrawnIdle",
+        "Displayed evidence was cleared after inactivity. Re-run research or reload projects to verify current evidence access.",
+      ));
+    };
+    const timer = window.setTimeout(expire, Math.max(0, idleExpiresAt - Date.now()));
+    document.addEventListener("visibilitychange", expire);
+    window.addEventListener("pageshow", expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expire);
+      window.removeEventListener("pageshow", expire);
+    };
+  }, [hasDisplayedEvidence, idleExpiresAt, hasPendingRender, abortAllRequests, t]);
+
+  useEffect(() => {
     if (!activeProjectId || !hasPendingRender) return;
     let cancelled = false;
     let activeRequest: AbortController | undefined;
-    let timer: number;
+    let timer: number | undefined;
+    let attempts = 0;
+    const deadlineAt = Date.now() + RENDER_POLL_DEADLINE_MS;
+    setRenderPollTimedOut(false);
+
     const poll = async () => {
+      if (cancelled) return;
+      if (attempts >= RENDER_POLL_MAX_ATTEMPTS || Date.now() >= deadlineAt) {
+        setRenderPollTimedOut(true);
+        return;
+      }
+      attempts += 1;
       const request = new AbortController();
       activeRequest = request;
-      const deadline = window.setTimeout(() => request.abort(), 10_000);
+      const requestTimeoutMs = Math.min(
+        RENDER_POLL_REQUEST_TIMEOUT_MS,
+        Math.max(250, deadlineAt - Date.now()),
+      );
+      const deadline = window.setTimeout(() => request.abort(), requestTimeoutMs);
       let keepPolling = true;
       try {
         const result = await fetchWithAuth<{ renders: EditorialRender[] }>(
@@ -613,26 +836,49 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
           keepPolling = result.renders.some(
             (render) => render.state === "queued" || render.state === "rendering",
           );
+          if (!keepPolling) {
+            setRenderPollTimedOut(false);
+            setIdleExpiresAt(Date.now() + WORKBENCH_EVIDENCE_IDLE_TTL_MS);
+          }
         }
-      } catch {
+      } catch (e) {
+        if (cancelled) return;
+        const status = e && typeof e === "object" && "status" in e ? (e as { status?: unknown }).status : null;
+        if (status === 401 || status === 403 || status === 404) {
+          keepPolling = false;
+          setError(e instanceof Error ? e.message : "The editorial renders could not be loaded");
+        }
         // Manual Refresh Renders remains available on transient errors.
       } finally {
         window.clearTimeout(deadline);
         activeRequest = undefined;
       }
-      if (!cancelled && keepPolling) timer = window.setTimeout(poll, 1000);
+      if (!cancelled && keepPolling) {
+        const nextDelay = Math.min(
+          RENDER_POLL_MAX_INTERVAL_MS,
+          Math.round(RENDER_POLL_INITIAL_INTERVAL_MS * Math.pow(1.5, attempts - 1)),
+        );
+        if (attempts >= RENDER_POLL_MAX_ATTEMPTS || Date.now() + nextDelay >= deadlineAt) {
+          setRenderPollTimedOut(true);
+        } else {
+          timer = window.setTimeout(poll, nextDelay);
+        }
+      }
     };
-    timer = window.setTimeout(poll, 1000);
+    timer = window.setTimeout(poll, RENDER_POLL_INITIAL_INTERVAL_MS);
     return () => {
       cancelled = true;
       activeRequest?.abort();
       window.clearTimeout(timer);
     };
-  }, [activeProjectId, hasPendingRender]);
+  }, [activeProjectId, hasPendingRender, renderPollNonce]);
 
 
   return (
-    <div className="space-y-6">
+    <div
+      className="space-y-6"
+      onInput={() => { if (hasDisplayedEvidence) touchEvidenceActivity(); }}
+    >
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Editorial Intelligence Workbench</h1>
         <p className="text-sm text-muted-foreground mt-1">
@@ -641,7 +887,12 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       </div>
 
       {error && (
-        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+        <div
+          ref={errorRef}
+          tabIndex={-1}
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive focus:outline-none"
+        >
           {error}
         </div>
       )}
@@ -670,12 +921,14 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
         </CardContent>
       </Card>
       <ResearchWorkspacePanel canWrite />
-      {activeProject && <ProgramPlanPanel projectId={activeProject.project_id} canWrite />}
+      {activeProject && <ProgramPlanPanel key={activeProject.project_id} projectId={activeProject.project_id} canWrite />}
 
+      <div ref={evidenceAreaRef}>
       <Tabs
         value={activeTab}
         onValueChange={(nextTab) => {
           setActiveTab(nextTab);
+          if (hasDisplayedEvidence) touchEvidenceActivity();
           if (nextTab === "opportunities") {
             void loadOpportunities();
           }
@@ -887,6 +1140,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
                       setActiveProject(project);
                       setDossier(project?.dossier ?? null);
                       setSavedDossier(project?.dossier_evidence_status === "saved_snapshot" || Boolean(project?.dossier));
+                      if (project?.dossier || project?.script) touchEvidenceActivity();
                       setSelectedEvidenceId(project?.dossier?.evidence_items[0]?.evidence_id ?? "");
                       setApprovalNotes("");
                       setRenders([]);
@@ -1028,6 +1282,29 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
                             </Button>
                           </div>
                         )}
+                        {renderPollTimedOut && hasPendingRender && (
+                          <div
+                            role="status"
+                            data-testid="render-poll-timeout"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+                          >
+                            <span>
+                              {t(
+                                "editorial.workspace.renderPollTimeout",
+                                "Automatic render status polling stopped after reaching the check limit. Check again manually to refresh.",
+                              )}
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={loading}
+                              onClick={() => void loadRenders()}
+                            >
+                              {t("editorial.workspace.retryRenderStatus", "Retry status check")}
+                            </Button>
+                          </div>
+                        )}
                         {renders.filter((render) => render.script_id === activeProject.script?.script_id).map((render) => (
                           <div key={render.id} className="rounded-md border p-2 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
@@ -1116,6 +1393,7 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
           </Card>
         </TabsContent>
       </Tabs>
+      </div>
     </div>
   );
 }
@@ -1146,8 +1424,56 @@ function OrganizationProjects({ organization }: { organization: OrganizationOpti
   const [project, setProject] = useState<OrganizationProjectDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [idleExpiresAt, setIdleExpiresAt] = useState<number | null>(null);
   const generation = useRef(0);
-  useEffect(() => () => { generation.current += 1; }, []);
+  const activeController = useRef<AbortController | null>(null);
+  const alertRef = useRef<HTMLParagraphElement | null>(null);
+  const projectAreaRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusToError = useRef(false);
+
+  useEffect(() => () => {
+    generation.current += 1;
+    activeController.current?.abort();
+    activeController.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (error && pendingFocusToError.current && alertRef.current) {
+      pendingFocusToError.current = false;
+      alertRef.current.focus({ preventScroll: true });
+    }
+  }, [error]);
+
+  useEffect(() => {
+    if ((!project && projects.length === 0) || idleExpiresAt === null) return;
+    const expire = () => {
+      if (Date.now() < idleExpiresAt) return;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      if (active && projectAreaRef.current?.contains(active)) {
+        pendingFocusToError.current = true;
+      }
+      generation.current += 1;
+      activeController.current?.abort();
+      activeController.current = null;
+      setLoading(false);
+      setProject(null);
+      setProjects([]);
+      setIdleExpiresAt(null);
+      setError(t(
+        "editorial.workspace.evidenceWithdrawnIdle",
+        "Displayed evidence was cleared after inactivity. Re-run research or reload projects to verify current evidence access.",
+      ));
+    };
+    const timer = window.setTimeout(expire, Math.max(0, idleExpiresAt - Date.now()));
+    document.addEventListener("visibilitychange", expire);
+    window.addEventListener("pageshow", expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expire);
+      window.removeEventListener("pageshow", expire);
+    };
+  }, [project, projects.length, idleExpiresAt, t]);
+
   const headers = { "X-Organization-ID": organization.id };
   // Explicit grant from the membership list; the server re-checks it on every write.
   // (UI gate only; authorization is enforced by the server per organization on every write.)
@@ -1157,76 +1483,112 @@ function OrganizationProjects({ organization }: { organization: OrganizationOpti
   // Creates a project inside the selected organization (X-Organization-ID header scopes the
   // write server-side). Generation guard drops stale results if the org view changed meanwhile.
   const createProject = async () => {
+    activeController.current?.abort();
+    const controller = new AbortController();
+    activeController.current = controller;
     const current = ++generation.current;
     setError(null);
     try {
       await fetchWithAuth("/api/editorial/projects", {
-        method: "POST", headers, body: JSON.stringify({ title: newTitle.trim(), topic: newTitle.trim() }),
+        method: "POST",
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({ title: newTitle.trim(), topic: newTitle.trim() }),
       });
-      if (current !== generation.current) return;
+      if (current !== generation.current || controller.signal.aborted) return;
       setNewTitle("");
       await loadProjects();
     } catch (e) {
-      if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.workspace.error", "The request could not be completed."));
+      if (current === generation.current && !controller.signal.aborted && !isAbortError(e)) {
+        setError(e instanceof Error ? e.message : t("editorial.workspace.error", "The request could not be completed."));
+      }
+    } finally {
+      if (activeController.current === controller) activeController.current = null;
     }
   };
 
   const loadProjects = async () => {
+    activeController.current?.abort();
+    const controller = new AbortController();
+    activeController.current = controller;
     const current = ++generation.current;
     setProject(null);
     setProjects([]);
     setLoading(true);
     setError(null);
     try {
-      const result = await fetchWithAuth<{ projects: OrganizationProjectSummary[] }>("/api/editorial/projects", { headers });
-      if (current === generation.current) setProjects(result.projects);
+      const result = await fetchWithAuth<{ projects: OrganizationProjectSummary[] }>("/api/editorial/projects", {
+        headers,
+        signal: controller.signal,
+      });
+      if (current === generation.current && !controller.signal.aborted) {
+        setProjects(result.projects);
+        setIdleExpiresAt(result.projects.length > 0 ? Date.now() + WORKBENCH_EVIDENCE_IDLE_TTL_MS : null);
+      }
     } catch (e) {
-      if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.organizations.projectsError", "Projects could not be loaded."));
+      if (current === generation.current && !controller.signal.aborted && !isAbortError(e)) {
+        setError(e instanceof Error ? e.message : t("editorial.organizations.projectsError", "Projects could not be loaded."));
+      }
     } finally {
-      if (current === generation.current) setLoading(false);
+      if (activeController.current === controller) activeController.current = null;
+      if (current === generation.current && !controller.signal.aborted) setLoading(false);
     }
   };
 
   const selectProject = async (id: string) => {
+    activeController.current?.abort();
+    const controller = new AbortController();
+    activeController.current = controller;
     const current = ++generation.current;
     setProject(null);
     setError(null);
     if (!id) { setLoading(false); return; }
     setLoading(true);
     try {
-      const result = await fetchWithAuth<OrganizationProjectDetail>(`/api/editorial/projects/${encodeURIComponent(id)}`, { headers });
-      if (current === generation.current) setProject(result);
+      const result = await fetchWithAuth<OrganizationProjectDetail>(`/api/editorial/projects/${encodeURIComponent(id)}`, {
+        headers,
+        signal: controller.signal,
+      });
+      if (current === generation.current && !controller.signal.aborted) {
+        setProject(result);
+        setIdleExpiresAt(Date.now() + WORKBENCH_EVIDENCE_IDLE_TTL_MS);
+      }
     } catch (e) {
-      if (current === generation.current) setError(e instanceof Error ? e.message : t("editorial.organizations.projectError", "Project could not be loaded."));
+      if (current === generation.current && !controller.signal.aborted && !isAbortError(e)) {
+        setError(e instanceof Error ? e.message : t("editorial.organizations.projectError", "Project could not be loaded."));
+      }
     } finally {
-      if (current === generation.current) setLoading(false);
+      if (activeController.current === controller) activeController.current = null;
+      if (current === generation.current && !controller.signal.aborted) setLoading(false);
     }
   };
 
   return <section className="space-y-4" aria-label="Organization projects">
     <h1 className="text-2xl font-semibold">Editorial Intelligence Workbench</h1>
     <p className="text-sm text-muted-foreground">{organization.name}: {canWrite ? t("editorial.workspace.writeNote", "You can create projects, collections and program plans in this organization.") : t("editorial.organizations.projectsReadOnly", "Projects are read-only.")} {t("editorial.organizations.readOnly", "Editing, research, exports and media are unavailable in organization workspaces.")}</p>
-    {error && <p role="alert">{error}</p>}
+    {error && <p ref={alertRef} tabIndex={-1} role="alert" className="focus:outline-none">{error}</p>}
     <Button onClick={() => void loadProjects()} disabled={loading || !organization.permissions.includes("editorial.read")}>{t("editorial.organizations.loadProjects", "Load Projects")}</Button>
     {canWrite && <div className="flex gap-2">
       <Input aria-label={t("editorial.workspace.projectTitle", "Project title")} placeholder={t("editorial.workspace.projectTitle", "Project title")} value={newTitle} maxLength={200} onChange={(e) => setNewTitle(e.target.value)} />
       <Button type="button" disabled={newTitle.trim().length < 2} onClick={() => void createProject()}>{t("editorial.workspace.createProject", "Create project")}</Button>
     </div>}
     {!organization.permissions.includes("editorial.read") && <p>{t("editorial.organizations.noPermission", "You do not have permission to view projects in this organization.")}</p>}
-    {projects.length > 0 && <label className="block text-sm">{t("editorial.organizations.chooseProject", "Choose an editorial project")}
-      <select className="ml-2 rounded-md border bg-background p-2" defaultValue="" onChange={(event) => void selectProject(event.target.value)}>
-        <option value="">{t("editorial.organizations.chooseProjectShort", "Choose a project")}</option>
-        {projects.map((item) => <option key={item.project_id} value={item.project_id}>{item.title} · {item.status}</option>)}
-      </select>
-    </label>}
-    {project && <Card><CardHeader><CardTitle>{project.title}</CardTitle><CardDescription>{project.topic} · {project.status}</CardDescription></CardHeader>
-      <CardContent className="space-y-3 text-sm">
-        {project.has_dossier && <p className="font-medium">{t("editorial.organizations.savedResearch", "Saved research")}</p>}
-        {project.script && project.script_evidence_status === "eligible" && <><p className="font-medium">{t("editorial.organizations.scriptRevision", "Script revision")}: {project.script.script_id}</p>{project.script.blocks.map((block) => <p key={block.block_id}>{block.text}</p>)}</>}
-        {project.script_evidence_status !== "no_script" && project.script_evidence_status !== "eligible" && <p>{t("editorial.organizations.scriptUnavailable", "Script text is unavailable until its evidence is verified.")}</p>}
-        {!project.has_dossier && project.script_evidence_status === "no_script" && <p>{t("editorial.organizations.emptyProject", "No saved research or script.")}</p>}
-      </CardContent></Card>}
-    {project && organization.permissions.includes("editorial.read") && <ProgramPlanPanel key={project.project_id} projectId={project.project_id} organizationId={organization.id} canWrite={canWrite} />}
+    <div ref={projectAreaRef} className="space-y-4">
+      {projects.length > 0 && <label className="block text-sm">{t("editorial.organizations.chooseProject", "Choose an editorial project")}
+        <select className="ml-2 rounded-md border bg-background p-2" defaultValue="" onChange={(event) => void selectProject(event.target.value)}>
+          <option value="">{t("editorial.organizations.chooseProjectShort", "Choose a project")}</option>
+          {projects.map((item) => <option key={item.project_id} value={item.project_id}>{item.title} · {item.status}</option>)}
+        </select>
+      </label>}
+      {project && <Card><CardHeader><CardTitle>{project.title}</CardTitle><CardDescription>{project.topic} · {project.status}</CardDescription></CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          {project.has_dossier && <p className="font-medium">{t("editorial.organizations.savedResearch", "Saved research")}</p>}
+          {project.script && project.script_evidence_status === "eligible" && <><p className="font-medium">{t("editorial.organizations.scriptRevision", "Script revision")}: {project.script.script_id}</p>{project.script.blocks.map((block) => <p key={block.block_id}>{block.text}</p>)}</>}
+          {project.script_evidence_status !== "no_script" && project.script_evidence_status !== "eligible" && <p>{t("editorial.organizations.scriptUnavailable", "Script text is unavailable until its evidence is verified.")}</p>}
+          {!project.has_dossier && project.script_evidence_status === "no_script" && <p>{t("editorial.organizations.emptyProject", "No saved research or script.")}</p>}
+        </CardContent></Card>}
+      {project && organization.permissions.includes("editorial.read") && <ProgramPlanPanel key={project.project_id} projectId={project.project_id} organizationId={organization.id} canWrite={canWrite} />}
+    </div>
     {organization.permissions.includes("editorial.read") && <ResearchWorkspacePanel organizationId={organization.id} canWrite={canWrite} />}
   </section>;
 }
@@ -1239,18 +1601,31 @@ function EditorialWorkspace() {
   const [discoveryLoading, setDiscoveryLoading] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const discoveryGeneration = useRef(0);
-  useEffect(() => () => { discoveryGeneration.current += 1; }, []);
+  const discoveryController = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    discoveryGeneration.current += 1;
+    discoveryController.current?.abort();
+    discoveryController.current = null;
+  }, []);
   const discover = async () => {
+    discoveryController.current?.abort();
+    const controller = new AbortController();
+    discoveryController.current = controller;
     const current = ++discoveryGeneration.current;
     setDiscoveryLoading(true);
     setDiscoveryError(null);
     try {
-      const result = await fetchWithAuth<{ organizations: OrganizationOption[] }>("/api/organizations");
-      if (current === discoveryGeneration.current) setOrganizations(result.organizations);
+      const result = await fetchWithAuth<{ organizations: OrganizationOption[] }>("/api/organizations", {
+        signal: controller.signal,
+      });
+      if (current === discoveryGeneration.current && !controller.signal.aborted) setOrganizations(result.organizations);
     } catch (e) {
-      if (current === discoveryGeneration.current) setDiscoveryError(e instanceof Error ? e.message : t("editorial.organizations.discoveryError", "Organizations could not be loaded."));
+      if (current === discoveryGeneration.current && !controller.signal.aborted && !isAbortError(e)) {
+        setDiscoveryError(e instanceof Error ? e.message : t("editorial.organizations.discoveryError", "Organizations could not be loaded."));
+      }
     } finally {
-      if (current === discoveryGeneration.current) setDiscoveryLoading(false);
+      if (discoveryController.current === controller) discoveryController.current = null;
+      if (current === discoveryGeneration.current && !controller.signal.aborted) setDiscoveryLoading(false);
     }
   };
   const selected = organizations?.find((organization) => organization.id === organizationId);

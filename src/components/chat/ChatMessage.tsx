@@ -318,7 +318,7 @@ const TeachingGroundingCard = ({
             <Compass className="h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
           )}
           <span>{t('chat.teachingContext.title')}</span>
-          <span className="text-[15px] font-normal text-muted-foreground/70">
+          <span className="text-[15px] font-normal text-muted-foreground">
             {t('chat.teachingContext.sourceCount', { count: items.length })}
           </span>
         </div>
@@ -470,8 +470,11 @@ export const GuruTeachingCard = ({
   const domain = getDomain(citation.url);
   const playName = `Play clip: ${attribution ?? domain} at ${clockLabel}`;
 
-  const openPlayback = () => {
+  const openPlayback = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (!onPlay) return;
+    // Safari can leave pointer-activated buttons unfocused; focusing the
+    // opener gives keyboard users a stable return point after dismissal.
+    event.currentTarget.focus({ preventScroll: true });
     onPlay({
       index,
       url: playbackUrl,
@@ -872,6 +875,10 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
   const isContextExhaustedError = message.error?.kind === 'context_exhausted';
   const errorTitle = isContextExhaustedError ? t('chat.contextLimit.title') : message.error?.title;
   const errorDescription = isContextExhaustedError ? t('chat.contextLimit.description') : message.error?.description;
+  const hasEmbeddedCareLine = Boolean(
+    CALL_VERIFIED_CRISIS_LINES.some((line) => errorDescription?.includes(line.tel)) ||
+    errorDescription?.toLowerCase().includes('distress'),
+  );
     const isGuru = message.role === 'guru';
     const navigate = useNavigate();
     const { profile } = useProfile();
@@ -1330,9 +1337,14 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                         <AlertTriangle className="w-4 h-4 mt-0.5 text-destructive shrink-0" aria-hidden />
                         <div className="flex-1 min-w-0">
                           <p className="text-sm font-semibold text-destructive-ink leading-tight">{errorTitle}</p>
-                          <p className="text-sm text-foreground/80 mt-1 leading-relaxed">{errorDescription}</p>
+                          <p
+                            className="text-sm text-foreground/80 mt-1 leading-relaxed"
+                            data-testid={hasEmbeddedCareLine ? 'error-care-line' : undefined}
+                          >
+                            {errorDescription}
+                          </p>
                           {/* T1-17: every error card carries a care line with call-verified helpline(s); static so it works when the backend is down. */}
-                          {!CALL_VERIFIED_CRISIS_LINES.some((line) => errorDescription?.includes(line.tel)) && !errorDescription?.toLowerCase().includes('distress') && (
+                          {!hasEmbeddedCareLine && (
                             <p className="text-sm text-foreground/80 mt-1.5 leading-relaxed" data-testid="error-care-line">
                               {t('chat.errorCareLine', 'If you are in distress, you are not alone. Help is available now:')}{' '}
                               {CALL_VERIFIED_CRISIS_LINES.map((line, i) => (
@@ -1665,7 +1677,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                       }}
                     />
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] text-muted-foreground/60">
+                      <span className="text-[10px] text-muted-foreground">
                         {t('chat.keybindSave')}
                       </span>
                       <div className="flex items-center gap-1.5">
@@ -1747,7 +1759,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                     {(message.personalizationProvenance.private_graph_links ?? 0) > 0 && (
                       <p>• {t('chat.personalization.graphMatched', { count: message.personalizationProvenance.private_graph_links })}</p>
                     )}
-                    <p className="text-muted-foreground/70">{t('chat.personalization.privateMemoryNotShown')}</p>
+                    <p className="text-muted-foreground">{t('chat.personalization.privateMemoryNotShown')}</p>
                   </div>
                 </details>
               )}
@@ -1874,7 +1886,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                       </DropdownMenuContent>
                     </DropdownMenu>
                     <LanguageTranslateButton message={message} />
-                    <time className="text-[11px] text-muted-foreground/60 select-none ml-1.5 shrink-0">
+                    <time className="text-[11px] text-muted-foreground select-none ml-1.5 shrink-0">
                       {formatTime(message.timestamp)}
                     </time>
                   </div>
@@ -1908,7 +1920,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                     title={t('chat.references')}
                   >
                     {visibleCitations.some((c) => isYouTubeUrl(c?.url)) ? (
-                      <Youtube className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />
+                      <Youtube className="w-3.5 h-3.5 text-red-700 dark:text-red-400 shrink-0" aria-hidden="true" />
                     ) : (
                       <BookOpen className="w-3.5 h-3.5 text-ojas shrink-0" aria-hidden="true" />
                     )}
@@ -1916,7 +1928,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                     <span className="font-medium text-foreground">
                       {t('chat.sourcesCitedCount', { count: visibleCitations.length, defaultValue: `${visibleCitations.length} Sources` })}
                     </span>
-                    <span className="text-muted-foreground/60">·</span>
+                    <span className="text-muted-foreground">·</span>
                     <span className="text-muted-foreground truncate max-w-[200px]">
                       {getTeacherSummary(citations)}
                     </span>

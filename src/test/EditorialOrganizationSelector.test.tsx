@@ -39,8 +39,8 @@ describe("editorial organization selector", () => {
     await screen.findByRole("option", { name: /private project/i });
     fireEvent.change(screen.getByLabelText(/choose an editorial project/i), { target: { value: "p1" } });
     await screen.findByText("Attention · idea");
-    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/projects", { headers: { "X-Organization-ID": orgA.id } });
-    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/projects/p1", { headers: { "X-Organization-ID": orgA.id } });
+    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/projects", expect.objectContaining({ headers: { "X-Organization-ID": orgA.id }, signal: expect.any(AbortSignal) }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/editorial/projects/p1", expect.objectContaining({ headers: { "X-Organization-ID": orgA.id }, signal: expect.any(AbortSignal) }));
     fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: orgB.id } });
     expect(screen.queryByText("Private project")).not.toBeInTheDocument();
   });

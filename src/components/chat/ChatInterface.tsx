@@ -2853,7 +2853,28 @@ const isLandingMode = messages.length <= 1 && messages[0]?.role === 'guru';
 useEffect(() => {
   if (isLandingMode) {
     setDockHeightPx(0);
-    return;
+    const scrollLandingComposerClear = () => {
+      const rootStyle = typeof window !== 'undefined' ? getComputedStyle(document.documentElement) : null;
+      const cookieVar = rootStyle
+        ? Number.parseFloat(rootStyle.getPropertyValue('--cookie-banner-h') || '0') || 0
+        : 0;
+      if (cookieVar > 0) {
+        requestAnimationFrame(() => {
+          inputRef.current?.closest('form')?.scrollIntoView?.({ block: 'nearest' });
+        });
+      }
+    };
+    scrollLandingComposerClear();
+    let landingStyleObserver: MutationObserver | undefined;
+    if (typeof MutationObserver !== 'undefined') {
+      landingStyleObserver = new MutationObserver(() => scrollLandingComposerClear());
+      landingStyleObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+    }
+    window.addEventListener('resize', scrollLandingComposerClear);
+    return () => {
+      landingStyleObserver?.disconnect();
+      window.removeEventListener('resize', scrollLandingComposerClear);
+    };
   }
   const dock = composerDockRef.current;
   if (!dock) return;
@@ -3031,7 +3052,7 @@ return (
         ref={scrollContainerRef}
         onScroll={handleScroll}
         style={{ paddingBottom: `${composerReservePx}px` }}
-        className="min-h-0 flex-1 overflow-y-auto momentum-scroll scroll-stable anchor-stable tap-clean px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-4 scrollbar-spiritual safe-x"
+        className={`min-h-0 flex-1 overflow-y-auto momentum-scroll scroll-stable anchor-stable tap-clean px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-4 scrollbar-spiritual safe-x ${isLandingMode ? 'mb-[var(--cookie-banner-h,0px)]' : ''}`}
       >
         <div ref={innerContentRef} className="max-w-3xl mx-auto min-h-full">
           <AnimatePresence mode="wait">
@@ -3149,7 +3170,12 @@ return (
                     capabilities={chatCapabilities}
                     onSereneMind={() => openSereneMind()}
                     onGuidedMeditation={() => setShowGuidedMeditation(true)}
-                    onFocus={() => setInputFocused(true)}
+                    onFocus={() => {
+                      setInputFocused(true);
+                      requestAnimationFrame(() => {
+                        inputRef.current?.closest('form')?.scrollIntoView?.({ block: 'nearest' });
+                      });
+                    }}
                     onBlur={() => setInputFocused(false)}
                     onSlashCommand={(cmd) => {
                       setInputValue('');

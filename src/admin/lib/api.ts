@@ -89,18 +89,25 @@ export async function fetchWithAuthResponse(path: string, options: RequestInit =
   });
 
   if (!response.ok) {
+    let message: string;
     if (response.status === 401 || response.status === 403) {
-      throw new Error(response.status === 401 ? 'Session expired. Please sign in again.' : 'Admin access denied. Verify your role and MFA.');
+      message = response.status === 401
+        ? 'Session expired. Please sign in again.'
+        : 'Admin access denied. Verify your role and MFA.';
+    } else {
+      let detail = '';
+      try {
+        const payload = (await response.clone().json()) as { detail?: unknown; message?: unknown };
+        if (typeof payload.detail === 'string') detail = payload.detail;
+        else if (typeof payload.message === 'string') detail = payload.message;
+      } catch {
+        // Keep the status fallback for non-JSON proxy/server responses.
+      }
+      message = detail || `API error: ${response.status} ${response.statusText}`;
     }
-    let detail = '';
-    try {
-      const payload = (await response.clone().json()) as { detail?: unknown; message?: unknown };
-      if (typeof payload.detail === 'string') detail = payload.detail;
-      else if (typeof payload.message === 'string') detail = payload.message;
-    } catch {
-      // Keep the status fallback for non-JSON proxy/server responses.
-    }
-    throw new Error(detail || `API error: ${response.status} ${response.statusText}`);
+    const error = new Error(message) as Error & { status?: number };
+    error.status = response.status;
+    throw error;
   }
 
   return response;
