@@ -1,0 +1,1024 @@
+{
+ "definition": "approved in 04-rights-signoff.csv, zero points in first_person_v13_shadow",
+ "approved_total": 683,
+ "gap_count": 145,
+ "gap_with_audio": 14,
+ "gap_without_audio": 131,
+ "assets": [
+  {
+   "video_id": "-vboUHsZ2KM",
+   "canonical_source_url": "https://www.youtube.com/watch?v=-vboUHsZ2KM",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "1J0HpmGWsZs",
+   "canonical_source_url": "https://www.youtube.com/watch?v=1J0HpmGWsZs",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "1WgqAO8AmsY",
+   "canonical_source_url": "https://www.youtube.com/watch?v=1WgqAO8AmsY",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "1cs5nliQUSQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=1cs5nliQUSQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "21SEb5M9IRs",
+   "canonical_source_url": "https://www.youtube.com/watch?v=21SEb5M9IRs",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "3EqnSkAzfIg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=3EqnSkAzfIg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "3InKt2QjqQ8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=3InKt2QjqQ8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "3weAVHuSCxg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=3weAVHuSCxg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "453IrXoe_Ug",
+   "canonical_source_url": "https://www.youtube.com/watch?v=453IrXoe_Ug",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "4QL5Djtikmw",
+   "canonical_source_url": "https://www.youtube.com/watch?v=4QL5Djtikmw",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "4rZDc-SaOB8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=4rZDc-SaOB8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "53Jzhrf-IWk",
+   "canonical_source_url": "https://www.youtube.com/watch?v=53Jzhrf-IWk",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "5hNCT4duOgc",
+   "canonical_source_url": "https://www.youtube.com/watch?v=5hNCT4duOgc",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "5hOsWGYAHFg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=5hOsWGYAHFg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "69IrsSXeBTg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=69IrsSXeBTg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "6EHw_0gYD5w",
+   "canonical_source_url": "https://www.youtube.com/watch?v=6EHw_0gYD5w",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "6rLvPzNyLRw",
+   "canonical_source_url": "https://www.youtube.com/watch?v=6rLvPzNyLRw",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "7b6tnI7VmB4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=7b6tnI7VmB4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "8KaPqYLRWjc",
+   "canonical_source_url": "https://www.youtube.com/watch?v=8KaPqYLRWjc",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "8RbRpbaCh1I",
+   "canonical_source_url": "https://www.youtube.com/watch?v=8RbRpbaCh1I",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "ALXWHiS-ing",
+   "canonical_source_url": "https://www.youtube.com/watch?v=ALXWHiS-ing",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "ApX7lGnn-2U",
+   "canonical_source_url": "https://www.youtube.com/watch?v=ApX7lGnn-2U",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "B9LZcfD-blU",
+   "canonical_source_url": "https://www.youtube.com/watch?v=B9LZcfD-blU",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "BJfhRGjPznA",
+   "canonical_source_url": "https://www.youtube.com/watch?v=BJfhRGjPznA",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Ba-hG3SGdfw",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Ba-hG3SGdfw",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "BsiePkp9bAc",
+   "canonical_source_url": "https://www.youtube.com/watch?v=BsiePkp9bAc",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "CKBwY7odu1E",
+   "canonical_source_url": "https://www.youtube.com/watch?v=CKBwY7odu1E",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "COC9vdjMTlc",
+   "canonical_source_url": "https://www.youtube.com/watch?v=COC9vdjMTlc",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "ClbKAXVvzzo",
+   "canonical_source_url": "https://www.youtube.com/watch?v=ClbKAXVvzzo",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "D-RK1E9uoP8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=D-RK1E9uoP8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "D9obnqNB4aI",
+   "canonical_source_url": "https://www.youtube.com/watch?v=D9obnqNB4aI",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "E-LCT0YEpWQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=E-LCT0YEpWQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "EBBd2MOeOIU",
+   "canonical_source_url": "https://www.youtube.com/watch?v=EBBd2MOeOIU",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "EThkIHrfXWo",
+   "canonical_source_url": "https://www.youtube.com/watch?v=EThkIHrfXWo",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "EwwciE_mxo8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=EwwciE_mxo8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "EyIJaL1sfpc",
+   "canonical_source_url": "https://www.youtube.com/watch?v=EyIJaL1sfpc",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Eznp9NU0Y4I",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Eznp9NU0Y4I",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "FYQHXDtlYX4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=FYQHXDtlYX4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Fn62UQTIMEk",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Fn62UQTIMEk",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "GQZ7A4fvts4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=GQZ7A4fvts4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "GWiiejeyAR8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=GWiiejeyAR8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "GaSK6rscIgA",
+   "canonical_source_url": "https://www.youtube.com/watch?v=GaSK6rscIgA",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "GsEMHzvDq5M",
+   "canonical_source_url": "https://www.youtube.com/watch?v=GsEMHzvDq5M",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "H7N4PSoJZMU",
+   "canonical_source_url": "https://www.youtube.com/watch?v=H7N4PSoJZMU",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "HLTISkkGbUI",
+   "canonical_source_url": "https://www.youtube.com/watch?v=HLTISkkGbUI",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "HfS2relUTFg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=HfS2relUTFg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "I6yC-aUQUvw",
+   "canonical_source_url": "https://www.youtube.com/watch?v=I6yC-aUQUvw",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "JLN3i1y6_Dk",
+   "canonical_source_url": "https://www.youtube.com/watch?v=JLN3i1y6_Dk",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Js7ongWaW64",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Js7ongWaW64",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "JsTTRgk_8Hc",
+   "canonical_source_url": "https://www.youtube.com/watch?v=JsTTRgk_8Hc",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "LGkdzRl08vo",
+   "canonical_source_url": "https://www.youtube.com/watch?v=LGkdzRl08vo",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "LKM-M3C8Tv4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=LKM-M3C8Tv4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "LOsAzhRwUIk",
+   "canonical_source_url": "https://www.youtube.com/watch?v=LOsAzhRwUIk",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "LYm7oczfWEk",
+   "canonical_source_url": "https://www.youtube.com/watch?v=LYm7oczfWEk",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Ln-4oxqStJI",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Ln-4oxqStJI",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "LrMyaDh_MSo",
+   "canonical_source_url": "https://www.youtube.com/watch?v=LrMyaDh_MSo",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "MAwd31cafVg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=MAwd31cafVg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "MIF1XIgr-IQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=MIF1XIgr-IQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Maa5lwwHNrU",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Maa5lwwHNrU",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "MuxETIn04F8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=MuxETIn04F8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "N0EoDEdWKA4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=N0EoDEdWKA4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "Nq8BntIZb40",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Nq8BntIZb40",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "OnAAtrwsfOc",
+   "canonical_source_url": "https://www.youtube.com/watch?v=OnAAtrwsfOc",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "OoH2peWBDEY",
+   "canonical_source_url": "https://www.youtube.com/watch?v=OoH2peWBDEY",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "OzgA9wYM6Oc",
+   "canonical_source_url": "https://www.youtube.com/watch?v=OzgA9wYM6Oc",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "P6gff20GmPQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=P6gff20GmPQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "PoNEyybToU4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=PoNEyybToU4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "QeRsbucrii4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=QeRsbucrii4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "R3ZRYoTxhUE",
+   "canonical_source_url": "https://www.youtube.com/watch?v=R3ZRYoTxhUE",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "RMpAflHYP2g",
+   "canonical_source_url": "https://www.youtube.com/watch?v=RMpAflHYP2g",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "TIZ3yFQCFfA",
+   "canonical_source_url": "https://www.youtube.com/watch?v=TIZ3yFQCFfA",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "U6pcGCyOYwo",
+   "canonical_source_url": "https://www.youtube.com/watch?v=U6pcGCyOYwo",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "UJM00IqGKtc",
+   "canonical_source_url": "https://www.youtube.com/watch?v=UJM00IqGKtc",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "UKYZ4NtUMTw",
+   "canonical_source_url": "https://www.youtube.com/watch?v=UKYZ4NtUMTw",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "UuPdfdrvpdQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=UuPdfdrvpdQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "V1IuTlEU1ic",
+   "canonical_source_url": "https://www.youtube.com/watch?v=V1IuTlEU1ic",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Vl55gfNrZmM",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Vl55gfNrZmM",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Vt_CjAdzebM",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Vt_CjAdzebM",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Vz_fn9o_Meo",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Vz_fn9o_Meo",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "W_KHgnxTHaY",
+   "canonical_source_url": "https://www.youtube.com/watch?v=W_KHgnxTHaY",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "WhYY6IKaiVI",
+   "canonical_source_url": "https://www.youtube.com/watch?v=WhYY6IKaiVI",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "WtRGXnnGiVE",
+   "canonical_source_url": "https://www.youtube.com/watch?v=WtRGXnnGiVE",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "Wua3xtO-oys",
+   "canonical_source_url": "https://www.youtube.com/watch?v=Wua3xtO-oys",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "XEFWnanCtk8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=XEFWnanCtk8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "XFZOr_5-0F0",
+   "canonical_source_url": "https://www.youtube.com/watch?v=XFZOr_5-0F0",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "YtkxNkrfJWg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=YtkxNkrfJWg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "_-P-9fe5U_4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=_-P-9fe5U_4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "_fi53IYfitg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=_fi53IYfitg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "aSNQUkuyB18",
+   "canonical_source_url": "https://www.youtube.com/watch?v=aSNQUkuyB18",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "aqpjV4cSJBI",
+   "canonical_source_url": "https://www.youtube.com/watch?v=aqpjV4cSJBI",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "bMGaQ2nUE5Y",
+   "canonical_source_url": "https://www.youtube.com/watch?v=bMGaQ2nUE5Y",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "beadZEtxtcs",
+   "canonical_source_url": "https://www.youtube.com/watch?v=beadZEtxtcs",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "cxgHFX04RtQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=cxgHFX04RtQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "dEZ1P72hmLg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=dEZ1P72hmLg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "dQw77H27GMY",
+   "canonical_source_url": "https://www.youtube.com/watch?v=dQw77H27GMY",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "dYCLRvvEnVA",
+   "canonical_source_url": "https://www.youtube.com/watch?v=dYCLRvvEnVA",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "d_IIBZd-xAQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=d_IIBZd-xAQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "dwOK83_n6_4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=dwOK83_n6_4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "esrYgY--owE",
+   "canonical_source_url": "https://www.youtube.com/watch?v=esrYgY--owE",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "fzfhimnVghE",
+   "canonical_source_url": "https://www.youtube.com/watch?v=fzfhimnVghE",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "g1tezETHrfY",
+   "canonical_source_url": "https://www.youtube.com/watch?v=g1tezETHrfY",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "gPkOSEdG0OA",
+   "canonical_source_url": "https://www.youtube.com/watch?v=gPkOSEdG0OA",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "gQv87W3mAu8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=gQv87W3mAu8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "gqN5tl1Kwpg",
+   "canonical_source_url": "https://www.youtube.com/watch?v=gqN5tl1Kwpg",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "h8DQ0GlvD8I",
+   "canonical_source_url": "https://www.youtube.com/watch?v=h8DQ0GlvD8I",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "jK7-PPBXwr4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=jK7-PPBXwr4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "k1qCouxaNjQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=k1qCouxaNjQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "lmNVJBc1Zoo",
+   "canonical_source_url": "https://www.youtube.com/watch?v=lmNVJBc1Zoo",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "mAG-Q4DZ5Zs",
+   "canonical_source_url": "https://www.youtube.com/watch?v=mAG-Q4DZ5Zs",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "mB83CObqvhU",
+   "canonical_source_url": "https://www.youtube.com/watch?v=mB83CObqvhU",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "nCK4-w8xu9Y",
+   "canonical_source_url": "https://www.youtube.com/watch?v=nCK4-w8xu9Y",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "nD0_yE8Yy64",
+   "canonical_source_url": "https://www.youtube.com/watch?v=nD0_yE8Yy64",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "nj4mPBJsauQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=nj4mPBJsauQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "nsWiuQDzAw4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=nsWiuQDzAw4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "o6X1TVEFHAY",
+   "canonical_source_url": "https://www.youtube.com/watch?v=o6X1TVEFHAY",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "oSAPs1YDkq0",
+   "canonical_source_url": "https://www.youtube.com/watch?v=oSAPs1YDkq0",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "o_J7uas-9U0",
+   "canonical_source_url": "https://www.youtube.com/watch?v=o_J7uas-9U0",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "pTnEtB8mcVA",
+   "canonical_source_url": "https://www.youtube.com/watch?v=pTnEtB8mcVA",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "phMVQUn1Sns",
+   "canonical_source_url": "https://www.youtube.com/watch?v=phMVQUn1Sns",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "pomBCVpfFNw",
+   "canonical_source_url": "https://www.youtube.com/watch?v=pomBCVpfFNw",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "qQmrTz6i2x4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=qQmrTz6i2x4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "rnp4upHkaqQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=rnp4upHkaqQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "s4cOjzTWGh8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=s4cOjzTWGh8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "sQkhrJ3C49w",
+   "canonical_source_url": "https://www.youtube.com/watch?v=sQkhrJ3C49w",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "susUKIwVD34",
+   "canonical_source_url": "https://www.youtube.com/watch?v=susUKIwVD34",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "tAFtaCF5a30",
+   "canonical_source_url": "https://www.youtube.com/watch?v=tAFtaCF5a30",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "tDcy09esbe8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=tDcy09esbe8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "tGvaofifDzI",
+   "canonical_source_url": "https://www.youtube.com/watch?v=tGvaofifDzI",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "tMaJzikpfeY",
+   "canonical_source_url": "https://www.youtube.com/watch?v=tMaJzikpfeY",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "tOi1Ho5Kwhk",
+   "canonical_source_url": "https://www.youtube.com/watch?v=tOi1Ho5Kwhk",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "tix59qHbyrI",
+   "canonical_source_url": "https://www.youtube.com/watch?v=tix59qHbyrI",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "tl2Ek-QakME",
+   "canonical_source_url": "https://www.youtube.com/watch?v=tl2Ek-QakME",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "uz81-q_o5LI",
+   "canonical_source_url": "https://www.youtube.com/watch?v=uz81-q_o5LI",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "vLCsNfcbWqs",
+   "canonical_source_url": "https://www.youtube.com/watch?v=vLCsNfcbWqs",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": true,
+   "archive_manifest_status": "archived"
+  },
+  {
+   "video_id": "ve_KEcn9Ues",
+   "canonical_source_url": "https://www.youtube.com/watch?v=ve_KEcn9Ues",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "vhLVeSDWB5M",
+   "canonical_source_url": "https://www.youtube.com/watch?v=vhLVeSDWB5M",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "vmm8-Vqr8GQ",
+   "canonical_source_url": "https://www.youtube.com/watch?v=vmm8-Vqr8GQ",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "wZ9FcYgjbPM",
+   "canonical_source_url": "https://www.youtube.com/watch?v=wZ9FcYgjbPM",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "wzb6s4oJX1Y",
+   "canonical_source_url": "https://www.youtube.com/watch?v=wzb6s4oJX1Y",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "x1Neqc9ytqE",
+   "canonical_source_url": "https://www.youtube.com/watch?v=x1Neqc9ytqE",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "xFyfHBkyQgA",
+   "canonical_source_url": "https://www.youtube.com/watch?v=xFyfHBkyQgA",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "xNzBwpLBtSs",
+   "canonical_source_url": "https://www.youtube.com/watch?v=xNzBwpLBtSs",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "zCnqQBfyXa4",
+   "canonical_source_url": "https://www.youtube.com/watch?v=zCnqQBfyXa4",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "zDOS3wCWea8",
+   "canonical_source_url": "https://www.youtube.com/watch?v=zDOS3wCWea8",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  },
+  {
+   "video_id": "zFOxZ2oo8-U",
+   "canonical_source_url": "https://www.youtube.com/watch?v=zFOxZ2oo8-U",
+   "channel": "Sri Preethaji & Sri Krishnaji",
+   "audio_wav_exists": false,
+   "archive_manifest_status": null
+  }
+ ]
+}
