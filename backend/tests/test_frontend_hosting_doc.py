@@ -12,7 +12,6 @@ DOC = REPO_ROOT / "docs" / "operations" / "frontend-hosting.md"
 def test_fact_sheet_covers_every_build_and_marks_unknowns():
     text = DOC.read_text(encoding="utf-8")
     for needle in (
-        "Vercel",
         "Lovable preview",
         "Lovable publish",
         "Native (Capacitor)",

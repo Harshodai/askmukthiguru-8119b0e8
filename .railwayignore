@@ -5,7 +5,6 @@ tsconfig.json
 vite.config.ts
 src/
 components.json
-vercel.json
 .lovable/
 node_modules/
 dist/

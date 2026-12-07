@@ -9,7 +9,7 @@
 
 AskMukthiGuru is an AI spiritual companion grounded in the public teachings of
 Sri Preethaji and Sri Krishnaji. It pairs a React/Vite/TypeScript frontend
-(deployed on **Vercel** + **Railway**) with a Python FastAPI backend
+(published through **Lovable**; backend on **Railway**) with a Python FastAPI backend
 that runs a **12-layer** retrieval-augmented-generation (RAG) pipeline.
 
 Current runtime defaults (updated 2026-08-01; see `AGENTS.md` for invariants):
@@ -20,8 +20,8 @@ Current runtime defaults (updated 2026-08-01; see `AGENTS.md` for invariants):
 - **Safety guardrails**: `GUARDRAILS_PROVIDER=lightweight` — 13 regex-based topic
   categories + prompt injection detection + emotional wellness redirects.
   NeMo Guardrails is available in `backend/guardrails/` but not the runtime default.
-- **Hosting**: Railway.app (backend, via `backend/Dockerfile.railway`); Vercel
-  (frontend build + Supabase auth). `docker-compose.prod.yml` is for self-hosted.
+- **Hosting**: Railway.app (backend, via `backend/Dockerfile.railway`); Lovable
+  (frontend build and publish; Vercel removed 2026-12-07). `docker-compose.prod.yml` is for self-hosted.
 - **Target**: < 3 s TTFT, < 1 % hallucination rate (measured by eval harness).
 
 > ⚠️ `docs/SPEC_DEV.md` describes the original v1 zero-budget / local-Ollama
@@ -53,7 +53,7 @@ and self-hosted deployments where the ML rail is acceptable.
 
 ```
 ┌──────────────┐   HTTPS    ┌───────────────────┐   SQL/RLS  ┌────────────────┐
-│  React UI    │◄──────────►│ Vercel /   │◄──────────►│   Supabase     │
+│  React UI    │◄──────────►│ Lovable /  │◄──────────►│   Supabase     │
 │ (Vite, TS)   │  auth +    │ Supabase Auth     │            │ Postgres + RLS │
 └──────┬───────┘  realtime  └───────────────────┘            └────────────────┘
        │
@@ -76,7 +76,7 @@ Three deployable surfaces:
 
 | Surface           | Hosted on                   | Entry file                     |
 | ----------------- | --------------------------- | ------------------------------ |
-| End-user web app  | Vercel + Railway     | `src/main.tsx` → `src/App.tsx` |
+| End-user web app  | Lovable + Railway    | `src/main.tsx` → `src/App.tsx` |
 | Admin console     | Same bundle, `/admin`       | `src/admin/layout/AdminShell`  |
 | FastAPI backend   | Railway (`backend/Dockerfile.railway`) | `backend/app/main.py` |
 
@@ -121,14 +121,14 @@ Three deployable surfaces:
 
 ## 4. Day-1 setup
 
-### 4a. Frontend only (Vercel preview)
+### 4a. Frontend only
 
 ```bash
 npm install
 npm run dev          # http://localhost:8080
 ```
 
-Vercel auto-injects `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`.
+Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in `.env.local` (Lovable injects them on its builds).
 Chat will fall back to placeholder responses unless `VITE_BACKEND_URL` points
 at a running FastAPI backend.
 
@@ -379,7 +379,7 @@ scratch project, and prove the guard with a before/after row count around the ru
 
 ## 10. Deployment
 
-- **Vercel**: deploy the Vite build to Vercel. `VITE_*` are injected automatically.
+- **Lovable**: publishes the Vite build; `VITE_*` come from the Lovable project settings.
 - **Self-hosted Docker**:
   ```bash
   docker compose -f docker-compose.prod.yml up -d --build
@@ -504,7 +504,7 @@ Welcome aboard. 🌅
 - **Sitemap & robots.** `public/sitemap.xml` and `public/robots.txt` are
   static. Update sitemap when you add a new public route.
 
-## 15. Local + Vercel parity checklist
+## 15. Local + hosted parity checklist
 
 When you ship a feature, verify both surfaces:
 

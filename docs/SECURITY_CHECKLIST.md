@@ -4,7 +4,7 @@ Status as of E7 (Deployment Hardening) + E8 (Remediation). Pentest/SAST covered 
 
 | # | Area | Item | Status | Notes | Priority |
 |---|------|------|--------|-------|----------|
-| 1 | API Security | HTTPS/TLS termination at edge (Nginx/Vercel) | TODO | `docker-compose.prod.yml` exposes 80/443 but no TLS cert config; edge CDN needed | HIGH |
+| 1 | API Security | HTTPS/TLS termination at edge (Nginx/edge CDN) | TODO | `docker-compose.prod.yml` exposes 80/443 but no TLS cert config; edge CDN needed | HIGH |
 | 2 | API Security | Rate limiting on `/api/chat` and auth endpoints | DONE | Coalescer + circuit breaker in pipeline; TokenBucketMiddleware (Redis) for /api/chat; TTL-based in-memory limiter for auth POST paths (5 req/60s); SlowAPI default 200/min across all routes. **E8:** Added admin rate limiter (30 req/60s) + AuditLogMiddleware | HIGH |
 | 3 | API Security | CORS allowlist (no `*` in prod) | TODO | Verify `CORS_ORIGINS` env in prod is scoped to domain, not wildcard | HIGH |
 | 4 | Auth | OAuth2 (Google via Supabase) | DONE | Supabase Auth + Google OAuth; `VITE_USE_NATIVE_OAUTH` flag for local | HIGH |
@@ -35,7 +35,7 @@ Status as of E7 (Deployment Hardening) + E8 (Remediation). Pentest/SAST covered 
 ## Priority Remediation (before public prod launch)
 
 1. **WAF + DDoS** (#14, #15) — Cloudflare in front of hosting provider.
-2. **TLS cert automation** (#1) — Let's Encrypt + cert-manager (K8s) or Vercel auto-TLS.
+2. **TLS cert automation** (#1) — Let's Encrypt + cert-manager (K8s) or the frontend host's managed TLS.
 3. **External Secrets Operator** (#12) — wire ESO to AWS Secrets Manager.
 4. **Container image scanning in CI** (#17) — Trivy on GHCR push.
 5. **Encrypted volumes** (#20) — KMS-encrypted EBS for Qdrant/Neo4j persistence.
