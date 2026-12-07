@@ -3,7 +3,7 @@
 ## Candidate and controls
 
 - Branch: `codex/first-person-delivery-withdrawal`.
-- Committed HEAD: `8ddd6602b` (`Fix first-person release artifact pins`); six local commits ahead of the remote PR branch. Base CI on `6c3f468fc51b948d962bfd324f5df49cc276616d` has completed and failed at backend pytest (5 failures, 918 passed, 7 skipped); current pin-fix suite is green, and the user explicitly requested commit/push now.
+- Committed HEAD: `58a5a4f04` (`Record current engineering verification evidence`); seven local commits ahead of the remote PR branch. Base CI on `6c3f468fc51b948d962bfd324f5df49cc276616d` has completed and failed at backend pytest (5 failures, 918 passed, 7 skipped); current pin-fix suite is green, and the user explicitly requested commit/push now.
 - Shared working tree contains concurrent engineering edits and evidence. Do not reset or mass-stage; generated `backend/:memory:.ses` and `memory/okf/.compiled.json.lock` are excluded. No hosted deployment or production mutation has been performed.
 - Acceptance source says 69 deduplicated open items: 55 engineering and 14 human/legal/release. §26 remains 23 verified / 42 partial / 8 external. The audit's stale `54` sentence is corrected to `55`; no row was closed by this checkpoint.
 
