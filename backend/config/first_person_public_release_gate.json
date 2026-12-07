@@ -5,8 +5,8 @@
   "env_file": "backend/.env",
   "evidence_dir": "audits/evidence",
   "pinned_artifacts": {
-    "backend/config/first_person_local_review.json": "b12f9ad382968538796fe0a6e974dc153da71b5b459c6339c346a2193dfc3a93",
-    "backend/config/first_person_serving_contract.json": "7c8e27416bc7ed404c48b98f6982b61f71715641333a75decaf147494dd0237f",
+    "backend/config/first_person_local_review.json": "fc8662721b4b5b8579e6f33f37f71000625022cb3cb660926b55892688f79ba9",
+    "backend/config/first_person_serving_contract.json": "884cc2a86a239fb327412e9764ee64e0119c49eb6c1b1d04c60cb8d594588da6",
     "audits/evidence/public_release_phase4_tiers_manifest_2026-10-22.json": "894024e77767341983c9a6da12220b9bb16df4ad1b55df522dd7fa2a2a0a2267",
     "audits/evidence/public_release_phase4_tier_local_review_candidate_2026-10-22.jsonl": "078ac11c2884488dd2803bc0263e6c7a95e943cf324d46292cc7ca1fa7eb5784",
     "audits/evidence/public_release_phase4_tier_review_required_2026-10-22.jsonl": "dc40cef05cfda61fb11d050eda5c7bd10543abd9c16b8dc1a41d732726a1a462",

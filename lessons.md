@@ -1,5 +1,12 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 7, 2026 — release artifact pins
+
+### L-TRANSITIVE-ARTIFACT-PINS-CHANGE-TOGETHER-1. When a pinned artifact changes, update every current manifest that authenticates it in the same reviewed change.
+- **What:** commit `94504caa4` replaced a placeholder collection digest in `first_person_serving_contract.json`, but left the local-review and public-release manifests pinned to the previous file hash. Four local-review tests failed; the release gate reported `NO_GO` due to the stale pin, hiding its separate owner-only blockers.
+- **Fix:** updated both current manifests to the SHA-256 of the exact serving contract and to the recomputed local-review manifest hash. The focused suite passed 162 tests; the read-only gate returned `OWNER_ACTION_REQUIRED`, with zero integrity violations and public release authorization still false.
+- **Rule:** calculate hashes from final bytes, update the entire current pin chain together, rerun every consumer and the release gate, and preserve independent owner/release checks. Do not rewrite historical evidence packets to make them appear current.
+
 ## Dec 6, 2026 — Drill fixtures, egress test stubs, exception ratchet and throwaway Postgres
 
 ### L-DRILL-FIXTURE-TENANT-NEEDS-TEACHER-REGISTRY-1. Once tenant isolation is enforced, every fixture tenant must be registered before it can resolve evidence.
