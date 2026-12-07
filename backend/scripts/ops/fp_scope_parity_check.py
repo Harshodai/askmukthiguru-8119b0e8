@@ -239,7 +239,7 @@ def main() -> int:
         }
 
     args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "result.json").write_text(json.dumps(report, indent=2))
+    (args.out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     lines = [
         "# First-person scope parity (real Qdrant, read-only)",
         "",
