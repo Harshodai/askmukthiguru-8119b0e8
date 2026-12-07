@@ -272,6 +272,12 @@ async def ingest_book(json_path: str, collection: str) -> dict[str, Any]:
             # stay aligned via keep-indices filtering.
             _keep, _rejected = select_clean(texts)
             if _rejected:
+                # X40 / row 26.4.5: persist before dropping (raises if the ledger is down).
+                from ingest.quality_gate import arecord_gate_rejections
+
+                await arecord_gate_rejections(
+                    json_path, "book_ingest", [(i, art, prev) for i, art, prev in _rejected]
+                )
                 logger.warning(
                     "book_ingest: rejected %d/%d Qdrant chunks failing quality gate. First: %r",
                     len(_rejected),
@@ -311,6 +317,11 @@ async def ingest_book(json_path: str, collection: str) -> dict[str, Any]:
                 # graph ingestion; rejected pieces count as failed (absent from graph).
                 artifact = find_artifact(piece)
                 if artifact is not None:
+                    from ingest.quality_gate import arecord_gate_rejections
+
+                    await arecord_gate_rejections(
+                        json_path, "book_ingest_lightrag", [(i, str(artifact), piece[:80])]
+                    )
                     lightrag_failed += 1
                     logger.warning(
                         "book_ingest: rejecting LightRAG chunk %d failing quality gate: %r",

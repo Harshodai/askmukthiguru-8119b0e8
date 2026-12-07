@@ -283,6 +283,24 @@ def _word_source(
     return [p[0] for p in pairs], [p[1] for p in pairs], "transcript"
 
 
+def _source_duration_ms(payload: dict[str, Any]) -> int | None:
+    """Source RECORDING length carried by the legacy payload, else None.
+
+    ``SourceSpan.duration_ms`` is the media duration (it only caps the playback
+    pad), so it is NOT ``end_ms - start_ms`` (that is the clip length; the
+    v13 gap ingester stores that, which is a different meaning). Never
+    fabricated: a missing, non-positive, non-int or impossible value
+    (shorter than the span's own end) stays None.
+    """
+    raw = payload.get("duration_ms")
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return None
+    value = int(raw)
+    if value <= 0 or value < int(payload.get("end_ms") or 0):
+        return None
+    return value
+
+
 def persist_corpus_gate_rejection(
     source_url: str,
     reason: str,
@@ -744,6 +762,7 @@ def build(
                     source_span_index=index,
                     start_ms=int(payload["start_ms"]),
                     end_ms=int(payload["end_ms"]),
+                    duration_ms=_source_duration_ms(payload),
                     word_start=word_start,
                     word_end=word_end,
                     speaker_id=str(payload.get("speaker") or guru_id),

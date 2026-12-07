@@ -38,9 +38,26 @@ def test_untrusted_fetch_tasks_route_only_to_the_isolated_queue() -> None:
     import celery_config as cc
 
     routes = cc.celery_app.conf.task_routes
-    for name in ("orchestrate_ingestion", "ingest_playlist"):
+    for name in ("orchestrate_ingestion", "ingest_playlist", "ingest_first_person_video_task"):
         assert routes[f"tasks.ingest_tasks.{name}"]["queue"] == "ingest_untrusted"
+    # Page fetch + HTML parse of an admin-supplied URL is untrusted input too.
+    assert routes["tasks.web_ingest_tasks.ingest_url_task"]["queue"] == "ingest_untrusted"
     # Pure-compute/callback tasks stay on the general queue (no fetch, no egress needed).
     for name in ("ingest_document_task", "playlist_complete", "sweep_stale_ingest_jobs"):
         assert routes[f"tasks.ingest_tasks.{name}"]["queue"] == "ingestion"
     assert "ingest_untrusted" in {q.name for q in cc.celery_app.conf.task_queues}
+
+
+def test_railway_worker_consumes_every_allowed_queue_but_never_untrusted() -> None:
+    # Every queue a Railway worker may take must actually be listed for the IaC worker, or tasks
+    # routed there (e.g. editorial renders) are never drained; ingest_untrusted must stay off
+    # Railway because it cannot deny direct egress (OPEN-ENG-37).
+    import re
+    from pathlib import Path
+
+    import start_railway
+
+    iac = (Path(__file__).resolve().parents[2] / ".railway/railway.ts").read_text()
+    listed = set(re.search(r'CELERY_QUEUES: "([^"]+)"', iac).group(1).split(","))
+    assert listed == set(start_railway._CELERY_ALLOWED_QUEUES)
+    assert "ingest_untrusted" not in iac.split("CELERY_QUEUES")[1].split("\n")[0]

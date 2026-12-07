@@ -350,6 +350,8 @@ def test_ingest_jobs_and_ingest_url_route_paths(admin_user):
             new=AsyncMock(return_value="https://example.com/guide"),
         ),
         patch("ingestion.web_ingest_pipeline._require_isolated_egress"),
+        # OPEN-ENG-37 dispatch gate: stub the worker-liveness check (kept real in test_untrusted_ingest_role).
+        patch("ingest.youtube_loader._require_untrusted_ingest_worker"),
         patch("tasks.web_ingest_tasks.ingest_url_task", mock_task),
     ):
         url_resp = client.post("/api/admin/ingest-url", json={"url": "https://example.com/guide"})

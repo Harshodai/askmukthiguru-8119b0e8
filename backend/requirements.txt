@@ -37,6 +37,9 @@ langgraph>=1.0,<2.0  # PYSEC-2026-83 fixed >=1.0
 # identical Qdrant server (1.18.0) returns 29 groups under client 1.18.0.
 # Re-test grouping end to end before raising this pin.
 qdrant-client==1.20.0
+# S3-compatible backend of services/object_store.py (OPEN-ENG-15 shared PDF/media storage).
+# Apache-2.0. Imported lazily; the default `local` backend never loads it. Owner-approved 2026-12-07.
+boto3==1.43.91
 
 # --- Supabase ---
 supabase>=2.0.0

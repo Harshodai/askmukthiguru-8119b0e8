@@ -227,6 +227,8 @@ async def _run_book(tmp_path, select_clean):
         patch("services.text_quality_filter.select_clean", side_effect=select_clean),
         patch("app.dependencies.get_container", return_value=container),
         patch("app.telemetry_db.log_ingestion_run", new=AsyncMock()),
+        # Gate drops are now written to the X40 ledger (row 26.4.5); give it a stub client.
+        patch("app.telemetry_db._get_client", return_value=MagicMock()),
         patch.dict(sys.modules, {"scripts.extract_okf_from_stores": fake_okf}),
     ):
         # Awaited INSIDE the patch block: returning the bare coroutine let the patches
@@ -248,7 +250,7 @@ async def test_book_ingest_quality_gate_drop_stays_success_with_true_count(tmp_p
     result = await _run_book(
         tmp_path,
         lambda texts: (
-            (list(range(1, len(texts))), [(0, "artifact")])
+            (list(range(1, len(texts))), [(0, "artifact", "preview")])
             if len(texts) > 1
             else (list(range(len(texts))), [])
         ),
@@ -262,7 +264,9 @@ async def test_book_ingest_quality_gate_drop_stays_success_with_true_count(tmp_p
 async def test_book_ingest_with_nothing_indexed_raises(tmp_path):
     """Why: a book where every chunk is rejected must fail the job, not return counts of 0."""
     with pytest.raises(ValueError, match="no chunks passed the quality gate"):
-        await _run_book(tmp_path, lambda texts: ([], [(i, "artifact") for i in range(len(texts))]))
+        await _run_book(
+            tmp_path, lambda texts: ([], [(i, "artifact", "preview") for i in range(len(texts))])
+        )
 
 
 # ------------------------------------------------- 26.4.5 federated engine status

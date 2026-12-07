@@ -37,6 +37,34 @@ class ReviewedPath:
     review_ref: str
     reviewer_id: str
     status: str
+    # Reviewer-authored ONLY (never LLM-generated): teaching claims about what a learner
+    # gains and how fast must come from a human reviewer. Defaults keep rows approved
+    # before this field existed readable; require_objectives_and_pacing gates new approvals.
+    objectives: tuple[str, ...] = ()
+    session_minutes: int | None = None
+    sessions_per_week: int | None = None
+
+
+MAX_OBJECTIVES = 10
+MAX_SESSION_MINUTES = 240
+MAX_SESSIONS_PER_WEEK = 14
+
+
+def require_objectives_and_pacing(
+    objectives: list[str] | tuple[str, ...],
+    session_minutes: int | None,
+    sessions_per_week: int | None,
+) -> None:
+    """Approval gate: refuse a path without reviewer objectives and bounded pacing."""
+    if not objectives or len(objectives) > MAX_OBJECTIVES or any(not o.strip() for o in objectives):
+        raise ValueError("Learning objectives are required")
+    if (
+        session_minutes is None
+        or sessions_per_week is None
+        or not 1 <= session_minutes <= MAX_SESSION_MINUTES
+        or not 1 <= sessions_per_week <= MAX_SESSIONS_PER_WEEK
+    ):
+        raise ValueError("Pacing must be positive and bounded")
 
 
 def compile_reviewed_path(
@@ -104,5 +132,10 @@ def compile_reviewed_path(
         "path_id": path.path_id,
         "title": path.title,
         "review_ref": path.review_ref,
+        "objectives": list(path.objectives),
+        "pacing": {
+            "session_minutes": path.session_minutes,
+            "sessions_per_week": path.sessions_per_week,
+        },
         "steps": steps,
     }

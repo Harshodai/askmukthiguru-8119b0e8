@@ -1810,6 +1810,8 @@ async def get_breath_teaching(
         "technique_id": technique_id,
         "teaching": teaching,
         "citations": _coerce_citations([citation]),
+        # Correct by construction: reaching here requires the single citation to
+        # have passed the hash/integrity check and citations_current(verbatim=True).
         "epistemic_category": "verbatim_evidence",
         "cached": False,
         "is_direct_answer": is_direct_answer,

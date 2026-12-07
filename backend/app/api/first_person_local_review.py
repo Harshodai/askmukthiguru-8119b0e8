@@ -144,6 +144,21 @@ def _translator() -> Any:
     return _translate
 
 
+async def _citations_still_current(citations: list[dict[str, Any]]) -> bool:
+    """True only when the shared guard confirms every citation; any error is False."""
+    from services.chat_evidence import filter_current_verbatim_clips
+
+    try:
+        kept = await filter_current_verbatim_clips(list(citations))
+    # why: the guard fails closed by raising RuntimeError (registry/governance outage),
+    # TimeoutError, ValueError or TypeError; narrowed from a broad catch for the exception
+    # ratchet (ceiling 759). Any of these means: serve nothing.
+    except (RuntimeError, TimeoutError, ValueError, TypeError):
+        logger.warning("[LocalReviewRoute] withdrawal guard errored; refusing citations")
+        return False
+    return len(kept) == len(citations)
+
+
 @router.post("/first-person/local-review/query")
 async def local_review_query(
     req: LocalReviewQueryRequest,
@@ -195,6 +210,17 @@ async def local_review_query(
         ) from exc
     latency_ms = round((time.monotonic() - start) * 1000.0, 2)
     payload = answer.to_dict()
+    # Withdrawal fence (row 26.1.7): the service answers from pinned manifests and
+    # its cache, which predate any takedown. Re-check every citation against the
+    # live registry; if any is withdrawn/unverifiable, serve nothing (the answer
+    # text is built from those same spans, so it cannot be partially kept).
+    if payload.get("citations") and not await _citations_still_current(payload["citations"]):
+        payload["citations"] = []
+        payload["answer_text"] = (
+            "No reviewed candidate span is currently servable for this question. Nothing is served."
+        )
+        payload["status"] = "abstained"
+        payload["abstain_reason"] = "withdrawn_or_unverifiable"
     payload["latency_ms"] = latency_ms
     payload["metadata"]["route"] = "/api/first-person/local-review/query"
     payload["metadata"]["local_only"] = True

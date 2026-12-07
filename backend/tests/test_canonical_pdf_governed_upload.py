@@ -43,9 +43,12 @@ class FakeClient:
     """Mimics register_pdf_source idempotency on (tenant, sha) and records rejection inserts."""
 
     def __init__(self):
-        self.rpcs, self.rejections, self._releases = [], [], {}
+        self.rpcs, self.rejections, self._releases, self.leases = [], [], {}, []
 
     def rpc(self, name, params):
+        if name == "begin_pdf_upload":  # uploader lease: monotonic, kept apart from registrations
+            self.leases.append(params)
+            return _Exec(len(self.leases))
         self.rpcs.append((name, params))
         key = (params["p_tenant_id"], params["p_source_sha256"])
         return _Exec(self._releases.setdefault(key, f"release-{len(self._releases) + 1}"))
@@ -227,6 +230,8 @@ def test_rpc_failure_keeps_bytes_for_safe_retry(governed):
 
     class FailingRpcClient(FakeClient):
         def rpc(self, name, params):
+            if name == "begin_pdf_upload":
+                return super().rpc(name, params)
             raise RuntimeError("postgrest unavailable")
 
     with pytest.raises(RuntimeError, match="postgrest unavailable"):
@@ -380,3 +385,31 @@ def test_isolated_parse_matches_in_process_manifest():
     content = _pdf(" First ", "Second")
     assert intake.parse_pdf_isolated(content, 60) == intake.extract_pdf_manifest(content)
     assert Path(intake.__file__).exists()
+
+
+def test_lease_is_taken_before_publish_and_sent_with_registration(governed):
+    content = _pdf("Lease ordering")
+
+    class OrderedClient(FakeClient):
+        def rpc(self, name, params):
+            if name == "begin_pdf_upload":
+                self.pdfs_at_lease = len(list(governed.rglob("*.pdf")))
+            return super().rpc(name, params)
+
+    client = OrderedClient()
+    _upload(content, client=client)
+    assert client.pdfs_at_lease == 0  # lease precedes the object
+    [(_, params)] = client.rpcs
+    assert params["p_upload_lease"] == 1
+
+
+def test_lease_failure_publishes_nothing(governed):
+    class NoLease(FakeClient):
+        def rpc(self, name, params):
+            if name == "begin_pdf_upload":
+                raise RuntimeError("fence unavailable")
+            return super().rpc(name, params)
+
+    with pytest.raises(RuntimeError, match="fence unavailable"):
+        _upload(_pdf("No lease"), client=NoLease())
+    assert not list(governed.rglob("*.pdf")) and not list(governed.rglob("*.part"))

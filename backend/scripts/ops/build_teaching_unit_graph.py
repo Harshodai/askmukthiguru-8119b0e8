@@ -97,6 +97,22 @@ _OPTIONAL_PAYLOAD_FIELDS = (
 )
 
 
+# Offsets copied verbatim from the span payload onto the TeachingUnit node.
+# Why: without them a graph hit cannot be mapped back to a playable window or
+# a transcript word range. Absent stays None (Cypher SET n.x = null removes the
+# property); an offset is never derived or defaulted here.
+_OFFSET_FIELDS = ("start_ms", "end_ms", "word_start", "word_end", "char_start", "char_end")
+
+
+def _offset_params(payload: dict[str, Any]) -> dict[str, int | None]:
+    out: dict[str, int | None] = {}
+    for key in _OFFSET_FIELDS:
+        v = payload.get(key)
+        # bool is an int subclass; a stray True must not become offset 1.
+        out[key] = int(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+    return out
+
+
 def _load_queries() -> dict[str, Any]:
     """Load Cypher query templates from config JSON."""
     with _QUERIES_PATH.open() as fh:
@@ -398,6 +414,7 @@ def build_graph(
                     corpus_version=corpus_version,
                     rights_status=rights_status,
                     schema_version=schema_version,
+                    **_offset_params(payload),
                 ),
             )
 

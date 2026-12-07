@@ -200,6 +200,13 @@ class EvidenceGovernanceStore:
                         "p_byte_size": pdf_source["byte_size"],
                         "p_storage_key": pdf_source["storage_key"],
                         "p_spans": rows,
+                        # why: the uploader-side generation fence (see 20261207120000 migration);
+                        # omitted only by legacy callers, which a fence row then refuses.
+                        **(
+                            {"p_upload_lease": pdf_source["upload_lease"]}
+                            if "upload_lease" in pdf_source
+                            else {}
+                        ),
                     },
                 )
                 .execute()

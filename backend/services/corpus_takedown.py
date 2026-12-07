@@ -148,7 +148,11 @@ class CorpusTakedownEngine:
                 report["database"]["marked_withdrawn"] = db_affected.get("count", 0)
                 report["database"]["tables_affected"] = db_affected.get("tables", [])
             except Exception as exc:
+                # Surfaced, not swallowed: a failed DB mark must show in the
+                # receipt (success=False) so the operator retries it.
                 logger.error(f"Error marking DB records withdrawn: {exc}")
+                report["success"] = False
+                report["database"]["error"] = type(exc).__name__
 
         # 4. Immutable Audit Trail
         if not dry_run:
@@ -240,30 +244,31 @@ class CorpusTakedownEngine:
     def _mark_db_withdrawn(
         self, supabase: Any, source_identity: str, dry_run: bool = False
     ) -> dict[str, Any]:
-        """Flag saved answers in study_notebooks or bookmarks referencing source_identity."""
-        count = 0
-        tables = []
-        try:
-            # Check study_notebooks if table exists
-            res = (
-                supabase.table("study_notebooks")
-                .select("id")
-                .ilike("citation_url", f"%{source_identity}%")
-                .execute()
-            )
-            data = getattr(res, "data", []) or []
-            if data:
-                tables.append("study_notebooks")
-                count += len(data)
-                if not dry_run:
-                    ids = [row["id"] for row in data]
-                    supabase.table("study_notebooks").update(
-                        {"withdrawn_by_source": True, "withdrawn_at": datetime.now(UTC).isoformat()}
-                    ).in_("id", ids).execute()
-        except Exception:
-            pass
+        """Flag ``message_citations`` rows for the source as withdrawn.
 
-        return {"count": count, "tables": tables}
+        Why only this table: ``withdrawn_by_source`` exists only on
+        ``message_citations`` (video_id column). The old code wrote it to
+        ``study_notebooks`` (no such column, no ``citation_url``) inside a bare
+        ``except: pass``, so it never worked. Saved answers (JSONL) and
+        notebook items (jsonb citations) have no column; they are fenced at
+        read time through ``citations_current`` instead. Errors propagate.
+        """
+        ids = [source_identity]
+        if "v=" in source_identity:  # a watch URL: also match its bare video id
+            from urllib.parse import parse_qs, urlsplit
+
+            vid = (parse_qs(urlsplit(source_identity).query).get("v") or [""])[0]
+            if vid:
+                ids.append(vid)
+        res = supabase.table("message_citations").select("id").in_("video_id", ids).execute()
+        data = getattr(res, "data", None)
+        if not isinstance(data, list):
+            raise RuntimeError("message_citations lookup returned malformed response")
+        if data and not dry_run:
+            supabase.table("message_citations").update({"withdrawn_by_source": True}).in_(
+                "id", [row["id"] for row in data]
+            ).execute()
+        return {"count": len(data), "tables": ["message_citations"] if data else []}
 
     def _persist_audit_entry(self, report: dict[str, Any]) -> None:
         """Append takedown receipt to local audit ledger."""

@@ -20,6 +20,8 @@ async def test_admin_web_routes_queue_verified_tenant_only_when_governed(monkeyp
 
     monkeypatch.setattr(admin.settings, "canonical_evidence_document_intake_enabled", True)
     monkeypatch.setattr(web_ingest_pipeline, "_require_isolated_egress", lambda: None)
+    # OPEN-ENG-37 dispatch gate: no ingest_untrusted worker in unit tests; stub the liveness check.
+    monkeypatch.setattr("ingest.youtube_loader._require_untrusted_ingest_worker", lambda: None)
     monkeypatch.setattr(
         web_ingest_pipeline,
         "_validate_and_normalize",

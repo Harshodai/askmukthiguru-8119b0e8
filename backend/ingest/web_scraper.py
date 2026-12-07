@@ -156,6 +156,17 @@ async def fetch_web_article_jina(
     return None
 
 
+async def _reject_web(url: str, reason: str) -> None:
+    """Record a web-scrape rejection in the shared X40 ledger (row 26.4.5).
+
+    Called right before the original ValueError is raised, so the caller still sees the
+    same error; if the ledger itself is down this raises RejectionLedgerPersistenceError.
+    """
+    from ingest.quality_gate import arecord_gate_rejections
+
+    await arecord_gate_rejections(url, "web_scraper", [(None, reason, "")])
+
+
 async def scrape_and_clean_web_article(
     url: str,
     is_url_safe_func: Callable[[str], bool],
@@ -180,6 +191,7 @@ async def scrape_and_clean_web_article(
     gateway_url = _require_isolated_egress()
     _validate_gateway_target_url(url)
     if not is_url_safe_func(url):
+        await _reject_web(url, "private_or_prohibited_ip")
         raise ValueError("URL resolves to a private or prohibited IP address")
 
     raw_text = ""
@@ -205,15 +217,21 @@ async def scrape_and_clean_web_article(
             raise ValueError(f"Gateway refused web scrape for {url}: {exc}") from exc
 
         if gw_resp.status >= 400:
+            await _reject_web(url, f"http_error_{gw_resp.status}")
             raise ValueError(f"HTTP error {gw_resp.status} fetching {url}")
         if len(gw_resp.content) > max_bytes:
+            await _reject_web(url, "response_too_large")
             raise ValueError(f"Response size exceeds limit of {max_bytes} bytes")
 
-        raw_text = await asyncio.to_thread(
-            parse_html_isolated,
-            gw_resp.content,
-            timeout_s=max(1, min(int(timeout), _HTML_PARSE_TIMEOUT_S)),
-        )
+        try:
+            raw_text = await asyncio.to_thread(
+                parse_html_isolated,
+                gw_resp.content,
+                timeout_s=max(1, min(int(timeout), _HTML_PARSE_TIMEOUT_S)),
+            )
+        except ValueError as exc:
+            await _reject_web(url, f"html_parse_failed:{exc}")
+            raise
 
     raw_text = (
         raw_text.replace("\x00", "")

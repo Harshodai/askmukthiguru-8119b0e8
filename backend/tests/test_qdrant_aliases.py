@@ -19,6 +19,17 @@ def _isolate_ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(_qdrant_aliases_mod, "_DEFAULT_LEDGER_PATH", tmp_path / "test_ledger.json")
 
 
+@pytest.fixture(autouse=True)
+def _stub_packet_gate(monkeypatch):
+    """Swap mechanics are tested here; the packet gate itself is in test_promotion_packet_gate.py."""
+    import services.first_person_release as release
+
+    monkeypatch.setattr(release, "verify_promotion_packet", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        QdrantAliasManager, "_target_fingerprint", lambda self, name: {"collection": name}
+    )
+
+
 @pytest.fixture
 def mock_qdrant_client():
     client = MagicMock()
@@ -91,7 +102,9 @@ def test_atomic_alias_swap_existing_alias(mock_qdrant_client):
         side_effect_get_aliases(),
     ]
 
-    res = manager.atomic_alias_swap("spiritual_wisdom", "spiritual_wisdom_v2")
+    res = manager.atomic_alias_swap(
+        "spiritual_wisdom", "spiritual_wisdom_v2", promotion_packet="packet"
+    )
     assert res["status"] == "success"
     assert res["previous_collection"] == "spiritual_wisdom_v1"
     assert res["collection_name"] == "spiritual_wisdom_v2"
@@ -122,7 +135,7 @@ def test_atomic_alias_swap_new_alias(mock_qdrant_client):
         ),
     ]
 
-    res = manager.atomic_alias_swap("brand_new_alias", "col_new")
+    res = manager.atomic_alias_swap("brand_new_alias", "col_new", promotion_packet="packet")
     assert res["status"] == "success"
     assert res["previous_collection"] is None
     assert res["collection_name"] == "col_new"
@@ -138,24 +151,28 @@ def test_atomic_alias_swap_nonexistent_target_raises(mock_qdrant_client):
     mock_qdrant_client.get_collection.side_effect = Exception("Collection not found")
 
     with pytest.raises(ValueError, match="does not exist"):
-        manager.atomic_alias_swap("some_alias", "ghost_col")
+        manager.atomic_alias_swap("some_alias", "ghost_col", promotion_packet="packet")
 
 
 def test_atomic_alias_swap_no_op_when_already_pointing(mock_qdrant_client):
     manager = QdrantAliasManager(client=mock_qdrant_client)
     # Target is already spiritual_wisdom_v1
-    res = manager.atomic_alias_swap("spiritual_wisdom", "spiritual_wisdom_v1")
+    res = manager.atomic_alias_swap(
+        "spiritual_wisdom", "spiritual_wisdom_v1", promotion_packet="packet"
+    )
     assert res["status"] == "unchanged"
     mock_qdrant_client.update_collection_aliases.assert_not_called()
 
 
 def test_rollback_alias(mock_qdrant_client):
     manager = QdrantAliasManager(client=mock_qdrant_client)
-    manager.atomic_alias_swap = MagicMock(return_value={"status": "success", "rolled_back": True})
+    manager._swap_alias_unchecked = MagicMock(
+        return_value={"status": "success", "rolled_back": True}
+    )
 
     res = manager.rollback_alias("spiritual_wisdom", "spiritual_wisdom_v0")
     assert res["status"] == "success"
-    manager.atomic_alias_swap.assert_called_once_with(
+    manager._swap_alias_unchecked.assert_called_once_with(
         alias_name="spiritual_wisdom",
         new_target_collection="spiritual_wisdom_v0",
     )
@@ -204,7 +221,7 @@ def test_atomic_alias_swap_appends_ledger_entry(mock_qdrant_client, tmp_path):
         ),
     ]
 
-    manager.atomic_alias_swap("spiritual_wisdom", "spiritual_wisdom_v2")
+    manager.atomic_alias_swap("spiritual_wisdom", "spiritual_wisdom_v2", promotion_packet="packet")
 
     assert ledger_path.exists()
     entries = json.loads(ledger_path.read_text())
@@ -219,7 +236,7 @@ def test_atomic_alias_swap_no_op_does_not_append_ledger(mock_qdrant_client, tmp_
     ledger_path = tmp_path / "ledger.json"
     manager = QdrantAliasManager(client=mock_qdrant_client, ledger_path=str(ledger_path))
 
-    manager.atomic_alias_swap("spiritual_wisdom", "spiritual_wisdom_v1")
+    manager.atomic_alias_swap("spiritual_wisdom", "spiritual_wisdom_v1", promotion_packet="packet")
 
     assert not ledger_path.exists()
 
@@ -245,11 +262,11 @@ def test_rollback_alias_reads_previous_collection_from_ledger(mock_qdrant_client
         )
     )
     manager = QdrantAliasManager(client=mock_qdrant_client, ledger_path=str(ledger_path))
-    manager.atomic_alias_swap = MagicMock(return_value={"status": "success"})
+    manager._swap_alias_unchecked = MagicMock(return_value={"status": "success"})
 
     manager.rollback_alias("spiritual_wisdom")
 
-    manager.atomic_alias_swap.assert_called_once_with(
+    manager._swap_alias_unchecked.assert_called_once_with(
         alias_name="spiritual_wisdom",
         new_target_collection="spiritual_wisdom_v1",
     )

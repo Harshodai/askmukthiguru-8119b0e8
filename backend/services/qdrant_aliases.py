@@ -279,7 +279,50 @@ class QdrantAliasManager:
         logger.info(f"[QdrantAliasManager] Successfully created shadow collection {shadow_name}")
         return shadow_name
 
+    def _target_fingerprint(self, collection: str) -> dict[str, Any]:
+        """Fresh content fingerprint of the collection about to serve.
+
+        ponytail: scrolls every point with vectors into memory; fine at the current
+        ~5k points, switch to a streaming digest if the corpus grows by 100x.
+        """
+        from scripts.ops.collection_fingerprint import fingerprint_from_points
+
+        points: list[Any] = []
+        offset = None
+        while True:
+            batch, offset = self._client.scroll(
+                collection, limit=256, offset=offset, with_payload=True, with_vectors=True
+            )
+            points.extend(batch)
+            if offset is None:
+                break
+        return {"collection": collection, **fingerprint_from_points(points)}
+
     def atomic_alias_swap(
+        self,
+        alias_name: str,
+        new_target_collection: str,
+        *,
+        promotion_packet: str | Path,
+    ) -> dict[str, Any]:
+        """Promote: verify the review packet against the target's fresh fingerprint, then swap.
+
+        Row 26.8.7: the only public way to move an alias forward, so no caller can
+        skip the quality gate. Only rollback_alias bypasses it (restoring a
+        previously-served collection must stay possible when the packet is the problem).
+        """
+        from services.first_person_release import verify_promotion_packet
+
+        try:
+            self._client.get_collection(new_target_collection)
+        except Exception as e:
+            raise ValueError(
+                f"Target collection '{new_target_collection}' does not exist: {e}"
+            ) from e
+        verify_promotion_packet(promotion_packet, self._target_fingerprint(new_target_collection))
+        return self._swap_alias_unchecked(alias_name, new_target_collection)
+
+    def _swap_alias_unchecked(
         self,
         alias_name: str,
         new_target_collection: str,
@@ -376,7 +419,8 @@ class QdrantAliasManager:
         logger.warning(
             f"[QdrantAliasManager] Executing ROLLBACK for alias '{alias_name}' to '{previous_collection}'"
         )
-        return self.atomic_alias_swap(
+        # Exempt from the packet gate: the target already served traffic.
+        return self._swap_alias_unchecked(
             alias_name=alias_name,
             new_target_collection=previous_collection,
         )

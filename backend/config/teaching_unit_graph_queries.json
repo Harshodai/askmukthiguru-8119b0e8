@@ -15,7 +15,7 @@
       "CREATE INDEX ON :TUTeachingUnit(video_id)",
       "CREATE INDEX ON :TUTeachingUnit(guru_id)"
     ],
-    "merge_teaching_unit": "MERGE (n:TUTeachingUnit {span_id: $span_id}) SET n.parent_id = $parent_id, n.video_id = $video_id, n.guru_id = $guru_id, n.corpus_version = $corpus_version, n.rights_status = $rights_status, n.schema_version = $schema_version",
+    "merge_teaching_unit": "MERGE (n:TUTeachingUnit {span_id: $span_id}) SET n.parent_id = $parent_id, n.video_id = $video_id, n.guru_id = $guru_id, n.corpus_version = $corpus_version, n.rights_status = $rights_status, n.schema_version = $schema_version, n.start_ms = $start_ms, n.end_ms = $end_ms, n.word_start = $word_start, n.word_end = $word_end, n.char_start = $char_start, n.char_end = $char_end",
     "merge_video_source": "MERGE (v:TUVideoSource {video_id: $video_id}) SET v.schema_version = $schema_version",
     "merge_guru": "MERGE (g:TUGuru {guru_id: $guru_id}) SET g.schema_version = $schema_version",
     "merge_topic": "MERGE (t:TUTopic {name: $name}) SET t.schema_version = $schema_version",

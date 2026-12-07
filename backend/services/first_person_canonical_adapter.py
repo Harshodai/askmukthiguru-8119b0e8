@@ -302,7 +302,30 @@ def source_span_from_active_record(
         raise CanonicalFirstPersonMappingError(
             "speaker verification provenance is incomplete: " + ", ".join(speaker_violations)
         )
-    return span
+    # ADR G8: the served span must carry the registry's source_id and the verified
+    # scope. A payload that already names a different identity is corrupt: refuse,
+    # never overwrite.
+    for key, expected in (
+        ("source_id", source_id),
+        ("tenant_id", tenant_id),
+        ("corpus_id", corpus_id),
+    ):
+        existing = getattr(span, key, None)
+        if existing is not None and existing != expected:
+            raise CanonicalFirstPersonMappingError(f"registered span {key} contradicts the record")
+    update: dict[str, Any] = {
+        "source_id": source_id,
+        "tenant_id": tenant_id,
+        "corpus_id": corpus_id,
+    }
+    # Row 26.4.7: recording length is copied only when the source record states
+    # it (record-level provenance); a value inside the span payload is already
+    # on ``span``. Never derived from end_ms; an invalid value is ignored, not
+    # coerced, because duration only caps the playback pad.
+    record_duration = record_provenance.get("duration_ms")
+    if span.duration_ms is None and type(record_duration) is int and record_duration >= end_ms:
+        update["duration_ms"] = record_duration
+    return span.model_copy(update=update)
 
 
 def source_spans_from_active_records(

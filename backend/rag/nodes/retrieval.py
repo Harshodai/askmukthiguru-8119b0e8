@@ -18,6 +18,7 @@ from app.metrics import (
     RETRIEVAL_SCORE_HISTOGRAM,
 )
 from app.tracing import rag_span, trace_rag_node
+from app.workflow_telemetry import workflow_span
 from domain.spiritual_ontology import resolve_teacher_domain
 from guardrails.lightweight_handler import contains_prompt_injection
 from rag.context_graph import plan_context_graph
@@ -1388,7 +1389,10 @@ async def retrieve_for_single_query(
         grouped_search=hasattr(qdrant, "search_groups"),
         candidate_limit=chunk_limit,
     ) as span:
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        # 26.9.3: shared workflow span so chat retrieval joins the same trace/correlation
+        # id as the other workflows. Attributes are tier/store only: never query text (PII).
+        with workflow_span("chat.retrieve", store="qdrant", query_tier=query_tier):
+            results = await asyncio.gather(*tasks, return_exceptions=True)
     summary_results: list[dict[str, Any]] = results[0] if isinstance(results[0], list) else []
     chunk_results: list[dict[str, Any]] = results[1] if isinstance(results[1], list) else []
     if span:

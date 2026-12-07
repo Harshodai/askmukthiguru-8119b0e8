@@ -25,12 +25,14 @@ from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import settings
 from app.sanitization import sanitize_log_input
 from services.auth_service import get_current_user_from_supabase, get_optional_user
+from services.chat_evidence import filter_current_verbatim_clips
 from services.okf_quality_filter import _LEAKAGE_RE
 
 logger = logging.getLogger(__name__)
@@ -257,6 +259,75 @@ def _teaching_for(day: str) -> dict:
     return dict(pool[index])
 
 
+# Bound on registry lookups per request: each probe is one DB read, and a pool
+# where this many consecutive quotes are withdrawn is a corpus incident, not a
+# day to keep scanning.
+_MAX_WITHDRAWAL_PROBES = 20
+
+
+async def _quote_is_current(quote: dict) -> bool:
+    """Withdrawal fence for one verbatim quote (row 26.1.7).
+
+    Why: the pool is a static artifact compiled before any takedown, so without
+    this a withdrawn source kept being served as today's teaching. Reuses the
+    shared chat guard (legacy clip fence: scope + source_releases withdrawal).
+    Fails closed: a quote with no resolvable video id, or any guard error,
+    is treated as not servable.
+    """
+    video_id = (parse_qs(urlsplit(quote.get("url") or "").query).get("v") or [""])[0]
+    if not video_id:
+        return False
+    clip = {"video_id": video_id, "source_url": quote["url"], "speaker": quote.get("speaker")}
+    try:
+        return bool(await filter_current_verbatim_clips([clip]))
+    # why: the guard fails closed by raising RuntimeError (registry/governance outage),
+    # TimeoutError, ValueError or TypeError; narrowed from a broad catch for the exception
+    # ratchet (ceiling 759). Any of these means: serve nothing.
+    except (RuntimeError, TimeoutError, ValueError, TypeError):
+        logger.warning("Ritual withdrawal guard errored; treating quote as unservable")
+        return False
+
+
+# why: anonymous callers hit /today unauthenticated and each call probes up to 20 registry
+# reads. The pick is the same all UTC day, so cache it per day. A full-day TTL would keep
+# serving a quote withdrawn mid-day, so entries also expire after 5 minutes (bounds the
+# stale-withdrawal window). Process-local; the dict only ever holds the current day.
+_SAFE_TEACHING_TTL_S = 300.0
+_safe_teaching_cache: dict[str, tuple[float, dict]] = {}
+
+
+async def _safe_teaching_for(day: str) -> dict:
+    hit = _safe_teaching_cache.get(day)
+    if hit is not None and time.monotonic() - hit[0] < _SAFE_TEACHING_TTL_S:
+        return dict(hit[1])
+    result = await _safe_teaching_uncached(day)
+    _safe_teaching_cache.clear()  # day rolled over (or entry expired): drop old days
+    _safe_teaching_cache[day] = (time.monotonic(), result)
+    return dict(result)
+
+
+async def _safe_teaching_uncached(day: str) -> dict:
+    """``_teaching_for`` plus the withdrawal fence.
+
+    Starts at the deterministic pick and advances to the next pool entry until
+    one is current, so the same day still maps to the same quote while nothing
+    is withdrawn. If none passes, serve the labelled practice prompt (never a
+    teacher quotation) rather than an unfenced quote.
+    """
+    pool = _teaching_pool()
+    first = _teaching_for(day)
+    if first.get("kind") != "verbatim_quote":
+        return first  # practice prompts are product copy, not source evidence
+    start = pool.index(next(q for q in pool if q["text"] == first["text"]))
+    for step in range(min(len(pool), _MAX_WITHDRAWAL_PROBES)):
+        candidate = pool[(start + step) % len(pool)]
+        if await _quote_is_current(candidate):
+            return dict(candidate)
+    logger.warning("Ritual: no current verbatim quote; serving practice prompt")
+    day_hash = int.from_bytes(hashlib.sha256(day.encode("utf-8")).digest()[:8], "big")
+    return dict(_FALLBACK_PROMPTS[day_hash % len(_FALLBACK_PROMPTS)])
+
+
 # --- Redis: teachings.py lazy-client pattern + bounded failure backoff -------
 
 _redis_client: Any = None
@@ -363,7 +434,7 @@ async def today_teaching(user: dict = Depends(get_optional_user)) -> dict:
     state = _read_streak(uid) if uid else None
     return {
         "date": today,
-        "teaching": _teaching_for(today),
+        "teaching": await _safe_teaching_for(today),
         "streak": _effective_streak(state, today),
         "last_date": state["last_date"] if state else None,
         "checked_in_today": bool(state and state["last_date"] == today),

@@ -147,6 +147,9 @@ def build_packet(evaluation: dict[str, Any], destination: Path) -> None:
         "generated_at": datetime.now(UTC).isoformat(),
         "inputs_sha256": hashlib.sha256(inputs.encode("utf-8")).hexdigest(),
         "human_label_status_at_creation": "UNVERIFIED",
+        # Stamped so verify_promotion_packet can require the verdict (row 26.8.7);
+        # build_packet raised above unless it was true.
+        "mechanical_passed": True,
     }
     (destination / "PROVENANCE.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"

@@ -8,6 +8,7 @@ first-person configuration cannot silently serve public traffic.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -81,6 +82,44 @@ def _profile_errors(path: str, collection: str) -> list[str]:
     return errors
 
 
+def verify_promotion_packet(
+    packet_path: str | Path, collection_fingerprint: dict[str, Any]
+) -> None:
+    """Raise unless a review packet proves the collection about to serve passed its gates.
+
+    Row 26.8.7: nothing that changes what serves used to look at the packet, so a
+    failed or stale evaluation could not stop a promotion. The packet is the
+    directory written by scripts/ops/build_retrieval_review_packet.py. We require:
+    (1) PROVENANCE.json records mechanical_passed true (the builder refuses to write
+    a packet otherwise, and stamps the verdict so a later reader need not trust that);
+    (2) inputs.json still hashes to PROVENANCE's inputs_sha256 (not edited since);
+    (3) every key present in ``collection_fingerprint`` (collection, points,
+    ids_sha256, points_sha256) equals the packet's frozen corpus_fingerprint, so the
+    packet was produced against exactly this collection content, not an older build.
+    Callers must pass at least ``collection``; the swap passes the full fingerprint.
+    """
+    root = Path(packet_path)
+    try:
+        provenance = json.loads((root / "PROVENANCE.json").read_text(encoding="utf-8"))
+        inputs_bytes = (root / "inputs.json").read_bytes()
+        frozen = json.loads(inputs_bytes)["corpus_fingerprint"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise FirstPersonReleaseError(f"promotion packet unreadable at {root}: {exc}") from exc
+    if not isinstance(provenance, dict) or provenance.get("mechanical_passed") is not True:
+        raise FirstPersonReleaseError("promotion packet does not record mechanical_passed=true")
+    if provenance.get("inputs_sha256") != hashlib.sha256(inputs_bytes).hexdigest():
+        raise FirstPersonReleaseError("promotion packet inputs.json was modified after creation")
+    if not isinstance(collection_fingerprint, dict) or not collection_fingerprint.get("collection"):
+        raise FirstPersonReleaseError("a collection fingerprint naming the collection is required")
+    if not isinstance(frozen, dict):
+        raise FirstPersonReleaseError("promotion packet has no corpus_fingerprint")
+    for key in ("collection", "points", "ids_sha256", "points_sha256"):
+        if key in collection_fingerprint and collection_fingerprint[key] != frozen.get(key):
+            raise FirstPersonReleaseError(
+                f"promotion packet {key} does not match the collection being promoted"
+            )
+
+
 def validate_first_person_production_contract(
     config: Any,
     release_manifest: Any,
@@ -115,6 +154,20 @@ def validate_first_person_production_contract(
     calibration_path = str(getattr(config, "first_person_calibration_path", "") or "").strip()
     if calibration_path and collection:
         errors.extend(_profile_errors(calibration_path, collection))
+
+    # Opt-in (default off, so local dev and the frozen graded compose are untouched):
+    # refuse to start unless a verified review packet names the served collection.
+    # ponytail: name-only here; the full content digest is enforced at alias swap
+    # (hashing every vector at each boot is too slow). Upgrade: pass a live fingerprint.
+    if getattr(config, "first_person_require_promotion_packet", False):
+        packet = str(getattr(config, "first_person_promotion_packet_path", "") or "").strip()
+        if not packet:
+            errors.append("FIRST_PERSON_PROMOTION_PACKET_PATH is required by the packet gate")
+        elif collection:
+            try:
+                verify_promotion_packet(packet, {"collection": collection})
+            except FirstPersonReleaseError as exc:
+                errors.append(str(exc))
 
     release_id = str(getattr(release_manifest, "release_id", "")).strip()
     git_sha = str(getattr(release_manifest, "git_sha", "")).strip()

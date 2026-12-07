@@ -378,10 +378,37 @@ def test_batch_adapter_requires_complete_active_registry_join():
     active = _active()
     assert source_spans_from_active_records(
         [record], {EVIDENCE_ID: active}, tenant_id=TENANT, corpus_id=CORPUS
-    ) == [_span()]
+    ) == [
+        # The adapter stamps the registry identity + verified scope (ADR G8) and
+        # nothing else: duration_ms stays None because the record states none.
+        _span(source_id=SOURCE_ID, tenant_id=TENANT, corpus_id=CORPUS)
+    ]
     with pytest.raises(CanonicalFirstPersonMappingError, match="not active"):
         source_spans_from_active_records([record], {}, tenant_id=TENANT, corpus_id=CORPUS)
     with pytest.raises(CanonicalFirstPersonMappingError, match="record set"):
         source_spans_from_active_records(
             [record], {EVIDENCE_ID: active, "extra": active}, tenant_id=TENANT, corpus_id=CORPUS
         )
+
+
+def test_duration_ms_is_copied_only_when_the_record_states_it():
+    # Row 26.4.7: recording length, never synthesised from end_ms.
+    assert _map().duration_ms is None
+    provenance = {
+        "source_artifact_sha256": ARTIFACT_HASH,
+        "first_person_span": _span().model_dump(mode="json"),
+        "duration_ms": 600_000,
+    }
+    assert _map(record=_record(provenance=provenance)).duration_ms == 600_000
+    # A duration shorter than the span's own end cannot be a recording length.
+    provenance["duration_ms"] = END_MS - 1
+    assert _map(record=_record(provenance=provenance)).duration_ms is None
+
+
+def test_span_naming_a_different_source_id_is_refused():
+    span = _span(source_id="some-other-source").model_dump(mode="json")
+    record = _record(
+        provenance={"source_artifact_sha256": ARTIFACT_HASH, "first_person_span": span}
+    )
+    with pytest.raises(CanonicalFirstPersonMappingError, match="source_id contradicts"):
+        _map(record=record)

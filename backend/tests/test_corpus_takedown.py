@@ -64,11 +64,12 @@ def test_takedown_apply(tmp_path):
     mock_supabase = MagicMock()
     table_mock = MagicMock()
     select_mock = MagicMock()
-    ilike_mock = MagicMock()
+    in_mock = MagicMock()
     execute_mock = MagicMock()
     execute_mock.data = [{"id": 101}, {"id": 102}]
-    ilike_mock.execute.return_value = execute_mock
-    select_mock.ilike.return_value = ilike_mock
+    in_mock.execute.return_value = execute_mock
+    # message_citations lookup is select().in_('video_id', ...).execute()
+    select_mock.in_.return_value = in_mock
     table_mock.select.return_value = select_mock
     mock_supabase.table.return_value = table_mock
 

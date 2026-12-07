@@ -2025,6 +2025,10 @@ def _llm_rerank_clips(
 # 12.0 s (was 6.0): matches FIRST_PERSON_RELEVANCE_TIMEOUT_S=12 so slow provider
 # responses on adversarial injection queries do not time out and log indeterminate.
 _ANSWERABILITY_TIMEOUT_S = 12.0
+# why: the canonical registry reads (resolve_active_candidates, _load_canonical_rows) have no
+# timeout of their own; a hung store must refuse the context, not hang the request. Same 3 s
+# literal chat_evidence.filter_current_verbatim_clips uses (it has no named constant to reuse).
+_CANONICAL_ADAPTER_TIMEOUT_S = 3.0
 # ponytail: U1 - at most _HARNESS_JUDGE_CONCURRENCY (elevated to 4 for single-wave evaluation, capped at 4) harness context judge calls in flight per request. Ceiling: the
 # OpenRouter client limiter is 60 RPM per model, and 4 concurrent calls complete in ~1.1s in one single wave.
 _HARNESS_JUDGE_CONCURRENCY = 4
@@ -3162,6 +3166,117 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         self._context_harness = FirstPersonContextHarness(policy_from_settings())
         return self._context_harness
 
+    @staticmethod
+    def _load_canonical_rows(evidence_ids: list[str]) -> dict[str, dict]:
+        """Persisted ``canonical_evidence`` rows by id (sync Supabase read)."""
+        from app.telemetry_db import _get_client  # noqa: PLC0415
+        from services.evidence_governance import (  # noqa: PLC0415
+            EvidenceGovernanceStore,
+            EvidenceGovernanceUnavailable,
+        )
+
+        client = _get_client()
+        if client is None:
+            raise EvidenceGovernanceUnavailable("Canonical evidence store is unavailable")
+        store = EvidenceGovernanceStore(client)
+        rows: dict[str, dict] = {}
+        for evidence_id in evidence_ids:
+            row = store.get_original(evidence_id)
+            if row is not None:
+                rows[evidence_id] = row
+        return rows
+
+    async def _canonical_adapt_spans(
+        self, spans: list[SourceSpan], *, scope: tuple[str, str] | None
+    ) -> list[SourceSpan]:
+        """Re-map served spans through the canonical adapter (OPEN-ENG-29, flag-gated).
+
+        Raises on ANY problem (no scope, no evidence_id, no registry row, no active
+        row, adapter refusal, or a retrieved span that differs from the registered
+        one); the caller rejects the whole context. Never infers, never defaults.
+        """
+        from services.evidence_governance import resolve_active_candidates  # noqa: PLC0415
+        from services.first_person_canonical_adapter import (  # noqa: PLC0415
+            CanonicalFirstPersonMappingError,
+            source_spans_from_active_records,
+        )
+
+        if scope is None:
+            raise CanonicalFirstPersonMappingError("tenant/corpus scope is unavailable")
+        ids = [s.evidence_id for s in spans]
+        if any(not isinstance(i, str) or not i for i in ids):
+            raise CanonicalFirstPersonMappingError("served span has no canonical evidence_id")
+        tenant_id, corpus_id = scope
+
+        async def _registry() -> tuple[Any, dict]:
+            act = await resolve_active_candidates(
+                ids, corpus_id=corpus_id, tenant_id=tenant_id, require_explicit_scope=True
+            )
+            return act, await _io_thread(self._load_canonical_rows, list(dict.fromkeys(ids)))
+
+        # TimeoutError propagates; the caller turns it into reject reason "canonical_adapter".
+        active, rows = await asyncio.wait_for(_registry(), timeout=_CANONICAL_ADAPTER_TIMEOUT_S)
+        missing = [i for i in ids if i not in rows]
+        if missing:
+            raise CanonicalFirstPersonMappingError("no registered canonical record for span")
+        adapted = source_spans_from_active_records(
+            [rows[i] for i in dict.fromkeys(ids)],
+            active,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
+        )
+        by_evidence = {a.evidence_id: a for a in adapted}
+        out: list[SourceSpan] = []
+        for original in spans:
+            mapped = by_evidence.get(original.evidence_id)
+            # The adapter output must be the very span retrieval returned; a
+            # registry/Qdrant drift is a refusal, not a silent swap of quote text.
+            if (
+                mapped is None
+                or mapped.source_span_id != original.source_span_id
+                or mapped.verbatim_text != original.verbatim_text
+                or (mapped.start_ms, mapped.end_ms) != (original.start_ms, original.end_ms)
+            ):
+                raise CanonicalFirstPersonMappingError(
+                    "registered span differs from the retrieved span"
+                )
+            out.append(mapped)
+        return out
+
+    @staticmethod
+    def _graph_scope(ctx_store: Any) -> tuple[str, str] | None:
+        """The (tenant, corpus) this request's context store is bound to, else None.
+
+        Why: graph expansion must be scoped to the same tenant/corpus the store
+        enforces on retrieval (ADR G8). Sources, in order: the store's explicit
+        scope, the explicit request TenantContext, and - only on a frozen legacy
+        P&K collection, where the freeze already guarantees the scope - the
+        documented default scope. Anything else is unknown: None, never a guess.
+        """
+        tenant = getattr(ctx_store, "_tenant_id", None)
+        corpus = getattr(ctx_store, "_corpus_id", None)
+        tenant = tenant.strip().lower() if isinstance(tenant, str) and tenant.strip() else None
+        corpus = corpus.strip() if isinstance(corpus, str) and corpus.strip() else None
+        if tenant is None:
+            from services.tenant_context import TenantContext  # noqa: PLC0415
+
+            if TenantContext.is_explicit():
+                tenant = (TenantContext.get() or "").strip().lower() or None
+        frozen_check = getattr(ctx_store, "_is_frozen_legacy_pnk_collection", None)
+        try:
+            frozen = bool(frozen_check()) if callable(frozen_check) else False
+        # unreadable contract => treat as not frozen (narrowed for the exception ratchet)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            frozen = False
+        if frozen:
+            from services.first_person_scope import default_scope  # noqa: PLC0415
+
+            d_tenant, d_corpus = default_scope()
+            tenant, corpus = tenant or d_tenant, corpus or d_corpus
+        if tenant and corpus:
+            return tenant, corpus
+        return None
+
     def _expand_context_candidates(
         self,
         contexts: list[ParentContext],
@@ -3328,10 +3443,22 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 )
                 return okf_terms, []
 
+        graph_scope = self._graph_scope(ctx_store) if (graph_enabled or tu_graph_enabled) else None
+
         def _fetch_graph_contexts() -> tuple[list[str], list[ParentContext]]:
+            if graph_scope is None:
+                # Fail closed: no known tenant/corpus means no ontology walk at all
+                # (never the legacy unscoped walk).
+                logger.warning(
+                    "[FirstPersonPipeline] concept graph expansion skipped: request scope unavailable"
+                )
+                record_graph_degraded("expand_query", "unavailable", "missing_scope")
+                return [], []
             try:
                 concepts = expand_query_concepts(
                     retrieval_query,
+                    tenant_id=graph_scope[0],
+                    corpus_id=graph_scope[1],
                     max_neighbors=int(
                         getattr(settings, "first_person_graph_expansion_max_neighbors", 8)
                     ),
@@ -3447,10 +3574,20 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     if isinstance(sid, str) and sid:
                         seed_span_ids.append(sid)
 
-            if seed_span_ids:
+            if seed_span_ids and graph_scope is None:
+                # Fail closed: no known tenant/corpus means no TU expansion
+                # (expand_teaching_units would refuse an unscoped call anyway).
+                logger.warning(
+                    "[FirstPersonPipeline] TU graph expansion skipped: request scope unavailable"
+                )
+                record_graph_degraded("expand_teaching_units", "unavailable", "missing_scope")
+                seed_span_ids = []
+            if seed_span_ids and graph_scope is not None:
                 try:
                     tu_neighbors = expand_teaching_units(
                         seed_span_ids,
+                        tenant_id=graph_scope[0],
+                        corpus_id=graph_scope[1],
                         max_hops=1,
                         max_nodes=int(
                             getattr(settings, "first_person_graph_expansion_max_neighbors", 8)
@@ -5928,6 +6065,23 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                         )
                         fp_reject("no_spans")
                         return None, _local_tokens
+
+                    if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+                        # OPEN-ENG-29 (flag, default OFF): served spans must carry the
+                        # registry's canonical source_id. Runs BEFORE the integrity /
+                        # allowlist / rights gates below, which still run on the mapped
+                        # spans, so the adapter can only tighten, never relax.
+                        try:
+                            served_spans = await self._canonical_adapt_spans(
+                                served_spans, scope=self._graph_scope(ctx_store)
+                            )
+                        except Exception as exc:  # noqa: BLE001 - every failure refuses the context
+                            logger.warning(
+                                "[FirstPersonPipeline] Canonical adapter refused context: %s",
+                                type(exc).__name__,
+                            )
+                            fp_reject("canonical_adapter")
+                            return None, _local_tokens
 
                     # The harness decision is final. Any antecedent or completion
                     # recovery must have happened before decide via the validated

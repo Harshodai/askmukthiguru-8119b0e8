@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from app.metrics import (
     CORPUS_GATE_REJECTIONS_PERSISTED_TOTAL,
     INGEST_QUALITY_GATE_REJECTIONS_TOTAL,
 )
+from ingest.quality_gate import RejectionLedgerPersistenceError, record_gate_rejections
 from services.qdrant.indexer import QdrantIndexer
 from services.qdrant.utils import QdrantUtils
 
@@ -100,3 +104,200 @@ def test_telemetry_db_guard_can_be_opted_into(monkeypatch):
 
     monkeypatch.setenv("ALLOW_TELEMETRY_DB_IN_TESTS", "1")
     assert telemetry_db._telemetry_db_allowed() is True
+
+
+# ── Row 26.4.5: every ingestion adapter writes to the X40 ledger ─────────────────────────────────
+_ARTIFACT = "My task is to extract teachings from this transcript. Spiritual teaching here."
+
+
+def _ledger():
+    """A fake Supabase client that records every row inserted into the ledger."""
+    client = MagicMock()
+    rows: list[dict] = []
+
+    def insert(payload):
+        rows.extend(payload if isinstance(payload, list) else [payload])
+        return MagicMock()
+
+    client.table.return_value.insert.side_effect = insert
+    return client, rows
+
+
+def test_ledger_helper_reuses_pipeline_persist_function():
+    client, rows = _ledger()
+    with patch("app.telemetry_db._get_client", return_value=client):
+        record_gate_rejections("src", "layer_x", [(3, "why", "span")])
+    client.table.assert_called_with("corpus_gate_rejections")
+    assert rows == [
+        {
+            "source_url": "src",
+            "gate_layer": "layer_x",
+            "gate_verdict": "rejected",
+            "reason": "why",
+            "gate_reason": "why",
+            "matched_span": "span",
+            "chunk_index": 3,
+        }
+    ]
+
+
+def test_ledger_write_failure_raises_and_counts():
+    """A ledger outage must surface (never a silent audit loss) and bump the failure metric."""
+    from app.metrics import CORPUS_GATE_REJECTIONS_PERSIST_FAILED_TOTAL as failed
+
+    before = failed._value.get()
+    client = MagicMock()
+    client.table.return_value.insert.return_value.execute.side_effect = RuntimeError("db down")
+    with patch("app.telemetry_db._get_client", return_value=client):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            record_gate_rejections("src", "layer_x", [(None, "r", "")])
+    assert failed._value.get() == before + 1
+    # No client at all (telemetry disabled) is the same fail-closed outcome.
+    with patch("app.telemetry_db._get_client", return_value=None):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            record_gate_rejections("src", "layer_x", [(None, "r", "")])
+
+
+def test_chokepoint_ledger_failure_raises():
+    """services/qdrant/indexer.py used to log-and-continue; it now raises (X40)."""
+    indexer = QdrantIndexer.__new__(QdrantIndexer)
+    indexer._client = MagicMock()
+    indexer._collection = "governed_corpus"
+    indexer._utils = QdrantUtils()
+    with patch("app.telemetry_db._get_client", return_value=None):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            indexer.upsert_chunks(
+                texts=[_ARTIFACT],
+                vectors=[[0.1] * 8],
+                metadatas=[{"source_url": "https://e.org/x", "chunk_index": 0}],
+            )
+    indexer._client.upsert.assert_not_called()
+
+
+def test_video_pipeline_rejection_is_recorded_and_ledger_failure_raises():
+    from ingest.video_pipeline import VideoPipeline
+
+    pipe = VideoPipeline.__new__(VideoPipeline)
+    client, rows = _ledger()
+    with patch("app.telemetry_db._get_client", return_value=client):
+        written, ids = asyncio.run(pipe._upsert_chunks([_ARTIFACT], "talk.mp4"))
+    assert (written, ids) == (0, [])
+    assert [r["gate_layer"] for r in rows] == ["video_pipeline"]
+    with patch("app.telemetry_db._get_client", return_value=None):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            asyncio.run(pipe._upsert_chunks([_ARTIFACT], "talk.mp4"))
+
+
+def test_social_media_blocked_url_is_recorded():
+    from ingest.social_media_loader import ingest_social_media
+
+    client, rows = _ledger()
+    with patch("app.telemetry_db._get_client", return_value=client):
+        out = asyncio.run(ingest_social_media("file:///etc/passwd"))
+    assert out["text"] == ""
+    assert rows[0]["gate_layer"] == "social_media_loader"
+    assert rows[0]["reason"].startswith("url_blocked:")
+    with patch("app.telemetry_db._get_client", return_value=None):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            asyncio.run(ingest_social_media("file:///etc/passwd"))
+
+
+def test_web_scraper_private_ip_rejection_is_recorded():
+    from ingest import web_scraper
+
+    client, rows = _ledger()
+    with (
+        patch("ingestion.web_ingest_pipeline._require_isolated_egress", return_value="http://gw"),
+        patch.object(web_scraper, "_validate_gateway_target_url", return_value="u"),
+        patch("app.telemetry_db._get_client", return_value=client),
+    ):
+        with pytest.raises(ValueError, match="private"):
+            asyncio.run(
+                web_scraper.scrape_and_clean_web_article("https://a.test", lambda _u: False)
+            )
+    assert [(r["gate_layer"], r["reason"]) for r in rows] == [
+        ("web_scraper", "private_or_prohibited_ip")
+    ]
+    with (
+        patch("ingestion.web_ingest_pipeline._require_isolated_egress", return_value="http://gw"),
+        patch.object(web_scraper, "_validate_gateway_target_url", return_value="u"),
+        patch("app.telemetry_db._get_client", return_value=None),
+    ):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            asyncio.run(
+                web_scraper.scrape_and_clean_web_article("https://a.test", lambda _u: False)
+            )
+
+
+def test_audio_transcriber_non_public_url_is_recorded():
+    from ingest import audio_transcriber
+
+    client, rows = _ledger()
+    with (
+        patch.object(audio_transcriber, "is_safe_public_url", return_value=False),
+        patch("app.telemetry_db._get_client", return_value=client),
+    ):
+        with pytest.raises(ValueError, match="non-public"):
+            asyncio.run(audio_transcriber.transcribe_and_preprocess_audio("http://10.0.0.1/a.mp3"))
+    assert [(r["gate_layer"], r["reason"]) for r in rows] == [
+        ("audio_transcriber", "non_public_url")
+    ]
+    with (
+        patch.object(audio_transcriber, "is_safe_public_url", return_value=False),
+        patch("app.telemetry_db._get_client", return_value=None),
+    ):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            asyncio.run(audio_transcriber.transcribe_and_preprocess_audio("http://10.0.0.1/a.mp3"))
+
+
+def _contextual_engine(unit):
+    from ingest.contextual_reingest import ContextualReingestEngine
+
+    eng = ContextualReingestEngine.__new__(ContextualReingestEngine)
+    eng._state = {}
+    eng._target_collection = "t"
+    eng._save_state = lambda: None
+    eng._section_groups = lambda payloads: [("k", payloads)]
+    target = MagicMock()
+    target.check_source_exists.return_value = False
+    eng._target_service = lambda: target
+    eng._ingest_unit = unit
+    return eng
+
+
+def test_contextual_reingest_failed_section_is_recorded():
+    async def failing_unit(*_a):
+        raise ValueError("coverage collapsed")
+
+    client, rows = _ledger()
+    eng = _contextual_engine(failing_unit)
+    with patch("app.telemetry_db._get_client", return_value=client):
+        assert asyncio.run(eng._reingest_source("src", [{}])) == 0
+    assert rows[0]["gate_layer"] == "contextual_reingest"
+    assert rows[0]["reason"].startswith("section_failed:")
+    with patch("app.telemetry_db._get_client", return_value=None):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            asyncio.run(_contextual_engine(failing_unit)._reingest_source("src", [{}]))
+
+
+def test_book_ingest_rejection_is_recorded(tmp_path):
+    import json
+
+    from ingest import book_ingest
+
+    book = tmp_path / "b.json"
+    book.write_text(json.dumps({"structure": [{"title": "t", "content": _ARTIFACT}]}))
+    flat = [{"text": _ARTIFACT, "metadata": {}}]
+    client, rows = _ledger()
+    with (
+        patch.object(book_ingest, "flatten_book_structure", return_value=flat),
+        patch("services.qdrant_service.QdrantService"),
+        patch("services.embedding_service.get_embedding_service"),
+        patch("app.dependencies.get_container"),
+        patch("app.telemetry_db.log_ingestion_run"),
+        patch("app.telemetry_db._get_client", return_value=client),
+    ):
+        # Nothing passes the gate, so the run still fails loudly; the ledger row must exist.
+        with pytest.raises(ValueError, match="no chunks passed"):
+            asyncio.run(book_ingest.ingest_book(str(book), "c"))
+    assert [r["gate_layer"] for r in rows] == ["book_ingest"]

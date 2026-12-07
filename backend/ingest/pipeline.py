@@ -117,7 +117,7 @@ def _caption_rejection_coordinates(error: Any) -> dict[str, int]:
     return coordinates
 
 
-def _persist_ingestion_rejection(client: Any, row: dict[str, Any]) -> None:
+def _persist_ingestion_rejection(client: Any, row: dict[str, Any] | list[dict[str, Any]]) -> None:
     """Persist a policy rejection or fail closed under invariant X40."""
     from ingest.quality_gate import RejectionLedgerPersistenceError
 

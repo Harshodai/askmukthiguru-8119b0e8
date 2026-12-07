@@ -331,3 +331,38 @@ class TestManifestWrite:
         assert data["rights_filter_applied"] is True
         assert data["schema_version"] == "tu_graph_v1"
         assert "built_at" in data
+
+
+class TestOffsetProjection:
+    """Row 26.1.9: span offsets ride onto the TeachingUnit node, never fabricated."""
+
+    def test_present_offsets_are_carried_verbatim(self, builder):
+        p = _make_valid_payload(
+            start_ms=1000, end_ms=5000, word_start=10, word_end=40, char_start=3, char_end=99
+        )
+        assert builder._offset_params(p) == {
+            "start_ms": 1000,
+            "end_ms": 5000,
+            "word_start": 10,
+            "word_end": 40,
+            "char_start": 3,
+            "char_end": 99,
+        }
+
+    def test_absent_offsets_stay_none_not_zero(self, builder):
+        out = builder._offset_params(_make_valid_payload(start_ms=0, end_ms=2000))
+        assert out["start_ms"] == 0  # a real zero is kept
+        assert out["end_ms"] == 2000
+        for k in ("word_start", "word_end", "char_start", "char_end"):
+            assert out[k] is None
+
+    def test_junk_values_become_none(self, builder):
+        out = builder._offset_params(
+            _make_valid_payload(start_ms=True, end_ms="12", word_start=None)
+        )
+        assert out["start_ms"] is None and out["end_ms"] is None and out["word_start"] is None
+
+    def test_merge_query_binds_every_offset_param(self, builder):
+        q = builder._load_queries()["merge_teaching_unit"]
+        for k in builder._OFFSET_FIELDS:
+            assert f"n.{k} = ${k}" in q

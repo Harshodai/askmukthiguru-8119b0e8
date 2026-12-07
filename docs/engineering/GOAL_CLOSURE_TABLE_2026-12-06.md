@@ -249,6 +249,31 @@ Three read-only Claude Sonnet auditors checked every non-Closed row in sections 
 
 All other open rows are non-code: signatures, approved corpus or labels, native/clinical review, hosted deploy, or real-data measurement.
 
+## J. Code-gap fixes after the section I audit (2026-12-07; FIXTURE plus noted disposable runs; no status promoted)
+
+Every code gap listed in section I, plus four found by a follow-up audit of the rows section I left unverified, has a code change with tests in the working tree. The rows stay open: each still needs the non-code evidence its "Remaining proof" names (hosted, approved corpus, human review or real-data measurement). Statuses change only with non-fixture evidence.
+
+| Row | Change | Evidence |
+|---|---|---|
+| 26.2.3 | Both graph walks (`expand_teaching_units`, `expand_query_concepts`) now receive the request's tenant/corpus (`_graph_scope`); a missing scope skips the walk (fail closed). `rag/kg_expansion.py` excludes other-corpus edges when a corpus is given. | `tests/test_fp_graph_scope_and_canonical_wiring_20261207.py`; disposable Memgraph `run_tu_graph_scope_disposable.sh` 30 passed |
+| OPEN-ENG-29 | Canonical first-person adapter wired into serving behind default-off `first_person_canonical_adapter_enabled`. On: served spans carry the registry `source_id`; missing row, inactive evidence or text drift abstains. Off: unchanged. | `tests/test_fp_canonical_adapter_e2e_20261207.py` (through `FirstPersonPipeline.execute`) |
+| 26.1.9 | Teaching-unit graph projection carries `start_ms`/`end_ms`/`word_*`/`char_*` when the span has them; absent stays null. | `tests/test_teaching_unit_graph_builder.py::TestOffsetProjection` |
+| 26.4.7 | v9 builder and canonical adapter copy `duration_ms` only from a real source recording length (never derived from `end_ms`). Open: `ingest_corpus_gaps_v13.py:309` still writes clip length into `duration_ms`. | `tests/test_fp_context_builder_from_v9.py`, `tests/test_first_person_canonical_adapter.py` |
+| 26.3.6 | `/api/teachings` tips carry `epistemic_category` (`paraphrase`; no per-span hash). `chat.py:1813` verified correct and commented. | `tests/test_teachings_epistemic_and_retrieval_span_20261207.py` |
+| 26.9.3 | `chat.retrieve` workflow span around Qdrant hybrid retrieval; no query text in attributes. | same file |
+| X1 | Erasure of `learning_path_progress` unit-tested. | `supabase/functions/delete-my-account/handler.test.ts` (deno, 11 passed) |
+| 26.4.5 | Video, social, web, audio, contextual re-ingest and book adapters record rejections in the existing ledger. A failed ledger write now raises `RejectionLedgerPersistenceError` (the indexer used to log and continue); the rejected item is never accepted. | `tests/test_gate_rejection_ledger.py` |
+| PV3 | Field-level telemetry/trace/log inventory with a drift test over sink payloads, span attributes and safety-event fields. Open: `chat_sessions`, `telemetry_events`, `ingestion_runs` have no retention plane (`unscheduled`). | `docs/operations/telemetry-field-inventory.json`, `tests/test_telemetry_field_inventory.py` |
+| OPEN-ENG-37 | `ingest_first_person_video_task` and `ingest_url_task` route to `ingest_untrusted`; both dispatch routes refuse with 503 unless a worker consumes that queue. Railway worker now drains `editorial`; `ingest_untrusted` stays off Railway by design (no egress denial there). | `tests/test_worker_queue_config.py`, `tests/test_untrusted_ingest_role.py` |
+| OPEN-ENG-03 | Durable, generation-based orphan deletion fence: uploader lease before publish, non-expiring claim, identity and hash re-check before unlink, crash recovery, terminal tombstone reopened only by a newer lease. Deletion stays disabled unless explicitly enabled and fence version 3 is present. Deploy order: migration before uploader. | `tests/test_pdf_reconciliation*.py`; disposable Postgres+PostgREST `run_pdf_source_registration_disposable.sh` 2 passed |
+| OPEN-ENG-15 | `services/object_store.py` port (local default, S3-compatible) with tenant-prefixed, hash-verified keys; PDF intake writes through it. Open: boto3 is not in requirements (needs owner approval); MinIO disposable test not run (image pull refused); editorial media not wired. | `tests/test_object_store_20261207.py` |
+| X2 | Facilitator follow-ups (org/project scoped, read/write scopes, 200 cap) plus migration with RLS. Durable retry confirmed for media render. Open: learner view, erasure of follow-up rows, real-Postgres drill. | `tests/test_facilitator_followups.py` |
+| 26.1.7 | Withdrawal checks added to `/api/ritual/today` (skips withdrawn quotes, falls back to a practice prompt), local-review query (abstains), saved answers and notebook items (quote blanked, marked withdrawn). `corpus_takedown` wrote to a non-existent column inside `except: pass`; it now marks `message_citations` and reports failures. Open: KG subgraph needs per-source provenance; ritual quotes lack `evidence_id`, so governed posture serves only practice prompts. | `tests/test_withdrawal_ritual_local_review_26_1_7.py`, `tests/test_withdrawal_saved_notebook_takedown_26_1_7.py` |
+| 26.7.2 | Reviewer-authored objectives and pacing required at approval and echoed in compiled paths; new nullable columns. | `tests/test_learning_paths*.py` |
+| 26.8.7 | `atomic_alias_swap` requires a verified promotion packet (mechanical pass, intact inputs, matching collection fingerprint); `reindex_corpus.py` called a non-existent `swap_alias` and now uses it with `--packet`. Default-off startup check (`first_person_require_promotion_packet`, name-only at boot). AST guard against alias writes outside `qdrant_aliases.py`. Packets built earlier must be rebuilt. | `tests/test_promotion_packet_gate.py`, `tests/test_qdrant_aliases.py` |
+
+Migrations added (not applied to any hosted database): `20261207120000_pdf_orphan_deletion_fence.sql`, `20261207143000_facilitator_followups.sql`, `20261207150000_learning_path_objectives_pacing.sql`.
+
 ## Counts
 
 | Status | Rows |

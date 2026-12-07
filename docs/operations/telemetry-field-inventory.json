@@ -1,0 +1,635 @@
+{
+  "schema_version": "telemetry-field-inventory-v1",
+  "authority": "Row PV3; complements memory-plane-inventory.json (per-store). tests/test_telemetry_field_inventory.py fails when code emits a field not listed here.",
+  "retention_reference": {
+    "telemetry": "memory-plane-inventory.json planes[id=telemetry] (90 days)",
+    "unscheduled": "no retention plane covers this table yet; open gap, do not assume 90 days"
+  },
+  "tables": [
+    {
+      "table": "chat_sessions",
+      "retention_plane": "unscheduled",
+      "columns": [
+        {
+          "name": "id",
+          "purpose": "session key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "user_id",
+          "purpose": "owner of the session",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "anon_user_id",
+          "purpose": "anonymous owner",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "started_at",
+          "purpose": "session start",
+          "pii_class": "none",
+          "redaction": "none"
+        }
+      ]
+    },
+    {
+      "table": "chat_queries",
+      "retention_plane": "telemetry",
+      "columns": [
+        {
+          "name": "id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "session_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "user_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "anon_user_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "query_text",
+          "purpose": "what the seeker asked (debugging, evals)",
+          "pii_class": "user_content",
+          "redaction": "PIIScrubber.scrub in telemetry_db; telemetry_sink writes the text it is given"
+        },
+        {
+          "name": "model",
+          "purpose": "LLM used",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "latency_ms",
+          "purpose": "total latency",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "status",
+          "purpose": "ok/failed",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "created_at",
+          "purpose": "timestamp",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "prompt_tokens",
+          "purpose": "cost accounting",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "completion_tokens",
+          "purpose": "cost accounting",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "cost_estimate",
+          "purpose": "cost accounting",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "provider",
+          "purpose": "LLM provider",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "route_decision",
+          "purpose": "which route served",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "cache_hit",
+          "purpose": "cache analytics",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "ttft_ms",
+          "purpose": "latency analytics",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "tokens_per_second",
+          "purpose": "latency analytics",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "assistant_slug",
+          "purpose": "assistant identity",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "query_tier",
+          "purpose": "router tier",
+          "pii_class": "none",
+          "redaction": "none"
+        }
+      ]
+    },
+    {
+      "table": "chat_responses",
+      "retention_plane": "telemetry",
+      "columns": [
+        {
+          "name": "id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "query_id",
+          "purpose": "parent query",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "response_text",
+          "purpose": "what the seeker was shown",
+          "pii_class": "user_content",
+          "redaction": "none (assistant output; teacher clips are public sources)"
+        },
+        {
+          "name": "citations",
+          "purpose": "source references",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "faithfulness",
+          "purpose": "eval score",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "answer_relevancy",
+          "purpose": "eval score",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "context_precision",
+          "purpose": "eval score",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "context_recall",
+          "purpose": "eval score",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "hallucination_flag",
+          "purpose": "eval flag",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "confidence",
+          "purpose": "eval score",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "judge_reasoning",
+          "purpose": "LLM judge note",
+          "pii_class": "user_content",
+          "redaction": "none"
+        },
+        {
+          "name": "evaluation_trace",
+          "purpose": "eval trace",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "citations_verified",
+          "purpose": "verification flag",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "orphan_citations_stripped",
+          "purpose": "verification count",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "created_at",
+          "purpose": "timestamp",
+          "pii_class": "none",
+          "redaction": "none"
+        }
+      ]
+    },
+    {
+      "table": "retrieval_events",
+      "retention_plane": "telemetry",
+      "columns": [
+        {
+          "name": "query_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "chunk_ids",
+          "purpose": "retrieved point ids",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "source_docs",
+          "purpose": "retrieved source urls",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "scores",
+          "purpose": "retrieval scores",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "top_k",
+          "purpose": "retrieval depth",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "retrieval_hit",
+          "purpose": "hit flag",
+          "pii_class": "none",
+          "redaction": "none"
+        }
+      ]
+    },
+    {
+      "table": "trace_spans",
+      "retention_plane": "telemetry",
+      "columns": [
+        {
+          "name": "query_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "name",
+          "purpose": "span name",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "start_ms",
+          "purpose": "offset",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "duration_ms",
+          "purpose": "duration",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "attributes",
+          "purpose": "span attributes (see span_attributes)",
+          "pii_class": "none",
+          "redaction": "only the allowlisted attributes below"
+        }
+      ]
+    },
+    {
+      "table": "trigger_events",
+      "retention_plane": "telemetry",
+      "columns": [
+        {
+          "name": "query_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "trigger_name",
+          "purpose": "which trigger fired (e.g. distress)",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "metadata",
+          "purpose": "trigger detail",
+          "pii_class": "user_content",
+          "redaction": "caller supplies bounded keys; no raw text by contract"
+        },
+        {
+          "name": "created_at",
+          "purpose": "timestamp",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "trigger_type",
+          "purpose": "legacy-schema fallback column",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "payload",
+          "purpose": "legacy-schema fallback for metadata",
+          "pii_class": "user_content",
+          "redaction": "caller supplies bounded keys; no raw text by contract"
+        }
+      ]
+    },
+    {
+      "table": "safety_events",
+      "retention_plane": "telemetry",
+      "columns": [
+        {
+          "name": "query_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "rule",
+          "purpose": "guardrail rule",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "severity",
+          "purpose": "decision",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "action",
+          "purpose": "decision",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "details",
+          "purpose": "reason string",
+          "pii_class": "none",
+          "redaction": "reason code only"
+        },
+        {
+          "name": "created_at",
+          "purpose": "timestamp",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "type",
+          "purpose": "legacy-schema fallback for rule",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "excerpt",
+          "purpose": "legacy-schema fallback: reason string only",
+          "pii_class": "none",
+          "redaction": "none"
+        }
+      ]
+    },
+    {
+      "table": "telemetry_events",
+      "retention_plane": "unscheduled",
+      "columns": [
+        {
+          "name": "user_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "session_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "user_message_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "last_message_id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "metric_type",
+          "purpose": "metric name",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "metric_value",
+          "purpose": "metric value",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "tags",
+          "purpose": "provider/route/token tags",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "created_at",
+          "purpose": "timestamp",
+          "pii_class": "none",
+          "redaction": "none"
+        }
+      ]
+    },
+    {
+      "table": "router_decisions",
+      "retention_plane": "telemetry",
+      "columns": [
+        {
+          "name": "id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "query_text",
+          "purpose": "routed query",
+          "pii_class": "user_content",
+          "redaction": "PIIScrubber.scrub before write"
+        },
+        {
+          "name": "tier",
+          "purpose": "chosen tier",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "confidence",
+          "purpose": "router confidence",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "method",
+          "purpose": "router method",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "shadow_tier",
+          "purpose": "shadow router tier",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "created_at",
+          "purpose": "timestamp",
+          "pii_class": "none",
+          "redaction": "none"
+        }
+      ]
+    },
+    {
+      "table": "ingestion_runs",
+      "retention_plane": "unscheduled",
+      "columns": [
+        {
+          "name": "id",
+          "purpose": "row key",
+          "pii_class": "pseudonymous_id",
+          "redaction": "none"
+        },
+        {
+          "name": "source",
+          "purpose": "ingested source url",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "chunks_added",
+          "purpose": "count",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "embedding_model",
+          "purpose": "model",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "duration_ms",
+          "purpose": "duration",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "status",
+          "purpose": "ok/failed",
+          "pii_class": "none",
+          "redaction": "none"
+        },
+        {
+          "name": "error_log",
+          "purpose": "failure text",
+          "pii_class": "none",
+          "redaction": "error text only; no user content"
+        },
+        {
+          "name": "created_at",
+          "purpose": "timestamp",
+          "pii_class": "none",
+          "redaction": "none"
+        }
+      ]
+    }
+  ],
+  "span_attributes": {
+    "static": {
+      "rag.results_count": "retrieval count",
+      "rag.tenant_id": "tenant",
+      "llm.model": "model name",
+      "rag.node": "graph node name",
+      "rag.state_keys": "graph state key names (not values)",
+      "workflow.correlation_id": "joins worker logs to request",
+      "error.type": "exception class name only",
+      "celery.task_name": "task name",
+      "gen_ai.request.model": "model",
+      "gen_ai.operation.name": "operation",
+      "gen_ai.system": "provider",
+      "gen_ai.usage.input_tokens": "tokens",
+      "gen_ai.usage.output_tokens": "tokens",
+      "gen_ai.usage.cached_input_tokens": "tokens",
+      "gen_ai.usage.cost": "cost",
+      "gen_ai.response.finish_reasons": "finish reason",
+      "gen_ai.response.model": "model",
+      "gen_ai.prompt": "prompt text, content capture only when explicitly enabled and truncated",
+      "gen_ai.completion": "completion text, same gate as prompt"
+    },
+    "dynamic_prefixes": {
+      "workflow.": "caller attrs, cleaned by workflow_telemetry._clean (scalars only)",
+      "rag.": "caller extra attrs (str/int/float/bool)"
+    }
+  },
+  "span_attribute_pii_class": {
+    "gen_ai.prompt": "user_content",
+    "gen_ai.completion": "user_content"
+  },
+  "log_events": {
+    "SAFETY_EVENT": {
+      "fields": [
+        "event",
+        "trace_id",
+        "from",
+        "to",
+        "level",
+        "region",
+        "locale",
+        "scope",
+        "err"
+      ],
+      "pii_class": "none",
+      "purpose": "safety counters via log aggregation; typed signatures forbid message text and user ids",
+      "note": "err is the exception text of a failed metric increment (event=metric_error), never user text"
+    }
+  }
+}

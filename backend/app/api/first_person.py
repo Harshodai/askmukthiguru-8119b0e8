@@ -696,10 +696,14 @@ async def enqueue_first_person_video_ingest(
 
     # The request does not select an archive-only source and the worker may run
     # on another host, so the API cannot establish that a local archive exists.
+    from ingest.youtube_loader import _require_untrusted_ingest_worker
     from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
 
     try:
         _require_isolated_egress()
+        # ingest_first_person_video_task routes to ingest_untrusted (OPEN-ENG-37): refuse when
+        # no isolated worker consumes that queue rather than leave the job queued forever.
+        _require_untrusted_ingest_worker()
     except WebFetchEgressUnavailable as exc:
         raise HTTPException(
             status_code=503, detail="Source fetching is temporarily unavailable"

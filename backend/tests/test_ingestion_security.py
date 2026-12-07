@@ -39,6 +39,15 @@ from services.graphrag_fusion import (
     GraphRAGFusion,
 )
 
+
+@pytest.fixture(autouse=True)
+def _stub_rejection_ledger():
+    """Adapter rejections now write to the X40 ledger (row 26.4.5), which fails closed
+    without a client; these tests are about the adapter, so give the ledger a stub."""
+    with patch("app.telemetry_db._get_client", return_value=MagicMock()):
+        yield
+
+
 # ---------------------------------------------------------------------------
 # 1. SSRF Defenses & Scheme Validation
 # ---------------------------------------------------------------------------

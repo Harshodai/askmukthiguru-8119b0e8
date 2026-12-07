@@ -234,7 +234,10 @@ export default defineRailway((ctx) => {
       ...livePosture,
       RAILWAY_DEPLOYMENT_DRAINING_SECONDS: DRAIN_SECONDS_WORKER,
       SERVICE_TYPE: "celery",
-      CELERY_QUEUES: "ingestion,embedding,indexing,okf,memory",
+      // `editorial` is routed in celery_config.py and allowed by start_railway.py; without it here
+      // editorial render tasks are never drained. `ingest_untrusted` is deliberately absent:
+      // Railway cannot deny direct egress, so untrusted fetches fail closed at dispatch instead.
+      CELERY_QUEUES: "ingestion,embedding,indexing,okf,memory,editorial",
       CELERY_CONCURRENCY: "1",
       CELERY_SHUTDOWN_GRACE_SECONDS: "50",
       REDIS_URL: cache.env.REDIS_URL,

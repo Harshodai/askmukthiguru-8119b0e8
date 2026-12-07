@@ -18,6 +18,7 @@ import time
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Literal
 from uuid import UUID
 
@@ -31,6 +32,10 @@ from services.editorial.editorial_service import (
     ProgramEvidenceError,
     ProgramPlan,
     ProgramSession,
+)
+from services.editorial.facilitator_followups import (
+    FollowupLimit,
+    SupabaseFollowupStore,
 )
 from services.editorial.research_workspace import (
     EvidenceSet,
@@ -100,6 +105,34 @@ class ProgramRequest(BaseModel):
         # Reuse the plan model's uniqueness rule so duplicates are a 422 here, not a 500 later.
         ProgramPlan(sessions=self.sessions)
         return self
+
+
+class FollowupRequest(BaseModel):
+    # Facilitator-side to-do only: no learner identity field exists, on purpose (consent and a
+    # delivery channel are owner decisions). extra="forbid" so a client cannot smuggle one in.
+    model_config = {"extra": "forbid"}
+
+    session_id: str = Field(min_length=1, max_length=80)
+    action: str = Field(min_length=1, max_length=500)
+    due_date: date | None = None
+
+    @model_validator(mode="after")
+    def _action_not_blank(self) -> FollowupRequest:
+        if not self.action.strip():
+            raise ValueError("action must not be blank")
+        return self
+
+
+class FollowupStatusRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    status: Literal["open", "done"]
+
+
+def get_followup_store(container: Any) -> Any:
+    """Same client as the workspace store; a missing client surfaces as 503, never in-memory."""
+    sink = getattr(container, "telemetry_sink", None)
+    return SupabaseFollowupStore(getattr(sink, "client", None))
 
 
 class EvidenceViewRevalidationRequest(BaseModel):
@@ -626,5 +659,70 @@ def build_workspace_router(
             "has_brief": project.brief is not None,
             "has_outline": project.outline is not None,
         }
+
+    # ---- facilitator follow-up ------------------------------------------------------------
+    # Reads need editorial.read, writes editorial.write (the same scope dependencies as the
+    # program routes), so a read-only member or an outsider never mutates, and the project lookup
+    # is tenant-filtered so another organization's project is a 404.
+
+    @router.get("/projects/{project_id}/followups")
+    async def list_followups(
+        project_id: UUID,
+        response: Response,
+        _scope: WorkspaceScope = Depends(read_scope),
+        container: Any = Depends(get_container_async),
+    ) -> dict[str, Any]:
+        response.headers.update(no_store)
+        await project_or_404(get_service(container), project_id)
+        store = get_followup_store(container)
+        rows = await asyncio.to_thread(store.list, str(project_id))
+        return {"project_id": str(project_id), "followups": rows}
+
+    @router.post("/projects/{project_id}/followups", status_code=201)
+    async def create_followup(
+        project_id: UUID,
+        body: FollowupRequest,
+        response: Response,
+        scope: WorkspaceScope = Depends(write_scope),
+        container: Any = Depends(get_container_async),
+    ) -> dict[str, Any]:
+        response.headers.update(no_store)
+        project = await project_or_404(get_service(container), project_id)
+        # 422 rather than an orphan row: the session must exist in the project's current program.
+        if project.program is None or body.session_id not in {
+            s.session_id for s in project.program.sessions
+        }:
+            raise HTTPException(status_code=422, detail="Session is not in this program")
+        store = get_followup_store(container)
+        try:
+            return await asyncio.to_thread(
+                store.create,
+                str(project_id),
+                body.session_id,
+                body.action.strip(),
+                body.due_date,
+                scope.actor,
+            )
+        except FollowupLimit as exc:
+            raise HTTPException(status_code=409, detail="Follow-up limit reached") from exc
+
+    @router.patch("/projects/{project_id}/followups/{followup_id}")
+    async def set_followup_status(
+        project_id: UUID,
+        followup_id: UUID,
+        body: FollowupStatusRequest,
+        response: Response,
+        _scope: WorkspaceScope = Depends(write_scope),
+        container: Any = Depends(get_container_async),
+    ) -> dict[str, Any]:
+        response.headers.update(no_store)
+        await project_or_404(get_service(container), project_id)
+        store = get_followup_store(container)
+        row = await asyncio.to_thread(
+            store.set_status, str(project_id), str(followup_id), body.status
+        )
+        if row is None:
+            raise not_found("Follow-up")
+        return row
 
     return router

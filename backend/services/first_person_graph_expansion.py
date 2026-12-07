@@ -138,8 +138,14 @@ def expand_query_concepts(
     *,
     max_neighbors: int = _DEFAULT_MAX_NEIGHBORS,
     timeout_s: float = _DEFAULT_TIMEOUT_S,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> list[str]:
     """Return up to ``max_neighbors`` ontology-neighbour concept terms.
+
+    ``tenant_id``/``corpus_id`` scope the ontology walk (an edge or neighbour
+    carrying a different tenant/corpus is excluded). Omitted = legacy behaviour
+    (request TenantContext tenant, no corpus filter).
 
     Fail-open by contract: returns ``[]`` for an empty query, when the graph is
     disabled/unavailable, on timeout, or on any exception. Never raises, never
@@ -168,6 +174,13 @@ def expand_query_concepts(
 
     timeout_val = max(0.01, float(timeout_s))
     limit = int(max_neighbors)
+    # Only forward scope when the caller supplied it, so unscoped calls keep the
+    # exact kwargs they always had.
+    scope_kwargs: dict[str, str] = {}
+    if isinstance(tenant_id, str) and tenant_id.strip():
+        scope_kwargs["tenant_id"] = tenant_id.strip()
+    if isinstance(corpus_id, str) and corpus_id.strip():
+        scope_kwargs["corpus_id"] = corpus_id.strip()
     neighbors = _run_bounded(
         lambda: expand_query_via_kg(
             text,
@@ -175,6 +188,7 @@ def expand_query_concepts(
             max_hops=1,
             max_entities=limit,
             timeout=timeout_val,
+            **scope_kwargs,
             # This helper runs on a throwaway event loop. Do not pass the shared
             # request-loop LLM client into that loop; stay deterministic here.
             allow_dynamic_concepts=False,

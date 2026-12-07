@@ -99,3 +99,25 @@ def test_compose_only_the_gateway_reaches_the_edge_and_general_worker_skips_untr
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_admin_web_ingest_dispatch_503_when_no_untrusted_worker(monkeypatch):
+    """The admin route refuses (503) when the worker check raises, with local egress OK.
+
+    Guards the OPEN-ENG-37 gate itself: the success-path tests stub it, so without this a
+    deleted gate would go unnoticed.
+    """
+    from fastapi import HTTPException
+
+    from app.api import admin
+    from ingestion import web_ingest_pipeline
+
+    monkeypatch.setattr(web_ingest_pipeline, "_require_isolated_egress", lambda: None)
+
+    def _no_worker() -> None:
+        raise WebFetchEgressUnavailable("no ingest_untrusted consumer")
+
+    monkeypatch.setattr(youtube_loader, "_require_untrusted_ingest_worker", _no_worker)
+    with pytest.raises(HTTPException) as exc:
+        admin._require_web_ingest_egress()
+    assert exc.value.status_code == 503

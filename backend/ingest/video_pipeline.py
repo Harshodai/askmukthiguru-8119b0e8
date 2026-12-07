@@ -186,6 +186,15 @@ class VideoPipeline:
             # 2. Transcribe with Whisper (text + real segment timings when available)
             transcript, segments = await self._transcribe_with_segments(resolved_audio, video_id)
             if not transcript or len(transcript.strip()) < 50:
+                # X40 / row 26.4.5: a size-based drop is a gate rejection, so it goes to
+                # the shared ledger (raises if the ledger is down; see record_gate_rejections).
+                from ingest.quality_gate import arecord_gate_rejections
+
+                await arecord_gate_rejections(
+                    file_path,
+                    "video_pipeline",
+                    [(None, "transcript_too_short", (transcript or "")[:200])],
+                )
                 return VideoIngestResult(
                     0, duration, (transcript or "")[:200], "transcript_too_short"
                 )
@@ -509,6 +518,12 @@ class VideoPipeline:
 
         _keep, _rejected = select_clean(chunks)
         if _rejected:
+            # X40 / row 26.4.5: persist before dropping so no rejection is audit-less.
+            from ingest.quality_gate import arecord_gate_rejections
+
+            await arecord_gate_rejections(
+                source, "video_pipeline", [(i, art, prev) for i, art, prev in _rejected]
+            )
             logger.warning(
                 "video_pipeline: rejected %d/%d chunks from %s failing the "
                 "quality gate. First: %r in %r",

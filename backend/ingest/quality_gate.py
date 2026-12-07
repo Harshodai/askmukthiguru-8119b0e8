@@ -927,6 +927,63 @@ class DataQualityGate:
         return passed_chunks, results
 
 
+def record_gate_rejections(
+    source_url: str,
+    gate_layer: str,
+    rejections: list[tuple[int | None, str, str]],
+) -> None:
+    """Record adapter-level rejections in ``corpus_gate_rejections`` (X40, row 26.4.5).
+
+    ``rejections`` is ``[(chunk_index | None, reason, matched_span)]``. This is a thin
+    wrapper over ``ingest.pipeline._persist_ingestion_rejection`` so every adapter writes
+    the SAME ledger through the SAME function (no second ledger).
+
+    Failure policy (decided 2026-12-07, global rule "raise, never swallow"): an
+    unavailable ledger or a failed insert raises ``RejectionLedgerPersistenceError`` and
+    bumps ``corpus_gate_rejections_persist_failed_total``. A rejection that cannot be
+    audited must not be dropped silently, so the adapter's ingest call fails instead of
+    carrying on. The rejected item is never written either way, because the adapters
+    filter it out before this call; the raise only stops the *job*, never accepts the item.
+    """
+    if not rejections:
+        return
+    from app.metrics import (
+        CORPUS_GATE_REJECTIONS_PERSIST_FAILED_TOTAL,
+        CORPUS_GATE_REJECTIONS_PERSISTED_TOTAL,
+    )
+    from app.telemetry_db import _get_client
+    from ingest.pipeline import _persist_ingestion_rejection
+
+    rows = []
+    for idx, reason, span in rejections:
+        row: dict[str, Any] = {
+            "source_url": source_url or "unknown",
+            "gate_layer": gate_layer,
+            "gate_verdict": "rejected",
+            "reason": reason[:200],
+            "gate_reason": reason[:200],
+            "matched_span": (span or "")[:500],
+        }
+        if idx is not None:
+            row["chunk_index"] = idx
+        rows.append(row)
+    try:
+        _persist_ingestion_rejection(_get_client(), rows)
+    except RejectionLedgerPersistenceError:
+        CORPUS_GATE_REJECTIONS_PERSIST_FAILED_TOTAL.inc(len(rows))
+        raise
+    CORPUS_GATE_REJECTIONS_PERSISTED_TOTAL.inc(len(rows))
+
+
+async def arecord_gate_rejections(
+    source_url: str,
+    gate_layer: str,
+    rejections: list[tuple[int | None, str, str]],
+) -> None:
+    """Async wrapper: the Supabase insert is blocking I/O, keep it off the event loop."""
+    await asyncio.to_thread(record_gate_rejections, source_url, gate_layer, rejections)
+
+
 if __name__ == "__main__":
     """Quick self-check."""
     import asyncio

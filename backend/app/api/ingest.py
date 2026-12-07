@@ -567,6 +567,14 @@ async def _governed_pdf_upload(
         from ingest.pdf_sandbox_client import PdfSandboxClient
 
         sandbox = PdfSandboxClient(Path(inbox), Path(outbox))
+    from services.object_store import ObjectStoreError, get_object_store
+
+    try:
+        store = get_object_store(settings)
+    except ObjectStoreError as exc:
+        raise HTTPException(
+            status_code=503, detail="Governed PDF intake is misconfigured."
+        ) from exc
     filename = file.filename or "upload.pdf"
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF uploads are supported")
@@ -594,9 +602,14 @@ async def _governed_pdf_upload(
                 title=title,
                 timeout_s=settings.canonical_pdf_parse_timeout_s,
                 sandbox=sandbox,
+                store=store,
             )
         except pdf_intake.PDFIntakeError as exc:  # rejection row already written by the callee
             raise HTTPException(status_code=422, detail=f"PDF rejected: {exc}") from exc
+        except ObjectStoreError as exc:  # store down/misconfigured: refuse, never fall back
+            raise HTTPException(
+                status_code=503, detail="Governed PDF intake is unavailable."
+            ) from exc
         return IngestResponse(
             status="registered",
             message=(

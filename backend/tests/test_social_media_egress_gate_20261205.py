@@ -10,6 +10,14 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _stub_rejection_ledger():
+    """Adapter rejections now write to the X40 ledger (row 26.4.5), which fails closed
+    without a client; these tests are about the adapter, so give the ledger a stub."""
+    with patch("app.telemetry_db._get_client", return_value=MagicMock()):
+        yield
+
+
 @pytest.mark.asyncio
 async def test_remote_social_url_stops_before_dns_httpx_or_ytdlp():
     from ingest.social_media_loader import ingest_social_media

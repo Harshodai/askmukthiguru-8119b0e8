@@ -16,6 +16,27 @@ _TABLE = "study_notebooks"
 _ITEMS = "study_notebook_items"
 
 
+async def _fence_item(item: dict) -> dict:
+    """Withdrawal fence at read time (row 26.1.7).
+
+    Stored citations predate any takedown. If the shared guard says they are
+    withdrawn, unverifiable, or it errors, keep the item but blank its quote
+    text (answer + citations) and flag ``withdrawn`` -- fail closed.
+    """
+    citations = item.get("citations") or []
+    if not citations:
+        return item
+    from services.chat_evidence import citations_current
+
+    try:
+        ok = await citations_current(list(citations), verbatim=False)
+    except Exception:  # noqa: BLE001 - fail closed
+        ok = False
+    if ok:
+        return item
+    return {**item, "answer": "", "citations": [], "withdrawn": True}
+
+
 class NotebookService:
     def __init__(self, supabase_client: Optional[Any] = None) -> None:
         self._client = supabase_client
@@ -140,10 +161,11 @@ class NotebookService:
                 .limit(limit)
                 .execute()
             )
-            return list(getattr(resp, "data", None) or [])
+            items = list(getattr(resp, "data", None) or [])
         except Exception as e:
             logger.warning("notebook.list_items failed: %s", e)
             return []
+        return [await _fence_item(item) for item in items]
 
     async def update_item(
         self, user_id: str, notebook_id: str, item_id: str, answer: str

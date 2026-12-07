@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 from app.api import learning_paths as api
 from domain.evidence_contract import EvidenceCandidate
 
+PACING = {"objectives": ["Notice a thought"], "session_minutes": 20, "sessions_per_week": 3}
+
 
 class Store:
     revisions = {}
@@ -68,7 +70,7 @@ def test_review_is_separate_tenant_scoped_and_withdrawal_refuses(monkeypatch):
     author = {"id": str(uuid4()), "tenant_id": "tenant-a"}
     reviewer = {"id": str(uuid4()), "tenant_id": "tenant-a"}
     foreign = {"id": str(uuid4()), "tenant_id": "tenant-b"}
-    row = api.create_draft(api.DraftInput(title="Path", evidence_ids=["a"]), author)
+    row = api.create_draft(api.DraftInput(title="Path", evidence_ids=["a"], **PACING), author)
     revision = UUID(row["revision_id"])
     with pytest.raises(HTTPException) as self_review:
         api.approve(revision, author)
@@ -91,7 +93,9 @@ def test_review_is_separate_tenant_scoped_and_withdrawal_refuses(monkeypatch):
         api.read_path(revision, Response(), foreign)
     assert cross_read.value.status_code == 404
     available["b"] = available["a"].model_copy(update={"evidence_id": "b"})
-    another = api.create_draft(api.DraftInput(title="Still available", evidence_ids=["b"]), author)
+    another = api.create_draft(
+        api.DraftInput(title="Still available", evidence_ids=["b"], **PACING), author
+    )
     another_revision = UUID(another["revision_id"])
     api.approve(another_revision, reviewer)
     del available["a"]
@@ -230,3 +234,26 @@ def test_learning_progress_requires_active_consent_and_stays_tenant_scoped(monke
         )
     assert foreign_teaching.value.status_code == 404
     assert len(recorded) == 1
+
+
+def test_approval_refused_without_objectives_and_pacing(monkeypatch):
+    Store.revisions, Store.reviews = {}, {}
+    monkeypatch.setattr(api, "LearningPathStore", Store)
+    monkeypatch.setattr(api, "_client", lambda: object())
+    author = {"id": str(uuid4()), "tenant_id": "tenant-a"}
+    reviewer = {"id": str(uuid4()), "tenant_id": "tenant-a"}
+    row = api.create_draft(api.DraftInput(title="Bare", evidence_ids=["a"]), author)
+    with pytest.raises(HTTPException) as refused:
+        api.approve(UUID(row["revision_id"]), reviewer)
+    assert refused.value.status_code == 422
+    assert not Store.reviews
+
+
+def test_draft_objectives_are_bounded_per_string_and_in_count():
+    from pydantic import ValidationError
+
+    base = {"title": "Path", "evidence_ids": ["a"]}
+    api.DraftInput(**base, objectives=["x" * 300] * 10)  # at the limits: accepted
+    for bad in (["x" * 301], [""], ["ok"] * 11):
+        with pytest.raises(ValidationError):
+            api.DraftInput(**base, objectives=bad)

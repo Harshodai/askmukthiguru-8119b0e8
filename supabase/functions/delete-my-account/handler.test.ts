@@ -511,3 +511,36 @@ Deno.test('deleteMyAccount fails closed and repeats scoped cleanup on retry afte
     ], `Both attempts must scope ${table} cleanup to the same owner`);
   }
 });
+
+// Row X1: learning_path_progress is erased by handler.ts but had no assertion, so a
+// refactor dropping it from the table list would have passed silently.
+Deno.test('deleteMyAccount deletes learning_path_progress scoped to the user', async () => {
+  const deps = makeFakeDeps({ userId: 'seeker-42' });
+
+  const res = await deleteMyAccount(
+    new Request('https://edge.test/delete-my-account', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer valid-token' },
+    }),
+    {
+      createClient: deps.createClient,
+      fetch: deps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
+      backendUrl: 'https://backend.test',
+      supabaseUrl: 'https://supabase.test',
+      supabaseAnonKey: 'anon-key',
+      serviceRoleKey: 'service-role-key',
+    },
+  );
+
+  assertEquals(res.status, 200);
+  const deletion = deps.queryLogs.find(
+    (e) => e.table === 'learning_path_progress' && e.op === 'delete',
+  );
+  assertEquals(deletion?.filterCol, 'user_id', 'learning_path_progress must be deleted by user_id');
+  assertEquals(deletion?.filterVal, 'seeker-42', 'deletion must be scoped to the account');
+  assert(
+    deps.queryLogs.findIndex((e) => e.table === 'learning_path_progress' && e.op === 'delete') <
+      deps.queryLogs.findIndex((e) => e.table === 'auth.users' && e.op === 'delete'),
+    'learning_path_progress must be removed before auth deletion',
+  );
+});

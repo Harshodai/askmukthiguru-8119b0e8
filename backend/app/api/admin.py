@@ -2802,10 +2802,14 @@ def _governed_web_ingest_tenant(user: dict) -> str | None:
 
 
 def _require_web_ingest_egress() -> None:
+    from ingest.youtube_loader import _require_untrusted_ingest_worker
     from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable, _require_isolated_egress
 
     try:
         _require_isolated_egress()
+        # ingest_url_task now routes to ingest_untrusted (OPEN-ENG-37). Refuse at dispatch when
+        # no isolated worker consumes it, instead of queueing a job nothing will ever run.
+        _require_untrusted_ingest_worker()
     except WebFetchEgressUnavailable as exc:
         raise HTTPException(
             status_code=503, detail="Web ingestion is temporarily unavailable."

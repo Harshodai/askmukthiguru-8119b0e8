@@ -209,6 +209,11 @@ class Settings(BaseSettings):
     # ucb_risk, target_risk, collection, fitted_at). Empty = no profile =
     # every non-empty answer serves as "weak_match", never "success".
     first_person_calibration_path: str = ""
+    # Row 26.8.7: when on, production startup refuses unless the review packet at
+    # FIRST_PERSON_PROMOTION_PACKET_PATH is verified for the served collection.
+    # Default off so local dev and the frozen graded compose behave as before.
+    first_person_require_promotion_packet: bool = False
+    first_person_promotion_packet_path: str = ""
     # A "demoted" profile ("claims": "none", e.g. the n=14 pilot at 0.45) has no
     # risk bound, so by default it never earns is_direct_answer (CLAUDE.md FP
     # invariant 3): every answer is "Related, not a direct answer" and the chat
@@ -427,6 +432,12 @@ class Settings(BaseSettings):
     # appended AFTER the vector results and still passes every harness gate, so
     # this is additive only. OFF by default; it is never LLM generation.
     first_person_graph_expansion_enabled: bool = False
+    # OPEN-ENG-29: when True, every span about to be served is re-mapped through
+    # services.first_person_canonical_adapter against its active canonical
+    # registry row (scoped), so it carries the registry source_id/tenant/corpus.
+    # Fails CLOSED (context rejected) on any mismatch or missing record. OFF by
+    # default: serving is byte-identical to today with the flag off.
+    first_person_canonical_adapter_enabled: bool = False
     # Maximum ontology neighbours requested from the graph per query.
     first_person_graph_expansion_max_neighbors: int = 8
     # Hard timeout (seconds) for the graph expansion lookup. Fail-open: a slow or
@@ -905,6 +916,15 @@ class Settings(BaseSettings):
     canonical_pdf_intake_enabled: bool = False
     canonical_pdf_storage_dir: str = ""
     canonical_pdf_parse_timeout_s: int = 60
+    # Object-store port for PDF source bytes (OPEN-ENG-15). "local" = canonical_pdf_storage_dir
+    # (default, unchanged). "s3" needs boto3 (not in requirements.txt; owner approval) + these
+    # variables, set only in the host's variables, never in the repo.
+    canonical_object_store_backend: Literal["local", "s3"] = "local"
+    canonical_object_store_bucket: str = ""
+    canonical_object_store_endpoint_url: str = ""
+    canonical_object_store_region: str = ""
+    canonical_object_store_access_key_id: str = ""
+    canonical_object_store_secret_access_key: str = ""
     # Both set: parse in the network-less pdf-sandbox container (no fallback). Both empty: the
     # resource-limited child process. One set is a misconfiguration and refuses uploads.
     canonical_pdf_sandbox_inbox_dir: str = ""

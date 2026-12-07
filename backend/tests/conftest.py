@@ -754,3 +754,24 @@ def _clear_quote_weaver_scaffold_cache():
     except Exception:  # pragma: no cover - import guard for partial environments
         pass
     yield
+
+
+@pytest.fixture
+def restore_auth_service_module():
+    """Undo ``importlib.reload(services.auth_service)`` done inside a test.
+
+    Why: reload re-executes the module body in the SAME module object, so
+    ``get_current_user_from_supabase`` / ``require_aal2`` become NEW function objects while
+    route modules imported earlier (``require_admin`` in first_person_local_review, the graph
+    routes, ...) keep Depends() chains pointing at the OLD ones. Any later test that sets
+    ``app.dependency_overrides[auth_service.get_current_user_from_supabase]`` then overrides a
+    key nothing depends on and the real dependency answers 401/403. Restoring the original
+    namespace after each reloading test keeps the function identities stable for the rest of
+    the single-process run.
+    """
+    import services.auth_service as auth_module
+
+    snapshot = dict(vars(auth_module))
+    yield
+    vars(auth_module).clear()
+    vars(auth_module).update(snapshot)

@@ -393,23 +393,37 @@ async def transcribe_and_preprocess_audio(
 
     is_file = Path(source_url_or_path).is_file()
     if not is_file and not is_safe_public_url(source_url_or_path):
+        # X40 / row 26.4.5: record the rejection (raises if the ledger is down).
+        from ingest.quality_gate import arecord_gate_rejections
+
+        await arecord_gate_rejections(
+            source_url_or_path, "audio_transcriber", [(None, "non_public_url", "")]
+        )
         raise ValueError(f"Prohibited or non-public URL: {source_url_or_path}")
 
     with tempfile.TemporaryDirectory(prefix="mukthi-audio-") as tmp_str:
         work_dir = output_dir or Path(tmp_str)
         work_dir.mkdir(parents=True, exist_ok=True)
 
-        from ingest.audio_guard import validate_audio_pcm
+        from ingest.audio_guard import AudioStubError, validate_audio_pcm
+        from ingest.quality_gate import arecord_gate_rejections
 
-        if is_file:
-            audio_source = Path(source_url_or_path)
-            validate_audio_pcm(audio_source)
-        else:
-            audio_source = download_audio_stream(source_url_or_path, work_dir, timeout=1800)
-            validate_audio_pcm(audio_source)
+        try:
+            if is_file:
+                audio_source = Path(source_url_or_path)
+                validate_audio_pcm(audio_source)
+            else:
+                audio_source = download_audio_stream(source_url_or_path, work_dir, timeout=1800)
+                validate_audio_pcm(audio_source)
 
-        compressed = compress_audio_to_mono(audio_source, work_dir, timeout=1200)
-        validate_audio_pcm(compressed)
+            compressed = compress_audio_to_mono(audio_source, work_dir, timeout=1200)
+            validate_audio_pcm(compressed)
+        except AudioStubError as exc:
+            # Empty/truncated audio is a parse/size rejection (X40 / row 26.4.5).
+            await arecord_gate_rejections(
+                source_url_or_path, "audio_transcriber", [(None, exc.reason, "")]
+            )
+            raise
 
         if compressed.stat().st_size <= SIZE_LIMIT_BYTES:
             chunks = [compressed]

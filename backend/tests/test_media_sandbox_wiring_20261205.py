@@ -9,7 +9,7 @@ in-process fallback).
 import asyncio
 import io
 from pathlib import Path
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -48,6 +48,15 @@ class FakeClient:
             raise self.exc
         Path(dest).write_bytes(b"RIFFfake-wav")
         return ExtractResult(Path(dest), self.duration, {})
+
+
+@pytest.fixture(autouse=True)
+def _stub_rejection_ledger():
+    """X40: a rejected ingest (e.g. transcript_too_short) must persist to the rejection ledger,
+    which fails closed without a Supabase client under pytest. These tests are about sandbox
+    routing, not the ledger, so give it a stub client (same pattern as test_video_pipeline)."""
+    with patch("app.telemetry_db._get_client", return_value=MagicMock()):
+        yield
 
 
 @pytest.fixture

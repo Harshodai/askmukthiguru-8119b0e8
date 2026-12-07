@@ -656,8 +656,11 @@ class QdrantIndexer:
                 else:
                     raise RuntimeError("telemetry DB client unavailable")
             except Exception as db_err:
-                # X40: rejections must be recorded. Persistence stays best-effort
-                # (a ledger outage must not block ingest) but is never silent.
+                # X40: a rejection that cannot be audited must not vanish. This used
+                # to log + count and carry on (best-effort), so a ledger outage silently
+                # lost audit rows; it now raises like pipeline.py / quality_gate.py.
+                # The rejected chunks were already filtered out above, so raising stops
+                # the job without ever accepting a rejected item.
                 logger.error(
                     "Failed to persist %d corpus_gate_rejections row(s): %s",
                     len(rows_to_insert),
@@ -667,6 +670,11 @@ class QdrantIndexer:
                     CORPUS_GATE_REJECTIONS_PERSIST_FAILED_TOTAL.inc(len(rows_to_insert))
                 except Exception:
                     pass
+                from ingest.quality_gate import RejectionLedgerPersistenceError
+
+                raise RejectionLedgerPersistenceError(
+                    "chokepoint rejected chunks but could not persist their rejection ledger rows"
+                ) from db_err
 
     def check_source_exists(self, source_url: str) -> bool:
         """Check if any points with this source_url already exist (dedup check)."""

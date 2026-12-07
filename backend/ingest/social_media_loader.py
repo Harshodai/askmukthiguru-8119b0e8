@@ -447,6 +447,12 @@ async def ingest_social_media(
     syntax_error = _syntactic_url_error(url)
     if syntax_error:
         logger.warning("Social-media URL validation blocked '%s': %s", url, syntax_error)
+        # X40 / row 26.4.5: a blocked source is a rejection; the ledger raises if down.
+        from ingest.quality_gate import arecord_gate_rejections
+
+        await arecord_gate_rejections(
+            url, "social_media_loader", [(None, f"url_blocked:{syntax_error}", "")]
+        )
         return _blocked_result(
             url,
             method="blocked_ssrf",
@@ -568,6 +574,11 @@ async def ingest_social_media(
                 max_out_bytes=min(MEDIA_MAX_WAV_BYTES, max(max_bytes * 4, 32 * 1024 * 1024)),
             )
         except MediaProcessingRejected as exc:
+            from ingest.quality_gate import arecord_gate_rejections
+
+            await arecord_gate_rejections(
+                url, "social_media_loader", [(None, f"sandbox_rejected:{exc.reason}", "")]
+            )
             return {
                 "text": "",
                 "source_url": url,
@@ -632,6 +643,9 @@ async def ingest_social_media(
 
     clean_text = unicodedata.normalize("NFC", (transcript or "").replace("\x00", "")).strip()
     if not clean_text:
+        from ingest.quality_gate import arecord_gate_rejections
+
+        await arecord_gate_rejections(url, "social_media_loader", [(None, "empty_transcript", "")])
         return {
             "text": "",
             "source_url": url,

@@ -235,6 +235,8 @@ async def expand_query_via_kg(
     max_entities: int | None = None,
     timeout: float | None = None,
     allow_dynamic_concepts: bool = True,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> list[str]:
     """Execute Neo4j graph ontology expansion bounded by hops, entity limit, and timeout.
 
@@ -287,14 +289,38 @@ async def expand_query_via_kg(
 
     from services.tenant_context import TenantContext
 
-    active_tenant_id = TenantContext.get() or (
-        settings.default_tenant_id if settings else "oneness"
+    # An explicit caller scope wins over the ambient TenantContext (first-person
+    # passes its store's scope; everyone else keeps today's behaviour).
+    active_tenant_id = (
+        tenant_id.strip()
+        if isinstance(tenant_id, str) and tenant_id.strip()
+        else TenantContext.get() or (settings.default_tenant_id if settings else "oneness")
+    )
+    active_corpus_id = (
+        corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+    )
+    # Corpus filter only when a corpus was requested; legacy edges with no
+    # corpus_id stay visible exactly as legacy NULL tenants already do. An edge or
+    # neighbour tagged with a DIFFERENT corpus is excluded.
+    edge_corpus = (
+        " AND (r.corpus_id = $corpus_id OR r.corpus_id IS NULL)" if active_corpus_id else ""
+    )
+    neighbor_corpus = (
+        " AND (neighbor.corpus_id = $corpus_id OR neighbor.corpus_id IS NULL)"
+        if active_corpus_id
+        else ""
+    )
+    path_corpus = (
+        " AND ALL(rel IN relationships(path) WHERE rel.corpus_id = $corpus_id OR rel.corpus_id IS NULL)"
+        if active_corpus_id
+        else ""
     )
 
     cypher = (
         (
             "MATCH (n {entity_id: $concept})-[r]-(neighbor) "
-            "WHERE (r.tenant_id = $tenant_id OR r.tenant_id IS NULL) "
+            "WHERE (r.tenant_id = $tenant_id OR r.tenant_id IS NULL)"
+            f"{edge_corpus}{neighbor_corpus} "
             "AND neighbor.entity_id IS NOT NULL AND neighbor.entity_id <> $concept "
             "RETURN DISTINCT neighbor.entity_id AS neighbor "
             "LIMIT $limit"
@@ -302,7 +328,8 @@ async def expand_query_via_kg(
         if hops_clamped == 1
         else (
             f"MATCH path = (n {{entity_id: $concept}})-[*1..{hops_clamped}]-(neighbor) "
-            "WHERE ALL(rel IN relationships(path) WHERE rel.tenant_id = $tenant_id OR rel.tenant_id IS NULL) "
+            "WHERE ALL(rel IN relationships(path) WHERE rel.tenant_id = $tenant_id OR rel.tenant_id IS NULL)"
+            f"{path_corpus}{neighbor_corpus} "
             "AND neighbor.entity_id IS NOT NULL AND neighbor.entity_id <> $concept "
             "RETURN DISTINCT neighbor.entity_id AS neighbor "
             "LIMIT $limit"
@@ -320,6 +347,7 @@ async def expand_query_via_kg(
                         concept=concept,
                         limit=limit_clamped,
                         tenant_id=active_tenant_id,
+                        **({"corpus_id": active_corpus_id} if active_corpus_id else {}),
                     )
                     for rec in result:
                         neighbor = rec.get("neighbor")

@@ -242,13 +242,16 @@ def swap_alias_target(
     alias: str,
     new_collection: str,
     client: Any = None,
+    *,
+    packet: str | Path,
 ) -> dict[str, Any]:
-    """Atomically swap the alias to point to new_collection."""
+    """Atomically swap the alias to point to new_collection, gated on a verified packet."""
     if client is None:
         client = QdrantClientManager().client
     alias_mgr = QdrantAliasManager(client=client)
     old_target = alias_mgr.get_alias_target(alias)
-    alias_mgr.swap_alias(alias, new_collection)
+    # swap_alias never existed (AttributeError); atomic_alias_swap verifies the packet itself.
+    alias_mgr.atomic_alias_swap(alias, new_collection, promotion_packet=packet)
     return {
         "alias": alias,
         "old_target": old_target,
@@ -273,6 +276,7 @@ def orchestrate_reindex(
     dry_run: bool = False,
     confirm: bool = False,
     client: Any = None,
+    packet: str | Path | None = None,
 ) -> dict[str, Any]:
     """Execute the complete reindex orchestration lifecycle.
 
@@ -364,7 +368,15 @@ def orchestrate_reindex(
             "swapped": False,
         }
 
-    swap_res = swap_alias_target(alias, new_col, client=client)
+    if not packet:
+        return {
+            "status": "packet_required",
+            "reason": "alias swap needs --packet <review packet dir> (row 26.8.7)",
+            "plan": plan,
+            "validation": validation,
+            "swapped": False,
+        }
+    swap_res = swap_alias_target(alias, new_col, client=client, packet=packet)
     return {
         "status": "success",
         "dry_run": False,
@@ -400,6 +412,12 @@ def main() -> int:
         dest="confirm",
         help="required to perform the alias swap; without it the run stops after validation",
     )
+    parser.add_argument(
+        "--packet",
+        type=Path,
+        default=None,
+        help="verified retrieval review packet directory; required for the alias swap",
+    )
     args = parser.parse_args()
 
     result = orchestrate_reindex(
@@ -410,6 +428,7 @@ def main() -> int:
         plan_only=args.plan_only,
         dry_run=args.dry_run,
         confirm=args.confirm,
+        packet=args.packet,
     )
     print(json.dumps(result, indent=2))
     return (

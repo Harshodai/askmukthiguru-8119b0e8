@@ -13,7 +13,6 @@ import io
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import uuid
@@ -336,6 +335,7 @@ def register_pdf_upload(
     title: str,
     timeout_s: int,
     sandbox: Any = None,
+    store: Any = None,
 ) -> str:
     """Store the validated bytes before atomically registering the source and its evidence.
 
@@ -366,44 +366,38 @@ def register_pdf_upload(
             record_rejection(client, tenant_id, source_sha256, str(exc))
             raise
         key = storage_key(tenant_id, source_sha256)
-        final = Path(storage_dir) / key
-        final.parent.mkdir(parents=True, exist_ok=True)
-        # A content-addressed, immutable object is published before the database transaction.
-        # A hard link is exclusive and atomic, so concurrent retries cannot replace each other.
-        with tmp_path.open("rb") as source:
-            os.fsync(source.fileno())
+        # why: take a monotonic upload lease BEFORE the object is published. The orphan collector
+        # may have claimed or deleted this key; register_pdf_source accepts a tombstoned key only
+        # with a lease newer than the deletion, so a fresh re-upload works while a late
+        # registration of bytes that were published before the claim is refused. Any failure here
+        # raises: no lease, no publish (fail closed).
+        lease = (
+            client.rpc(
+                "begin_pdf_upload", {"p_tenant_id": tenant_id, "p_source_sha256": source_sha256}
+            )
+            .execute()
+            .data
+        )
+        if isinstance(lease, bool) or not isinstance(lease, int):
+            raise RuntimeError("PDF upload lease returned an invalid response")
+        # Publish through the object-store port: put-if-absent, fsynced, never overwritten. A
+        # mismatch at an existing key is a rejection row, as before; a store failure
+        # (ObjectStoreError) propagates so the caller refuses the upload (fail closed).
+        from services.object_store import LocalObjectStore, ObjectMismatchError
+
         try:
-            os.link(tmp_path, final, follow_symlinks=False)
-        except FileExistsError:
-            try:
-                existing_fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(existing_fd, "rb") as existing:
-                    info = os.fstat(existing.fileno())
-                    matches = (
-                        stat.S_ISREG(info.st_mode)
-                        and info.st_size == len(data)
-                        and existing.read(MAX_PDF_BYTES + 1) == data
-                    )
-            except OSError:
-                matches = False
-            if not matches:
-                reason = "Existing PDF object does not match its content address"
-                record_rejection(client, tenant_id, source_sha256, reason)
-                raise PDFIntakeError(reason)
-        # Flush both the new file entry and any newly created tenant/shard directories.
-        for directory in (final.parent, final.parent.parent, Path(storage_dir)):
-            dir_fd = os.open(directory, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+            (store or LocalObjectStore(storage_dir)).put_if_absent(key, data)
+        except ObjectMismatchError as exc:
+            reason = "Existing PDF object does not match its content address"
+            record_rejection(client, tenant_id, source_sha256, reason)
+            raise PDFIntakeError(reason) from exc
         release_id = EvidenceGovernanceStore(client).register_source(
             corpus_id=corpus_id,
             source_identity=f"pdf:{tenant_id}:{source_sha256}",
             tenant_id=tenant_id,
             source_checksum=source_sha256,
             spans=_page_records(manifest, tenant_id, title),
-            pdf_source={"byte_size": size, "storage_key": key},
+            pdf_source={"byte_size": size, "storage_key": key, "upload_lease": lease},
         )
         return release_id
     finally:

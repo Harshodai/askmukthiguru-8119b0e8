@@ -471,6 +471,8 @@ def test_reingest_url_success(mock_validate, admin_user):
     with (
         patch("tasks.web_ingest_tasks.ingest_url_task", mock_task),
         patch("ingestion.web_ingest_pipeline._require_isolated_egress"),
+        # OPEN-ENG-37 dispatch gate: no ingest_untrusted worker in unit tests; stub like the egress check.
+        patch("ingest.youtube_loader._require_untrusted_ingest_worker"),
     ):
         res = client.post(
             "/api/admin/reingest", json={"source": "https://example.com", "mode": "url"}

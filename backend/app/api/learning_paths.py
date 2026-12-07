@@ -1,5 +1,6 @@
 """Reviewed learning paths with consent-bound, tenant-scoped learner progress."""
 
+from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -16,7 +17,12 @@ from app.config import settings
 from services.auth_service import get_current_user_from_supabase
 from services.evidence_governance import EvidenceGovernanceStore, EvidenceGovernanceUnavailable
 from services.learning_path_store import LearningPathStore
-from services.learning_paths import ReviewedPath, ReviewedPrerequisite, compile_reviewed_path
+from services.learning_paths import (
+    ReviewedPath,
+    ReviewedPrerequisite,
+    compile_reviewed_path,
+    require_objectives_and_pacing,
+)
 from services.memory_outbox import MemoryOutbox
 from services.personalization.restore_fence import require_restore_replay_complete
 from services.tenant_context import get_tenant_id_from_user
@@ -67,6 +73,14 @@ class DraftInput(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     evidence_ids: list[str] = Field(min_length=1, max_length=100)
     prerequisites: list[PrerequisiteInput] = Field(default_factory=list, max_length=500)
+    # Optional at draft time (a draft can be saved incomplete); enforced on approval.
+    # why: each string was unbounded (only the list was capped), so one draft could carry
+    # megabytes; 10 matches services.learning_paths.MAX_OBJECTIVES, enforced again on approval.
+    objectives: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
+        default_factory=list, max_length=10
+    )
+    session_minutes: int | None = Field(default=None, ge=1, le=240)
+    sessions_per_week: int | None = Field(default=None, ge=1, le=14)
 
 
 class ProgressInput(BaseModel):
@@ -104,6 +118,9 @@ def _compile(row: dict, decision: dict, client, tenant: str):
         reference,
         reviewer,
         "approved",
+        tuple(row.get("objectives") or ()),
+        row.get("session_minutes"),
+        row.get("sessions_per_week"),
     )
     try:
         return compile_reviewed_path(
@@ -141,6 +158,9 @@ def create_draft(body: DraftInput, admin: dict = Depends(_require_admin)):
         "evidence_ids": body.evidence_ids,
         "prerequisites": [edge.model_dump() for edge in body.prerequisites],
         "author_id": _identity(admin),
+        "objectives": body.objectives,
+        "session_minutes": body.session_minutes,
+        "sessions_per_week": body.sessions_per_week,
     }
     return LearningPathStore(_client()).create(row)
 
@@ -156,6 +176,12 @@ def approve(revision_id: UUID, admin: dict = Depends(_require_admin)):
         raise HTTPException(403, "A different reviewer is required")
     if store.decision(tenant, str(revision_id)):
         raise HTTPException(409, "Path revision already reviewed")
+    try:
+        require_objectives_and_pacing(
+            row.get("objectives") or [], row.get("session_minutes"), row.get("sessions_per_week")
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     decision = {
         "revision_id": str(revision_id),
         "tenant_id": tenant,

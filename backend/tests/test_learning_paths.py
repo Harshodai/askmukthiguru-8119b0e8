@@ -4,7 +4,12 @@ from unittest.mock import Mock
 import pytest
 
 from domain.evidence_contract import EvidenceCandidate
-from services.learning_paths import ReviewedPath, ReviewedPrerequisite, compile_reviewed_path
+from services.learning_paths import (
+    ReviewedPath,
+    ReviewedPrerequisite,
+    compile_reviewed_path,
+    require_objectives_and_pacing,
+)
 
 
 def candidate(evidence_id, url="https://example.com/teaching"):
@@ -64,3 +69,35 @@ def test_withdrawal_or_unsafe_url_refuses_the_whole_path():
     resolver.resolve.return_value = {"a": candidate("a"), "b": candidate("b", "javascript:bad")}
     with pytest.raises(ValueError, match="URL"):
         compile_reviewed_path(path(), resolver, tenant_id="tenant", corpus_id="corpus")
+
+
+def test_compiled_path_echoes_reviewer_objectives_and_pacing():
+    resolver = Mock()
+    resolver.resolve.return_value = {"a": candidate("a"), "b": candidate("b")}
+    reviewed = replace(
+        path(), objectives=("Notice a thought",), session_minutes=20, sessions_per_week=3
+    )
+    out = compile_reviewed_path(reviewed, resolver, tenant_id="t", corpus_id="c")
+    assert out["objectives"] == ["Notice a thought"]
+    assert out["pacing"] == {"session_minutes": 20, "sessions_per_week": 3}
+
+
+@pytest.mark.parametrize(
+    "objectives,minutes,per_week",
+    [
+        ([], 20, 3),
+        (["  "], 20, 3),
+        (["ok"], None, 3),
+        (["ok"], 20, None),
+        (["ok"], 0, 3),
+        (["ok"], 241, 3),
+        (["ok"], 20, 15),
+    ],
+)
+def test_approval_refused_without_objectives_or_bounded_pacing(objectives, minutes, per_week):
+    with pytest.raises(ValueError):
+        require_objectives_and_pacing(objectives, minutes, per_week)
+
+
+def test_valid_objectives_and_pacing_pass():
+    require_objectives_and_pacing(["ok"], 20, 3)

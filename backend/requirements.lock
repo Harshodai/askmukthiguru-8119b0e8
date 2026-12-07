@@ -61,6 +61,12 @@ beautifulsoup4==4.15.0
     #   markitdown
 billiard==4.3.0
     # via celery
+boto3==1.43.91
+    # via -r backend/requirements.txt
+botocore==1.43.127
+    # via
+    #   boto3
+    #   s3transfer
 brotli==1.2.1
     # via -r backend/requirements.txt
 cachetools==5.5.2
@@ -322,6 +328,10 @@ jiter==0.14.0
     # via
     #   instructor
     #   openai
+jmespath==1.1.0
+    # via
+    #   boto3
+    #   botocore
 joblib==1.6.0
     # via
     #   distfit
@@ -749,6 +759,7 @@ python-bidi==0.6.11
     # via easyocr
 python-dateutil==2.9.0.post0
     # via
+    #   botocore
     #   celery
     #   matplotlib
     #   pandas
@@ -834,6 +845,8 @@ rpds-py==2026.6.3
     # via
     #   jsonschema
     #   referencing
+s3transfer==0.19.3
+    # via boto3
 safetensors==0.8.0
     # via
     #   accelerate
@@ -1023,6 +1036,7 @@ tzlocal==5.4.4
     #   celery
 urllib3==2.8.0
     # via
+    #   botocore
     #   instructor
     #   qdrant-client
     #   requests

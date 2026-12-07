@@ -28,6 +28,7 @@ from app.dependencies import ServiceContainer, get_container_async
 from app.sanitization import sanitize_log_input
 from domain.evidence_contract import make_source_id
 from services.auth_service import require_aal2
+from services.chat_epistemic import classify_citation_epistemic_category
 from services.chat_evidence import citations_current
 from services.first_person_content_assessment import blocks_serving
 from services.first_person_rights import source_is_authoritatively_licensed
@@ -84,10 +85,16 @@ def _has_locator(tip: dict) -> bool:
 
 
 def _credited(tip: dict) -> dict:
-    """The tip as served: teacher credit kept only with a locator (GURU-012)."""
+    """The tip as served: teacher credit kept only with a locator (GURU-012).
+
+    Also stamps ``epistemic_category`` (row 26.3.6) via the shared chat classifier.
+    Tips are cleaned/truncated excerpts with no per-span hash, so they carry none
+    of the verbatim signals and classify as ``paraphrase``; an explicit category
+    already on the tip (e.g. from a cached payload) is preserved by the classifier.
+    """
     if tip.get("teacher") and not _has_locator(tip):
-        return {**tip, "teacher": ""}
-    return tip
+        tip = {**tip, "teacher": ""}
+    return {**tip, "epistemic_category": classify_citation_epistemic_category(tip)}
 
 
 _NARRATIVE_STORY_RE = re.compile(

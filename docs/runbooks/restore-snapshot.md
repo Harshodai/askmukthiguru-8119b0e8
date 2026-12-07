@@ -83,9 +83,10 @@ cd backend && .venv/bin/python -c "
 from services.qdrant_aliases import QdrantAliasManager
 mgr = QdrantAliasManager()
 print('previous target:', mgr.get_alias_target('spiritual_wisdom_contextual'))
-print(mgr.atomic_alias_swap('spiritual_wisdom_contextual', 'scratch_restore_test'))
+print(mgr.atomic_alias_swap('spiritual_wisdom_contextual', 'scratch_restore_test', promotion_packet='<packet-dir>'))
 "
 ```
+The swap refuses without a review packet whose mechanical verdict passed and whose frozen collection fingerprint matches the restored collection (26.8.7). Build it with `scripts/ops/build_retrieval_review_packet.py` against the restored collection first. `rollback_alias` needs no packet.
 After promotion run `make flush-cache` and `make verify-cache-empty`.
 
 ---

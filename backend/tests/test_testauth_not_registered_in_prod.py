@@ -29,6 +29,13 @@ _SENTINEL_NIL_UUID = "00000000-0000-0000-0000-000000000000"
 
 
 @pytest.fixture(autouse=True)
+def _restore_auth_service(restore_auth_service_module):
+    """These tests reload services.auth_service; restore it so other tests' dependency
+    overrides keep matching the functions the routes actually depend on (see conftest)."""
+    yield
+
+
+@pytest.fixture(autouse=True)
 def reset_settings_cache():
     """Clear the lru_cache on get_settings between tests (mirrors
     test_test_auth_strategy.py)."""

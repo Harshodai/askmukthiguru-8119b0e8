@@ -122,3 +122,265 @@ def test_registry_failure_is_not_reported_as_unconfirmed(tmp_path):
 def test_invalid_scope_rejected(tmp_path, tenant, sha):
     with pytest.raises(ValueError):
         inspect_pdf_object(Registry([]), str(tmp_path), tenant, sha, min_age_s=1)
+
+
+# --- fenced collector -------------------------------------------------------------------------
+from datetime import UTC
+
+from ingest.pdf_reconciliation import collect_orphans, recover_stale_claims  # noqa: E402
+
+
+class FenceClient:
+    """Stateful mock of the registry plus the durable claim RPCs (mirrors the SQL semantics)."""
+
+    def __init__(self, registered=(), register_at_claim=(), version=3):
+        self.registered = set(registered)
+        self.register_at_claim = set(register_at_claim)  # commits between scan and claim
+        self.rows = {}  # sha -> {"state", "generation"}
+        self.version = version
+        self.on_claim = None  # hook run right after a successful claim
+        self.rpc_params = []
+        self._table = None
+        self._sha = None
+        self._call = None
+
+    def register(self, sha):
+        """What register_pdf_source does: refuse any key that has a claim or tombstone."""
+        if sha in self.rows:
+            raise RuntimeError("fenced")
+        self.registered.add(sha)
+
+    # query-builder surface
+    def table(self, name):
+        self._table, self._call = name, None
+        return self
+
+    def select(self, _):
+        return self
+
+    def limit(self, _):
+        return self
+
+    def eq(self, name, value):
+        if name == "source_sha256":
+            self._sha = value
+        return self
+
+    def rpc(self, name, params):
+        self._call = (name, params)
+        self.rpc_params.append((name, params))
+        return self
+
+    def execute(self):
+        if self._call is None and self._table == "pdf_source_objects":
+            return SimpleNamespace(data=[{}] if self._sha in self.registered else [])
+        if self._call is None:
+            return SimpleNamespace(
+                data=[
+                    {
+                        "source_sha256": k,
+                        "generation": v["generation"],
+                        "claimed_at": v.get("claimed_at", "2000-01-01T00:00:00+00:00"),
+                    }
+                    for k, v in self.rows.items()
+                    if v["state"] == "claimed"
+                ]
+            )
+        name, p = self._call
+        sha = p.get("p_source_sha256")
+        if name == "pdf_orphan_fence_version":
+            return SimpleNamespace(data=self.version)
+        if name == "claim_pdf_orphan_deletion":
+            if sha in self.registered or sha in self.register_at_claim:
+                self.registered.add(sha)
+                return SimpleNamespace(data="registered")
+            row = self.rows.get(sha)
+            if row and row["state"] == "deleted":
+                return SimpleNamespace(data="deleted")
+            gen = row["generation"] + 1 if row else 1
+            self.rows[sha] = {"state": "claimed", "generation": gen}
+            if self.on_claim:
+                self.on_claim(sha)
+            return SimpleNamespace(data=f"claimed:{gen}")
+        row = self.rows.get(sha)
+        ok = bool(row and row["state"] == "claimed" and row["generation"] == p["p_generation"])
+        if ok and name == "release_pdf_orphan_claim":
+            del self.rows[sha]
+        if ok and name == "mark_pdf_orphan_deleted":
+            row["state"] = "deleted"
+            row["actor"] = p["p_actor"]
+        return SimpleNamespace(data=ok)
+
+
+def _put(tmp_path, data, age=True):
+    sha = hashlib.sha256(data).hexdigest()
+    path = tmp_path / "t" / sha[:2] / f"{sha}.pdf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    if age:
+        os.utime(path, (1, 1))
+    return sha, path
+
+
+def _apply(client, tmp_path, **kw):
+    return collect_orphans(client, str(tmp_path), "t", apply=True, deletion_enabled=True, **kw)
+
+
+def test_dry_run_deletes_nothing_and_never_claims(tmp_path):
+    sha, path = _put(tmp_path, b"%PDF orphan")
+    client = FenceClient()
+    out = collect_orphans(client, str(tmp_path), "t")
+    assert [(r.source_sha256, r.outcome) for r in out] == [(sha, "would_delete")]
+    assert path.exists() and client.rpc_params == []
+
+
+def test_hold_and_missing_fence_fail_closed(tmp_path):
+    _, path = _put(tmp_path, b"%PDF held")
+    with pytest.raises(RuntimeError, match="deletion disabled"):
+        collect_orphans(FenceClient(), str(tmp_path), "t", apply=True)
+    with pytest.raises(RuntimeError, match="fence migration"):
+        _apply(FenceClient(version=None), tmp_path)
+    assert path.exists()
+
+
+def test_young_orphan_is_never_deleted(tmp_path):
+    _, path = _put(tmp_path, b"%PDF young", age=False)
+    out = _apply(FenceClient(), tmp_path)
+    assert out[0].outcome == "skipped:too_recent" and path.exists()
+
+
+def test_registered_object_is_never_deleted(tmp_path):
+    sha, path = _put(tmp_path, b"%PDF registered")
+    client = FenceClient(registered={sha})
+    out = _apply(client, tmp_path)
+    assert out[0].outcome == "skipped:registered" and path.exists() and client.rows == {}
+
+
+def test_registration_between_scan_and_delete_is_not_deleted(tmp_path):
+    sha, path = _put(tmp_path, b"%PDF raced")
+    client = FenceClient(register_at_claim={sha})
+    out = _apply(client, tmp_path)
+    assert out[0].outcome == "skipped:registered" and path.exists() and client.rows == {}
+
+
+def test_apply_deletes_only_eligible_and_leaves_terminal_tombstone(tmp_path):
+    orphan, orphan_path = _put(tmp_path, b"%PDF orphan one")
+    reg, reg_path = _put(tmp_path, b"%PDF kept")
+    _, young_path = _put(tmp_path, b"%PDF young two", age=False)
+    client = FenceClient(registered={reg})
+    out = {r.source_sha256: r.outcome for r in _apply(client, tmp_path)}
+    assert out[orphan] == "deleted" and not orphan_path.exists()
+    assert reg_path.exists() and young_path.exists()
+    assert client.rows[orphan]["state"] == "deleted"
+
+
+def test_claim_never_expires_and_deleted_claim_is_terminal(tmp_path):
+    # Finding 1: no time parameter exists on the claim, and after deletion a late registration of
+    # the same bytes (an uploader that published before the claim) is refused, not accepted.
+    orphan, _ = _put(tmp_path, b"%PDF late registration")
+    client = FenceClient()
+    _apply(client, tmp_path)
+    name, params = client.rpc_params[1]
+    assert name == "claim_pdf_orphan_deletion" and set(params) == {"p_tenant_id", "p_source_sha256"}
+    with pytest.raises(RuntimeError, match="fenced"):
+        client.register(orphan)
+    assert orphan not in client.registered
+
+
+def test_object_swapped_after_claim_is_not_unlinked_and_claim_released(tmp_path):
+    # Finding 2: same bytes, new inode (an uploader re-published) must not be unlinked.
+    sha, path = _put(tmp_path, b"%PDF swapped")
+    client = FenceClient()
+
+    def swap(_):
+        replacement = path.with_suffix(".new")
+        replacement.write_bytes(path.read_bytes())
+        os.replace(replacement, path)
+
+    client.on_claim = swap
+    out = _apply(client, tmp_path)
+    assert out[0].outcome == "skipped:changed" and path.exists() and sha not in client.rows
+
+
+def test_failure_after_claim_releases_the_claim(tmp_path, monkeypatch):
+    sha, path = _put(tmp_path, b"%PDF boom")
+    client = FenceClient()
+
+    def boom(*_args):
+        raise OSError("disk fell over")
+
+    monkeypatch.setattr("ingest.pdf_reconciliation._verify_and_unlink", boom)
+    with pytest.raises(OSError):
+        _apply(client, tmp_path)
+    assert path.exists() and sha not in client.rows
+
+
+def test_batch_size_bounds_deletions_and_grace_floor(tmp_path):
+    paths = [_put(tmp_path, b"PDF n" + bytes([48 + i]))[1] for i in range(3)]
+    _apply(FenceClient(), tmp_path, batch_size=2)
+    assert sum(p.exists() for p in paths) == 1
+    with pytest.raises(ValueError):
+        collect_orphans(FenceClient(), str(tmp_path), "t", grace_s=60)
+
+
+def test_recovery_releases_claim_only_for_intact_unregistered_object(tmp_path):
+    sha, path = _put(tmp_path, b"%PDF crashed before unlink")
+    client = FenceClient()
+    client.rows[sha] = {"state": "claimed", "generation": 3}
+    dry = recover_stale_claims(client, str(tmp_path), "t")
+    assert dry[0].outcome == "would_release" and sha in client.rows
+    out = recover_stale_claims(client, str(tmp_path), "t", apply=True)
+    assert out[0].outcome == "release" and sha not in client.rows and path.exists()
+
+
+def test_recovery_finalises_when_crash_happened_after_unlink(tmp_path):
+    sha, path = _put(tmp_path, b"%PDF crashed after unlink")
+    path.unlink()
+    client = FenceClient()
+    client.rows[sha] = {"state": "claimed", "generation": 1}
+    out = recover_stale_claims(client, str(tmp_path), "t", apply=True)
+    assert out[0].outcome == "finalise_deleted" and client.rows[sha]["state"] == "deleted"
+
+
+def test_recovery_leaves_unverifiable_claims_in_place(tmp_path):
+    young, _ = _put(tmp_path, b"%PDF young claim", age=False)
+    reg, _ = _put(tmp_path, b"%PDF registered claim")
+    client = FenceClient(registered={reg})
+    for sha in (young, reg):
+        client.rows[sha] = {"state": "claimed", "generation": 1}
+    out = {
+        r.source_sha256: r.outcome
+        for r in recover_stale_claims(client, str(tmp_path), "t", apply=True)
+    }
+    assert out[young] == "left_claimed:too_recent" and out[reg] == "left_claimed:registered"
+    assert set(client.rows) == {young, reg}
+
+
+def test_recovery_and_collector_refuse_while_collector_lock_held(tmp_path):
+    import fcntl
+
+    sha, _ = _put(tmp_path, b"%PDF mid-collection")
+    client = FenceClient()
+    client.rows[sha] = {"state": "claimed", "generation": 1}
+    fd = os.open(tmp_path / ".collector.t.lock", os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        with pytest.raises(RuntimeError, match="already running"):
+            recover_stale_claims(client, str(tmp_path), "t", apply=True)
+        with pytest.raises(RuntimeError, match="already running"):
+            _apply(client, tmp_path)
+    finally:
+        os.close(fd)
+    assert sha in client.rows  # nothing released
+    assert recover_stale_claims(client, str(tmp_path), "t", apply=True)[0].outcome == "release"
+
+
+def test_young_claim_is_not_released_by_recovery(tmp_path):
+    from datetime import datetime
+
+    sha, _ = _put(tmp_path, b"%PDF fresh claim")
+    client = FenceClient()
+    now = datetime.now(UTC).isoformat()
+    client.rows[sha] = {"state": "claimed", "generation": 1, "claimed_at": now}
+    out = recover_stale_claims(client, str(tmp_path), "t", apply=True)
+    assert out[0].outcome == "left_claimed:young_claim" and sha in client.rows

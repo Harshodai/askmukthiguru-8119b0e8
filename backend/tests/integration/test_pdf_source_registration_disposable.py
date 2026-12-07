@@ -194,3 +194,78 @@ def test_register_pdf_source_is_atomic_idempotent_tenant_scoped_and_never_licens
                 "gate_reason": reason,
             }
         ]
+
+
+def _rpc(db, name: str, **params):
+    return db.rpc(name, params).execute().data
+
+
+@pytest.mark.skipif(
+    os.getenv("PDF_PAGE_LOCATOR_DISPOSABLE") != "1",
+    reason="Requires the private disposable evidence PostgreSQL project",
+)
+def test_orphan_deletion_fence_claim_delete_late_registration_and_fresh_reupload():
+    content = _synthetic_pdf("Fence page one", "Fence page two")
+    sha = hashlib.sha256(content).hexdigest()
+    tenant = "tenant-fence"
+    key = {"p_tenant_id": tenant, "p_source_sha256": sha}
+    reg = {
+        "p_corpus_id": CORPUS,
+        "p_tenant_id": tenant,
+        "p_source_sha256": sha,
+        "p_byte_size": len(content),
+        "p_storage_key": f"{tenant}/{sha[:2]}/{sha}.pdf",
+        "p_spans": [{"evidence_id": "e", "original_text": "x"}],
+    }
+    with (
+        SyncPostgrestClient(
+            os.getenv("PDF_SOURCE_REST_URL", "http://editorial-integration-rest:3000")
+        ) as db,
+        tempfile.TemporaryDirectory() as root,
+    ):
+        assert _rpc(db, "pdf_orphan_fence_version") == 3
+        old_lease = _rpc(db, "begin_pdf_upload", **key)  # an upload that published pre-claim
+        assert _rpc(db, "begin_pdf_upload", **key) > old_lease  # leases are monotonic
+
+        # claim: durable, generation-based, never expires; registration is refused while it stands.
+        assert _rpc(db, "claim_pdf_orphan_deletion", **key) == "claimed:1"
+        for params in (reg, {**reg, "p_upload_lease": old_lease}):
+            with pytest.raises(APIError, match="fenced by orphan reclamation"):
+                db.rpc("register_pdf_source", params).execute()
+
+        # release: only with the matching generation; a released key is claimable afresh.
+        assert _rpc(db, "release_pdf_orphan_claim", **key, p_generation=99) is False
+        assert _rpc(db, "release_pdf_orphan_claim", **key, p_generation=1) is True
+        assert _count(db, "pdf_orphan_deletions", source_sha256=sha) == 0
+        assert _rpc(db, "claim_pdf_orphan_deletion", **key) == "claimed:1"
+
+        # mark-deleted: wrong generation is a no-op, the right one leaves a tombstone.
+        mark = {**key, "p_byte_size": len(content), "p_actor": "disposable-test"}
+        assert _rpc(db, "mark_pdf_orphan_deleted", **mark, p_generation=7) is False
+        assert _rpc(db, "mark_pdf_orphan_deleted", **mark, p_generation=1) is True
+        [row] = db.table("pdf_orphan_deletions").select("*").eq("source_sha256", sha).execute().data
+        assert row["state"] == "deleted" and row["deleted_seq"] > old_lease
+
+        # late registration: no lease, or a lease taken before the deletion, stays refused.
+        for params in (reg, {**reg, "p_upload_lease": old_lease}):
+            with pytest.raises(APIError, match="fenced by orphan reclamation"):
+                db.rpc("register_pdf_source", params).execute()
+        assert _count(db, "pdf_source_objects", source_sha256=sha) == 0
+
+        # a tombstone can be re-claimed (a fresh aged orphan), and is finalised again.
+        assert _rpc(db, "claim_pdf_orphan_deletion", **key) == "claimed:2"
+        assert _rpc(db, "mark_pdf_orphan_deleted", **mark, p_generation=2) is True
+
+        # tombstone cleanup is operator-only and age-floored.
+        with pytest.raises(APIError, match="at least 24 hours"):
+            _rpc(db, "release_pdf_orphan_tombstone", **key, p_min_age_seconds=60)
+
+        # fresh re-upload: the real uploader path takes a newer lease, publishes and registers.
+        release = _register(db, root, tenant, content)
+        assert _count(db, "pdf_source_objects", source_sha256=sha) == 1
+        assert _count(db, "pdf_orphan_deletions", source_sha256=sha) == 0
+        assert (Path(root) / reg["p_storage_key"]).read_bytes() == content
+
+        # once registered, a claim is refused outright and the retry stays idempotent.
+        assert _rpc(db, "claim_pdf_orphan_deletion", **key) == "registered"
+        assert _register(db, root, tenant, content) == release
