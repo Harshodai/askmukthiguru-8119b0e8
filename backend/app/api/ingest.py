@@ -124,11 +124,13 @@ async def ingest_endpoint(
     except Exception:
         is_yt = False
     if is_yt:
-        from ingest.youtube_loader import _require_youtube_egress
+        from ingest.youtube_loader import _require_untrusted_ingest_worker
         from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
 
+        # The API only dispatches; the isolated ingest_untrusted worker does (and re-attests) the
+        # fetching. Needing a live consumer, not local egress, is what makes the role usable.
         try:
-            _require_youtube_egress()
+            _require_untrusted_ingest_worker()
         except WebFetchEgressUnavailable as exc:
             raise HTTPException(
                 status_code=503, detail="YouTube ingestion is temporarily unavailable."
@@ -632,6 +634,14 @@ async def _governed_pdf_upload(
     client = container.supabase_client
     if not client or not settings.canonical_pdf_storage_dir:
         raise HTTPException(status_code=503, detail="Governed PDF intake is not configured.")
+    sandbox = None
+    inbox, outbox = settings.canonical_pdf_sandbox_inbox_dir, settings.canonical_pdf_sandbox_outbox_dir
+    if bool(inbox) != bool(outbox):
+        raise HTTPException(status_code=503, detail="Governed PDF intake is misconfigured.")
+    if inbox:
+        from ingest.pdf_sandbox_client import PdfSandboxClient
+
+        sandbox = PdfSandboxClient(Path(inbox), Path(outbox))
     filename = file.filename or "upload.pdf"
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF uploads are supported")
@@ -658,6 +668,7 @@ async def _governed_pdf_upload(
                 storage_dir=settings.canonical_pdf_storage_dir,
                 title=title,
                 timeout_s=settings.canonical_pdf_parse_timeout_s,
+                sandbox=sandbox,
             )
         except pdf_intake.PDFIntakeError as exc:  # rejection row already written by the callee
             raise HTTPException(status_code=422, detail=f"PDF rejected: {exc}") from exc

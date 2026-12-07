@@ -105,8 +105,9 @@ def extract_pdf_manifest(content: bytes) -> PDFExtractionManifest:
 # canonical URI and the storage path, so it may not carry separators or traversal.
 _TENANT_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _PARSE_MEMORY_BYTES = 1 << 30
-# Boundary: this is a resource-limited child process, NOT a sandbox (no seccomp/netns/fs jail).
-# Full process isolation for the PDF parser remains an open item.
+# Boundary: parse_pdf_isolated is a resource-limited child process, NOT a sandbox (no netns/fs
+# jail). When a PdfSandboxClient is passed to register_pdf_upload the parse instead runs in the
+# network-less, read-only pdf-sandbox container (infrastructure/pdf-sandbox), with no fallback.
 
 
 def _check_tenant(tenant_id: str) -> str:
@@ -223,6 +224,11 @@ def parse_pdf_isolated(content: bytes, timeout_s: int) -> PDFExtractionManifest:
         raise PDFIntakeError("PDF parsing failed under resource limits") from exc
     if proc.returncode != 0 or "pages" not in payload:
         raise PDFIntakeError(str(payload.get("error", "PDF parsing failed")))
+    return manifest_from_payload(content, payload)
+
+
+def manifest_from_payload(content: bytes, payload: dict[str, Any]) -> PDFExtractionManifest:
+    """Build the manifest from a child/sandbox payload, recomputing every hash in the parent."""
     pages = tuple(
         PDFPage(n, text, hashlib.sha256(text.encode("utf-8")).hexdigest())
         for n, text in enumerate(payload["pages"], start=1)
@@ -311,6 +317,7 @@ def register_pdf_upload(
     storage_dir: str,
     title: str,
     timeout_s: int,
+    sandbox: Any = None,
 ) -> str:
     """Parse a received PDF and register it atomically; returns the (possibly existing) release id.
 
@@ -328,7 +335,13 @@ def register_pdf_upload(
         try:
             if tmp_path.stat().st_size > MAX_PDF_BYTES:
                 raise PDFIntakeError("PDF input is empty, oversized, or invalid")
-            manifest = parse_pdf_isolated(tmp_path.read_bytes(), timeout_s)
+            data = tmp_path.read_bytes()
+            # why: a configured sandbox is the ONLY parser; a failure raises, never falls back.
+            manifest = (
+                manifest_from_payload(data, sandbox.parse(data, timeout_s))
+                if sandbox is not None
+                else parse_pdf_isolated(data, timeout_s)
+            )
             if manifest.source_sha256 != source_sha256:
                 raise PDFIntakeError("PDF bytes changed during intake")
         except PDFIntakeError as exc:

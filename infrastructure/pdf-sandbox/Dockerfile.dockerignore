@@ -1,0 +1,5 @@
+# why: the repo-root .dockerignore drops infrastructure/ for every build. BuildKit prefers this
+# per-Dockerfile file, so the repo-root context ships ONLY the two files the image copies.
+*
+!backend/ingest/canonical_pdf_intake.py
+!infrastructure/pdf-sandbox/supervisor.py

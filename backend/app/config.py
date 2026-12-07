@@ -905,6 +905,10 @@ class Settings(BaseSettings):
     canonical_pdf_intake_enabled: bool = False
     canonical_pdf_storage_dir: str = ""
     canonical_pdf_parse_timeout_s: int = 60
+    # Both set: parse in the network-less pdf-sandbox container (no fallback). Both empty: the
+    # resource-limited child process. One set is a misconfiguration and refuses uploads.
+    canonical_pdf_sandbox_inbox_dir: str = ""
+    canonical_pdf_sandbox_outbox_dir: str = ""
     canonical_evidence_timed_caption_intake_enabled: bool = False
     canonical_evidence_okf_projection_enabled: bool = False
     canonical_evidence_memgraph_projection_enabled: bool = False
