@@ -512,11 +512,15 @@ def test_app_caption_watch_page_fetch_via_gateway():
 @needs_app
 def test_app_timed_caption_library_and_ytdlp_youtube_extractor_cross_gateway():
     # fetch_timed_youtube_captions (youtube-transcript-api) and the real yt-dlp YouTube extractor
-    # run against a YouTube-NAMED fixture that is not YouTube: both stop at parsing/API, but only
-    # AFTER the request crossed the gateway (origin log), which is what this case proves.
+    # run against a YouTube-NAMED fixture that is not YouTube.
     res, hits = run_and_new_hits("caption_timed")
-    assert res.get("error") == "YouTubeDataUnparsable", res
+    assert res == {
+        "language": "en",
+        "cues": [{"start_time_ms": 0, "end_time_ms": 1000, "text": "hello drill caption"}],
+    }, res
     assert any("/watch?v=DrillVid0001 Host=www.youtube.com" in h for h in hits), hits
+    assert any("/youtubei/v1/player" in h for h in hits), hits
+    assert any("/api/timedtext" in h for h in hits), hits
     res, hits = run_and_new_hits("ytdlp_youtube_extractor")
     assert any("/watch?v=DrillVid000" in h and "Host=www.youtube.com" in h for h in hits), hits
     direct, direct_hits = run_and_new_hits("caption_direct")

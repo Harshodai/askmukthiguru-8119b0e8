@@ -1,0 +1,101 @@
+"""OPEN-ENG-37: the ingest_untrusted role is routed, gated at dispatch, and compose-isolated."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from ingest import youtube_loader
+from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
+COMPOSE = Path(__file__).resolve().parents[1] / "docker-compose.yml"
+
+
+@pytest.fixture(autouse=True)
+def _reset_cache(monkeypatch):
+    monkeypatch.setattr(youtube_loader, "_worker_check_ok_until", 0.0)
+
+
+def _inspect(replies=None, exc=None):
+    def active_queues():
+        if exc:
+            raise exc
+        return replies
+
+    return SimpleNamespace(
+        control=SimpleNamespace(
+            inspect=lambda timeout: SimpleNamespace(active_queues=active_queues)
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "replies,exc",
+    [
+        (None, None),  # nobody answered
+        ({"w@h": [{"name": "ingestion"}]}, None),  # general worker only: not isolated
+        (None, ConnectionError("broker down")),
+    ],
+)
+def test_dispatch_refuses_without_an_untrusted_consumer(monkeypatch, replies, exc):
+    import celery_config
+
+    monkeypatch.setattr(celery_config, "celery_app", _inspect(replies, exc))
+    with pytest.raises(WebFetchEgressUnavailable):
+        youtube_loader._require_untrusted_ingest_worker()
+
+
+def test_dispatch_allows_and_caches_when_a_consumer_exists(monkeypatch):
+    import celery_config
+
+    monkeypatch.setattr(
+        celery_config, "celery_app", _inspect({"u@h": [{"name": "ingest_untrusted"}]})
+    )
+    youtube_loader._require_untrusted_ingest_worker()
+    # Cached: a broker outage inside the TTL does not flap dispatch.
+    monkeypatch.setattr(celery_config, "celery_app", _inspect(exc=ConnectionError("x")))
+    youtube_loader._require_untrusted_ingest_worker()
+
+
+def _services() -> dict:
+    return yaml.safe_load(COMPOSE.read_text())
+
+
+def test_compose_untrusted_worker_has_no_direct_route():
+    doc = _services()
+    worker = doc["services"]["celery-ingest-untrusted"]
+    internal = {n for n, cfg in doc["networks"].items() if (cfg or {}).get("internal")}
+    attached = set(worker["networks"])
+    assert attached and attached <= internal, "worker may sit only on internal networks"
+    assert "default" not in attached and "edge" not in attached
+    assert "extra_hosts" not in worker, "host-gateway is a direct path to host services"
+    assert "ports" not in worker
+    assert "--queues=ingest_untrusted" in " ".join(worker["command"].split())
+    assert "ingestion-untrusted" in worker["profiles"]
+    assert worker["env_file"][-1] == "../infrastructure/egress-gateway/ingest-untrusted.env"
+    assert not any(
+        entry.split("=", 1)[0] in {"EGRESS_ROLE", "EGRESS_GATEWAY_URL"}
+        for entry in worker["environment"]
+    ), "environment overrides env_file, including the role marker"
+    assert "ingest-untrusted@$$HOSTNAME" in worker["healthcheck"]["test"][1]
+    assert worker["depends_on"]["egress-gateway"]["condition"] == "service_healthy"
+
+
+def test_compose_only_the_gateway_reaches_the_edge_and_general_worker_skips_untrusted():
+    doc = _services()
+    on_edge = {n for n, s in doc["services"].items() if "edge" in (s.get("networks") or {})}
+    assert on_edge == {"egress-gateway"}
+    general = doc["services"]["celery-worker"]["command"]
+    assert "ingest_untrusted" not in general
+    gw = doc["services"]["egress-gateway"]
+    assert gw["read_only"] is True and gw["cap_drop"] == ["ALL"]
+    # the shared state the worker needs is reachable on the internal `core` net
+    for name in ("redis", "qdrant", "memgraph"):
+        assert "core" in doc["services"][name]["networks"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

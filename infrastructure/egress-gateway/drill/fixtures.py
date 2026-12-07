@@ -43,8 +43,17 @@ WATCH_PAGE = (
             }
         }
     )
-    + ";</script></html>"
+    # youtube-transcript-api scrapes this key out of the watch page before its player POST.
+    + ';</script><script>ytcfg.set({"INNERTUBE_API_KEY": "drillkey123"});</script></html>'
 ).encode()
+# Caption fixture for the caption-broker drill (OPEN-ENG-01/37): a YouTube-shaped innertube
+# player response + timed text for ONE video id. The cues mirror what the broker test asserts.
+BROKER_VIDEO = "RealBroker1"
+BROKER_CUES = (
+    (0.25, 0.65, "Observe without division."),
+    (1.2, 0.7, "Attention settles naturally."),
+)
+_TIMEDTEXT_HITS: dict[str, int] = {}
 RSS_FEED = (
     b'<?xml version="1.0"?><rss version="2.0"><channel><title>drill feed</title>'
     b'<item><title>Drill item one</title><enclosure url="https://pub.drill.test/a.mp4" type="video/mp4"/></item>'
@@ -92,7 +101,21 @@ class Public(BaseHTTPRequestHandler):
             self._send(200, json.dumps({"hits": PUB_HITS}).encode(), "application/json")
             return
         PUB_HITS.append(f"{self.client_address[0]} {p} Host={self.headers.get('Host')}")
-        if p.startswith("/watch"):  # YouTube-shaped watch page for the real caption scraper
+        if p.startswith("/api/timedtext") and f"v={BROKER_VIDEO}" in p:
+            n = _TIMEDTEXT_HITS[BROKER_VIDEO] = _TIMEDTEXT_HITS.get(BROKER_VIDEO, 0) + 1
+            if n == 1:
+                # Transport failure on the first attempt: abort mid-response so the client sees a
+                # real connection error and Celery's autoretry (not a stub) must recover.
+                self.close_connection = True
+                self.connection.close()
+                return
+            cues = "".join(
+                f'<text start="{a}" dur="{d}">{t}</text>' for a, d, t in BROKER_CUES
+            )
+            self._send(
+                200, f'<?xml version="1.0"?><transcript>{cues}</transcript>'.encode(), "text/xml"
+            )
+        elif p.startswith("/watch"):  # YouTube-shaped watch page for the real caption scraper
             self._send(200, WATCH_PAGE)
         elif p.startswith("/api/timedtext"):
             self._send(
@@ -165,6 +188,31 @@ class Public(BaseHTTPRequestHandler):
                 b"fetch('https://10.231.77.10/x',{mode:'no-cors'}).catch(()=>{});",
                 "application/javascript",
             )
+        else:
+            self._send(404, b"no")
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        PUB_HITS.append(f"{self.client_address[0]} POST {self.path} Host={self.headers.get('Host')}")
+        if self.path.startswith("/youtubei/v1/player"):
+            vid = body.get("videoId", "")
+            track = {
+                "baseUrl": f"https://www.youtube.com/api/timedtext?v={vid}&lang=en",
+                "name": {"runs": [{"text": "English"}]},
+                "languageCode": "en",
+                "isTranslatable": False,
+            }
+            payload = {
+                "playabilityStatus": {"status": "OK"},
+                "captions": {
+                    "playerCaptionsTracklistRenderer": {
+                        "captionTracks": [track],
+                        "translationLanguages": [],
+                    }
+                },
+            }
+            self._send(200, json.dumps(payload).encode(), "application/json")
         else:
             self._send(404, b"no")
 

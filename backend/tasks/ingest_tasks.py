@@ -51,21 +51,34 @@ def _youtube_ingestion_refusal(job_id: str | None) -> dict[str, Any] | None:
     return None
 
 
-def _is_youtube_or_video_route(url: str) -> bool:
-    from ingest.youtube_loader import extract_video_id, is_channel_url, is_playlist_url
+def _source_url_refusal(
+    url: str, job_id: str | None, *, youtube_only: bool = False
+) -> dict[str, Any] | None:
+    """Reject malformed or unsafe literal destinations before starting a task.
+
+    DNS, redirects and connections are enforced independently by the gateway.
+    This check must not resolve a hostname and then assume that answer is pinned.
+    """
+    from ingest.web_scraper import _validate_gateway_target_url
 
     try:
-        host = (urlsplit(url).hostname or "").lower()
-    except ValueError:
-        return True
-    return bool(
-        host in {"youtube.com", "youtu.be"}
-        or host.endswith(".youtube.com")
-        or host.endswith(".youtu.be")
-        or extract_video_id(url)
-        or is_channel_url(url)
-        or is_playlist_url(url)
-    )
+        if not isinstance(url, str) or url != url.strip():
+            raise ValueError("Invalid source URL")
+        _validate_gateway_target_url(url)
+        parts = urlsplit(url)
+        if youtube_only and (parts.hostname or "").lower() not in {
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "music.youtube.com",
+            "youtu.be",
+        }:
+            raise ValueError("Playlist source must be YouTube")
+    except (ValueError, TypeError):
+        if job_id:
+            update_job_progress(job_id, "failed", error_message="Invalid source URL")
+        return {"status": "rejected", "classification": "invalid_source_url", "chunks_indexed": 0}
+    return None
 
 
 def _invalidate_ingest_caches(container) -> None:
@@ -269,10 +282,10 @@ def orchestrate_ingestion(
                 "chunks_indexed": 0,
             }
         video_url = f"https://www.youtube.com/watch?v={video_id}"
-    if _is_youtube_or_video_route(video_url):
-        refusal = _youtube_ingestion_refusal(job_id)
-        if refusal is not None:
-            return refusal
+    # Every route is untrusted, including direct task calls that bypass the API.
+    refusal = _youtube_ingestion_refusal(job_id) or _source_url_refusal(video_url, job_id)
+    if refusal is not None:
+        return refusal
     logger.info(f"Orchestrating ingestion for: {video_url}")
 
     if job_id:
@@ -611,6 +624,9 @@ def ingest_playlist(
     """Process a playlist: extract video URLs, create ingest_jobs for each, and chain them as a Celery chord."""
     _require_governed_caption_worker(require_governed, tenant_id)
     refusal = _youtube_ingestion_refusal(job_id)
+    if refusal is not None:
+        return refusal
+    refusal = _source_url_refusal(playlist_url, job_id, youtube_only=True)
     if refusal is not None:
         return refusal
     from celery import chord

@@ -129,7 +129,8 @@ def caption_timed() -> dict[str, Any]:
     from ingest.youtube_loader import fetch_timed_youtube_captions
 
     try:
-        return {"result": str(fetch_timed_youtube_captions("DrillVid0001", allow_auto=True))[:200]}
+        language, cues = fetch_timed_youtube_captions("DrillVid0001", allow_auto=True)
+        return {"language": language, "cues": cues}
     except Exception as e:  # noqa: BLE001
         return {"error": type(e).__name__, "detail": str(e)[:300]}
 

@@ -1,0 +1,10 @@
+# Same image as ./Dockerfile, but built from the REPO ROOT context so docker-compose.yml can build
+# it without staging a copy: egress_policy.py is taken from backend/services (the single shared
+# policy module, never forked). Keep the base digest in step with ./Dockerfile.
+FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
+WORKDIR /app
+COPY backend/services/egress_policy.py infrastructure/egress-gateway/gateway.py /app/
+USER 10002:10002
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+EXPOSE 3128
+CMD ["python", "/app/gateway.py"]

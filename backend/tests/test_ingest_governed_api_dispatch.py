@@ -15,6 +15,7 @@ from app.config import settings
 def synthetic_dispatch_without_network(monkeypatch):
     # These dispatch-contract tests use fake tasks and do not establish egress safety.
     monkeypatch.setattr("ingest.youtube_loader._require_youtube_egress", lambda: None)
+    monkeypatch.setattr("ingest.youtube_loader._require_untrusted_ingest_worker", lambda: None)
 
 
 def _request() -> Request:

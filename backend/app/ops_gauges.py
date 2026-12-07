@@ -36,7 +36,15 @@ logger = logging.getLogger(__name__)
 TTL_S = 30.0
 FETCH_TIMEOUT_S = 3.0
 # Same set as start_railway._CELERY_ALLOWED_QUEUES (a test pins both).
-CELERY_QUEUES = ("ingestion", "embedding", "indexing", "okf", "memory", "editorial")
+CELERY_QUEUES = (
+    "ingestion",
+    "embedding",
+    "indexing",
+    "okf",
+    "memory",
+    "editorial",
+    "ingest_untrusted",
+)
 
 RESULT_HASH = "mukthi:celery:task_result"
 BEAT_KEY = "mukthi:celery:beat_last_tick"

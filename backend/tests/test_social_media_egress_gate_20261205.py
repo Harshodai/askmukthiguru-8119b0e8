@@ -70,9 +70,12 @@ async def test_unscoped_local_media_path_is_refused_without_cookie_or_ytdlp(monk
 
 def test_eager_orchestration_does_not_index_or_retry_remote_social_url(monkeypatch):
     from celery_config import celery_app
+    from ingest import youtube_loader
     from ingest.pipeline import IngestionPipeline
     from tasks import ingest_tasks
 
+    # Exercise the downstream social guard independently of the task boundary.
+    monkeypatch.setattr(youtube_loader, "_require_youtube_egress", lambda: "http://gateway")
     qdrant = MagicMock()
     pipeline = IngestionPipeline(qdrant, MagicMock(), MagicMock())
     persist_raw = Mock()

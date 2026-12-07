@@ -197,7 +197,12 @@ def test_unknown_beat_tick_is_an_absent_series_not_nan():
 def test_queue_names_match_the_ones_the_worker_may_consume():
     import start_railway
 
-    assert set(ops_gauges.CELERY_QUEUES) == set(start_railway._CELERY_ALLOWED_QUEUES)
+    # ingest_untrusted is observable (backlog gauge) but deliberately NOT Railway-consumable:
+    # Railway cannot deny direct egress, so no worker there may take untrusted fetch tasks.
+    assert set(ops_gauges.CELERY_QUEUES) == set(start_railway._CELERY_ALLOWED_QUEUES) | {
+        "ingest_untrusted"
+    }
+    assert "ingest_untrusted" not in start_railway._CELERY_ALLOWED_QUEUES
 
 
 def test_scrape_handlers_refresh_before_exposing():

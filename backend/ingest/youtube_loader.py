@@ -50,6 +50,38 @@ def _require_youtube_egress() -> str:
     return _require_isolated_egress()
 
 
+_UNTRUSTED_QUEUE = "ingest_untrusted"
+_WORKER_CHECK_TTL_S = 10.0
+_worker_check_ok_until = 0.0
+
+
+def _require_untrusted_ingest_worker() -> None:
+    """Dispatch-side gate (OPEN-ENG-37): the API never fetches, so it needs no egress of its own.
+
+    This is a liveness check only: queue membership does not establish isolation. The task also
+    checks gateway health and selected direct-egress canaries, while network configuration remains
+    responsible for the boundary. No consumer or an inspect error refuses dispatch.
+    """
+    import time
+
+    global _worker_check_ok_until
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
+    if time.monotonic() < _worker_check_ok_until:
+        return
+    try:
+        from celery_config import celery_app
+
+        replies = celery_app.control.inspect(timeout=1.5).active_queues() or {}
+    except Exception as exc:  # broker down/unreachable: refuse, do not guess
+        raise WebFetchEgressUnavailable(
+            f"ingest worker check failed: {type(exc).__name__}"
+        ) from exc
+    if not any(q.get("name") == _UNTRUSTED_QUEUE for queues in replies.values() for q in queues):
+        raise WebFetchEgressUnavailable("no worker is consuming ingest_untrusted")
+    _worker_check_ok_until = time.monotonic() + _WORKER_CHECK_TTL_S
+
+
 def _build_youtube_transcript_api(gateway_url: str | None, *, job_id: str | None = None):
     import inspect
 

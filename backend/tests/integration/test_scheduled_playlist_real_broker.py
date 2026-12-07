@@ -103,7 +103,10 @@ async def test_governed_scheduler_registers_evidence_projects_and_is_weekly_idem
     from celery_config import celery_app
 
     assert celery_app.conf.task_always_eager is False
-    assert celery_app.conf.task_routes["tasks.ingest_tasks.ingest_playlist"]["queue"] == "ingestion"
+    assert (
+        celery_app.conf.task_routes["tasks.ingest_tasks.ingest_playlist"]["queue"]
+        == "ingest_untrusted"
+    )
     assert settings.enable_scheduled_youtube_sync is True
     assert settings.canonical_evidence_timed_caption_intake_enabled is True
     assert settings.scheduled_youtube_sync_playlist_url == PLAYLIST_URL

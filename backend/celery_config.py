@@ -156,6 +156,9 @@ task_queues = (
     Queue("okf", Exchange("ingestion"), routing_key="okf"),
     Queue("memory", Exchange("memory"), routing_key="memory"),
     Queue("editorial", Exchange("editorial"), routing_key="editorial"),
+    # Untrusted-fetch role (OPEN-ENG-37): the only queue whose tasks may touch yt-dlp, caption or
+    # page fetches. Only a worker on the isolated network (gateway-only egress) consumes it.
+    Queue("ingest_untrusted", Exchange("ingest_untrusted"), routing_key="ingest_untrusted"),
 )
 
 celery_app.conf.task_queues = task_queues
@@ -172,9 +175,9 @@ from app.observability import init_worker_observability  # noqa: E402
 worker_process_init.connect(init_worker_observability, weak=False)
 
 celery_app.conf.task_routes = {
-    "tasks.ingest_tasks.orchestrate_ingestion": {"queue": "ingestion"},
+    "tasks.ingest_tasks.orchestrate_ingestion": {"queue": "ingest_untrusted"},
     "tasks.ingest_tasks.ingest_document_task": {"queue": "ingestion"},
-    "tasks.ingest_tasks.ingest_playlist": {"queue": "ingestion"},
+    "tasks.ingest_tasks.ingest_playlist": {"queue": "ingest_untrusted"},
     "tasks.ingest_tasks.playlist_complete": {"queue": "ingestion"},
     "tasks.ingest_tasks.sweep_stale_ingest_jobs": {"queue": "ingestion"},
     "tasks.okf_compile_tasks.compile_okf_index": {"queue": "okf"},

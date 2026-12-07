@@ -39,9 +39,7 @@ def _validate_fixture_runtime() -> None:
 def _install_caption_fixtures() -> None:
     from redis import Redis
 
-    from app.config import settings
     from ingest import pipeline, youtube_loader
-    from services import embedding_service
 
     fixture_video_id = "RealBroker1"
     fixture_playlist_url = "https://www.youtube.com/playlist?list=PLRealBrokerFixture"
@@ -80,9 +78,13 @@ def _install_caption_fixtures() -> None:
     youtube_loader.get_playlist_video_urls = playlist_videos
     pipeline.get_playlist_video_urls = playlist_videos
     youtube_loader.fetch_timed_youtube_captions = timed_captions
-    # The worker's internal Compose network and validated endpoints isolate
-    # the synthetic transport above from external services.
-    youtube_loader._require_youtube_egress = lambda: None
+
+    _install_embedding_fixture()
+
+
+def _install_embedding_fixture() -> None:
+    from app.config import settings
+    from services import embedding_service
 
     class FixtureEmbeddingService:
         def encode_single(self, _text: str) -> list[float]:
@@ -93,16 +95,39 @@ def _install_caption_fixtures() -> None:
 
 def main() -> None:
     _validate_fixture_runtime()
-    _install_caption_fixtures()
+    queue = os.environ.get("CAPTION_WORKER_QUEUE", "ingest_untrusted")
+    if queue == "ingest_untrusted":
+        _install_caption_fixtures()
+        hostname = "caption-fixture@%h"
+    elif queue == "ingestion":
+        _install_embedding_fixture()
+        hostname = "caption-general@%h"
+    elif queue == "caption_leak_test":
+        hostname = "caption-leaky@%h"
+    else:
+        raise RuntimeError("fixture worker refused unexpected queue")
+    from celery.signals import task_prerun
+    from redis import Redis
+
     from celery_config import celery_app
+
+    @task_prerun.connect(weak=False)
+    def record_execution(sender=None, task_id=None, **_kwargs):
+        if sender and sender.name in {
+            "tasks.ingest_tasks.ingest_playlist",
+            "tasks.ingest_tasks.orchestrate_ingestion",
+        }:
+            Redis.from_url(os.environ["CELERY_BROKER_URL"]).rpush(
+                "caption-broker-fixture:executions", f"{sender.name}:{task_id}"
+            )
 
     celery_app.worker_main(
         [
             "worker",
             "--pool=solo",
-            "--queues=ingestion",
+            f"--queues={queue}",
             "--loglevel=info",
-            "--hostname=caption-fixture@%h",
+            f"--hostname={hostname}",
         ]
     )
 

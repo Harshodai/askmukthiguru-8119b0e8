@@ -51,7 +51,7 @@ def test_api_playlist_reaches_real_celery_worker_and_governed_projection(monkeyp
     route = celery_app.amqp.router.route(
         {}, "tasks.ingest_tasks.ingest_playlist", args=[], kwargs={}
     )
-    assert route["queue"].name == "ingestion"
+    assert route["queue"].name == "ingest_untrusted"
 
     tenant = f"caption-broker-{uuid4().hex}"
     corpus = settings.default_corpus_id
@@ -67,6 +67,7 @@ def test_api_playlist_reaches_real_celery_worker_and_governed_projection(monkeyp
         existing = db.table("source_releases").select("id").eq("corpus_id", corpus).execute().data
         assert existing == []
         redis.delete(retry_key)
+        redis.delete("caption-broker-fixture:executions")
         qdrant.create_collection(
             collection,
             vectors_config={
@@ -82,7 +83,6 @@ def test_api_playlist_reaches_real_celery_worker_and_governed_projection(monkeyp
         monkeypatch.setattr(settings, "default_corpus_id", corpus)
         # Only the API runs here. The isolated worker supplies synthetic
         # captions and validates the fixture playlist and video identities.
-        monkeypatch.setattr("ingest.youtube_loader._require_youtube_egress", lambda: None)
         monkeypatch.setattr(ingest_api, "is_valid_youtube_url", lambda _url: True)
         monkeypatch.setattr("ingest.pipeline.is_url_safe", lambda _url: True)
         monkeypatch.setattr(
@@ -111,6 +111,27 @@ def test_api_playlist_reaches_real_celery_worker_and_governed_projection(monkeyp
                     break
                 time.sleep(0.25)
             assert worker_ready, "isolated Celery ingestion worker did not become ready"
+            queues = celery_app.control.inspect(timeout=1).active_queues() or {}
+            isolated = [q for name, q in queues.items() if "caption-fixture@" in name]
+            general = [q for name, q in queues.items() if "caption-general@" in name]
+            assert len(isolated) == len(general) == 1
+            assert {q["name"] for q in isolated[0]} == {"ingest_untrusted"}
+            assert {q["name"] for q in general[0]} == {"ingestion"}
+
+            # A separately routed worker has a reachable direct-egress canary. It must
+            # reject the real task at its boundary and must not retry or fetch captions.
+            from tasks.ingest_tasks import orchestrate_ingestion
+
+            leak = orchestrate_ingestion.apply_async(
+                args=("https://www.youtube.com/watch?v=RealBroker1",), queue="caption_leak_test"
+            )
+            leak_result = leak.get(timeout=30)
+            assert leak_result["classification"] == "source_egress_unavailable"
+            assert int(redis.get(retry_key) or 0) == 0
+            assert redis.lrange("caption-broker-fixture:executions", 0, -1) == [
+                f"tasks.ingest_tasks.orchestrate_ingestion:{leak.id}".encode()
+            ]
+            redis.delete("caption-broker-fixture:executions")
 
             with TestClient(app) as client:
                 response = client.post(
@@ -137,6 +158,14 @@ def test_api_playlist_reaches_real_celery_worker_and_governed_projection(monkeyp
                 time.sleep(0.25)
             assert int(redis.get(retry_key) or 0) >= 2, "Celery task did not retry via Redis broker"
             assert len(releases) == 1 and releases[0]["release_version"] == 1
+
+            # The transient caption error must retry the same task, never publish a second child.
+            executions = [
+                v.decode() for v in redis.lrange("caption-broker-fixture:executions", 0, -1)
+            ]
+            playlists = [v for v in executions if ".ingest_playlist:" in v]
+            videos = [v for v in executions if ".orchestrate_ingestion:" in v]
+            assert len(playlists) == 1 and len(videos) == 2 and videos[0] == videos[1]
 
             release_id = releases[0]["id"]
             evidence_rows = (
@@ -169,7 +198,7 @@ def test_api_playlist_reaches_real_celery_worker_and_governed_projection(monkeyp
             db.table("evidence_speaker_reviews").insert(
                 {
                     "evidence_id": evidence["evidence_id"],
-                    "teacher_id": "preethaji",
+                    "teacher_id": "caption-fixture-teacher",
                     "reviewer_id": reviewer,
                     "evidence_ref": "synthetic real-broker speaker review",
                 }
@@ -208,6 +237,14 @@ def test_api_playlist_reaches_real_celery_worker_and_governed_projection(monkeyp
             assert projected[0].payload["tenant_id"] == tenant
             assert projected[0].payload["speaker_verified"] is True
             assert projected[0].payload["verbatim_text"] == evidence["original_text"]
+            inspector = celery_app.control.inspect(timeout=1)
+            for snapshot in (inspector.active() or {}, inspector.reserved() or {}):
+                assert any("caption-fixture@" in name for name in snapshot), snapshot
+                assert not any(
+                    task.get("id") == videos[0].rsplit(":", 1)[1]
+                    for tasks in snapshot.values()
+                    for task in tasks
+                )
         finally:
             if collection in {item.name for item in qdrant.get_collections().collections}:
                 qdrant.delete_collection(collection)

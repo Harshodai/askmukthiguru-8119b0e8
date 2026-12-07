@@ -200,7 +200,7 @@ def main() -> None:
         [
             "worker",
             "--pool=solo",
-            "--queues=ingestion",
+            "--queues=ingestion,ingest_untrusted",
             "--loglevel=info",
             "--hostname=scheduled-playlist-fixture@%h",
         ]
