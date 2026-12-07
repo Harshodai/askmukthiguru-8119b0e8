@@ -1,7 +1,7 @@
 # First-person context harness — Phase A audit and phase B/D implementation record
 
 Date: 2026-10-20
-Plan: `FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md`
+Plan: `docs/plans/FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md`
 Scope: read-only audits (A), canonical contract (B), corpus-build readiness (C),
 decision harness + storage adapter (D). No corpus promotion, no serving change,
 no Railway action.

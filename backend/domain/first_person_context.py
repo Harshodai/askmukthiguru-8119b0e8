@@ -1,7 +1,7 @@
 """Canonical first-person context contract (fp-context-v1).
 
 This module is the single source of truth for the parent/child context schema
-described in ``FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md``.
+described in ``docs/plans/FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md``.
 It is deliberately free of Qdrant, LLM, Redis, and FastAPI imports: enums,
 frozen models, deterministic identifiers, and pure conversion helpers only.
 The Qdrant adapter and the harness depend on this module, never the reverse.

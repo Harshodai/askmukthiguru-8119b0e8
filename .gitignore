@@ -413,3 +413,7 @@ docs/reviews/*/06-answer-sample.csv
 projects/
 outputs
 exports/
+
+# Local runtime artifacts that show up after test or OKF runs (never source).
+:memory:.ses
+memory/okf/.compiled.json.lock

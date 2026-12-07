@@ -279,7 +279,7 @@ class Settings(BaseSettings):
     # collections and their payload indexes do not exist yet, so enabling this
     # against first_person_v9 would serve nothing. Activation is a separate
     # release with the promotion evidence required by
-    # FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md (phase E).
+    # docs/plans/FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md (phase E).
     first_person_context_harness_enabled: bool = False
     # Parallelise per-context harness evaluation across a ThreadPoolExecutor so
     # relevance scorer calls for N contexts run concurrently. Wall-clock cost

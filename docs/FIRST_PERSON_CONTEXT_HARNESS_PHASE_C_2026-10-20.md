@@ -1,6 +1,6 @@
 # Phase C evidence — first-person context index build (2026-10-20)
 
-Plan: `FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md` (phase C).
+Plan: `docs/plans/FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md` (phase C).
 Status: **C1, C3, C4 done for the verifiable subset; C2 tools implemented (compare_asr_models.py, verify_speakers_ecapa.py) with execution pending against the WAV archive; C5 recorded, restore not exercised.**
 
 ## What was available, measured
