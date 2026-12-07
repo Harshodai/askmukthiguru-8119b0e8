@@ -14,7 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from postgrest import SyncPostgrestClient
 from pypdf import PdfReader, PdfWriter
 from pypdf.annotations import Link
@@ -108,6 +109,30 @@ def test_upload_parses_in_sandbox_and_registers_pending_unlicensed(governed, db)
     assert list(Path(INBOX).iterdir()) == []
 
 
+def test_multipart_http_route_registers_sandboxed_pdf(governed, db, monkeypatch):
+    app = FastAPI()
+    app.state.limiter = ingest_api.limiter
+    app.include_router(ingest_api.router)
+    app.dependency_overrides[ingest_api.require_aal2] = lambda: {
+        "is_superuser": True,
+        "tenant_id": "tenant-a",
+    }
+    app.dependency_overrides[ingest_api.get_container_async] = lambda: SimpleNamespace(
+        supabase_client=db
+    )
+    app.dependency_overrides[ingest_api.set_tenant_from_request] = lambda: None
+    monkeypatch.setattr(ingest_api.limiter, "enabled", False)
+    content = _pdf("HTTP multipart sandboxed document")
+    with TestClient(app) as http:
+        response = http.post(
+            "/ingest/upload", files={"file": ("test.pdf", content, "application/pdf")}
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "registered"
+    [release] = _rows(db, "source_releases", content_checksum=hashlib.sha256(content).hexdigest())
+    assert release["status"] == "pending" and release["rights_status"] != "licensed"
+
+
 def test_hostile_active_content_is_inert_and_never_licensed(governed, db):
     content = _pdf("Hostile but parseable", hostile=True)
     sha = hashlib.sha256(content).hexdigest()
@@ -127,6 +152,36 @@ def test_retry_keeps_one_release_and_one_stored_object(governed, db):
     assert len(_rows(db, "source_releases", content_checksum=sha)) == 1
     assert len(_rows(db, "pdf_source_objects", source_sha256=sha)) == 1
     assert len(list(governed.rglob(f"{sha}.pdf"))) == 1
+    assert not list(governed.rglob("*.part"))
+
+
+def test_lost_database_response_keeps_bytes_and_retry_reuses_release(governed, db):
+    content = _pdf("Committed before response loss")
+    sha = hashlib.sha256(content).hexdigest()
+
+    class LostResponseClient:
+        def table(self, *args, **kwargs):
+            return db.table(*args, **kwargs)
+
+        def rpc(self, *args, **kwargs):
+            call = db.rpc(*args, **kwargs)
+
+            class LostResponse:
+                def execute(self):
+                    call.execute()
+                    raise RuntimeError("response lost after commit")
+
+            return LostResponse()
+
+    with pytest.raises(RuntimeError, match="response lost"):
+        _upload(LostResponseClient(), content)
+    [release] = _rows(db, "source_releases", content_checksum=sha)
+    stored = governed / "tenant-a" / sha[:2] / f"{sha}.pdf"
+    assert stored.read_bytes() == content
+    _upload(db, content)
+    assert [row["id"] for row in _rows(db, "source_releases", content_checksum=sha)] == [
+        release["id"]
+    ]
     assert not list(governed.rglob("*.part"))
 
 

@@ -121,8 +121,8 @@ def test_register_pdf_source_is_atomic_idempotent_tenant_scoped_and_never_licens
         assert not list(Path(root).glob("*.part"))
         assert (Path(root) / f"tenant-a/{sha[:2]}/{sha}.pdf").read_bytes() == content
 
-        # Fail-closed Python tenant/corpus guard and RPC-refusal atomicity: both abort before
-        # promoting bytes and leave zero orphaned PDF or temp bytes on disk.
+        # A rejected registration can leave a private unregistered object for safe retry;
+        # the source must never be registered without its object.
         bad = _synthetic_pdf("Atomicity probe page")
         bad_sha = hashlib.sha256(bad).hexdigest()
         bad_tmp = Path(root) / "atomicity-probe.part"
@@ -140,10 +140,10 @@ def test_register_pdf_source_is_atomic_idempotent_tenant_scoped_and_never_licens
                 timeout_s=60,
             )
         assert not bad_tmp.exists()
-        assert not (Path(root) / f"tenant-a/{bad_sha[:2]}/{bad_sha}.pdf").exists()
+        assert (Path(root) / f"tenant-a/{bad_sha[:2]}/{bad_sha}.pdf").read_bytes() == bad
 
         bad_tmp.write_bytes(bad)
-        with pytest.raises(APIError, match="byte_size"):
+        with pytest.raises(intake.PDFIntakeError, match="changed during intake"):
             intake.register_pdf_upload(
                 db,
                 tenant_id="tenant-a",
@@ -156,7 +156,7 @@ def test_register_pdf_source_is_atomic_idempotent_tenant_scoped_and_never_licens
                 timeout_s=60,
             )
         assert not bad_tmp.exists()
-        assert not (Path(root) / f"tenant-a/{bad_sha[:2]}/{bad_sha}.pdf").exists()
+        assert (Path(root) / f"tenant-a/{bad_sha[:2]}/{bad_sha}.pdf").read_bytes() == bad
         assert _count(db, "pdf_source_objects", source_sha256=bad_sha) == 0
         assert _count(db, "source_releases", content_checksum=bad_sha) == 0
 
@@ -182,6 +182,7 @@ def test_register_pdf_source_is_atomic_idempotent_tenant_scoped_and_never_licens
             db.table("corpus_gate_rejections")
             .select("gate_layer,gate_verdict,reason,gate_reason")
             .eq("gate_layer", "pdf_intake")
+            .eq("reason", reason)
             .execute()
             .data
         )

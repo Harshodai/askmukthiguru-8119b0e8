@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import uuid
@@ -145,7 +146,8 @@ async def receive_pdf(
     tmp = incoming / f"{uuid.uuid4().hex}.part"
     digest, size, head = hashlib.sha256(), 0, b""
     try:
-        with open(tmp, "wb") as fh:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
             while chunk := await read(1 << 20):
                 size += len(chunk)
                 if size > MAX_PDF_BYTES:
@@ -335,12 +337,12 @@ def register_pdf_upload(
     timeout_s: int,
     sandbox: Any = None,
 ) -> str:
-    """Parse a received PDF and register it atomically; returns the (possibly existing) release id.
+    """Store the validated bytes before atomically registering the source and its evidence.
 
     On any PDFIntakeError a rejection row is written, the temp file is removed and the error is
-    re-raised. Registration commits in SQL before ``tmp_path`` is promoted to its content-addressed
-    path, and ``tmp_path`` is always removed in ``finally`` so failed or conflicting registrations
-    leave zero orphaned bytes on disk.
+    re-raised. A failed or ambiguous database call may leave an unregistered content-addressed
+    object: deleting it is unsafe because the transaction might have committed or a concurrent
+    retry might be using it. A retry reuses the same object. The temp file is always removed.
     """
     from services.evidence_governance import EvidenceGovernanceStore
 
@@ -358,13 +360,43 @@ def register_pdf_upload(
                 if sandbox is not None
                 else parse_pdf_isolated(data, timeout_s)
             )
-            if manifest.source_sha256 != source_sha256:
+            if manifest.source_sha256 != source_sha256 or len(data) != size:
                 raise PDFIntakeError("PDF bytes changed during intake")
         except PDFIntakeError as exc:
             record_rejection(client, tenant_id, source_sha256, str(exc))
             raise
         key = storage_key(tenant_id, source_sha256)
         final = Path(storage_dir) / key
+        final.parent.mkdir(parents=True, exist_ok=True)
+        # A content-addressed, immutable object is published before the database transaction.
+        # A hard link is exclusive and atomic, so concurrent retries cannot replace each other.
+        with tmp_path.open("rb") as source:
+            os.fsync(source.fileno())
+        try:
+            os.link(tmp_path, final, follow_symlinks=False)
+        except FileExistsError:
+            try:
+                existing_fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(existing_fd, "rb") as existing:
+                    info = os.fstat(existing.fileno())
+                    matches = (
+                        stat.S_ISREG(info.st_mode)
+                        and info.st_size == len(data)
+                        and existing.read(MAX_PDF_BYTES + 1) == data
+                    )
+            except OSError:
+                matches = False
+            if not matches:
+                reason = "Existing PDF object does not match its content address"
+                record_rejection(client, tenant_id, source_sha256, reason)
+                raise PDFIntakeError(reason)
+        # Flush both the new file entry and any newly created tenant/shard directories.
+        for directory in (final.parent, final.parent.parent, Path(storage_dir)):
+            dir_fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         release_id = EvidenceGovernanceStore(client).register_source(
             corpus_id=corpus_id,
             source_identity=f"pdf:{tenant_id}:{source_sha256}",
@@ -373,8 +405,6 @@ def register_pdf_upload(
             spans=_page_records(manifest, tenant_id, title),
             pdf_source={"byte_size": size, "storage_key": key},
         )
-        final.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(tmp_path, final)  # identical content on a retry, so replacing is safe
         return release_id
     finally:
         tmp_path.unlink(missing_ok=True)

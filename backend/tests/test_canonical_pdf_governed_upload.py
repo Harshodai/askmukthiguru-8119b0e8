@@ -148,6 +148,7 @@ def test_flag_on_stores_content_addressed_and_registers_pending(governed):
     sha = hashlib.sha256(content).hexdigest()
     stored = governed / "tenant-a" / sha[:2] / f"{sha}.pdf"
     assert stored.read_bytes() == content
+    assert stored.stat().st_mode & 0o777 == 0o600
     assert not list((governed / "tenant-a" / ".incoming").iterdir())
     [(name, params)] = client.rpcs
     assert name == "register_pdf_source"
@@ -221,7 +222,7 @@ def test_bad_pdfs_get_a_rejection_record_and_leave_no_bytes(governed, content):
     assert not list(governed.rglob("*.pdf")) and not list(governed.rglob("*.part"))
 
 
-def test_rpc_failure_leaves_zero_orphaned_bytes_on_disk(governed):
+def test_rpc_failure_keeps_bytes_for_safe_retry(governed):
     content = _pdf("Atomic registration failure")
 
     class FailingRpcClient(FakeClient):
@@ -230,20 +231,39 @@ def test_rpc_failure_leaves_zero_orphaned_bytes_on_disk(governed):
 
     with pytest.raises(RuntimeError, match="postgrest unavailable"):
         _upload(content, client=FailingRpcClient())
-    assert not list(governed.rglob("*.pdf")) and not list(governed.rglob("*.part"))
+    [stored] = list(governed.rglob("*.pdf"))
+    assert stored.read_bytes() == content and not list(governed.rglob("*.part"))
+    client, response = _upload(content)
+    assert response.status == "registered" and len(client.rpcs) == 1
+    assert list(governed.rglob("*.pdf")) == [stored]
 
 
-def test_post_rpc_replace_failure_cleans_temp_file_and_raises(governed, monkeypatch):
+def test_storage_failure_prevents_registration_and_cleans_temp_file(governed, monkeypatch):
     content = _pdf("Promote failure")
     client = FakeClient()
 
-    def _boom(src, dst):
+    def _boom(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(intake.os, "replace", _boom)
+    monkeypatch.setattr(intake.os, "link", _boom)
     with pytest.raises(OSError, match="disk full"):
         _upload(content, client=client)
     assert not list(governed.rglob("*.part")) and not list(governed.rglob("*.pdf"))
+    assert client.rpcs == []
+
+
+def test_existing_corrupt_object_is_never_registered(governed):
+    content = _pdf("Object integrity")
+    sha = hashlib.sha256(content).hexdigest()
+    stored = governed / "tenant-a" / sha[:2] / f"{sha}.pdf"
+    stored.parent.mkdir(parents=True)
+    stored.write_bytes(b"corrupted")
+    client = FakeClient()
+    with pytest.raises(HTTPException) as exc:
+        _upload(content, client=client)
+    assert exc.value.status_code == 422
+    assert client.rpcs == [] and stored.read_bytes() == b"corrupted"
+    assert not list(governed.rglob("*.part"))
 
 
 def test_tenant_mismatch_in_context_or_header_fails_closed(governed):
