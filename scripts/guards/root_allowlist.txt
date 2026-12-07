@@ -76,8 +76,6 @@ memory/
 mobile/
 public/
 rag/
-replica/
-research_notes/
 scripts/
 services/
 src/
