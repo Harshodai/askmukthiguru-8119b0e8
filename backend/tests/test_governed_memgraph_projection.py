@@ -112,6 +112,16 @@ def test_replayed_invalid_delivery_stays_retryable():
     assert tx.run.call_count == 1
 
 
+def test_corrected_same_delivery_does_not_acknowledge_withheld_projection():
+    tx = MagicMock()
+    tx.run.return_value.single.side_effect = [None, {"delivery_id": 2, "release_status": None}]
+    snapshot = {
+        "candidate": {"text": "test", "provenance": {"start_char": 0, "end_char": 4}},
+        "concepts": [{"concept_id": "concept"}],
+    }
+    assert GovernedMemgraphProjection._reconcile(tx, "key", 2, snapshot) is True
+
+
 def test_reviewed_canonical_graph_projection_is_replayable_and_revocable():
     dsn = os.environ.get("GOVERNED_MEMGRAPH_TEST_PG_DSN")
     port = os.environ.get("GOVERNED_MEMGRAPH_TEST_PORT")

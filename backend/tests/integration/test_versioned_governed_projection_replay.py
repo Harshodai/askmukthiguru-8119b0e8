@@ -116,6 +116,188 @@ def test_invalid_coordinate_delivery_withholds_old_graph_and_remains_retryable()
                     session.run("MATCH (c:GovernedEvidenceConcept) RETURN count(c)").single()[0]
                     == 0
                 )
+        snapshot["candidate"]["provenance"]["end_char"] = 4
+        with pytest.raises(ValueError, match="withheld projection"):
+            projector.apply(delivery)
+        delivery["id"] = 3
+        projector.apply(delivery)
+        with driver.session() as session:
+            row = session.run(
+                "MATCH (p:GovernedEvidenceProjection {evidence_id:$id}) "
+                "RETURN labels(p) AS labels, p.release_status AS status, p.end_char AS end",
+                id="malformed-evidence",
+            ).single()
+            assert "TUTeachingUnit" in row["labels"]
+            assert row["status"] == "active" and row["end"] == 4
+        snapshot["candidate"]["provenance"]["end_char"] = 5
+        delivery["id"] = 2
+        with pytest.raises(ValueError, match="Invalid canonical character coordinates"):
+            projector.apply(delivery)
+        with driver.session() as session:
+            row = session.run(
+                "MATCH (p:GovernedEvidenceProjection {evidence_id:$id}) "
+                "RETURN p.delivery_id AS delivery_id, p.release_status AS status",
+                id="malformed-evidence",
+            ).single()
+            assert row["delivery_id"] == 3 and row["status"] == "active"
+
+
+@pytest.mark.skipif(
+    os.getenv("VERSIONED_EVIDENCE_REPLAY") != "1",
+    reason="Requires the private disposable evidence Compose project",
+)
+def test_dead_letter_is_superseded_only_by_a_strictly_newer_delivery():
+    """Real outbox SQL: supersede resolves a dead letter, unblocks its source, keeps the fence.
+
+    Runs last in the runner, after the drain tests, because it leaves undrained rows and uses
+    its own sources so it cannot disturb their active-set assertions. It exercises the real
+    claim/supersede functions, not the projection adapters; concurrent leases stay untested.
+    """
+    from postgrest.exceptions import APIError
+
+    db = SyncPostgrestClient("http://editorial-integration-rest:3000")
+    try:
+        # Why (fixture): an earlier test registered a teacher for TENANT, which makes the speaker
+        # review guard strict for it, so this test's reviewer teacher must be registered too.
+        db.table("teacher_registry").upsert(
+            {
+                "tenant_id": TENANT,
+                "teacher_id": "fixture-teacher",
+                "display_name": "Fixture Teacher",
+                "confirming_review_choice": "fixture_teacher",
+                "aliases": ["fixture-teacher"],
+            },
+            on_conflict="tenant_id,teacher_id",
+        ).execute()
+        _, row_a = _register_reviewed_document(
+            db,
+            "Supersede fixture source A keeps its governed wording.",
+            "supersede-a",
+            source_identity="supersede-source-a",
+            source_url="https://example.invalid/supersede-a",
+        )
+        _, row_b = _register_reviewed_document(
+            db,
+            "Supersede fixture source B is unrelated to A.",
+            "supersede-b",
+            source_identity="supersede-source-b",
+            source_url="https://example.invalid/supersede-b",
+        )
+
+        def memgraph_rows(evidence_id):
+            return (
+                db.table("corpus_sync_outbox")
+                .select("id,status,source_id,release_id")
+                .eq("evidence_id", evidence_id)
+                .eq("target_store", "memgraph")
+                .order("id")
+                .execute()
+                .data
+            )
+
+        # Everything the registration enqueued for the other stores is irrelevant here; only
+        # the memgraph lane is claimed below.
+        # Registration and the review inserts each enqueue a graph event, so there are several.
+        a_rows = memgraph_rows(row_a["evidence_id"])
+        b_ids = {r["id"] for r in memgraph_rows(row_b["evidence_id"])}
+        a0 = a_rows[0]
+        for old in a_rows:
+            db.table("corpus_sync_outbox").update({"status": "completed"}).eq(
+                "id", old["id"]
+            ).execute()
+
+        def later_delivery(store="memgraph"):
+            [inserted] = (
+                db.table("corpus_sync_outbox")
+                .insert(
+                    {
+                        "event_type": "upsert_evidence",
+                        "source_id": a0["source_id"],
+                        "evidence_id": row_a["evidence_id"],
+                        "target_store": store,
+                        "release_id": a0["release_id"],
+                    }
+                )
+                .execute()
+                .data
+            )
+            return inserted["id"]
+
+        s1, s2, s3 = later_delivery(), later_delivery(), later_delivery()
+        wrong_store = later_delivery("qdrant")
+        db.table("corpus_sync_outbox").update(
+            {"status": "dead_letter", "retry_count": 3, "last_error": "ValueError"}
+        ).eq("id", s2).execute()
+
+        def supersede(dead, successor, actor="operator@example.test", reason="corrected snapshot"):
+            return db.rpc(
+                "supersede_evidence_delivery",
+                {
+                    "p_dead_id": dead,
+                    "p_successor_id": successor,
+                    "p_actor": actor,
+                    "p_reason": reason,
+                },
+            ).execute()
+
+        def audit_rows():
+            return db.table("evidence_delivery_supersessions").select("*").execute().data
+
+        # The strict fence: equal and lower IDs, live rows, wrong lanes and blank audit text are refused.
+        for dead, successor, reason, match in (
+            (s2, s2, "x", "strictly higher"),
+            (s2, s1, "x", "strictly higher"),
+            (s1, s3, "x", "dead-lettered"),
+            (s2, wrong_store, "x", "same store, source and evidence"),
+            (s2, s3, "  ", "actor and a reason"),
+        ):
+            with pytest.raises(APIError, match=match):
+                supersede(dead, successor, reason=reason)
+        assert not audit_rows()
+        assert {r["id"]: r["status"] for r in memgraph_rows(row_a["evidence_id"])}[
+            s2
+        ] == "dead_letter"
+
+        # While the dead letter stands, s3 is blocked but the unrelated source still flows.
+        claimed = []
+        while rows := db.rpc("claim_evidence_delivery", {"p_store": "memgraph"}).execute().data:
+            [claim] = rows
+            claimed.append(claim["id"])
+            assert (
+                db.rpc(
+                    "complete_evidence_delivery",
+                    {"p_id": claim["id"], "p_token": claim["delivery_token"]},
+                )
+                .execute()
+                .data
+                is True
+            )
+        # Earlier tests leave other sources' rows pending, so the claimed set is a superset check.
+        assert b_ids | {s1} <= set(claimed) and not {s2, s3} & set(claimed)
+
+        assert supersede(s2, s3).data is True
+        assert {r["id"]: r["status"] for r in memgraph_rows(row_a["evidence_id"])}[
+            s2
+        ] == "superseded"
+        [audit] = audit_rows()
+        assert (audit["superseded_id"], audit["successor_id"]) == (s2, s3)
+        assert (
+            audit["actor"] == "operator@example.test" and audit["superseded_error"] == "ValueError"
+        )
+        # The audit is append-only even for the service role.
+        with pytest.raises(APIError, match="permission denied"):
+            db.table("evidence_delivery_supersessions").update({"actor": "tampered"}).eq(
+                "id", audit["id"]
+            ).execute()
+        with pytest.raises(APIError, match="permission denied"):
+            db.table("evidence_delivery_supersessions").delete().eq("id", audit["id"]).execute()
+        # Superseding is single-use, and the unblocked successor is now claimable.
+        with pytest.raises(APIError, match="dead-lettered"):
+            supersede(s2, s3)
+        [claim] = db.rpc("claim_evidence_delivery", {"p_store": "memgraph"}).execute().data
+        assert claim["id"] == s3
+    finally:
+        db.session.close()
 
 
 def _enabled(monkeypatch):

@@ -12,6 +12,8 @@
 
 **Integration lead rerun (2026-12-07):** `bash backend/tests/integration/run_egress_drill_disposable.sh` on the committed egress paths at `e5057fe6636c0c5d4dcf692bf3791540c6874988` completed **56 passed, 0 failed, 0 skipped** in 79.66s. It created and tore down a uniquely named disposable Docker project. This independently confirms the gateway drill only; it does not change the documented broker/beat/hosted limitations or close OPEN-ENG-01/37.
 
+**Caption projection rerun (2026-12-07):** on HEAD `663559dc756f44faac8cbeddf441c4351a5e5188` with concurrent uncommitted changes in the shared checkout, `bash backend/tests/integration/run_caption_broker_role.sh` **exit 0, 1 passed in 42.46s**. The disposable general worker's outbox task completed successfully in 22.77s and reported five Qdrant events; startup/processing latency is consistent with the earlier 30-second test timeout, but does not establish its definitive cause. The earlier failure is not an exact-candidate reproducible failure after this passing rerun. Sources and embeddings remain synthetic; hosted behavior is unverified. No runtime or test file changes were made in this rerun.
+
 **Checks run:**
 
 - `bash backend/tests/integration/run_egress_drill_disposable.sh` — **56 passed** with disposable gateway, DNS, browser, private/metadata canaries, and synthetic YouTube origins; covers rebinding, redirects, subresources, captions and yt-dlp.

@@ -2662,6 +2662,85 @@ async def replay_governed_evidence_projection(
     }
 
 
+class GovernedDeliverySupersedeRequest(BaseModel):
+    dead_delivery_id: int = Field(..., ge=1)
+    successor_delivery_id: int = Field(..., ge=1)
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+@admin_router.post("/evidence/projection/supersede")
+async def supersede_governed_evidence_delivery(
+    body: GovernedDeliverySupersedeRequest,
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Retire a dead-lettered delivery in favour of a newer pending one for the same evidence.
+
+    Why: a dead letter blocks later events for its source, and the same-ID requeue is refused by
+    the graph fence. The database function enforces strictly-higher ID and same store/source/
+    evidence; its refusal is surfaced as 409 rather than hidden.
+    """
+    from postgrest.exceptions import APIError
+
+    from services.evidence_governance import EvidenceGovernanceStore
+
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+    actor = str(user.get("email") or user.get("id") or "").strip()
+    if not actor:
+        raise HTTPException(status_code=403, detail="Authenticated admin identity required")
+
+    def _supersede() -> bool:
+        return EvidenceGovernanceStore(client).supersede(
+            body.dead_delivery_id, body.successor_delivery_id, actor=actor, reason=body.reason
+        )
+
+    try:
+        done = await asyncio.to_thread(_supersede)
+    except APIError as exc:
+        # Only the SQL function's own RAISE EXCEPTION (SQLSTATE P0001) is a refusal; anything
+        # else (permissions, connectivity, schema) is a server fault and must stay a 5xx.
+        if exc.code != "P0001":
+            raise
+        raise HTTPException(status_code=409, detail=exc.message or "Supersession refused") from exc
+    return {
+        "ok": done,
+        "superseded_id": body.dead_delivery_id,
+        "successor_id": body.successor_delivery_id,
+    }
+
+
+class GovernedSuccessorEnqueueRequest(BaseModel):
+    dead_delivery_id: int = Field(..., ge=1)
+
+
+@admin_router.post("/evidence/projection/enqueue-successor")
+async def enqueue_governed_delivery_successor(
+    body: GovernedSuccessorEnqueueRequest,
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Step 1 of recovery: create fresh pending deliveries, then call /supersede with the id for
+    the dead letter's store. Refusal (not dead-lettered) is a 409."""
+    from postgrest.exceptions import APIError
+
+    from services.evidence_governance import EvidenceGovernanceStore
+
+    client = telemetry_db._get_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Database service unavailable")
+    try:
+        rows = await asyncio.to_thread(
+            EvidenceGovernanceStore(client).enqueue_successor, body.dead_delivery_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except APIError as exc:
+        if exc.code != "P0001":
+            raise
+        raise HTTPException(status_code=409, detail=exc.message or "Enqueue refused") from exc
+    return {"ok": True, "dead_delivery_id": body.dead_delivery_id, "pending_deliveries": rows}
+
+
 # ---- Ingestion quality staging queue (Apache Iceberg-style staged validation) ----
 # ingest/quality_gate.py's StagingQueue.submit() writes here on Tier-3 reject;
 # StagingQueuePage.tsx expected these routes to exist but they never did — the

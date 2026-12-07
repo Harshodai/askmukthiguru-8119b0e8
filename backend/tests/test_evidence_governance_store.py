@@ -484,3 +484,51 @@ def test_register_source_rejects_invalid_character_source_coordinates(provenance
             spans=[span],
         )
     client.rpc.assert_not_called()
+
+
+def test_supersede_calls_the_audited_database_function_and_propagates_refusal():
+    # Why: the equal/lower-ID fence lives in SQL (proved in the disposable replay test); this
+    # pins the store contract: exact RPC arguments, True only on a True result, and database
+    # refusals are raised, never turned into a False the operator might misread as success.
+    client = Mock()
+    client.rpc.return_value.execute.return_value.data = True
+    store = EvidenceGovernanceStore(client)
+    assert store.supersede(5, 9, actor="ops@example.test", reason="corrected snapshot") is True
+    client.rpc.assert_called_once_with(
+        "supersede_evidence_delivery",
+        {
+            "p_dead_id": 5,
+            "p_successor_id": 9,
+            "p_actor": "ops@example.test",
+            "p_reason": "corrected snapshot",
+        },
+    )
+    client.rpc.return_value.execute.return_value.data = None
+    assert store.supersede(5, 9, actor="a", reason="r") is False
+    client.rpc.return_value.execute.side_effect = RuntimeError("strictly higher")
+    with pytest.raises(RuntimeError, match="strictly higher"):
+        store.supersede(5, 5, actor="a", reason="r")
+
+
+def test_enqueue_successor_requires_a_dead_letter_and_reuses_evidence_enqueue():
+    client = Mock()
+    table = client.table.return_value.select.return_value.eq.return_value
+    table.limit.return_value.execute.return_value.data = [
+        {
+            "id": 5,
+            "status": "completed",
+            "release_id": "r",
+            "evidence_id": "e",
+            "target_store": "memgraph",
+        }
+    ]
+    store = EvidenceGovernanceStore(client)
+    with pytest.raises(ValueError, match="dead-lettered"):
+        store.enqueue_successor(5)
+    client.rpc.assert_not_called()
+
+    table.limit.return_value.execute.return_value.data[0]["status"] = "dead_letter"
+    store.enqueue_successor(5)
+    client.rpc.assert_called_once_with(
+        "evidence_enqueue", {"p_release": "r", "p_evidence": "e", "p_event": "upsert_evidence"}
+    )

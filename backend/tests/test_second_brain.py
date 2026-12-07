@@ -190,6 +190,77 @@ def make_svc():
     return SecondBrainService(FakeDB(), FakeEmbed(), FakeLLM(), FakeVaultIndex())
 
 
+def test_export_pages_raw_rows_and_reports_corruption(monkeypatch):
+    import services.second_brain.second_brain_service as module
+    from services.second_brain.crypto import VaultIntegrityError
+
+    svc = make_svc()
+    svc._db.store["user_brain_nodes"] = [
+        {
+            "id": f"n{i:04}",
+            "user_id": "owner",
+            "kind": "reflection",
+            "ciphertext": "bad" if i in (0, 250) else f"node-{i}",
+        }
+        for i in range(502)
+    ] + [{"id": "foreign", "user_id": "other", "kind": "reflection", "ciphertext": "foreign"}]
+    svc._db.store["user_brain_edges"] = [
+        {
+            "id": f"e{i:04}",
+            "user_id": "owner",
+            "src": "a",
+            "dst": "b",
+            "rel_cipher": "bad" if i == 0 else f"edge-{i}",
+        }
+        for i in range(502)
+    ]
+
+    def decrypt(_key, value, **_kwargs):
+        if value == "bad":
+            raise VaultIntegrityError("sensitive ciphertext must not escape")
+        return value.encode()
+
+    monkeypatch.setattr(module, "decrypt_payload", decrypt)
+    with UnlockedVault.from_dek(b"k" * 32) as vault:
+        result = asyncio.run(svc.export("owner", vault=vault))
+    assert len(result["items"]) == 500
+    assert len({item["id"] for item in result["items"]}) == 500
+    assert len(result["edges"]) == 501
+    assert len({edge["relation"] for edge in result["edges"]}) == 501
+    assert result["section_completeness"]["nodes"] == {
+        "rows_read": 502,
+        "total_count": 502,
+        "counts_match": True,
+        "integrity_failures": 2,
+    }
+    assert result["section_completeness"]["edges"]["integrity_failures"] == 1
+    assert result["export_complete"] is False and result["snapshot_consistent"] is False
+    assert "sensitive ciphertext" not in str(result) and "foreign" not in str(result)
+
+
+def test_export_unknown_count_and_database_error_fail_closed(monkeypatch):
+    svc = make_svc()
+    original = _Query.execute
+
+    def unknown(q):
+        result = original(q)
+        result.count = None
+        return result
+
+    monkeypatch.setattr(_Query, "execute", unknown)
+    with UnlockedVault.from_dek(b"k" * 32) as vault:
+        result = asyncio.run(svc.export("owner", vault=vault))
+        assert result["section_completeness"]["nodes"]["counts_match"] is None
+        assert result["export_complete"] is False
+
+        def broken(_q):
+            raise RuntimeError("database unavailable")
+
+        monkeypatch.setattr(_Query, "execute", broken)
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            asyncio.run(svc.export("owner", vault=vault))
+
+
 # --------------------------------------------------------------------------
 # Tests
 # --------------------------------------------------------------------------

@@ -6,7 +6,7 @@ import asyncio
 import importlib.util
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -190,3 +190,28 @@ def test_playlist_context_never_reaches_dispatch(harness):
     key = checkpoint.acquire_lock.call_args.args[0]
     run()
     assert checkpoint.acquire_lock.call_args.args[0] == key
+
+
+def test_playlist_context_routes_through_single_video_pipeline(harness, monkeypatch):
+    from ingest import pipeline as pipeline_module
+
+    actual = object.__new__(pipeline_module.IngestionPipeline)
+    actual._raptor = None
+    actual._notify = MagicMock()
+    actual._ingest_timed_youtube = AsyncMock(
+        return_value={"status": "success", "chunks_indexed": 0}
+    )
+    playlist_discovery = MagicMock(side_effect=AssertionError("playlist discovery was invoked"))
+    monkeypatch.setattr(pipeline_module, "get_playlist_video_urls", playlist_discovery)
+
+    async def ingest_url(url, **kwargs):
+        return await actual._ingest_url_impl(url, **kwargs)
+
+    actual.ingest_url = ingest_url
+    monkeypatch.setattr(mod, "IngestionPipeline", lambda **kwargs: actual)
+    result = run(source=URL + "&list=PLxxxxxxxxxxxxxxxx&index=3")
+
+    assert result["status"] == "complete"
+    actual._ingest_timed_youtube.assert_awaited_once()
+    assert actual._ingest_timed_youtube.await_args.args[:2] == ("abcdefghijk", "a")
+    playlist_discovery.assert_not_called()

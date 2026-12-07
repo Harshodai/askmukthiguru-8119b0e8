@@ -3,7 +3,7 @@
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 project="amg-queue-trace-$$"
-override="$(mktemp "${TMPDIR:-/tmp}/amg-queue-trace.XXXXXX.yml")"
+override="$(mktemp "${TMPDIR:-/tmp}/amg-queue-trace.XXXXXX")"
 cat > "$override" <<'YAML'
 services:
   seeker-api:

@@ -31,6 +31,11 @@ REMOVE p.start_char, p.end_char
 REMOVE p:TUTeachingUnit
 """
 
+_READ_PROJECTION_STATE = """
+MATCH (p:GovernedEvidenceProjection {projection_key: $projection_key})
+RETURN p.delivery_id AS delivery_id, p.release_status AS release_status
+"""
+
 _PROJECT_REVIEWED_ASSOCIATIONS = """
 MATCH (p:GovernedEvidenceProjection {projection_key: $projection_key})
 SET p:TUTeachingUnit, p += $source, p.evidence_id = $evidence_id, p.guru_id = $teacher_id
@@ -92,7 +97,7 @@ class GovernedMemgraphProjection:
         if invalid_coordinates:
             # The graph transaction has committed the withholding before the outbox is
             # told to retry. Raising inside the transaction would restore stale edges.
-            raise ValueError("Invalid canonical character coordinates")
+            raise ValueError("Invalid canonical character coordinates or withheld projection")
 
     @staticmethod
     def _reconcile(
@@ -125,6 +130,22 @@ class GovernedMemgraphProjection:
             _CLAIM_PROJECTION, projection_key=projection_key, delivery_id=delivery_id
         ).single()
         if not changed:
+            # Known sharp edge: if the worker crashes after this transaction committed a
+            # withheld projection (malformed coordinates) but before the outbox recorded the
+            # failure, the retry carries the SAME ID and a now-valid snapshot. It is refused
+            # here on purpose, so it retries to dead letter. Recovery is the audited supersede
+            # path with a newer delivery (docs/runbooks/evidence-delivery-supersede.md).
+            # A failed delivery can be retried with a fresh snapshot and the same ID.
+            # Do not acknowledge a withheld projection or reopen it using an ID that
+            # cannot distinguish an old lease from its replacement.
+            if candidate is not None and concepts and not invalid_coordinates:
+                current = tx.run(_READ_PROJECTION_STATE, projection_key=projection_key).single()
+                if (
+                    current
+                    and current["delivery_id"] == delivery_id
+                    and current["release_status"] is None
+                ):
+                    return True
             return invalid_coordinates
 
         tx.run(_DROP_REVIEWED_ASSOCIATIONS, projection_key=projection_key).consume()

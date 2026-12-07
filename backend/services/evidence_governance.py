@@ -314,6 +314,67 @@ class EvidenceGovernanceStore:
             is True
         )
 
+    def supersede(self, dead_id: int, successor_id: int, *, actor: str, reason: str) -> bool:
+        """Retire a dead-lettered delivery in favour of a NEWER pending one (audited).
+
+        Why a separate path from requeue(): requeue reuses the same ID, which the graph target's
+        strict delivery-ID fence refuses after a withheld projection. The database function
+        raises on equal/lower IDs, non-dead-letter rows and mismatched store/source/evidence, so
+        errors propagate rather than being swallowed.
+        """
+        return (
+            self.client.rpc(
+                "supersede_evidence_delivery",
+                {
+                    "p_dead_id": dead_id,
+                    "p_successor_id": successor_id,
+                    "p_actor": actor,
+                    "p_reason": reason,
+                },
+            )
+            .execute()
+            .data
+            is True
+        )
+
+    def enqueue_successor(self, dead_id: int) -> list[dict]:
+        """Enqueue a fresh upsert for a dead-lettered delivery's evidence; return the new rows.
+
+        Reuses evidence_enqueue (the same SQL the triggers use) so the successor carries the
+        current release/evidence identity. It enqueues every store; the caller picks the row
+        for the dead letter's store and passes it to supersede().
+        """
+        dead = (
+            self.client.table("corpus_sync_outbox")
+            .select("id,status,release_id,evidence_id,target_store")
+            .eq("id", dead_id)
+            .limit(1)
+            .execute()
+            .data
+        )
+        if not dead or dead[0]["status"] != "dead_letter" or not dead[0]["release_id"]:
+            raise ValueError("only a dead-lettered governed delivery can have a successor enqueued")
+        row = dead[0]
+        self.client.rpc(
+            "evidence_enqueue",
+            {
+                "p_release": row["release_id"],
+                "p_evidence": row["evidence_id"],
+                "p_event": "upsert_evidence",
+            },
+        ).execute()
+        return (
+            self.client.table("corpus_sync_outbox")
+            .select("id,target_store,status")
+            .eq("evidence_id", row["evidence_id"])
+            .eq("release_id", row["release_id"])
+            .eq("status", "pending")
+            .gt("id", dead_id)
+            .order("id")
+            .execute()
+            .data
+        )
+
     def withdraw(self, release_id: str, reason: str) -> None:
         self.client.rpc(
             "withdraw_evidence_release", {"p_release_id": release_id, "p_reason": reason}

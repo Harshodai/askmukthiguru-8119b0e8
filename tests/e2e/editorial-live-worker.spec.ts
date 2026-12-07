@@ -156,7 +156,16 @@ test.describe('Live Editorial Workbench to Worker E2E', () => {
       }] },
     });
     expect(notesSeed.ok()).toBe(true);
+    const programReload = authorPage.waitForResponse((res) =>
+      res.url() === firstProgram.url() && res.request().method() === 'GET',
+    );
     await programCard.getByRole('button', { name: /load program/i }).click();
+    const reloadedProgram = await programReload;
+    expect(reloadedProgram.status(), 'Program reload HTTP status').toBe(200);
+    const reloadedBody = await reloadedProgram.json();
+    expect(reloadedBody.program.sessions[0].teachings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ evidence_id: seed.evidence_a.evidence_id, status: 'available', text: seed.evidence_a.text }),
+    ]));
     await expect(programCard.getByText(evidenceLine(seed.evidence_a), { exact: true })).toBeVisible();
     const titleInput = programCard.getByLabel('Session title');
     await expect(titleInput).toHaveValue('Synthetic opening session');

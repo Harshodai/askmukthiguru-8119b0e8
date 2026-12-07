@@ -294,7 +294,58 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             with pytest.raises(ValueError, match="differs from the verified shadow build"):
                 runner.run(args)
             receipt_path.write_text(json.dumps(receipt))
-            run = runner.run(args)
+            # Competing same-tenant corpus hits sort before the fixture and exceed
+            # the graph limit. A tenant-only adapter can starve the correct corpus.
+            with graph.session() as session:
+                session.run(
+                    """
+                    UNWIND range(1, 15) AS i
+                    CREATE (c:Concept {name: 'Reflection', tenant_id: $tenant,
+                        corpus_id: 'other-corpus', rights_status: 'licensed',
+                        review_status: 'approved', release_status: 'active',
+                        source_id: 'other', source_version: '1', source_hash: 'hash'})
+                    CREATE (u:TUTeachingUnit {evidence_id: '000-other-' + toString(i),
+                        tenant_id: $tenant, corpus_id: 'other-corpus', rights_status: 'licensed',
+                        review_status: 'approved', release_status: 'active',
+                        source_id: 'other', source_version: '1', source_hash: 'hash'})
+                    CREATE (c)-[:TU_HAS_CONCEPT {tenant_id: $tenant, corpus_id: 'other-corpus',
+                        rights_status: 'licensed', review_status: 'approved', release_status: 'active',
+                        source_id: 'other', source_version: '1', source_hash: 'hash',
+                        provenance_kind: 'fixture'}]->(u)
+                    """,
+                    tenant=tenant,
+                ).consume()
+            unscoped_hits = MemgraphEvidenceAdapter(graph, tenant_id=tenant).discover_by_concepts(
+                ["Reflection"], limit=10, raise_on_error=True
+            )
+            assert (
+                len([hit for hit in unscoped_hits if hit.evidence_id.startswith("000-other-")])
+                == 10
+            )
+            recorded = []
+            original_discover = MemgraphEvidenceAdapter.discover_by_concepts
+
+            def capture_discovery(adapter, *values, **options):
+                hits = original_discover(adapter, *values, **options)
+                recorded.append(
+                    (adapter._tenant_id, adapter._corpus_id, [hit.evidence_id for hit in hits])
+                )
+                return hits
+
+            with monkeypatch.context() as scoped:
+                scoped.setattr(settings, "multitenancy_guard_mode", "enforce")
+                scoped.setattr(MemgraphEvidenceAdapter, "discover_by_concepts", capture_discovery)
+                run = runner.run(args)
+            assert recorded
+            assert all(t == tenant and c == corpus for t, c, _ in recorded)
+            assert all(
+                not any(eid.startswith("000-other-") for eid in hits) for _, _, hits in recorded
+            )
+            with graph.session() as session:
+                session.run(
+                    "MATCH (n {tenant_id: $tenant, corpus_id: 'other-corpus'}) DETACH DELETE n",
+                    tenant=tenant,
+                ).consume()
             assert run["mechanical_passed"], run["mechanical_failures"]
             assert run["candidate_cases_for_human_review"][0]["top_evidence_id"] == first_id
             assert len(run["corpus_fingerprint"]["points_sha256"]) == 64
