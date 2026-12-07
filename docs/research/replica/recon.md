@@ -1,8 +1,8 @@
 # Recon Map: Frontier AI Product Harness & Data Source Wirings
 
-**System Scope:** Enterprise-grade AI Product Serving Harness and Multi-Modal Ingestion Pipeline  
-**Target:** AskMukthiGuru Spiritual Wisdom Engine (incorporating design patterns from Anthropic, Perplexity, Glean, and Cursor)  
-**Date:** 2026-11-23  
+**System Scope:** Enterprise-grade AI Product Serving Harness and Multi-Modal Ingestion Pipeline\
+**Target:** AskMukthiGuru Spiritual Wisdom Engine (incorporating design patterns from Anthropic, Perplexity, Glean, and Cursor)\
+**Date:** 2026-11-23
 
 ---
 
