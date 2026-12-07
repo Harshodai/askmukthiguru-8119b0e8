@@ -2,7 +2,9 @@
 <html lang="en">
   <head>
     <script>
-window.consentAskEverywhere = false;
+// Deny optional analytics by default everywhere, not only in EU/UK regions: most seekers are in
+// India (DPDP, opt-in), and the cookie banner promises analytics stay off until Accept.
+window.consentAskEverywhere = true;
 window.dataLayer = window.dataLayer || [];
 function gtag() {
   dataLayer.push(arguments);
