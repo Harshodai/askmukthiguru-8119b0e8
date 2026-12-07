@@ -241,8 +241,19 @@ def extract_video_id(url: str) -> Optional[str]:
 
 
 def is_playlist_url(url: str) -> bool:
-    """Check if URL is a YouTube playlist."""
-    return "list=" in url
+    """True only for an explicit playlist request (a ``list`` id and no single video id).
+
+    Bulk dispatch: ``watch?v=X&list=Y`` names ONE video that merely carries playlist
+    context, so it must not fan out into every member of Y (an unrequested bulk fetch of
+    attacker-chosen size). Only ``/playlist?list=Y`` style URLs fan out.
+    """
+    from urllib.parse import parse_qs, urlsplit
+
+    try:
+        has_list = bool(parse_qs(urlsplit(url).query).get("list"))
+    except ValueError:
+        return False
+    return has_list and extract_video_id(url) is None
 
 
 def is_channel_url(url: str) -> bool:

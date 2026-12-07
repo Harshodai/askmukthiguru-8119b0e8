@@ -510,25 +510,23 @@ def test_supersede_calls_the_audited_database_function_and_propagates_refusal():
         store.supersede(5, 5, actor="a", reason="r")
 
 
-def test_enqueue_successor_requires_a_dead_letter_and_reuses_evidence_enqueue():
+def test_enqueue_successor_is_one_atomic_rpc_returning_only_inserted_rows():
+    # Why: the race-safe locking lives in SQL; Python must make exactly one RPC call and no
+    # separate read, so it cannot hand back rows another call inserted.
     client = Mock()
-    table = client.table.return_value.select.return_value.eq.return_value
-    table.limit.return_value.execute.return_value.data = [
-        {
-            "id": 5,
-            "status": "completed",
-            "release_id": "r",
-            "evidence_id": "e",
-            "target_store": "memgraph",
-        }
+    client.rpc.return_value.execute.return_value.data = [
+        {"id": 9, "target_store": "memgraph", "status": "pending", "payload": {"x": 1}}
     ]
     store = EvidenceGovernanceStore(client)
-    with pytest.raises(ValueError, match="dead-lettered"):
-        store.enqueue_successor(5)
-    client.rpc.assert_not_called()
-
-    table.limit.return_value.execute.return_value.data[0]["status"] = "dead_letter"
-    store.enqueue_successor(5)
+    rows = store.enqueue_successor(5, actor="ops@example.test")
+    assert rows == [{"id": 9, "target_store": "memgraph", "status": "pending"}]
     client.rpc.assert_called_once_with(
-        "evidence_enqueue", {"p_release": "r", "p_evidence": "e", "p_event": "upsert_evidence"}
+        "enqueue_evidence_delivery_successor", {"p_dead_id": 5, "p_actor": "ops@example.test"}
     )
+    client.table.assert_not_called()
+
+    client.rpc.return_value.execute.return_value.data = []
+    assert store.enqueue_successor(5) == []
+    client.rpc.return_value.execute.return_value.data = None
+    with pytest.raises(EvidenceGovernanceUnavailable):
+        store.enqueue_successor(5)

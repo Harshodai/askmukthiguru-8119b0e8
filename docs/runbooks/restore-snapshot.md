@@ -86,8 +86,29 @@ print('previous target:', mgr.get_alias_target('spiritual_wisdom_contextual'))
 print(mgr.atomic_alias_swap('spiritual_wisdom_contextual', 'scratch_restore_test', promotion_packet='<packet-dir>'))
 "
 ```
-The swap refuses without a review packet whose mechanical verdict passed and whose frozen collection fingerprint matches the restored collection (26.8.7). Build it with `scripts/ops/build_retrieval_review_packet.py` against the restored collection first. `rollback_alias` needs no packet.
+The swap refuses without a review packet whose mechanical verdict passed and whose frozen collection fingerprint matches the restored collection (26.8.7). Build it with `scripts/ops/build_retrieval_review_packet.py` against the restored collection first. `rollback_alias` needs no packet only in the narrow case described under "Rolling back the alias" below.
 After promotion run `make flush-cache` and `make verify-cache-empty`.
+
+### Rolling back the alias (`rollback_alias`)
+No packet is needed only when ALL hold: the live alias equals the head of the alias ledger (`~/mukthiguru_attribution_data/qdrant_alias_ledger.json`), the target is the immediately previous collection (the `from` of that head entry), and the target's live fingerprint equals the one recorded in that entry. Then: `mgr.rollback_alias('<alias>')` (or pass the previous collection). It also refuses if the alias moves during the call.
+
+Otherwise it refuses with `requires a valid promotion_packet: <reason>` (fails closed). Two expected cases:
+- Ledger entries written before the fingerprint change have no `from_fingerprint`.
+- A takedown or re-stamp changed the predecessor's points, so its live fingerprint no longer matches the ledger.
+
+Emergency rollback with a packet:
+1. Confirm the target still exists: `curl -s http://localhost:6333/collections/<previous_collection>`.
+2. Build a packet against that collection: `backend/.venv/bin/python scripts/ops/build_retrieval_review_packet.py ...` (see its `--help`); the mechanical verdict must pass and the packet fingerprint must match the collection's CURRENT content.
+3. Get the owner's written approval, since this serves older data (re-check rights stamps and takedowns first).
+4. Run:
+```bash
+cd backend && .venv/bin/python -c "
+from services.qdrant_aliases import QdrantAliasManager
+mgr = QdrantAliasManager()
+print(mgr.rollback_alias('<alias>', '<previous_collection>', promotion_packet='<packet-dir>'))
+"
+```
+5. `make flush-cache` and `make verify-cache-empty`. The swap is appended to the ledger with fresh fingerprints, so later rollbacks work without a packet.
 
 ---
 

@@ -84,6 +84,27 @@ def build_tenant_isolated_2hop_cypher() -> str:
         "AND coalesce(c2.tenant_id, 'oneness') = $tenant_id "
         "AND coalesce(r2.tenant_id, 'oneness') = $tenant_id "
         "AND coalesce(c3.tenant_id, 'oneness') = $tenant_id "
+        "AND ($allow_legacy_null OR c1.tenant_id = $tenant_id) "
+        "AND ($allow_legacy_null OR r1.tenant_id = $tenant_id) "
+        "AND ($allow_legacy_null OR c2.tenant_id = $tenant_id) "
+        "AND ($allow_legacy_null OR r2.tenant_id = $tenant_id) "
+        "AND ($allow_legacy_null OR c3.tenant_id = $tenant_id) "
+        "AND (c1.corpus_id = $corpus_id OR ($allow_legacy_null AND c1.corpus_id IS NULL)) "
+        "AND (r1.corpus_id = $corpus_id OR ($allow_legacy_null AND r1.corpus_id IS NULL)) "
+        "AND (c2.corpus_id = $corpus_id OR ($allow_legacy_null AND c2.corpus_id IS NULL)) "
+        "AND (r2.corpus_id = $corpus_id OR ($allow_legacy_null AND r2.corpus_id IS NULL)) "
+        "AND (c3.corpus_id = $corpus_id OR ($allow_legacy_null AND c3.corpus_id IS NULL)) "
+        "AND (c1.rights_status = 'licensed' OR ($allow_legacy_null AND c1.rights_status IS NULL)) "
+        "AND (r1.rights_status = 'licensed' OR ($allow_legacy_null AND r1.rights_status IS NULL)) "
+        "AND (c2.rights_status = 'licensed' OR ($allow_legacy_null AND c2.rights_status IS NULL)) "
+        "AND (r2.rights_status = 'licensed' OR ($allow_legacy_null AND r2.rights_status IS NULL)) "
+        "AND (c3.rights_status = 'licensed' OR ($allow_legacy_null AND c3.rights_status IS NULL)) "
+        "AND (c1.review_status = 'approved' OR ($allow_legacy_null AND c1.review_status IS NULL)) "
+        "AND (r1.review_status = 'approved' OR ($allow_legacy_null AND r1.review_status IS NULL)) "
+        "AND (c2.review_status = 'approved' OR ($allow_legacy_null AND c2.review_status IS NULL)) "
+        "AND (r2.review_status = 'approved' OR ($allow_legacy_null AND r2.review_status IS NULL)) "
+        "AND (c3.review_status = 'approved' OR ($allow_legacy_null AND c3.review_status IS NULL)) "
+        "AND NOT c1:Quarantined AND NOT c2:Quarantined AND NOT c3:Quarantined "
         "RETURN c1.name AS source, r1.type AS rel1, c2.name AS pivot, "
         "r2.type AS rel2, c3.name AS target LIMIT $limit"
     )
@@ -524,9 +545,18 @@ async def query_neo4j_subgraph(
     """
     Directly query Neo4j for connected subgraphs of spiritual concepts found in the user's query.
     """
+    from rag.kg_expansion import _is_governed_or_enforced
+
     if scope is None:
         eff_tenant, eff_corpus = resolve_corpus_scope(corpus_id=corpus_id)
         scope = CorpusScope(tenant_id=eff_tenant, corpus_id=eff_corpus)
+    if not scope.tenant_id or not scope.corpus_id:
+        return ""
+    allow_legacy_null = (
+        not _is_governed_or_enforced()
+        and scope.tenant_id == settings.default_tenant_id
+        and scope.corpus_id == settings.default_corpus_id
+    )
     from ingest.pipeline import extract_doctrine_tags
 
     matched_concepts = extract_doctrine_tags(query)
@@ -548,12 +578,26 @@ async def query_neo4j_subgraph(
             with driver.session() as session:
                 # Ontology relationships are now written with a corpus_id. Legacy
                 # current-corpus edges have no property and remain visible only
-                # through the explicit default-corpus coalesce during migration.
+                # through the explicit default-corpus coalesce during non-governed dev mode.
+                default_tid = settings.default_tenant_id
+                default_cid = settings.default_corpus_id
                 cypher = f"""
                 MATCH (n1)-[r]->(n2)
                 WHERE n1.entity_id IN $concept_forms
-                  AND coalesce(r.tenant_id, "{settings.default_tenant_id}") = $tenant_id
-                  AND coalesce(r.corpus_id, "askmukthiguru") = $corpus_id
+                  AND coalesce(r.tenant_id, "{default_tid}") = $tenant_id
+                  AND coalesce(r.corpus_id, "{default_cid}") = $corpus_id
+                  AND ($allow_legacy_null OR r.tenant_id = $tenant_id)
+                  AND ($allow_legacy_null OR r.corpus_id = $corpus_id)
+                  AND (n1.tenant_id = $tenant_id OR ($allow_legacy_null AND n1.tenant_id IS NULL))
+                  AND (n1.corpus_id = $corpus_id OR ($allow_legacy_null AND n1.corpus_id IS NULL))
+                  AND (n2.tenant_id = $tenant_id OR ($allow_legacy_null AND n2.tenant_id IS NULL))
+                  AND (n2.corpus_id = $corpus_id OR ($allow_legacy_null AND n2.corpus_id IS NULL))
+                  AND (n1.rights_status = 'licensed' OR ($allow_legacy_null AND n1.rights_status IS NULL))
+                  AND (r.rights_status = 'licensed' OR ($allow_legacy_null AND r.rights_status IS NULL))
+                  AND (n2.rights_status = 'licensed' OR ($allow_legacy_null AND n2.rights_status IS NULL))
+                  AND (n1.review_status = 'approved' OR ($allow_legacy_null AND n1.review_status IS NULL))
+                  AND (r.review_status = 'approved' OR ($allow_legacy_null AND r.review_status IS NULL))
+                  AND (n2.review_status = 'approved' OR ($allow_legacy_null AND n2.review_status IS NULL))
                   AND ($teacher_id IS NULL OR r.teacher_id = $teacher_id)
                   AND NOT n1:Quarantined AND NOT n2:Quarantined
                 RETURN n1.entity_id AS source, n1.entity_type AS source_type,
@@ -573,6 +617,7 @@ async def query_neo4j_subgraph(
                     result = session.run(
                         cypher,
                         concept_forms=_entity_id_forms(concept),
+                        allow_legacy_null=allow_legacy_null,
                         **scope.to_neo4j_params(),
                     )
                     for record in result:
@@ -648,23 +693,41 @@ async def query_neo4j_subgraph(
     return ""
 
 
-async def query_neo4j_guided_tour(query: str) -> list[dict]:
+async def query_neo4j_guided_tour(
+    query: str,
+    *,
+    scope: CorpusScope | None = None,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
+) -> list[dict]:
     """
     Query Neo4j for guided tour/pathway steps.
     Returns list of dicts representing the steps, or [] when the graph
     database is unconfigured, unreachable, or has no matching tour so the
     caller falls through to the honest content-gap refusal path.
     """
-    from services.tenant_context import resolve_corpus_scope
+    from rag.kg_expansion import _edge_scope_predicate, _node_scope_predicate, _resolve_graph_scope
 
     tour_name = "meditation journey"
     if not settings.neo4j_uri:
         return []
 
+    resolved = _resolve_graph_scope(
+        tenant_id=scope.tenant_id if scope is not None else tenant_id,
+        corpus_id=scope.corpus_id if scope is not None else corpus_id,
+    )
+    if resolved is None:
+        return []
+    eff_tenant, eff_corpus, allow_legacy_null = resolved
+    if eff_corpus is None:
+        eff_corpus = (settings.default_corpus_id or "askmukthiguru").strip()
+
+    t_pred = _node_scope_predicate("t", has_corpus=True, allow_legacy_null=allow_legacy_null)
+    r_pred = _edge_scope_predicate("r", has_corpus=True, allow_legacy_null=allow_legacy_null)
+    s_pred = _node_scope_predicate("s", has_corpus=True, allow_legacy_null=allow_legacy_null)
+
     try:
         from app.dependencies import get_container
-
-        tenant_id, _ = resolve_corpus_scope(corpus_id=settings.default_corpus_id)
 
         def _run():
             driver = get_container().neo4j_driver
@@ -672,14 +735,21 @@ async def query_neo4j_guided_tour(query: str) -> list[dict]:
                 raise RuntimeError("Neo4j driver unavailable")
             steps = []
             with driver.session() as session:
-                cypher = """
-                MATCH (t:Tour)-[:HAS_STEP]->(s:Step)
+                cypher = f"""
+                MATCH (t:Tour)-[r:HAS_STEP]->(s:Step)
                 WHERE (t.name CONTAINS $tour_name OR s.tour_name CONTAINS $tour_name)
-                  AND t.tenant_id = $tenant_id AND s.tenant_id = $tenant_id
+                  AND {t_pred}
+                  AND {r_pred}
+                  AND {s_pred}
                 RETURN s.step_number AS step_number, s.title AS title, s.description AS description
                 ORDER BY s.step_number ASC
                 """
-                result = session.run(cypher, tour_name=tour_name, tenant_id=tenant_id)
+                result = session.run(
+                    cypher,
+                    tour_name=tour_name,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
+                )
                 for record in result:
                     steps.append(
                         {
@@ -1818,7 +1888,7 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
         and scope.corpus_id == settings.default_corpus_id
     ):
         base_question = state.get("rewritten_query") or state["question"]
-        tour_docs = await query_neo4j_guided_tour(base_question)
+        tour_docs = await query_neo4j_guided_tour(base_question, scope=scope)
         if personalize_docs:
             tour_docs = personalize_docs + [d for d in tour_docs if d not in personalize_docs]
         if fp_docs:
@@ -1970,9 +2040,20 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
                         max_hops=max_hops,
                         max_entities=max_entities,
                         timeout=kg_timeout,
+                        tenant_id=scope.tenant_id,
+                        corpus_id=scope.corpus_id,
                     )
                 except TypeError:
-                    kg_coro = kg_expand_fn(base_question, _neo4j)
+                    try:
+                        kg_coro = kg_expand_fn(
+                            base_question,
+                            _neo4j,
+                            max_hops=max_hops,
+                            max_entities=max_entities,
+                            timeout=kg_timeout,
+                        )
+                    except TypeError:
+                        kg_coro = kg_expand_fn(base_question, _neo4j)
     retrieval_stage_times["prepare_ms"] = round(
         (time.perf_counter() - preparation_started) * 1000, 1
     )

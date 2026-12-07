@@ -8,6 +8,17 @@ from typing import Any
 
 from domain.evidence_contract import EvidenceCandidate
 
+_OFFSET_FIELDS = ("start_ms", "end_ms", "word_start", "word_end", "char_start", "char_end")
+
+
+def _optional_offset(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    ival = int(value)
+    return ival if ival >= 0 else None
+
 
 class GovernedOKFProjection:
     def __init__(
@@ -41,14 +52,17 @@ class GovernedOKFProjection:
             embedding = self._embed(f"{note['title']}\n\n{note['body']}")
             if not embedding or not any(embedding) or not all(map(math.isfinite, embedding)):
                 raise ValueError("Invalid embedding for reviewed OKF note")
-            notes.append(
-                {
-                    "review_id": note["review_id"],
-                    "revision_id": note["revision_id"],
-                    "embedding": embedding,
-                    "embedding_model": self._embedding_model,
-                }
-            )
+            note_row: dict[str, Any] = {
+                "review_id": note["review_id"],
+                "revision_id": note["revision_id"],
+                "embedding": embedding,
+                "embedding_model": self._embedding_model,
+            }
+            for key in _OFFSET_FIELDS:
+                offset_val = _optional_offset(note.get(key))
+                if offset_val is not None:
+                    note_row[key] = offset_val
+            notes.append(note_row)
         written = (
             self._client.rpc("write_evidence_okf_projection", {**lease, "p_notes": notes})
             .execute()
@@ -109,28 +123,39 @@ class GovernedOKFEvidenceAdapter:
                 "p_embedding_model": self._embedding_model,
             }
             rows = self._client.rpc("search_evidence_okf_projection", rpc_params).execute().data
-            return [
-                EvidenceCandidate(
-                    evidence_id=row["evidence_id"],
-                    source_id=row["source_id"],
-                    source_type=row["source_type"],
-                    source_version=row["source_version"],
-                    teacher_id=row["teacher_id"],
-                    text="",
-                    retrieval_source="okf",
-                    rights_status="licensed",
-                    retrieval_score=row["retrieval_score"],
-                    concepts=row["concepts"],
-                    provenance={
-                        "discovery_only": True,
-                        "source_hash": row["source_hash"],
-                        "okf_title": row["title"],
-                        "review_ref": row["review_ref"],
-                        "embedding_model": row.get("embedding_model"),
-                    },
+            candidates: list[EvidenceCandidate] = []
+            for row in rows:
+                provenance: dict[str, Any] = {
+                    "discovery_only": True,
+                    "source_hash": row["source_hash"],
+                    "okf_title": row["title"],
+                    "review_ref": row["review_ref"],
+                    "embedding_model": row.get("embedding_model"),
+                }
+                for key in _OFFSET_FIELDS:
+                    offset_val = _optional_offset(row.get(key))
+                    if offset_val is not None:
+                        provenance[key] = offset_val
+                start_ms = provenance.get("start_ms")
+                end_ms = provenance.get("end_ms")
+                candidates.append(
+                    EvidenceCandidate(
+                        evidence_id=row["evidence_id"],
+                        source_id=row["source_id"],
+                        source_type=row["source_type"],
+                        source_version=row["source_version"],
+                        teacher_id=row["teacher_id"],
+                        text="",
+                        start_time=start_ms / 1000.0 if start_ms is not None else None,
+                        end_time=end_ms / 1000.0 if end_ms is not None else None,
+                        retrieval_source="okf",
+                        rights_status="licensed",
+                        retrieval_score=row["retrieval_score"],
+                        concepts=row["concepts"],
+                        provenance=provenance,
+                    )
                 )
-                for row in rows
-            ]
+            return candidates
         except Exception:
             if raise_on_error:
                 raise

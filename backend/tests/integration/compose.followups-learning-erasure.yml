@@ -1,0 +1,21 @@
+# Disposable real Postgres 16 for the X1/X2 erasure drill. No PostgREST, no network.
+# Real: production migrations (learning path + progress, editorial projects, org membership,
+# facilitator follow-ups + org cascade, memory consent). Fixture: auth.users stand-in and roles
+# from evidence_fixture_bootstrap.sql.
+services:
+  db:
+    image: postgres:16-alpine
+    network_mode: none
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ../../../supabase/migrations:/migrations:ro
+      - ../../..:/workspace:ro
+      - ./followups_learning_erasure_bootstrap.sql:/docker-entrypoint-initdb.d/01-bootstrap.sql:ro
+      - ./followups_learning_erasure_verify.sql:/fixture/verify.sql:ro
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 45

@@ -84,17 +84,24 @@ def _has_locator(tip: dict) -> bool:
     )
 
 
+# Invariant 3: no calibration profile exists, so nothing is ever claimed as a direct answer.
+# Teachings are browse items, never an answer to a question: always "related, not direct".
+DIRECTNESS = {"directness": "related_not_direct", "is_direct_answer": False}
+
+
 def _credited(tip: dict) -> dict:
     """The tip as served: teacher credit kept only with a locator (GURU-012).
 
-    Also stamps ``epistemic_category`` (row 26.3.6) via the shared chat classifier.
-    Tips are cleaned/truncated excerpts with no per-span hash, so they carry none
-    of the verbatim signals and classify as ``paraphrase``; an explicit category
-    already on the tip (e.g. from a cached payload) is preserved by the classifier.
+    Also stamps ``epistemic_category`` (row 26.3.6) via the shared chat classifier
+    and explicit directness metadata (``is_direct_answer: False`` for waiting/curated tips).
     """
     if tip.get("teacher") and not _has_locator(tip):
         tip = {**tip, "teacher": ""}
-    return {**tip, "epistemic_category": classify_citation_epistemic_category(tip)}
+    return {
+        **tip,
+        "epistemic_category": classify_citation_epistemic_category(tip),
+        **DIRECTNESS,
+    }
 
 
 _NARRATIVE_STORY_RE = re.compile(
@@ -604,7 +611,7 @@ async def get_curated_teachings(
     """Admin: view all curated guru teachings in the library."""
     if not user.get("is_superuser", False):
         raise HTTPException(status_code=403, detail="Admin access required")
-    return _get_curated_library()
+    return [_credited(tip) for tip in _get_curated_library()]
 
 
 @router.post("/admin/teachings/curated")
@@ -654,7 +661,7 @@ async def add_curated_teaching(
             logger.warning("Tips cache delete failed: %s", exc)
 
     await _generate_tips(container)
-    return new_entry
+    return _credited(new_entry)
 
 
 @router.delete("/admin/teachings/curated/{item_id}")
@@ -1267,6 +1274,8 @@ async def get_teachings_library(
                 "pedagogical_role": role_val,
                 "concepts": concepts,
                 "rights_status": "licensed",
+                "epistemic_category": classify_citation_epistemic_category(citation_check),
+                **DIRECTNESS,
             }
         )
 

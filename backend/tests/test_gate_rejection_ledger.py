@@ -301,3 +301,116 @@ def test_book_ingest_rejection_is_recorded(tmp_path):
         with pytest.raises(ValueError, match="no chunks passed"):
             asyncio.run(book_ingest.ingest_book(str(book), "c"))
     assert [r["gate_layer"] for r in rows] == ["book_ingest"]
+
+
+def test_contextual_reingest_chunk_gate_rejection_is_recorded_and_fails_closed():
+    from ingest.contextual_reingest import ContextualReingestEngine
+
+    eng = ContextualReingestEngine.__new__(ContextualReingestEngine)
+    eng._corpus_id = "c1"
+    eng._target_collection = "t1"
+    eng._reconstruct_full_text = lambda payloads: "Living in a beautiful state transforms life."
+    eng._correct_full_text = lambda text, *_a, **_kw: asyncio.sleep(0, result=text)
+    eng._assert_coverage = lambda *_a, **_kw: None
+    eng._rechunk = lambda text, _p: [text]
+    eng._dedup_raw_chunks = lambda chunks: chunks
+    eng._contextualize = lambda _full, _raw, _label: asyncio.sleep(0, result=[_ARTIFACT])
+    eng._embedding = MagicMock()
+    eng._embedding.encode_batch.return_value = {"dense": [[0.1] * 4], "sparse": [None]}
+
+    client, rows = _ledger()
+    with patch("app.telemetry_db._get_client", return_value=client):
+        chunks, _metas, _dense, _sparse = asyncio.run(
+            eng._ingest_unit("https://youtube.com/watch?v=x1", [{"text": "x"}], "unit")
+        )
+    assert chunks == []
+    assert [r["gate_layer"] for r in rows] == ["contextual_reingest"]
+
+    with patch("app.telemetry_db._get_client", return_value=None):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            asyncio.run(eng._ingest_unit("https://youtube.com/watch?v=x1", [{"text": "x"}], "unit"))
+
+
+def test_pipeline_embed_and_index_artifact_rejection_is_recorded():
+    from ingest.pipeline import EmbedIndexConfig, IngestionPipeline
+
+    pipe = IngestionPipeline.__new__(IngestionPipeline)
+    pipe._qdrant = MagicMock()
+    pipe._embedder = MagicMock()
+
+    client, rows = _ledger()
+    cfg = EmbedIndexConfig(
+        chunks=[_ARTIFACT], source_url="https://example.org/v", title="t", content_type="video"
+    )
+    with patch("app.telemetry_db._get_client", return_value=client):
+        assert pipe._embed_and_index(cfg) == 0
+    assert [r["gate_layer"] for r in rows] == ["pipeline_artifact_gate"]
+
+    with patch("app.telemetry_db._get_client", return_value=None):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            pipe._embed_and_index(cfg)
+
+
+def test_video_pipeline_no_chunks_and_audio_transcriber_coverage_record_rejections(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from ingest import audio_transcriber
+    from ingest.video_pipeline import VideoPipeline
+
+    video_file = tmp_path / "talk.mp4"
+    video_file.write_bytes(b"fake")
+    audio_file = tmp_path / "talk.wav"
+    audio_file.write_bytes(b"fake")
+
+    pipe = VideoPipeline.__new__(VideoPipeline)
+    pipe._probe_duration = AsyncMock(return_value=10.0)
+    pipe._transcribe_with_segments = AsyncMock(return_value=("x" * 60, []))
+    pipe._chunk_text_with_version = lambda _t: ([], "recursive_v1:1000/100")
+
+    client, rows = _ledger()
+    with patch("app.telemetry_db._get_client", return_value=client):
+        res = asyncio.run(pipe.ingest_video(str(video_file), audio_path=str(audio_file)))
+    assert res.status == "no_chunks"
+    assert [(r["gate_layer"], r["reason"]) for r in rows] == [("video_pipeline", "no_chunks")]
+
+    with patch("app.telemetry_db._get_client", return_value=None):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            asyncio.run(pipe.ingest_video(str(video_file), audio_path=str(audio_file)))
+
+    # audio_transcriber coverage rejection
+    client2, rows2 = _ledger()
+    with (
+        patch("ingest.audio_guard.validate_audio_pcm"),
+        patch.object(audio_transcriber, "compress_audio_to_mono", return_value=audio_file),
+        patch.object(
+            audio_transcriber,
+            "_transcribe_chunks",
+            AsyncMock(side_effect=RuntimeError("coverage 20%")),
+        ),
+        patch("app.telemetry_db._get_client", return_value=client2),
+    ):
+        with pytest.raises(RuntimeError, match="coverage"):
+            asyncio.run(audio_transcriber.transcribe_and_preprocess_audio(str(audio_file)))
+    assert [(r["gate_layer"], r["reason"]) for r in rows2] == [
+        ("audio_transcriber", "chunk_coverage_below_floor")
+    ]
+
+
+def test_book_ingest_ledger_write_failure_raises_not_logged(tmp_path):
+    import json
+
+    from ingest import book_ingest
+
+    book = tmp_path / "b.json"
+    book.write_text(json.dumps({"structure": [{"title": "t", "content": _ARTIFACT}]}))
+    flat = [{"text": _ARTIFACT, "metadata": {}}]
+    with (
+        patch.object(book_ingest, "flatten_book_structure", return_value=flat),
+        patch("services.qdrant_service.QdrantService"),
+        patch("services.embedding_service.get_embedding_service"),
+        patch("app.dependencies.get_container"),
+        patch("app.telemetry_db.log_ingestion_run"),
+        patch("app.telemetry_db._get_client", return_value=None),
+    ):
+        with pytest.raises(RejectionLedgerPersistenceError):
+            asyncio.run(book_ingest.ingest_book(str(book), "c"))

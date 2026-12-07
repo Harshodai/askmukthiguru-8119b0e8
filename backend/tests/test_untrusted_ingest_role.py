@@ -121,3 +121,57 @@ def test_admin_web_ingest_dispatch_503_when_no_untrusted_worker(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         admin._require_web_ingest_egress()
     assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_admin_contextual_reingest_routes_503_when_no_untrusted_worker(monkeypatch):
+    """OPEN-ENG-37: contextual re-ingest routes refuse (503) before locking or queueing."""
+    from unittest.mock import MagicMock
+
+    from fastapi import HTTPException
+
+    from app.api import admin
+    from tasks import contextual_reingest_task
+
+    def _no_worker() -> None:
+        raise WebFetchEgressUnavailable("no ingest_untrusted consumer")
+
+    delay_reingest = MagicMock()
+    delay_dry = MagicMock()
+    monkeypatch.setattr(youtube_loader, "_require_untrusted_ingest_worker", _no_worker)
+    monkeypatch.setattr(
+        contextual_reingest_task, "contextual_reingest", SimpleNamespace(delay=delay_reingest)
+    )
+    monkeypatch.setattr(
+        contextual_reingest_task,
+        "contextual_reingest_dry_run",
+        SimpleNamespace(delay=delay_dry),
+    )
+
+    user = {"id": "admin-1", "is_superuser": True, "aal": "aal2"}
+    container = SimpleNamespace(redis_client=None)
+
+    with pytest.raises(HTTPException) as dry_exc:
+        await admin.admin_contextual_reingest_dry_run(
+            body=admin.ContextualReingestDryRunRequest(source_url=None, limit=1),
+            user=user,
+        )
+    assert dry_exc.value.status_code == 503
+
+    with pytest.raises(HTTPException) as ctx_exc:
+        await admin.admin_contextual_reingest(
+            body=admin.ContextualReingestRequest(source_url=None, limit=1),
+            user=user,
+            container=container,
+        )
+    assert ctx_exc.value.status_code == 503
+
+    with pytest.raises(HTTPException) as reingest_exc:
+        await admin.admin_reingest(
+            body=admin.ReingestRequest(source="https://youtube.com/watch?v=abc", mode="contextual"),
+            user=user,
+            container=container,
+        )
+    assert reingest_exc.value.status_code == 503
+    delay_reingest.assert_not_called()
+    delay_dry.assert_not_called()

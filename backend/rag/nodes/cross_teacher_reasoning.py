@@ -160,8 +160,26 @@ async def cross_teacher_reasoning(
 
     logger.info(f"cross_teacher_reasoning: Comparison detected between: {teachers}")
 
-    # ponytail: Check cache before Neo4j query
-    cache_key = hashlib.md5(",".join(sorted(teachers)).encode(), usedforsecurity=False).hexdigest()
+    from rag.kg_expansion import _edge_scope_predicate, _node_scope_predicate, _resolve_graph_scope
+
+    scope = _resolve_graph_scope(
+        tenant_id=state.get("tenant_id"),
+        corpus_id=state.get("corpus_id"),
+    )
+    if scope is None:
+        logger.debug(
+            "cross_teacher_reasoning: missing explicit scope in governed mode; failing closed"
+        )
+        return {}
+    eff_tenant, eff_corpus, allow_legacy_null = scope
+    if eff_corpus is None:
+        eff_corpus = (
+            getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+        ).strip()
+
+    # ponytail: Check cache before Neo4j query (scoped by tenant + corpus)
+    cache_raw = f"{eff_tenant}|{eff_corpus}|{','.join(sorted(teachers))}"
+    cache_key = hashlib.md5(cache_raw.encode(), usedforsecurity=False).hexdigest()
     cached_results = _neo4j_query_cache.get(cache_key)
     if cached_results is not None:
         logger.info("Neo4j cross-teacher cache hit")
@@ -194,10 +212,25 @@ async def cross_teacher_reasoning(
     external_relationships: list[str] = []
     if settings.neo4j_uri:
         try:
+            t1_pred = _node_scope_predicate(
+                "t1", has_corpus=True, allow_legacy_null=allow_legacy_null
+            )
+            c_pred = _node_scope_predicate(
+                "c", has_corpus=True, allow_legacy_null=allow_legacy_null
+            )
+            t2_pred = _node_scope_predicate(
+                "t2", has_corpus=True, allow_legacy_null=allow_legacy_null
+            )
+            r1_pred = _edge_scope_predicate(
+                "r1", has_corpus=True, allow_legacy_null=allow_legacy_null
+            )
+            r2_pred = _edge_scope_predicate(
+                "r2", has_corpus=True, allow_legacy_null=allow_legacy_null
+            )
 
             def _query_paths(tx):
                 # Find concepts that both teachers expound
-                cypher = """
+                cypher = f"""
                 MATCH (t1:Teacher)-[r1:EXPOUNDS]->(c:Concept)<-[r2:EXPOUNDS]-(t2:Teacher)
                 WHERE t1.name IN $teachers
                   AND t2.name IN $teachers
@@ -208,6 +241,11 @@ async def cross_teacher_reasoning(
                   AND coalesce(r2.review_status, 'pending') = 'approved'
                   AND toFloat(coalesce(r1.confidence, 0.0)) >= $confidence_floor
                   AND toFloat(coalesce(r2.confidence, 0.0)) >= $confidence_floor
+                  AND {t1_pred}
+                  AND {c_pred}
+                  AND {t2_pred}
+                  AND {r1_pred}
+                  AND {r2_pred}
                 RETURN t1.name AS teacher1, t2.name AS teacher2, c.name AS concept, c.description AS description
                 """
                 return [
@@ -216,6 +254,8 @@ async def cross_teacher_reasoning(
                         cypher,
                         teachers=teachers,
                         confidence_floor=_approved_edge_confidence_floor(),
+                        tenant_id=eff_tenant,
+                        corpus_id=eff_corpus,
                     )
                 ]
 

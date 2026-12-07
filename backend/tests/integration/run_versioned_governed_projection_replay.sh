@@ -31,3 +31,9 @@ export VERSIONED_EVIDENCE_REPLAY=1
 "${compose[@]}" run --no-deps --rm -e VERSIONED_EVIDENCE_REPLAY=1 tests \
   tests/integration/test_versioned_governed_projection_replay.py::test_dead_letter_is_superseded_only_by_a_strictly_newer_delivery \
   -q -p no:cacheprovider
+"${compose[@]}" run --no-deps --rm -e VERSIONED_EVIDENCE_REPLAY=1 tests \
+  tests/integration/test_versioned_governed_projection_replay.py::test_enqueue_successor_concurrent_race_supersede_and_memgraph_recovery \
+  -q -p no:cacheprovider
+"${compose[@]}" run --no-deps --rm -e VERSIONED_EVIDENCE_REPLAY=1 tests \
+  tests/integration/test_versioned_governed_projection_replay.py::test_enqueue_successor_link_ordering_leases_and_role_grants \
+  -q -p no:cacheprovider

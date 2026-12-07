@@ -12,7 +12,6 @@ import logging
 from typing import Any, Optional
 
 from app.config import settings
-from services.tenant_context import TenantContext
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +25,11 @@ MATCH (seed:base)
 // nodes count as the default tenant, exactly like the hop predicates below.
 WHERE (seed.entity_id = seed_id OR seed.name = seed_id)
   AND coalesce(seed.tenant_id, $default_tenant_id) = $tenant_id
+  AND ($allow_legacy_null OR seed.tenant_id = $tenant_id)
+  AND (seed.corpus_id = $corpus_id OR ($allow_legacy_null AND seed.corpus_id IS NULL))
+  AND (seed.rights_status = 'licensed' OR ($allow_legacy_null AND seed.rights_status IS NULL))
+  AND (seed.review_status = 'approved' OR ($allow_legacy_null AND seed.review_status IS NULL))
+  AND NOT seed:Quarantined
 
 // 1. Hop 1 Neighborhood Expansion with Relationship Weighting
 CALL {
@@ -33,7 +37,16 @@ CALL {
   MATCH (seed)-[r1]-(n1:base)
   WHERE NOT type(r1) IN $excluded_rel_types
     AND coalesce(r1.tenant_id, $default_tenant_id) = $tenant_id
+    AND ($allow_legacy_null OR r1.tenant_id = $tenant_id)
+    AND (r1.corpus_id = $corpus_id OR ($allow_legacy_null AND r1.corpus_id IS NULL))
+    AND (r1.rights_status = 'licensed' OR ($allow_legacy_null AND r1.rights_status IS NULL))
+    AND (r1.review_status = 'approved' OR ($allow_legacy_null AND r1.review_status IS NULL))
     AND coalesce(n1.tenant_id, $default_tenant_id) = $tenant_id
+    AND ($allow_legacy_null OR n1.tenant_id = $tenant_id)
+    AND (n1.corpus_id = $corpus_id OR ($allow_legacy_null AND n1.corpus_id IS NULL))
+    AND (n1.rights_status = 'licensed' OR ($allow_legacy_null AND n1.rights_status IS NULL))
+    AND (n1.review_status = 'approved' OR ($allow_legacy_null AND n1.review_status IS NULL))
+    AND NOT n1:Quarantined
   WITH seed, r1, n1,
        (coalesce(r1.weight, 1.0) * coalesce(r1.confidence, 1.0)) AS w1
   ORDER BY w1 DESC
@@ -58,7 +71,16 @@ CALL {
   MATCH (n1)-[r2]-(n2:base)
   WHERE NOT n2 IN hop1_nodes AND n2 <> seed AND NOT type(r2) IN $excluded_rel_types
     AND coalesce(r2.tenant_id, $default_tenant_id) = $tenant_id
+    AND ($allow_legacy_null OR r2.tenant_id = $tenant_id)
+    AND (r2.corpus_id = $corpus_id OR ($allow_legacy_null AND r2.corpus_id IS NULL))
+    AND (r2.rights_status = 'licensed' OR ($allow_legacy_null AND r2.rights_status IS NULL))
+    AND (r2.review_status = 'approved' OR ($allow_legacy_null AND r2.review_status IS NULL))
     AND coalesce(n2.tenant_id, $default_tenant_id) = $tenant_id
+    AND ($allow_legacy_null OR n2.tenant_id = $tenant_id)
+    AND (n2.corpus_id = $corpus_id OR ($allow_legacy_null AND n2.corpus_id IS NULL))
+    AND (n2.rights_status = 'licensed' OR ($allow_legacy_null AND n2.rights_status IS NULL))
+    AND (n2.review_status = 'approved' OR ($allow_legacy_null AND n2.review_status IS NULL))
+    AND NOT n2:Quarantined
   WITH n1, r2, n2,
        (coalesce(r2.weight, 1.0) * coalesce(r2.confidence, 1.0) * $hop2_decay) AS w2
   ORDER BY w2 DESC
@@ -129,6 +151,11 @@ YIELD node AS seed, similarity
 // Fail closed: untagged nodes = default tenant; never serve a foreign seed.
 WITH seed, similarity
 WHERE coalesce(seed.tenant_id, $default_tenant_id) = $tenant_id
+  AND ($allow_legacy_null OR seed.tenant_id = $tenant_id)
+  AND (seed.corpus_id = $corpus_id OR ($allow_legacy_null AND seed.corpus_id IS NULL))
+  AND (seed.rights_status = 'licensed' OR ($allow_legacy_null AND seed.rights_status IS NULL))
+  AND (seed.review_status = 'approved' OR ($allow_legacy_null AND seed.review_status IS NULL))
+  AND NOT seed:Quarantined
 // A WITH clause takes ORDER BY/LIMIT before its WHERE, so `WITH .. WHERE .. ORDER BY`
 // does not parse. The second WITH keeps filter -> sort -> limit order.
 WITH seed, similarity
@@ -140,7 +167,16 @@ CALL {
   MATCH (seed)-[r1]-(n1:base)
   WHERE NOT type(r1) IN $excluded_rel_types
     AND coalesce(r1.tenant_id, $default_tenant_id) = $tenant_id
+    AND ($allow_legacy_null OR r1.tenant_id = $tenant_id)
+    AND (r1.corpus_id = $corpus_id OR ($allow_legacy_null AND r1.corpus_id IS NULL))
+    AND (r1.rights_status = 'licensed' OR ($allow_legacy_null AND r1.rights_status IS NULL))
+    AND (r1.review_status = 'approved' OR ($allow_legacy_null AND r1.review_status IS NULL))
     AND coalesce(n1.tenant_id, $default_tenant_id) = $tenant_id
+    AND ($allow_legacy_null OR n1.tenant_id = $tenant_id)
+    AND (n1.corpus_id = $corpus_id OR ($allow_legacy_null AND n1.corpus_id IS NULL))
+    AND (n1.rights_status = 'licensed' OR ($allow_legacy_null AND n1.rights_status IS NULL))
+    AND (n1.review_status = 'approved' OR ($allow_legacy_null AND n1.review_status IS NULL))
+    AND NOT n1:Quarantined
   WITH seed, r1, n1,
        (coalesce(r1.weight, 1.0) * coalesce(r1.confidence, 1.0)) AS w1
   ORDER BY w1 DESC
@@ -164,7 +200,16 @@ CALL {
   MATCH (n1)-[r2]-(n2:base)
   WHERE NOT n2 IN hop1_nodes AND n2 <> seed AND NOT type(r2) IN $excluded_rel_types
     AND coalesce(r2.tenant_id, $default_tenant_id) = $tenant_id
+    AND ($allow_legacy_null OR r2.tenant_id = $tenant_id)
+    AND (r2.corpus_id = $corpus_id OR ($allow_legacy_null AND r2.corpus_id IS NULL))
+    AND (r2.rights_status = 'licensed' OR ($allow_legacy_null AND r2.rights_status IS NULL))
+    AND (r2.review_status = 'approved' OR ($allow_legacy_null AND r2.review_status IS NULL))
     AND coalesce(n2.tenant_id, $default_tenant_id) = $tenant_id
+    AND ($allow_legacy_null OR n2.tenant_id = $tenant_id)
+    AND (n2.corpus_id = $corpus_id OR ($allow_legacy_null AND n2.corpus_id IS NULL))
+    AND (n2.rights_status = 'licensed' OR ($allow_legacy_null AND n2.rights_status IS NULL))
+    AND (n2.review_status = 'approved' OR ($allow_legacy_null AND n2.review_status IS NULL))
+    AND NOT n2:Quarantined
   WITH n1, r2, n2,
        (coalesce(r2.weight, 1.0) * coalesce(r2.confidence, 1.0) * $hop2_decay) AS w2
   ORDER BY w2 DESC
@@ -261,6 +306,8 @@ def execute_atomic_graphrag(
     hop2_limit: int = 5,
     hop2_decay: float = 0.6,
     excluded_rel_types: Optional[list[str]] = None,
+    tenant_id: Optional[str] = None,
+    corpus_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Execute Atomic GraphRAG retrieval synchronously against Memgraph.
 
@@ -304,6 +351,25 @@ def execute_atomic_graphrag(
             "retrieved_seeds_count": 0,
         }
 
+    from rag.kg_expansion import _resolve_graph_scope
+
+    resolved = _resolve_graph_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+    if resolved is None:
+        logger.warning("execute_atomic_graphrag: missing explicit scope; failing closed")
+        return {
+            "subgraphs": [],
+            "subgraph_text": "",
+            "context_document": "",
+            "source": "memgraph_atomic_graphrag",
+            "retrieved_seeds_count": 0,
+            "error": "Missing explicit tenant_id/corpus_id scope",
+        }
+    eff_tenant, eff_corpus, allow_legacy_null = resolved
+    if eff_corpus is None:
+        eff_corpus = (
+            getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+        ).strip()
+
     excluded = (
         excluded_rel_types
         if excluded_rel_types is not None
@@ -312,10 +378,6 @@ def execute_atomic_graphrag(
             "PRIVATE_NOTE",
         ]
     )
-
-    # Tenant isolation on BOTH hops (outside audit MULTI-001, verified 2026-10-16: neither hop
-    # carried a tenant predicate). Untagged edges count as the default tenant, as in retrieval.py.
-    tenant_id = TenantContext.get() or settings.default_tenant_id
 
     try:
         with driver.session() as session:
@@ -332,7 +394,9 @@ def execute_atomic_graphrag(
                         "hop2_limit": hop2_limit,
                         "hop2_decay": hop2_decay,
                         "excluded_rel_types": excluded,
-                        "tenant_id": tenant_id,
+                        "tenant_id": eff_tenant,
+                        "corpus_id": eff_corpus,
+                        "allow_legacy_null": allow_legacy_null,
                         "default_tenant_id": settings.default_tenant_id,
                     }
                     res = session.run(ATOMIC_VECTOR_GRAPHRAG_CYPHER, **params)
@@ -349,7 +413,9 @@ def execute_atomic_graphrag(
                     "hop2_limit": hop2_limit,
                     "hop2_decay": hop2_decay,
                     "excluded_rel_types": excluded,
-                    "tenant_id": tenant_id,
+                    "tenant_id": eff_tenant,
+                    "corpus_id": eff_corpus,
+                    "allow_legacy_null": allow_legacy_null,
                     "default_tenant_id": settings.default_tenant_id,
                 }
                 res = session.run(ATOMIC_GRAPHRAG_CYPHER, **params)
@@ -388,6 +454,8 @@ async def aexecute_atomic_graphrag(
     hop2_limit: int = 5,
     hop2_decay: float = 0.6,
     excluded_rel_types: Optional[list[str]] = None,
+    tenant_id: Optional[str] = None,
+    corpus_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Async convenience wrapper for execute_atomic_graphrag."""
     return await asyncio.to_thread(
@@ -401,4 +469,6 @@ async def aexecute_atomic_graphrag(
         hop2_limit=hop2_limit,
         hop2_decay=hop2_decay,
         excluded_rel_types=excluded_rel_types,
+        tenant_id=tenant_id,
+        corpus_id=corpus_id,
     )

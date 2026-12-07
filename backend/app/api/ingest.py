@@ -244,6 +244,19 @@ async def ingest_endpoint(
 
     # For single video/media, queue it directly to Celery instead of running as BackgroundTasks.
     # We can use the orchestrate_ingestion task.
+    if not is_yt:
+        # OPEN-ENG-37: the image-URL path also dispatches the fetching orchestrate_ingestion
+        # task (ingest_untrusted queue); refuse unless a worker consumes that queue, as the
+        # YouTube path does above. Checked before the job row so no orphan pending job.
+        from ingest.youtube_loader import _require_untrusted_ingest_worker
+        from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
+        try:
+            _require_untrusted_ingest_worker()
+        except WebFetchEgressUnavailable as exc:
+            raise HTTPException(
+                status_code=503, detail="Image URL ingestion is temporarily unavailable."
+            ) from exc
     job_id = None
     if container.supabase_client:
         try:

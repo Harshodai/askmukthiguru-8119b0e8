@@ -225,7 +225,8 @@ def test_task_registration():
         contextual_reingest_dry_run.name
         == "tasks.contextual_reingest_task.contextual_reingest_dry_run"
     )
-    assert contextual_reingest.queue == "ingestion"
+    # OPEN-ENG-37: re-ingest fetches untrusted network content, so it runs on the isolated queue.
+    assert contextual_reingest.queue == "ingest_untrusted"
 
 
 def test_default_construction_does_not_double_suffix_target():

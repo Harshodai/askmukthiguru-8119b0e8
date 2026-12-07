@@ -98,6 +98,12 @@ def verify_promotion_packet(
     packet was produced against exactly this collection content, not an older build.
     Callers must pass at least ``collection``; the swap passes the full fingerprint.
     """
+    if packet_path is None or (isinstance(packet_path, str) and not packet_path.strip()):
+        raise FirstPersonReleaseError("promotion packet is required")
+    if not isinstance(packet_path, (str, Path)):
+        raise FirstPersonReleaseError(
+            f"promotion packet path must be str or Path, got {type(packet_path).__name__}"
+        )
     root = Path(packet_path)
     try:
         provenance = json.loads((root / "PROVENANCE.json").read_text(encoding="utf-8"))

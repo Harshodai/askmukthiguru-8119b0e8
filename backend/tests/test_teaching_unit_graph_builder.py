@@ -366,3 +366,265 @@ class TestOffsetProjection:
         q = builder._load_queries()["merge_teaching_unit"]
         for k in builder._OFFSET_FIELDS:
             assert f"n.{k} = ${k}" in q
+
+
+class TestOKFOffsetPropagation:
+    """Row 26.1.9: OKF store, compiler, and governed projection preserve offsets without fabrication."""
+
+    def test_okf_entry_compiler_and_match_preserve_offsets_without_synthesis(
+        self, tmp_path, monkeypatch
+    ):
+        from services.memory import compiler as okf_compiler
+        from services.memory.okf_store import (
+            OKFStore,
+            invalidate_compiled_index_cache,
+            match_okf_entries,
+        )
+
+        okf_dir = tmp_path / "okf"
+        okf_dir.mkdir()
+        (okf_dir / "with_offsets.md").write_text(
+            "---\n"
+            "type: teaching\n"
+            "title: Offset Teaching\n"
+            "source: https://youtube.com/watch?v=abc123456\n"
+            "teacher: sri-preethaji\n"
+            "start_ms: 0\n"
+            "end_ms: 4500\n"
+            "word_start: 12\n"
+            "word_end: 34\n"
+            "char_start: 5\n"
+            "char_end: 90\n"
+            "---\n"
+            "Stillness dissolves the noise of the mind when observed gently and consistently over time in daily awareness.\n",
+            encoding="utf-8",
+        )
+        (okf_dir / "without_offsets.md").write_text(
+            "---\n"
+            "type: teaching\n"
+            "title: Plain Teaching\n"
+            "source: https://youtube.com/watch?v=xyz987654\n"
+            "teacher: sri-krishnaji\n"
+            "start_ms: true\n"
+            "---\n"
+            "Awareness reveals the movement of thought without resistance, bringing natural calm and clarity to everyday life.\n",
+            encoding="utf-8",
+        )
+
+        store = OKFStore(directory=okf_dir)
+        entries = {e.title: e for e in store.list_entries()}
+        assert entries["Offset Teaching"].start_ms == 0
+        assert entries["Offset Teaching"].end_ms == 4500
+        assert entries["Offset Teaching"].word_start == 12
+        assert entries["Offset Teaching"].word_end == 34
+        assert entries["Offset Teaching"].char_start == 5
+        assert entries["Offset Teaching"].char_end == 90
+        assert entries["Plain Teaching"].start_ms is None
+        assert entries["Plain Teaching"].word_start is None
+
+        compiled_path = okf_dir / "compiled.json"
+        monkeypatch.setattr(okf_compiler, "_OKF_DIR", okf_dir)
+        monkeypatch.setattr(okf_compiler, "_COMPILED_PATH", compiled_path)
+        monkeypatch.setattr(
+            okf_compiler,
+            "_load_okf_entries",
+            lambda: [
+                {
+                    "path": str(e.path),
+                    "type": e.type,
+                    "title": e.title,
+                    "description": e.description,
+                    "embed_text": e.embed_text,
+                    "tags": e.tags,
+                    "source": e.source,
+                    "resource": e.resource,
+                    "teacher": e.teacher,
+                    "updated": e.updated,
+                    "body": e.body,
+                    "status": e.status,
+                    "generated": e.generated,
+                    "verified": e.verified,
+                    "sources": e.sources,
+                    **{
+                        k: getattr(e, k)
+                        for k in (
+                            "start_ms",
+                            "end_ms",
+                            "word_start",
+                            "word_end",
+                            "char_start",
+                            "char_end",
+                        )
+                        if getattr(e, k) is not None
+                    },
+                }
+                for e in store.list_entries()
+            ],
+        )
+        monkeypatch.setattr(
+            okf_compiler, "_embed_texts", lambda texts: [[1.0] + [0.0] * 1023 for _ in texts]
+        )
+        invalidate_compiled_index_cache()
+        okf_compiler._compile_okf_unlocked()
+
+        compiled = {e["title"]: e for e in json.loads(compiled_path.read_text())["entries"]}
+        assert compiled["Offset Teaching"]["start_ms"] == 0
+        assert compiled["Offset Teaching"]["end_ms"] == 4500
+        assert compiled["Offset Teaching"]["word_start"] == 12
+        assert compiled["Offset Teaching"]["word_end"] == 34
+        assert compiled["Offset Teaching"]["char_start"] == 5
+        assert compiled["Offset Teaching"]["char_end"] == 90
+        for key in ("start_ms", "end_ms", "word_start", "word_end", "char_start", "char_end"):
+            assert key not in compiled["Plain Teaching"]
+
+        matched = {
+            m["title"]: m
+            for m in match_okf_entries(
+                [1.0] + [0.0] * 1023, top_k=5, min_similarity=0.1, compiled_path=compiled_path
+            )
+        }
+        assert matched["Offset Teaching"]["word_start"] == 12
+        assert matched["Offset Teaching"]["start_ms"] == 0
+        assert "word_start" not in matched["Plain Teaching"]
+        assert "start_ms" not in matched["Plain Teaching"]
+
+    def test_governed_okf_projection_and_adapter_preserve_offsets(self):
+        from types import SimpleNamespace
+
+        from services.evidence_adapters.okf_projection import (
+            GovernedOKFEvidenceAdapter,
+            GovernedOKFProjection,
+        )
+
+        written_notes: list[dict] = []
+
+        class _DB:
+            def rpc(self, name, params):
+                if name == "read_evidence_okf_projection":
+                    return SimpleNamespace(
+                        execute=lambda: SimpleNamespace(
+                            data={
+                                "evidence_id": "ev-1",
+                                "release_id": "rel-1",
+                                "notes": [
+                                    {
+                                        "review_id": "r1",
+                                        "revision_id": "v1",
+                                        "title": "With offsets",
+                                        "body": "Body",
+                                        "start_ms": 1000,
+                                        "end_ms": 5000,
+                                        "word_start": 4,
+                                        "word_end": 18,
+                                    },
+                                    {
+                                        "review_id": "r2",
+                                        "revision_id": "v2",
+                                        "title": "Without offsets",
+                                        "body": "Body",
+                                    },
+                                ],
+                            }
+                        )
+                    )
+                if name == "write_evidence_okf_projection":
+                    written_notes.extend(params["p_notes"])
+                    return SimpleNamespace(execute=lambda: SimpleNamespace(data=True))
+                assert name == "search_evidence_okf_projection"
+                return SimpleNamespace(
+                    execute=lambda: SimpleNamespace(
+                        data=[
+                            {
+                                "evidence_id": "ev-1",
+                                "source_id": "src-1",
+                                "source_type": "video",
+                                "source_version": "1",
+                                "teacher_id": "preethaji",
+                                "retrieval_score": 0.9,
+                                "concepts": ["peace"],
+                                "source_hash": "h",
+                                "title": "With offsets",
+                                "review_ref": "rev-1",
+                                "start_ms": 1000,
+                                "end_ms": 5000,
+                                "word_start": 4,
+                                "word_end": 18,
+                                "char_start": 0,
+                                "char_end": 22,
+                            },
+                            {
+                                "evidence_id": "ev-2",
+                                "source_id": "src-2",
+                                "source_type": "video",
+                                "source_version": "1",
+                                "teacher_id": "krishnaji",
+                                "retrieval_score": 0.8,
+                                "concepts": ["stillness"],
+                                "source_hash": "h2",
+                                "title": "Without offsets",
+                                "review_ref": "rev-2",
+                            },
+                        ]
+                    )
+                )
+
+        db = _DB()
+        GovernedOKFProjection(db, lambda _t: [0.5, 0.5], embedding_model="m").apply(
+            {"id": 1, "delivery_token": "tok", "evidence_id": "ev-1", "release_id": "rel-1"}
+        )
+        assert written_notes[0]["start_ms"] == 1000
+        assert written_notes[0]["word_start"] == 4
+        assert "start_ms" not in written_notes[1]
+        assert "word_start" not in written_notes[1]
+
+        cands = GovernedOKFEvidenceAdapter(
+            db, tenant_id="t1", corpus_id="c1", embedding_model="m"
+        ).search(query_dense=[1.0, 0.0])
+        assert cands[0].start_time == 1.0
+        assert cands[0].end_time == 5.0
+        assert cands[0].provenance["word_start"] == 4
+        assert cands[0].provenance["char_start"] == 0
+        assert cands[1].start_time is None
+        assert "word_start" not in cands[1].provenance
+
+
+class TestGapIngestSourceDuration:
+    """Row 26.4.7: duration_ms must come from genuine source recording length, never clip length."""
+
+    def test_build_clip_payload_never_uses_clip_length_as_duration_ms(self):
+        import importlib.util
+
+        backend_root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location(
+            "ingest_corpus_gaps_v13_test",
+            backend_root / "scripts" / "ops" / "ingest_corpus_gaps_v13.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        base_clip = {
+            "video_id": "vid123",
+            "title": "Title",
+            "speaker_id": "krishnaji",
+            "guru_id": "krishnaji",
+            "speaker": "Sri Krishnaji",
+            "start_ms": 10000,
+            "end_ms": 25000,
+            "text": "Sample quote",
+            "topic": "Presence",
+        }
+        assert mod.build_clip_payload(base_clip)["duration_ms"] is None
+        assert (
+            mod.build_clip_payload({**base_clip, "source_duration_ms": 1800000})["duration_ms"]
+            == 1800000
+        )
+        assert (
+            mod.build_clip_payload({**base_clip, "audio_file_duration_ms": 900000})["duration_ms"]
+            == 900000
+        )
+        assert (
+            mod.build_clip_payload({**base_clip, "source_duration_ms": True})["duration_ms"] is None
+        )
+        assert (
+            mod.build_clip_payload({**base_clip, "source_duration_ms": -5})["duration_ms"] is None
+        )

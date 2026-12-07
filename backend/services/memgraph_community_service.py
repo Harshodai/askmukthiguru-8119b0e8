@@ -70,6 +70,24 @@ class MemgraphCommunityService:
 
         return self._mage_available
 
+    def _resolve_scope(
+        self,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
+    ) -> tuple[str, str, bool] | None:
+        from app.config import settings
+        from services.ontology_exporter import _resolve_graph_scope
+
+        resolved = _resolve_graph_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+        if resolved is None:
+            return None
+        eff_tenant, eff_corpus, allow_legacy_null = resolved
+        if eff_corpus is None:
+            eff_corpus = (
+                getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+            ).strip()
+        return eff_tenant, eff_corpus, allow_legacy_null
+
     def _run_community_pipeline_tx(
         self,
         tx: Any,
@@ -77,6 +95,9 @@ class MemgraphCommunityService:
         has_mage: bool,
         weight_property: str,
         min_community_size: int,
+        tenant_id: str,
+        corpus_id: str,
+        allow_legacy_null: bool,
     ) -> list[dict[str, Any]]:
         """Unit-of-work for the Louvain-detect -> cluster -> persist pipeline.
 
@@ -90,6 +111,8 @@ class MemgraphCommunityService:
         function made, so a crash leaves the graph exactly as it was before
         the run started instead of half-updated.
         """
+        from services.ontology_exporter import _node_scope_predicate
+
         # 1. Execute MAGE Louvain (writes node.community_id)
         if has_mage:
             try:
@@ -102,23 +125,30 @@ class MemgraphCommunityService:
                 logger.warning(f"MAGE community_detection execution failed: {e}")
 
         # 2. Extract cluster groupings from node.community_id
-        cluster_query = """
+        n_pred = _node_scope_predicate("n", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        cluster_query = f"""
         MATCH (n:base)
         WHERE n.community_id IS NOT NULL
+          AND {n_pred}
         WITH n.community_id AS cid,
-             collect({
+             collect({{
                entity_id: coalesce(n.entity_id, n.name),
                name: n.name,
                description: coalesce(n.description, ''),
                labels: labels(n),
                degree: size([(n)-[]-() | 1])
-             }) AS members,
+             }}) AS members,
              count(n) AS member_count
         WHERE member_count >= $min_size
         RETURN cid, member_count, members
         ORDER BY member_count DESC
         """
-        records = tx.run(cluster_query, min_size=min_community_size)
+        records = tx.run(
+            cluster_query,
+            min_size=min_community_size,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
+        )
         raw_clusters = [dict(r) for r in records]
 
         if not raw_clusters:
@@ -129,22 +159,31 @@ class MemgraphCommunityService:
         summarized_clusters = self.generate_community_summaries(raw_clusters)
 
         # 4. Persist :Community nodes and member links
-        persist_query = """
+        persist_query = f"""
         UNWIND $summaries AS s
-        MERGE (c:Community {community_id: s.community_id})
+        MERGE (c:Community {{community_id: s.community_id, tenant_id: $tenant_id, corpus_id: $corpus_id}})
         SET c.title = s.title,
             c.summary = s.summary,
             c.keywords = s.keywords,
             c.member_count = s.member_count,
             c.central_entities = s.central_entities,
+            c.rights_status = 'licensed',
+            c.review_status = 'approved',
             c.updated_at = datetime()
         WITH c, s
         UNWIND s.central_entities AS cent
-        MATCH (n:base) WHERE n.name = cent OR n.entity_id = cent
+        MATCH (n:base)
+        WHERE (n.name = cent OR n.entity_id = cent)
+          AND {n_pred}
         MERGE (c)-[:HAS_CENTRAL_MEMBER]->(n)
         """
         payload = [c.to_dict() for c in summarized_clusters]
-        tx.run(persist_query, summaries=payload).consume()
+        tx.run(
+            persist_query,
+            summaries=payload,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
+        ).consume()
 
         return payload
 
@@ -153,6 +192,8 @@ class MemgraphCommunityService:
         *,
         weight_property: str = "weight",
         min_community_size: int = 2,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Synchronously execute Louvain community detection via MAGE and persist :Community nodes.
 
@@ -164,6 +205,12 @@ class MemgraphCommunityService:
             logger.warning("MemgraphCommunityService: driver is None, returning empty.")
             return []
 
+        scope = self._resolve_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+        if scope is None:
+            logger.warning("MemgraphCommunityService: missing explicit scope; failing closed.")
+            return []
+        eff_tenant, eff_corpus, allow_legacy_null = scope
+
         has_mage = self.check_mage_available()
 
         try:
@@ -173,6 +220,9 @@ class MemgraphCommunityService:
                     has_mage=has_mage,
                     weight_property=weight_property,
                     min_community_size=min_community_size,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
+                    allow_legacy_null=allow_legacy_null,
                 )
                 if payload:
                     logger.info(f"Persisted {len(payload)} :Community nodes to Memgraph.")
@@ -187,12 +237,16 @@ class MemgraphCommunityService:
         *,
         weight_property: str = "weight",
         min_community_size: int = 2,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Async convenience wrapper for compute_and_store_communities."""
         return await asyncio.to_thread(
             self.compute_and_store_communities,
             weight_property=weight_property,
             min_community_size=min_community_size,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
         )
 
     def generate_community_summaries(
@@ -250,19 +304,33 @@ class MemgraphCommunityService:
         query_concepts: list[str],
         *,
         top_k: int = 3,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Retrieve top macro-community summaries matching query concepts."""
         if self.driver is None or not query_concepts:
             return []
 
+        scope = self._resolve_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+        if scope is None:
+            logger.warning("retrieve_community_summaries: missing explicit scope; failing closed.")
+            return []
+        eff_tenant, eff_corpus, allow_legacy_null = scope
+
         clean_concepts = [c.strip() for c in query_concepts if c and c.strip()]
         if not clean_concepts:
             return []
 
-        query = """
+        from services.ontology_exporter import _node_scope_predicate
+
+        n_pred = _node_scope_predicate("n", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        c_pred = _node_scope_predicate("c", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        query = f"""
         MATCH (n:base)
-        WHERE n.entity_id IN $concepts OR n.name IN $concepts
-        MATCH (c:Community {community_id: n.community_id})
+        WHERE (n.entity_id IN $concepts OR n.name IN $concepts)
+          AND {n_pred}
+        MATCH (c:Community {{community_id: n.community_id}})
+        WHERE {c_pred}
         WITH c, count(DISTINCT n) AS matched_concepts, collect(DISTINCT n.name) AS overlap
         RETURN c.community_id AS community_id,
                c.title AS title,
@@ -277,7 +345,13 @@ class MemgraphCommunityService:
         """
         try:
             with self.driver.session() as session:
-                res = session.run(query, concepts=clean_concepts, top_k=top_k)
+                res = session.run(
+                    query,
+                    concepts=clean_concepts,
+                    top_k=top_k,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
+                )
                 return [dict(r) for r in res]
         except Exception as e:
             logger.error(f"retrieve_community_summaries failed: {e}")
@@ -288,10 +362,14 @@ class MemgraphCommunityService:
         query_concepts: list[str],
         *,
         top_k: int = 3,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Async convenience wrapper for retrieve_community_summaries."""
         return await asyncio.to_thread(
             self.retrieve_community_summaries,
             query_concepts,
             top_k=top_k,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
         )

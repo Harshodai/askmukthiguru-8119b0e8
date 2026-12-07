@@ -2,6 +2,7 @@
 Unit tests for QdrantAliasManager.
 """
 
+import hashlib
 import json
 from unittest.mock import MagicMock
 
@@ -9,7 +10,17 @@ import pytest
 from qdrant_client.http import models
 
 import services.qdrant_aliases as _qdrant_aliases_mod
+from services.first_person_release import FirstPersonReleaseError
 from services.qdrant_aliases import QdrantAliasError, QdrantAliasManager
+
+
+def _fake_fp(name: str) -> dict:
+    return {
+        "collection": name,
+        "points": 3,
+        "ids_sha256": hashlib.sha256(f"ids:{name}".encode()).hexdigest(),
+        "points_sha256": hashlib.sha256(f"pts:{name}".encode()).hexdigest(),
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +37,7 @@ def _stub_packet_gate(monkeypatch):
 
     monkeypatch.setattr(release, "verify_promotion_packet", lambda *_a, **_k: None)
     monkeypatch.setattr(
-        QdrantAliasManager, "_target_fingerprint", lambda self, name: {"collection": name}
+        QdrantAliasManager, "_target_fingerprint", lambda self, name: _fake_fp(name)
     )
 
 
@@ -164,8 +175,23 @@ def test_atomic_alias_swap_no_op_when_already_pointing(mock_qdrant_client):
     mock_qdrant_client.update_collection_aliases.assert_not_called()
 
 
-def test_rollback_alias(mock_qdrant_client):
-    manager = QdrantAliasManager(client=mock_qdrant_client)
+def test_rollback_alias(mock_qdrant_client, tmp_path):
+    ledger_path = tmp_path / "ledger.json"
+    ledger_path.write_text(
+        json.dumps(
+            [
+                {
+                    "alias": "spiritual_wisdom",
+                    "from": "spiritual_wisdom_v0",
+                    "to": "spiritual_wisdom_v1",
+                    "at": "t1",
+                    "from_fingerprint": _fake_fp("spiritual_wisdom_v0"),
+                    "to_fingerprint": _fake_fp("spiritual_wisdom_v1"),
+                }
+            ]
+        )
+    )
+    manager = QdrantAliasManager(client=mock_qdrant_client, ledger_path=str(ledger_path))
     manager._swap_alias_unchecked = MagicMock(
         return_value={"status": "success", "rolled_back": True}
     )
@@ -175,6 +201,9 @@ def test_rollback_alias(mock_qdrant_client):
     manager._swap_alias_unchecked.assert_called_once_with(
         alias_name="spiritual_wisdom",
         new_target_collection="spiritual_wisdom_v0",
+        to_fingerprint=_fake_fp("spiritual_wisdom_v0"),
+        expected_current="spiritual_wisdom_v1",
+        check_expected_current=True,
     )
 
 
@@ -229,6 +258,8 @@ def test_atomic_alias_swap_appends_ledger_entry(mock_qdrant_client, tmp_path):
     assert entries[0]["alias"] == "spiritual_wisdom"
     assert entries[0]["from"] == "spiritual_wisdom_v1"
     assert entries[0]["to"] == "spiritual_wisdom_v2"
+    assert entries[0]["from_fingerprint"] == _fake_fp("spiritual_wisdom_v1")
+    assert entries[0]["to_fingerprint"] == _fake_fp("spiritual_wisdom_v2")
     assert "at" in entries[0]
 
 
@@ -251,15 +282,26 @@ def test_rollback_alias_reads_previous_collection_from_ledger(mock_qdrant_client
                     "from": "spiritual_wisdom_v0",
                     "to": "spiritual_wisdom_v1",
                     "at": "t1",
+                    "from_fingerprint": _fake_fp("spiritual_wisdom_v0"),
+                    "to_fingerprint": _fake_fp("spiritual_wisdom_v1"),
                 },
                 {
                     "alias": "spiritual_wisdom",
                     "from": "spiritual_wisdom_v1",
                     "to": "spiritual_wisdom_v2",
                     "at": "t2",
+                    "from_fingerprint": _fake_fp("spiritual_wisdom_v1"),
+                    "to_fingerprint": _fake_fp("spiritual_wisdom_v2"),
                 },
             ]
         )
+    )
+    mock_qdrant_client.get_aliases.return_value = models.CollectionsAliasesResponse(
+        aliases=[
+            models.AliasDescription(
+                alias_name="spiritual_wisdom", collection_name="spiritual_wisdom_v2"
+            )
+        ]
     )
     manager = QdrantAliasManager(client=mock_qdrant_client, ledger_path=str(ledger_path))
     manager._swap_alias_unchecked = MagicMock(return_value={"status": "success"})
@@ -269,7 +311,33 @@ def test_rollback_alias_reads_previous_collection_from_ledger(mock_qdrant_client
     manager._swap_alias_unchecked.assert_called_once_with(
         alias_name="spiritual_wisdom",
         new_target_collection="spiritual_wisdom_v1",
+        to_fingerprint=_fake_fp("spiritual_wisdom_v1"),
+        expected_current="spiritual_wisdom_v2",
+        check_expected_current=True,
     )
+
+
+def test_rollback_alias_refuses_arbitrary_target_without_packet(mock_qdrant_client, tmp_path):
+    ledger_path = tmp_path / "ledger.json"
+    ledger_path.write_text(
+        json.dumps(
+            [
+                {
+                    "alias": "spiritual_wisdom",
+                    "from": "spiritual_wisdom_v0",
+                    "to": "spiritual_wisdom_v1",
+                    "at": "t1",
+                    "from_fingerprint": _fake_fp("spiritual_wisdom_v0"),
+                    "to_fingerprint": _fake_fp("spiritual_wisdom_v1"),
+                }
+            ]
+        )
+    )
+    manager = QdrantAliasManager(client=mock_qdrant_client, ledger_path=str(ledger_path))
+
+    with pytest.raises(FirstPersonReleaseError, match="promotion_packet"):
+        manager.rollback_alias("spiritual_wisdom", "unverified_collection")
+    mock_qdrant_client.update_collection_aliases.assert_not_called()
 
 
 def test_rollback_alias_raises_when_no_ledger_entry_and_no_explicit_target(

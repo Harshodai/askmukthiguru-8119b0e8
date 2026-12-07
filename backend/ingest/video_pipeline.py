@@ -205,6 +205,13 @@ class VideoPipeline:
             # 4. Chunk text
             chunks, chunker_version = self._chunk_text_with_version(cleaned)
             if not chunks:
+                from ingest.quality_gate import arecord_gate_rejections
+
+                await arecord_gate_rejections(
+                    file_path,
+                    "video_pipeline",
+                    [(None, "no_chunks", cleaned[:200])],
+                )
                 return VideoIngestResult(0, duration, cleaned[:200], "no_chunks")
 
             # 5. Per-chunk timing from the ASR segments. Unknown timing stays None:

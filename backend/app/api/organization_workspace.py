@@ -725,4 +725,18 @@ def build_workspace_router(
             raise not_found("Follow-up")
         return row
 
+    @router.delete("/projects/{project_id}/followups/{followup_id}", status_code=204)
+    async def delete_followup(
+        project_id: UUID,
+        followup_id: UUID,
+        _scope: WorkspaceScope = Depends(write_scope),
+        container: Any = Depends(get_container_async),
+    ) -> Response:
+        await project_or_404(get_service(container), project_id)
+        store = get_followup_store(container)
+        deleted = await asyncio.to_thread(store.delete, str(project_id), str(followup_id))
+        if not deleted:
+            raise not_found("Follow-up")
+        return Response(status_code=204, headers=no_store)
+
     return router

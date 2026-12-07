@@ -1330,3 +1330,498 @@ async def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotent
         graph.close()
         qdrant_context.__exit__(None, None, None)
         db.session.close()
+
+
+@pytest.mark.skipif(
+    os.getenv("VERSIONED_EVIDENCE_REPLAY") != "1",
+    reason="Requires the private disposable evidence Compose project",
+)
+def test_enqueue_successor_concurrent_race_supersede_and_memgraph_recovery():
+    """Real Postgres + Memgraph: atomic enqueue race, supersede/claim race, grants/RLS, recovery."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    import jwt
+    from postgrest.exceptions import APIError
+
+    rest_url = "http://editorial-integration-rest:3000"
+    secret = os.environ["CONVERSATION_HISTORY_FIXTURE_SECRET"]
+    db = SyncPostgrestClient(rest_url)
+    graph = GraphDatabase.driver("bolt://memgraph:7687", connection_timeout=5)
+    try:
+        db.table("teacher_registry").upsert(
+            {
+                "tenant_id": TENANT,
+                "teacher_id": "fixture-teacher",
+                "display_name": "Fixture Teacher",
+                "confirming_review_choice": "fixture_teacher",
+                "aliases": ["fixture-teacher"],
+            },
+            on_conflict="tenant_id,teacher_id",
+        ).execute()
+
+        with graph.session() as session:
+            session.run(PROJECTION_CONSTRAINT).consume()
+
+        _, row = _register_reviewed_document(
+            db,
+            "Atomic enqueue race fixture carries valid character bounds.",
+            "enqueue-race",
+            source_identity="enqueue-race-source",
+            source_url="https://example.invalid/enqueue-race",
+        )
+        evidence_id = row["evidence_id"]
+
+        # Drain any prior pending memgraph rows from earlier tests so claim_evidence_delivery
+        # in the race below sees only our test's deliveries.
+        while (
+            prior_rows := db.rpc("claim_evidence_delivery", {"p_store": "memgraph"}).execute().data
+        ):
+            [prior_claim] = prior_rows
+            db.rpc(
+                "complete_evidence_delivery",
+                {"p_id": prior_claim["id"], "p_token": prior_claim["delivery_token"]},
+            ).execute()
+
+        # Re-insert a fresh memgraph delivery that fails 3 times -> dead_letter, after leaving
+        # a withheld Memgraph projection on that ID to prove the strict delivery-ID fence requires
+        # a strictly higher successor ID.
+        [dead_row] = (
+            db.table("corpus_sync_outbox")
+            .insert(
+                {
+                    "event_type": "upsert_evidence",
+                    "source_id": "enqueue-race-source",
+                    "evidence_id": evidence_id,
+                    "target_store": "memgraph",
+                    "release_id": row["release_id"],
+                }
+            )
+            .execute()
+            .data
+        )
+        dead_id = dead_row["id"]
+
+        # 1. Verify grants & RLS for anon and authenticated vs service_role.
+        for role in ("anon", "authenticated"):
+            token = jwt.encode(
+                {"role": role, "sub": "81818181-1111-4111-8111-111111111111"},
+                secret,
+                algorithm="HS256",
+            )
+            role_db = SyncPostgrestClient(rest_url, headers={"Authorization": f"Bearer {token}"})
+            try:
+                for fn, params in (
+                    ("enqueue_evidence_delivery_successor", {"p_dead_id": dead_id}),
+                    (
+                        "supersede_evidence_delivery",
+                        {
+                            "p_dead_id": dead_id,
+                            "p_successor_id": dead_id + 1,
+                            "p_actor": "attacker",
+                            "p_reason": "bypass",
+                        },
+                    ),
+                    ("claim_evidence_delivery", {"p_store": "memgraph"}),
+                ):
+                    with pytest.raises(APIError, match="permission denied"):
+                        role_db.rpc(fn, params).execute()
+                for tbl in ("corpus_sync_outbox", "evidence_delivery_supersessions"):
+                    with pytest.raises(APIError, match="permission denied"):
+                        role_db.table(tbl).select("*").execute()
+            finally:
+                role_db.session.close()
+
+        # Non-dead-letter delivery cannot have a successor enqueued (P0001).
+        with pytest.raises(APIError, match="dead-lettered"):
+            EvidenceGovernanceStore(db).enqueue_successor(dead_id)
+
+        # Simulate a withheld projection on dead_id, then 3 failed attempts -> dead_letter.
+        import json
+
+        projection_key = hashlib.sha256(
+            json.dumps([TENANT, evidence_id, row["release_id"]]).encode("utf-8")
+        ).hexdigest()
+        with graph.session() as session:
+            session.run(
+                "MERGE (p:GovernedEvidenceProjection {projection_key: $pkey}) "
+                "REMOVE p:TUTeachingUnit "
+                "SET p.evidence_id=$eid, p.tenant_id=$tenant, p.corpus_id=$corpus, "
+                "p.release_id=$rid, p.source_id=$sid, p.delivery_id=$did, "
+                "p.release_status=NULL, p.start_char=NULL, p.end_char=NULL",
+                pkey=projection_key,
+                eid=evidence_id,
+                tenant=TENANT,
+                corpus=CORPUS,
+                rid=row["release_id"],
+                sid="enqueue-race-source",
+                did=dead_id,
+            ).consume()
+
+        projector = GovernedMemgraphProjection(db, graph)
+        for attempt in range(3):
+            [claimed] = db.rpc("claim_evidence_delivery", {"p_store": "memgraph"}).execute().data
+            assert claimed["id"] == dead_id
+            if attempt == 2:
+                # Re-applying the same ID while holding its real lease token is refused by
+                # Memgraph's strict < delivery_id fence because the projection was withheld.
+                with pytest.raises(ValueError, match="withheld projection"):
+                    projector.apply(claimed)
+            assert (
+                db.rpc(
+                    "fail_evidence_delivery",
+                    {
+                        "p_id": claimed["id"],
+                        "p_token": claimed["delivery_token"],
+                        "p_error": f"WithheldProjectionError#{attempt + 1}",
+                    },
+                )
+                .execute()
+                .data
+                is True
+            )
+
+        [dead_check] = (
+            db.table("corpus_sync_outbox")
+            .select("status,retry_count")
+            .eq("id", dead_id)
+            .execute()
+            .data
+        )
+        assert dead_check["status"] == "dead_letter" and dead_check["retry_count"] == 3
+
+        # 2. Race 4 concurrent enqueue_successor calls against the same dead letter.
+        #    FOR UPDATE + idempotent check ensures ONLY ONE thread inserts and receives the row.
+        enqueue_barrier = Barrier(4)
+
+        def _race_enqueue(idx: int):
+            worker_db = SyncPostgrestClient(rest_url)
+            try:
+                enqueue_barrier.wait(timeout=10)
+                return EvidenceGovernanceStore(worker_db).enqueue_successor(
+                    dead_id, actor=f"ops-{idx}@example.test"
+                )
+            finally:
+                worker_db.session.close()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            race_results = list(pool.map(_race_enqueue, range(4)))
+
+        # Every caller gets the same single successor (losers get the linked row back); the
+        # one-row DB assertion below proves only one call actually inserted.
+        assert all(len(res) == 1 for res in race_results), race_results
+        assert len({res[0]["id"] for res in race_results}) == 1
+        succ = race_results[0][0]
+        succ_id = succ["id"]
+        assert (
+            succ_id > dead_id and succ["target_store"] == "memgraph" and succ["status"] == "pending"
+        )
+
+        # Confirm DB has exactly one pending successor row for dead_id's evidence after dead_id.
+        pending_after = (
+            db.table("corpus_sync_outbox")
+            .select("id,status,target_store")
+            .eq("evidence_id", evidence_id)
+            .eq("target_store", "memgraph")
+            .gt("id", dead_id)
+            .execute()
+            .data
+        )
+        assert pending_after == [{"id": succ_id, "status": "pending", "target_store": "memgraph"}]
+
+        # While dead_id stands, claim_evidence_delivery cannot claim succ_id.
+        assert db.rpc("claim_evidence_delivery", {"p_store": "memgraph"}).execute().data == []
+
+        # 3. Race supersede_evidence_delivery against concurrent claim_evidence_delivery workers.
+        race_barrier = Barrier(3)
+
+        def _run_supersede():
+            s_db = SyncPostgrestClient(rest_url)
+            try:
+                race_barrier.wait(timeout=10)
+                return EvidenceGovernanceStore(s_db).supersede(
+                    dead_id,
+                    succ_id,
+                    actor="operator@example.test",
+                    reason="recovered after withheld projection",
+                )
+            finally:
+                s_db.session.close()
+
+        def _run_claim():
+            c_db = SyncPostgrestClient(rest_url)
+            try:
+                race_barrier.wait(timeout=10)
+                return c_db.rpc("claim_evidence_delivery", {"p_store": "memgraph"}).execute().data
+            finally:
+                c_db.session.close()
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_sup = pool.submit(_run_supersede)
+            f_c1 = pool.submit(_run_claim)
+            f_c2 = pool.submit(_run_claim)
+            assert f_sup.result() is True
+            claims = [c for c in (f_c1.result(), f_c2.result()) if c]
+
+        # At most one worker could claim succ_id during the race; if neither claimed it before
+        # supersede committed, claim it now.
+        assert len(claims) <= 1
+        if claims:
+            assert len(claims[0]) == 1 and claims[0][0]["id"] == succ_id
+            delivery = claims[0][0]
+        else:
+            [delivery] = db.rpc("claim_evidence_delivery", {"p_store": "memgraph"}).execute().data
+            assert delivery["id"] == succ_id
+
+        # Duplicate supersede or enqueue after supersession is refused (P0001).
+        with pytest.raises(APIError, match="dead-lettered"):
+            EvidenceGovernanceStore(db).enqueue_successor(dead_id)
+        with pytest.raises(APIError, match="dead-lettered"):
+            EvidenceGovernanceStore(db).supersede(
+                dead_id, succ_id, actor="operator@example.test", reason="duplicate"
+            )
+
+        # 4. Complete the real Memgraph projection on the successor delivery and verify active state.
+        projector.apply(delivery)
+        assert (
+            db.rpc(
+                "complete_evidence_delivery",
+                {"p_id": delivery["id"], "p_token": delivery["delivery_token"]},
+            )
+            .execute()
+            .data
+            is True
+        )
+        with graph.session() as session:
+            node = session.run(
+                "MATCH (p:GovernedEvidenceProjection {evidence_id: $eid}) "
+                "RETURN labels(p) AS labels, p.release_status AS status, "
+                "p.delivery_id AS delivery_id, p.start_char AS start_char, p.end_char AS end_char",
+                eid=evidence_id,
+            ).single()
+            assert "TUTeachingUnit" in node["labels"]
+            assert node["status"] == "active"
+            assert node["delivery_id"] == succ_id
+            assert node["start_char"] == 0 and node["end_char"] > 0
+    finally:
+        graph.close()
+        db.session.close()
+
+
+@pytest.mark.skipif(
+    os.getenv("VERSIONED_EVIDENCE_REPLAY") != "1",
+    reason="Requires the private disposable evidence Compose project",
+)
+def test_enqueue_successor_link_ordering_leases_and_role_grants():
+    """Real Postgres/PostgREST (no Memgraph): link durability, lease races, ordering, grants.
+
+    Synthetic: deliveries are dead-lettered by driving claim/fail three times, and the delivery
+    handler is a no-op (the real Memgraph delivery is proven by the sibling race test).
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    import jwt
+    from postgrest.exceptions import APIError
+
+    rest_url = "http://editorial-integration-rest:3000"
+    secret = os.environ["CONVERSATION_HISTORY_FIXTURE_SECRET"]
+    # Why: PGRST_DB_ANON_ROLE is service_role, but an explicit service_role JWT proves the
+    # RPC works for the role the backend really presents, not just the anonymous default.
+    token = jwt.encode(
+        {"role": "service_role", "sub": "81818181-2222-4222-8222-222222222222"},
+        secret,
+        algorithm="HS256",
+    )
+    db = SyncPostgrestClient(rest_url, headers={"Authorization": f"Bearer {token}"})
+    store = EvidenceGovernanceStore(db)
+    try:
+        db.table("teacher_registry").upsert(
+            {
+                "tenant_id": TENANT,
+                "teacher_id": "fixture-teacher",
+                "display_name": "Fixture Teacher",
+                "confirming_review_choice": "fixture_teacher",
+                "aliases": ["fixture-teacher"],
+            },
+            on_conflict="tenant_id,teacher_id",
+        ).execute()
+        _, row = _register_reviewed_document(
+            db,
+            "Successor link fixture carries valid character bounds.",
+            "enqueue-link",
+            source_identity="enqueue-link-source",
+            source_url="https://example.invalid/enqueue-link",
+        )
+        store_name = "okf"
+        while prior := db.rpc("claim_evidence_delivery", {"p_store": store_name}).execute().data:
+            db.rpc(
+                "complete_evidence_delivery",
+                {"p_id": prior[0]["id"], "p_token": prior[0]["delivery_token"]},
+            ).execute()
+
+        def _insert(source_id: str) -> int:
+            [r] = (
+                db.table("corpus_sync_outbox")
+                .insert(
+                    {
+                        "event_type": "upsert_evidence",
+                        "source_id": source_id,
+                        "evidence_id": row["evidence_id"],
+                        "target_store": store_name,
+                        "release_id": row["release_id"],
+                    }
+                )
+                .execute()
+                .data
+            )
+            return r["id"]
+
+        dead_id = _insert("enqueue-link-source")
+        for _ in range(3):
+            [claimed] = db.rpc("claim_evidence_delivery", {"p_store": store_name}).execute().data
+            assert claimed["id"] == dead_id
+            db.rpc(
+                "fail_evidence_delivery",
+                {"p_id": dead_id, "p_token": claimed["delivery_token"], "p_error": "boom"},
+            ).execute()
+        # A row for the SAME source queued behind the dead letter: ordering must hold it back.
+        behind_id = _insert("enqueue-link-source")
+
+        # Concurrent enqueue: exactly one inserter, one link row, store-scoped (okf only).
+        barrier = Barrier(4)
+
+        def _enqueue(i: int):
+            c = SyncPostgrestClient(rest_url, headers={"Authorization": f"Bearer {token}"})
+            try:
+                barrier.wait(timeout=10)
+                return EvidenceGovernanceStore(c).enqueue_successor(dead_id, actor=f"op{i}@x.test")
+            finally:
+                c.session.close()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(_enqueue, range(4)))
+        assert all(len(r) == 1 for r in results) and len({r[0]["id"] for r in results}) == 1
+        succ_id = results[0][0]["id"]
+        assert succ_id > behind_id > dead_id and results[0][0]["target_store"] == store_name
+        links = db.table("evidence_delivery_successor_links").select("*").execute().data
+        mine = [link for link in links if link["dead_id"] == dead_id]
+        assert [link["successor_id"] for link in mine] == [succ_id]
+        assert mine[0]["actor"].endswith("@x.test")
+        # Sequential retry is idempotent: returns the SAME successor (so the operator can supersede
+        # with it), inserts nothing: link and outbox row counts unchanged.
+        outbox_before = len(db.table("corpus_sync_outbox").select("id").execute().data)
+        assert [r["id"] for r in store.enqueue_successor(dead_id)] == [succ_id]
+        assert len(db.table("corpus_sync_outbox").select("id").execute().data) == outbox_before
+        assert len(db.table("evidence_delivery_successor_links").select("*").execute().data) == len(
+            links
+        )
+
+        # Supersede ordering: lower/equal successor and an already-linked-but-wrong direction fail.
+        for bad_dead, bad_succ in ((succ_id, dead_id), (dead_id, dead_id)):
+            with pytest.raises(APIError, match="strictly higher"):
+                store.supersede(bad_dead, bad_succ, actor="op@x.test", reason="bad order")
+
+        # Two claimers while the dead letter stands: neither may get a later row of that source.
+        def _claim():
+            c = SyncPostgrestClient(rest_url, headers={"Authorization": f"Bearer {token}"})
+            try:
+                return c.rpc("claim_evidence_delivery", {"p_store": store_name}).execute().data
+            finally:
+                c.session.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert [f for f in [pool.submit(_claim), pool.submit(_claim)] if f.result()] == []
+
+        assert store.supersede(dead_id, behind_id, actor="op@x.test", reason="retire") is True
+        # Two claimers after supersede: exactly one lease on the lowest eligible row, never both.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            got = [r for r in pool.map(lambda _: _claim(), range(2)) if r]
+        assert len(got) == 1 and got[0][0]["id"] == behind_id
+        # Per-source ordering: succ_id waits while behind_id is leased.
+        assert _claim() == []
+        db.rpc(
+            "complete_evidence_delivery",
+            {"p_id": behind_id, "p_token": got[0][0]["delivery_token"]},
+        ).execute()
+        [final] = _claim()
+        assert final["id"] == succ_id
+        assert (
+            db.rpc(
+                "complete_evidence_delivery",
+                {"p_id": succ_id, "p_token": final["delivery_token"]},
+            )
+            .execute()
+            .data
+            is True
+        )
+        # After supersession the dead letter refuses further enqueue as a refusal (P0001).
+        with pytest.raises(APIError, match="dead-lettered") as refused:
+            store.enqueue_successor(dead_id)
+        assert refused.value.code == "P0001"
+
+        # A dead letter whose release was withdrawn must not get an upsert successor (P0001).
+        _, wrow = _register_reviewed_document(
+            db,
+            "Withdrawn release fixture carries valid character bounds.",
+            "enqueue-withdrawn",
+            source_identity="enqueue-withdrawn-source",
+            source_url="https://example.invalid/enqueue-withdrawn",
+        )
+        [wdead] = (
+            db.table("corpus_sync_outbox")
+            .insert(
+                {
+                    "event_type": "upsert_evidence",
+                    "source_id": "enqueue-withdrawn-source",
+                    "evidence_id": wrow["evidence_id"],
+                    "target_store": store_name,
+                    "release_id": wrow["release_id"],
+                    "status": "dead_letter",
+                    "retry_count": 3,
+                }
+            )
+            .execute()
+            .data
+        )
+        store.withdraw(wrow["release_id"], "test withdrawal")
+        with pytest.raises(APIError, match="withdrawn") as withdrawn:
+            store.enqueue_successor(wdead["id"])
+        assert withdrawn.value.code == "P0001"
+        assert not [
+            link
+            for link in db.table("evidence_delivery_successor_links").select("*").execute().data
+            if link["dead_id"] == wdead["id"]
+        ]
+
+        # Append-only: service_role may SELECT/INSERT via the RPC but not rewrite the link.
+        for op in (
+            lambda: (
+                db.table("evidence_delivery_successor_links")
+                .delete()
+                .eq("dead_id", dead_id)
+                .execute()
+            ),
+            lambda: (
+                db.table("evidence_delivery_successor_links")
+                .update({"actor": "forged"})
+                .eq("dead_id", dead_id)
+                .execute()
+            ),
+        ):
+            with pytest.raises(APIError, match="permission denied"):
+                op()
+        for role in ("anon", "authenticated"):
+            tok = jwt.encode(
+                {"role": role, "sub": "81818181-1111-4111-8111-111111111111"},
+                secret,
+                algorithm="HS256",
+            )
+            role_db = SyncPostgrestClient(rest_url, headers={"Authorization": f"Bearer {tok}"})
+            try:
+                with pytest.raises(APIError, match="permission denied"):
+                    role_db.table("evidence_delivery_successor_links").select("*").execute()
+            finally:
+                role_db.session.close()
+    finally:
+        db.session.close()

@@ -1416,6 +1416,14 @@ class ContextualReingestEngine:
 
         _keep, _rejected = select_clean(contextual_chunks)
         if _rejected:
+            # X40 / row 26.4.5: persist rejected chunks before dropping (raises if ledger is down).
+            from ingest.quality_gate import arecord_gate_rejections
+
+            await arecord_gate_rejections(
+                source_url,
+                "contextual_reingest",
+                [(i, art, prev) for i, art, prev in _rejected],
+            )
             logger.warning(
                 "Contextual re-ingest: dropped %d/%d chunks from %s failing the "
                 "quality gate. First: %r in %r",

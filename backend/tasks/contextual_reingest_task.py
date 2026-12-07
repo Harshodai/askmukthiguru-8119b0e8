@@ -43,7 +43,7 @@ class AsyncTask(Task):
     retry_kwargs={"max_retries": 2},
     retry_backoff=True,
     retry_jitter=True,
-    queue="ingestion",
+    queue="ingest_untrusted",
 )
 def contextual_reingest(
     self,
@@ -89,7 +89,7 @@ def contextual_reingest(
 @celery_app.task(
     base=AsyncTask,
     bind=True,
-    queue="ingestion",
+    queue="ingest_untrusted",
 )
 def contextual_reingest_dry_run(
     self,

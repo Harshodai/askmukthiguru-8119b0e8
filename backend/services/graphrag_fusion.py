@@ -378,7 +378,7 @@ class GraphRAGFusion:
 # ---------------------------------------------------------------------------
 
 
-async def wire_example():
+async def wire_example(*, tenant_id: Optional[str] = None, corpus_id: Optional[str] = None):
     """Wire GraphRAGFusion to the repo's real Qdrant, Neo4j, and embedder."""
 
     async def vector_search(q: str, k: int):
@@ -411,10 +411,34 @@ async def wire_example():
         return [c.uri for c in SEED_CONCEPTS if any(w in ql for w in c.label.lower().split())]
 
     async def traverse_graph(uris: list[str], max_hops: int):
+        from app.config import settings
         from app.dependencies import get_container
+        from services.ontology_exporter import (
+            _edge_scope_predicate,
+            _node_scope_predicate,
+            _resolve_graph_scope,
+        )
 
-        cypher = """
-        MATCH path = (c:Concept {uri: $uri})-[r*1..$hops]-(n)
+        resolved = _resolve_graph_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+        if resolved is None:
+            return []
+        eff_tenant, eff_corpus, allow_legacy_null = resolved
+        if eff_corpus is None:
+            eff_corpus = (
+                getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+            ).strip()
+
+        node_pred = _node_scope_predicate(
+            "node", has_corpus=True, allow_legacy_null=allow_legacy_null
+        )
+        rel_pred = _edge_scope_predicate(
+            "rel", has_corpus=True, allow_legacy_null=allow_legacy_null
+        )
+        hops = min(max(int(max_hops), 1), MAX_HOPS)
+        cypher = f"""
+        MATCH path = (c:Concept {{uri: $uri}})-[r*1..{hops}]-(n)
+        WHERE ALL(node IN nodes(path) WHERE {node_pred})
+          AND ALL(rel IN relationships(path) WHERE {rel_pred})
         RETURN n.text AS text, n.uri AS uri, type(last(relationships(path))) AS relation,
                length(path) AS hop, n.source AS source
         LIMIT 40
@@ -427,7 +451,14 @@ async def wire_example():
 
             def _run(u=u):
                 with driver.session() as session:
-                    return list(session.run(cypher, {"uri": u, "hops": max_hops}))
+                    return list(
+                        session.run(
+                            cypher,
+                            uri=u,
+                            tenant_id=eff_tenant,
+                            corpus_id=eff_corpus,
+                        )
+                    )
 
             records = await asyncio.to_thread(_run)
             for record in records:

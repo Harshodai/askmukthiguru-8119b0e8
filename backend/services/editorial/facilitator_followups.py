@@ -107,6 +107,42 @@ class InMemoryFollowupStore:
             row["completed_at"] = _now() if status == "done" else None
             return self._public(row)
 
+    def delete(self, project_id: str, followup_id: str) -> bool:
+        with self._lock:
+            row = self._rows.get(followup_id)
+            if (
+                not row
+                or row["tenant_id"] != TenantContext.get()
+                or row["project_id"] != project_id
+            ):
+                return False
+            del self._rows[followup_id]
+            return True
+
+    def delete_for_project(self, project_id: str) -> int:
+        tenant = TenantContext.get()
+        with self._lock:
+            to_delete = [
+                fid
+                for fid, r in self._rows.items()
+                if r["tenant_id"] == tenant and r["project_id"] == project_id
+            ]
+            for fid in to_delete:
+                del self._rows[fid]
+            return len(to_delete)
+
+    def erase_by_actor(self, actor_id: str, *, all_tenants: bool = False) -> int:
+        tenant = TenantContext.get()
+        with self._lock:
+            to_delete = [
+                fid
+                for fid, r in self._rows.items()
+                if r["created_by"] == actor_id and (all_tenants or r["tenant_id"] == tenant)
+            ]
+            for fid in to_delete:
+                del self._rows[fid]
+            return len(to_delete)
+
 
 class SupabaseFollowupStore:
     """PostgREST store; every statement filters on the active tenant AND the project."""
@@ -193,3 +229,26 @@ class SupabaseFollowupStore:
             .eq("id", followup_id)
         )
         return self._public(rows[0]) if rows else None
+
+    def delete(self, project_id: str, followup_id: str) -> bool:
+        rows = self._run(
+            self._table()
+            .delete()
+            .eq("tenant_id", TenantContext.get())
+            .eq("project_id", project_id)
+            .eq("id", followup_id)
+        )
+        return bool(rows)
+
+    def delete_for_project(self, project_id: str) -> int:
+        rows = self._run(
+            self._table().delete().eq("tenant_id", TenantContext.get()).eq("project_id", project_id)
+        )
+        return len(rows)
+
+    def erase_by_actor(self, actor_id: str, *, all_tenants: bool = False) -> int:
+        query = self._table().delete().eq("created_by", actor_id)
+        if not all_tenants:
+            query = query.eq("tenant_id", TenantContext.get())
+        rows = self._run(query)
+        return len(rows)

@@ -1,0 +1,5 @@
+# Lane 3 - alias rollback binding (Astra finding 3)
+Changed: backend/services/qdrant_aliases.py (ledger-bound rollback: alias must equal ledger head, target must be the IMMEDIATE predecessor with matching fingerprint, else verified packet; `_swap_alias_unchecked` gains CAS `check_expected_current`), backend/services/first_person_release.py (verify_promotion_packet rejects None/blank/non-path), tests: test_promotion_packet_gate.py, test_qdrant_aliases.py, integration/test_alias_rollback_disposable.py (new). reindex_corpus.py unchanged (already uses atomic_alias_swap with packet; mirrors identical). No migration: existing JSON alias ledger (written at every swap, with fingerprints) is the record.
+Evidence: 35 unit tests pass; disposable real Qdrant v1.20.0 test (port 16333, torn down) 1 passed.
+Residual: Qdrant has no server-side CAS; re-read before update leaves a microsecond race. Ledger is a local JSON file, not a DB.
+Runbook: docs/runbooks/restore-snapshot.md (new section 'Rolling back the alias')

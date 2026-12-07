@@ -3,87 +3,139 @@
 Tests atomic cross-store revocation across Qdrant, Redis, Supabase, and audit logs.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from services.corpus_takedown import CorpusTakedownEngine
 
 
 class DummyPoint:
-    def __init__(self, point_id):
+    def __init__(self, point_id, payload=None):
         self.id = point_id
+        self.payload = payload
+
+
+class FakeRedis:
+    """Minimal real-semantics Redis: SCAN honours match, DELETE really deletes."""
+
+    def __init__(self, data):
+        self.data = dict(data)
+
+    def scan(self, cursor=0, match="*", count=100):
+        import fnmatch
+
+        return 0, [k for k in self.data if fnmatch.fnmatch(k, match)]
+
+    def get(self, key):
+        v = self.data.get(key)
+        return v if isinstance(v, str) else None
+
+    def sismember(self, key, member):
+        return isinstance(self.data.get(key), set) and member in self.data[key]
+
+    def srem(self, key, member):
+        self.data[key].discard(member)
+
+    def delete(self, *keys):
+        for k in keys:
+            self.data.pop(k, None)
+
+    def exists(self, *keys):
+        return sum(1 for k in keys if k in self.data)
+
+
+class FakeSupabase:
+    """message_citations table fake: select/in_/order/range/update chain over rows."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self._ids = None
+        self._update = None
+
+    def table(self, _name):
+        return self
+
+    def select(self, *_a):
+        self._update = None
+        return self
+
+    def update(self, values):
+        self._update = values
+        return self
+
+    def in_(self, col, values):
+        self._col, self._ids = col, list(values)
+        return self
+
+    def order(self, *_a):
+        return self
+
+    def range(self, a, b):
+        self._range = (a, b)
+        return self
+
+    def execute(self):
+        hit = [r for r in self.rows if r[self._col] in self._ids]
+        if self._update:
+            for r in hit:
+                r.update(self._update)
+        return SimpleNamespace(data=[dict(r) for r in hit])
+
+
+def _qdrant(points):
+    q = MagicMock()
+    q.retrieve.side_effect = lambda collection_name=None, ids=None, **_: [
+        DummyPoint(i, points[i]) for i in ids
+    ]
+    q.scroll.return_value = ([DummyPoint(i) for i in points], None)
+    return q
+
+
+_Q = ("c1",)  # explicit collections: alias discovery has its own disposable test
 
 
 def test_takedown_dry_run(tmp_path):
     """Dry run should find matching points and keys without mutating any store."""
-    mock_qdrant = MagicMock()
-    mock_qdrant.retrieve.return_value = [DummyPoint("point-uuid-1")]
-    mock_qdrant.scroll.return_value = ([DummyPoint("point-uuid-2")], None)
-
-    mock_redis = MagicMock()
-    mock_redis.scan.side_effect = [(0, ["mukthiguru:cache:item1"]), (0, [])]
-    mock_redis.get.return_value = '{"answer": "video_test_123"}'
-
+    mock_qdrant = _qdrant({"point-uuid-2": {}})
+    fake_redis = FakeRedis({"mukthiguru:cache:item1": '{"answer": "video_test_123"}'})
     audit_file = tmp_path / "takedown.jsonl"
     engine = CorpusTakedownEngine(
         qdrant_client=mock_qdrant,
-        redis_client=mock_redis,
+        redis_client=fake_redis,
+        supabase_client=FakeSupabase([]),
         audit_log_path=audit_file,
     )
 
-    report = engine.takedown("video_test_123", "owner legal request", dry_run=True)
+    report = engine.takedown("video_test_123", "owner legal request", dry_run=True, collections=_Q)
 
     assert report["dry_run"] is True
-    assert report["qdrant"]["matched_points"] > 0
+    assert report["qdrant"]["matched_points"] == 1
     assert report["qdrant"]["quarantined_points"] == 0
     assert mock_qdrant.set_payload.call_count == 0
-
     assert report["redis"]["flushed_keys"] == 1
-    assert mock_redis.delete.call_count == 0
+    assert "mukthiguru:cache:item1" in fake_redis.data
     assert not audit_file.exists()
 
 
 def test_takedown_apply(tmp_path):
-    """Apply mode should mutate Qdrant payloads, delete Redis keys, and write audit trail."""
-    mock_qdrant = MagicMock()
-    mock_qdrant.retrieve.return_value = []
-    mock_qdrant.scroll.side_effect = [
-        ([DummyPoint("p1"), DummyPoint("p2")], None),
-        ([], None),
-        ([], None),
-        ([], None),
-        ([], None),
-        ([], None),
-        ([], None),
-        ([], None),
+    """Apply mode mutates every store, verifies readback, and writes the receipt."""
+    quarantined = {"quality_status": "quarantined", "rights_status": "revoked"}
+    mock_qdrant = _qdrant({"p1": quarantined, "p2": quarantined})
+    fake_redis = FakeRedis({"mukthiguru:cache:hit": "Teaching quote from video_test_456"})
+    rows = [
+        {"id": 101, "video_id": "video_test_456", "withdrawn_by_source": False},
+        {"id": 102, "video_id": "video_test_456", "withdrawn_by_source": False},
     ]
-
-    mock_redis = MagicMock()
-    mock_redis.scan.side_effect = [(0, ["mukthiguru:cache:hit"]), (0, [])]
-    mock_redis.get.return_value = "Teaching quote from video_test_456"
-
-    mock_supabase = MagicMock()
-    table_mock = MagicMock()
-    select_mock = MagicMock()
-    in_mock = MagicMock()
-    execute_mock = MagicMock()
-    execute_mock.data = [{"id": 101}, {"id": 102}]
-    in_mock.execute.return_value = execute_mock
-    # message_citations lookup is select().in_('video_id', ...).execute()
-    select_mock.in_.return_value = in_mock
-    table_mock.select.return_value = select_mock
-    mock_supabase.table.return_value = table_mock
-
     audit_file = tmp_path / "audit" / "takedown.jsonl"
     engine = CorpusTakedownEngine(
         qdrant_client=mock_qdrant,
-        redis_client=mock_redis,
-        supabase_client=mock_supabase,
+        redis_client=fake_redis,
+        supabase_client=FakeSupabase(rows),
         audit_log_path=audit_file,
     )
 
-    report = engine.takedown("video_test_456", "copyright claim", dry_run=False)
+    report = engine.takedown("video_test_456", "copyright claim", collections=_Q)
 
-    assert report["dry_run"] is False
     assert report["success"] is True
     assert report["qdrant"]["quarantined_points"] == 2
     mock_qdrant.set_payload.assert_called_once()
@@ -91,10 +143,132 @@ def test_takedown_apply(tmp_path):
     assert payload_written["quality_status"] == "quarantined"
     assert payload_written["rights_status"] == "revoked"
     assert "copyright claim" in payload_written["quarantine_reason"]
-
     assert report["redis"]["flushed_keys"] == 1
-    mock_redis.delete.assert_called_once_with("mukthiguru:cache:hit")
-
+    assert "mukthiguru:cache:hit" not in fake_redis.data
+    assert all(r["withdrawn_by_source"] for r in rows)
     assert report["audit_persisted"] is True
-    assert audit_file.exists()
     assert "video_test_456" in audit_file.read_text()
+
+
+class FilteringQdrant:
+    """Qdrant fake whose scroll really applies must-conditions to stored payloads."""
+
+    def __init__(self, store):
+        self.store = store  # id -> payload
+
+    def scroll(self, collection_name, scroll_filter, limit, offset, **_):
+        conds = [(c.key, c.match.value) for c in scroll_filter.must]
+        hit = [DummyPoint(i) for i, p in self.store.items() if all(p.get(k) == v for k, v in conds)]
+        return hit, None
+
+    def retrieve(self, collection_name=None, ids=None, **_):
+        return [DummyPoint(i, self.store[i]) for i in ids]
+
+    def set_payload(self, collection_name, payload, points, wait):
+        for i in points:
+            self.store[i].update(payload)
+
+
+def _fp_engine(tmp_path, store):
+    return CorpusTakedownEngine(
+        qdrant_client=FilteringQdrant(store),
+        redis_client=FakeRedis({}),
+        supabase_client=FakeSupabase([]),
+        audit_log_path=tmp_path / "a.jsonl",
+    )
+
+
+def test_frozen_legacy_collection_without_scope_payload_is_taken_down(tmp_path):
+    """FP points carry no tenant/corpus fields; default scope must still quarantine them."""
+    store = {"p1": {"video_id": "vidX"}, "p2": {"video_id": "vidX"}}
+    engine = _fp_engine(tmp_path, store)
+    report = engine.takedown(
+        "vidX",
+        "legal",
+        collections=("first_person_v13_shadow",),
+        tenant_id="oneness",
+        corpus_id="askmukthiguru",
+    )
+    assert report["success"] is True
+    assert report["qdrant"]["matched_by_collection"] == {"first_person_v13_shadow": 2}
+    assert all(p["quality_status"] == "quarantined" for p in store.values())
+
+
+def test_frozen_legacy_collection_refuses_other_scope(tmp_path):
+    store = {"p1": {"video_id": "vidX"}}
+    engine = _fp_engine(tmp_path, store)
+    report = engine.takedown(
+        "vidX",
+        "legal",
+        collections=("first_person_v13_shadow",),
+        tenant_id="other-tenant",
+        corpus_id="other-corpus",
+    )
+    assert report["success"] is False
+    assert "quality_status" not in store["p1"]
+
+
+def test_citation_rows_with_unknown_scope_are_withdrawn(tmp_path):
+    rows = [
+        {
+            "id": 1,
+            "video_id": "vidX",
+            "message_id": None,
+            "span_id": None,
+            "withdrawn_by_source": False,
+        }
+    ]
+    engine = CorpusTakedownEngine(
+        qdrant_client=FilteringQdrant({}),
+        redis_client=FakeRedis({}),
+        supabase_client=FakeSupabase(rows),
+        audit_log_path=tmp_path / "a.jsonl",
+    )
+    report = engine.takedown(
+        "vidX", "legal", collections=("c1",), tenant_id="oneness", corpus_id="askmukthiguru"
+    )
+    assert report["database"]["marked_withdrawn"] == 1
+    assert rows[0]["withdrawn_by_source"] is True
+
+
+class _AutoQdrant(FilteringQdrant):
+    """Adds the alias/collection listing used by auto-resolution."""
+
+    def get_collections(self):
+        return SimpleNamespace(
+            collections=[
+                SimpleNamespace(name="first_person_v13_shadow"),
+                SimpleNamespace(name="chat_search"),
+            ]
+        )
+
+
+def test_auto_resolved_frozen_collection_is_skipped_for_foreign_scope(tmp_path, monkeypatch):
+    from app.config import settings
+    from services import qdrant_aliases
+
+    monkeypatch.setattr(settings, "first_person_collection", "first_person_v13_shadow")
+    monkeypatch.setattr(
+        qdrant_aliases.QdrantAliasManager, "list_aliases", lambda self: {}, raising=True
+    )
+    store = {"p1": {"video_id": "vidX", "tenant_id": "t2", "corpus_id": "c2"}}
+    engine = CorpusTakedownEngine(
+        qdrant_client=_AutoQdrant(store),
+        redis_client=FakeRedis({}),
+        supabase_client=FakeSupabase([]),
+        audit_log_path=tmp_path / "a.jsonl",
+    )
+    report = engine.takedown("vidX", "legal", tenant_id="t2", corpus_id="c2")
+    skipped = [x["collection"] for x in report["qdrant"]["skipped_frozen"]]
+    assert "first_person_v13_shadow" in skipped
+    assert report["success"] is True
+    assert store["p1"]["quality_status"] == "quarantined"
+
+
+def test_explicit_frozen_collection_with_foreign_scope_still_refuses(tmp_path):
+    store = {"p1": {"video_id": "vidX"}}
+    report = _fp_engine(tmp_path, store).takedown(
+        "vidX", "legal", collections=("first_person_v13_shadow",), tenant_id="t2", corpus_id="c2"
+    )
+    assert report["success"] is False
+    assert report["qdrant"]["skipped_frozen"] == []

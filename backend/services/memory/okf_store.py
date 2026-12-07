@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,6 +79,18 @@ NON_CONCEPT_FILENAMES = frozenset(
 # graceful means *excluded from the answer path*, not silently injected.
 DOCTRINE_TYPES = frozenset({"teaching", "practice", "glossary", "qa", "reflection"})
 
+_OFFSET_FIELDS = ("start_ms", "end_ms", "word_start", "word_end", "char_start", "char_end")
+
+
+def _optional_offset(value: Any) -> Optional[int]:
+    """Return a non-negative integer offset when explicitly present, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    ival = int(value)
+    return ival if ival >= 0 else None
+
 
 @dataclass(frozen=True)
 class OKFEntry:
@@ -135,6 +148,30 @@ class OKFEntry:
     @property
     def corpus_id(self) -> str:
         return str(self.meta.get("corpus_id") or settings.default_corpus_id).strip()
+
+    @property
+    def start_ms(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("start_ms"))
+
+    @property
+    def end_ms(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("end_ms"))
+
+    @property
+    def word_start(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("word_start"))
+
+    @property
+    def word_end(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("word_end"))
+
+    @property
+    def char_start(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("char_start"))
+
+    @property
+    def char_end(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("char_end"))
 
     @property
     def updated(self) -> str:
@@ -863,21 +900,24 @@ def match_okf_entries(
 
     results: list[dict[str, Any]] = []
     for score, _base_sim, e in candidates[:top_k]:
-        results.append(
-            {
-                "title": e.get("title", ""),
-                "type": e.get("type", "teaching"),
-                "teacher": e.get("teacher", "both"),
-                "source": e.get("source", "") or e.get("resource", ""),
-                "summary": _extract_summary(e),
-                "key_teachings": _extract_key_teachings(e),
-                "score": round(float(score), 4),
-                "tags": e.get("tags", []),
-                "related_concepts": _extract_related_concepts(e),
-                "body": e.get("body", ""),
-                "description": e.get("description", ""),
-            }
-        )
+        item: dict[str, Any] = {
+            "title": e.get("title", ""),
+            "type": e.get("type", "teaching"),
+            "teacher": e.get("teacher", "both"),
+            "source": e.get("source", "") or e.get("resource", ""),
+            "summary": _extract_summary(e),
+            "key_teachings": _extract_key_teachings(e),
+            "score": round(float(score), 4),
+            "tags": e.get("tags", []),
+            "related_concepts": _extract_related_concepts(e),
+            "body": e.get("body", ""),
+            "description": e.get("description", ""),
+        }
+        for key in _OFFSET_FIELDS:
+            offset_val = _optional_offset(e.get(key))
+            if offset_val is not None:
+                item[key] = offset_val
+        results.append(item)
 
     return results
 

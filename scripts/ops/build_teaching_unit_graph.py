@@ -108,9 +108,28 @@ def _offset_params(payload: dict[str, Any]) -> dict[str, int | None]:
     out: dict[str, int | None] = {}
     for key in _OFFSET_FIELDS:
         v = payload.get(key)
+        # Canonical evidence names the char range start_char/end_char (provenance);
+        # accept it as an alias so graph offsets equal the canonical span's.
+        if v is None and key.startswith("char_"):
+            v = payload.get(f"{key.split('_')[1]}_char")
         # bool is an int subclass; a stray True must not become offset 1.
         out[key] = int(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
     return out
+
+
+def _check_offsets(payload: dict[str, Any]) -> list[str]:
+    """Return inconsistent offset pairs; such a span is rejected, never repaired.
+
+    Why: canonical evidence refuses a negative/empty/half-set range; a graph
+    node must not carry a range the canonical span would be refused for.
+    """
+    o = _offset_params(payload)
+    bad = []
+    for a, b in (("start_ms", "end_ms"), ("word_start", "word_end"), ("char_start", "char_end")):
+        x, y = o[a], o[b]
+        if (x is None) != (y is None) or (x is not None and (x < 0 or y <= x)):
+            bad.append(f"{a}/{b}")
+    return bad
 
 
 def _load_queries() -> dict[str, Any]:
@@ -253,7 +272,7 @@ def build_graph(
     rejected_span_ids: list[str] = []
 
     for payload in all_payloads:
-        missing = _check_required(payload)
+        missing = _check_required(payload) + [f"offsets:{b}" for b in _check_offsets(payload)]
         if missing:
             span_hint = payload.get("source_span_id") or payload.get("_qdrant_id", "unknown")
             logger.warning("Rejecting payload %s: missing required fields %s", span_hint, missing)

@@ -26,8 +26,8 @@ _lifecycle_lock = threading.local()
 # parents[3] resolved to `/memory/okf` inside the image (backend/ IS /app there, so
 # the fourth parent is `/`), so POST /admin/okf/compile wrote where retrieval never
 # reads. okf_store owns the one resolver that handles both layouts.
+from services.memory.okf_store import _OFFSET_FIELDS, _extract_key_teachings, _optional_offset
 from services.memory.okf_store import OKF_DIR as _OKF_DIR
-from services.memory.okf_store import _extract_key_teachings
 
 _COMPILED_PATH = _OKF_DIR / "compiled.json"
 
@@ -189,6 +189,7 @@ def _load_okf_entries() -> list[dict[str, Any]]:
             "generated": e.generated,
             "verified": e.verified,
             "sources": e.sources,
+            **{k: getattr(e, k) for k in _OFFSET_FIELDS if getattr(e, k) is not None},
         }
         for e in store.list_entries()
     ]
@@ -339,27 +340,30 @@ def _compile_okf_unlocked() -> Path:
     )
     for idx, emb in enumerate(embeddings):
         e = entries[idx]
-        compiled.append(
-            {
-                "path": e["path"],
-                "type": e["type"],
-                "title": e["title"],
-                "description": e.get("description", ""),
-                "tags": e["tags"],
-                "source": e["source"],
-                "resource": e.get("resource", e["source"]),
-                "teacher": e.get("teacher", "both"),
-                "body": e["body"][:2000],
-                "key_teachings": _extract_key_teachings(e),
-                "embedding": emb if embed_ok else [],
-                "status": e.get("status", "stable"),
-                "generated": e.get("generated"),
-                "verified": e.get("verified"),
-                "sources": e.get("sources", []),
-                "updated": e.get("updated", ""),
-                "updated_source": e.get("updated_source", "build_default"),
-            }
-        )
+        item: dict[str, Any] = {
+            "path": e["path"],
+            "type": e["type"],
+            "title": e["title"],
+            "description": e.get("description", ""),
+            "tags": e["tags"],
+            "source": e["source"],
+            "resource": e.get("resource", e["source"]),
+            "teacher": e.get("teacher", "both"),
+            "body": e["body"][:2000],
+            "key_teachings": _extract_key_teachings(e),
+            "embedding": emb if embed_ok else [],
+            "status": e.get("status", "stable"),
+            "generated": e.get("generated"),
+            "verified": e.get("verified"),
+            "sources": e.get("sources", []),
+            "updated": e.get("updated", ""),
+            "updated_source": e.get("updated_source", "build_default"),
+        }
+        for key in _OFFSET_FIELDS:
+            offset_val = _optional_offset(e.get(key))
+            if offset_val is not None:
+                item[key] = offset_val
+        compiled.append(item)
 
     output = {"version": 2, "entries": compiled}
     _write_compiled_index(output)

@@ -223,6 +223,28 @@ export async function deleteOwnedAssistants(
   }
 }
 
+export async function deleteOwnedFollowups(
+  admin: SupabaseClient,
+  userId: string,
+): Promise<void> {
+  const { error } = await admin
+    .from('facilitator_followups')
+    .delete()
+    .eq('created_by', userId);
+  if (!error) return;
+
+  const errCode = String((error as { code?: unknown }).code ?? '');
+  const errMsg = String(error.message ?? '');
+  if (
+    errCode === '42P01' ||
+    errCode === 'PGRST205' ||
+    /could not find the table/i.test(errMsg)
+  ) {
+    return;
+  }
+  throw new Error(`failed to delete facilitator_followups: ${errMsg}`);
+}
+
 export async function deleteMyAccount(
   req: Request,
   maybeDeps?: DeleteAccountDeps,
@@ -291,6 +313,7 @@ export async function deleteMyAccount(
     await deleteConversations(admin, userId);
     await deleteStudyNotebooks(admin, userId);
     await deleteOwnedAssistants(admin, userId);
+    await deleteOwnedFollowups(admin, userId);
     for (const table of [
       'seeker_comprehension_signals',
       'learning_path_progress',

@@ -84,10 +84,11 @@ EXTENDED_USER_TABLES: tuple[str, ...] = (
     "chat_messages",
     "meditation_sessions",
     "whatsapp_account_links",
-    # These are included in the user's DSAR export. Assistants use created_by
-    # as their ownership column, while access grants are keyed by user_id.
+    # These are included in the user's DSAR export. Assistants and facilitator follow-ups
+    # use created_by as their ownership column, while access grants are keyed by user_id.
     "assistant_access",
     "assistants",
+    "facilitator_followups",
     "profiles",
 )
 
@@ -150,6 +151,7 @@ CASCADE_DELETION_ORDER: tuple[str, ...] = (
     # assistant also cascades its grants to other users by the FK contract.
     "assistant_access",
     "assistants",
+    "facilitator_followups",
     # 3. Root profile records
     "user_profiles",
     "profiles",
@@ -362,14 +364,10 @@ async def hard_cascade_account_erasure(
                     # Profiles table uses 'id' instead of 'user_id'
                     del_res = supabase_client.table("profiles").delete().eq("id", user_id).execute()
                     deleted_count = len(getattr(del_res, "data", []) or [])
-                elif table == "assistants":
-                    # The exported assistant rows are owned through created_by,
-                    # not user_id. Keep public/curated and other users' rows.
+                elif table in {"assistants", "facilitator_followups"}:
+                    # Owned assistant and facilitator follow-up rows use created_by.
                     del_res = (
-                        supabase_client.table("assistants")
-                        .delete()
-                        .eq("created_by", user_id)
-                        .execute()
+                        supabase_client.table(table).delete().eq("created_by", user_id).execute()
                     )
                     deleted_count = len(getattr(del_res, "data", []) or [])
                 else:
@@ -548,7 +546,12 @@ async def hard_cascade_account_erasure(
     # 5. Post-Erasure Audit Verification Phase
     audit_verified = True
     if supabase_client is not None:
-        for table in (*PRIMARY_26_TABLES, *REQUIRED_ERASURE_TABLES):
+        for table in (
+            *PRIMARY_26_TABLES,
+            *REQUIRED_ERASURE_TABLES,
+            "learning_path_progress",
+            "facilitator_followups",
+        ):
             try:
                 if table == "study_notebook_items":
                     remaining = 0
@@ -566,7 +569,7 @@ async def hard_cascade_account_erasure(
                         "id"
                         if table == "profiles"
                         else "created_by"
-                        if table == "assistants"
+                        if table in {"assistants", "facilitator_followups"}
                         else "user_id"
                     )
                     verify_res = (

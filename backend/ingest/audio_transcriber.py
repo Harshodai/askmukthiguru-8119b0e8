@@ -432,7 +432,15 @@ async def transcribe_and_preprocess_audio(
 
         logger.info("Audio processed into %d chunk(s) for STT transcription", len(chunks))
 
-        transcribed_text = await _transcribe_chunks(chunks)
+        try:
+            transcribed_text = await _transcribe_chunks(chunks)
+        except RuntimeError as exc:
+            await arecord_gate_rejections(
+                source_url_or_path,
+                "audio_transcriber",
+                [(None, "chunk_coverage_below_floor", str(exc)[:200])],
+            )
+            raise
 
         if should_polish:
             return await polish_transcript(transcribed_text)

@@ -33,17 +33,33 @@ def test_worker_concurrency_is_bounded() -> None:
 
 
 def test_untrusted_fetch_tasks_route_only_to_the_isolated_queue() -> None:
-    # OPEN-ENG-37: anything that can reach yt-dlp/caption/page fetches must be consumable only
-    # by the role-isolated worker; the general worker's queues must never carry them.
+    # OPEN-ENG-37: anything that can reach yt-dlp/caption/page fetches or contextual
+    # re-ingestion must be consumable only by the role-isolated worker; the general
+    # worker's queues must never carry them.
     import celery_config as cc
+    from tasks.contextual_reingest_task import contextual_reingest, contextual_reingest_dry_run
 
     routes = cc.celery_app.conf.task_routes
     for name in ("orchestrate_ingestion", "ingest_playlist", "ingest_first_person_video_task"):
         assert routes[f"tasks.ingest_tasks.{name}"]["queue"] == "ingest_untrusted"
     # Page fetch + HTML parse of an admin-supplied URL is untrusted input too.
     assert routes["tasks.web_ingest_tasks.ingest_url_task"]["queue"] == "ingest_untrusted"
-    # Pure-compute/callback tasks stay on the general queue (no fetch, no egress needed).
-    for name in ("ingest_document_task", "playlist_complete", "sweep_stale_ingest_jobs"):
+    assert (
+        routes["tasks.contextual_reingest_task.contextual_reingest"]["queue"] == "ingest_untrusted"
+    )
+    assert (
+        routes["tasks.contextual_reingest_task.contextual_reingest_dry_run"]["queue"]
+        == "ingest_untrusted"
+    )
+    assert contextual_reingest.queue == "ingest_untrusted"
+    assert contextual_reingest_dry_run.queue == "ingest_untrusted"
+    # Pure-compute/callback/local-JSON tasks stay on the general queue (no fetch, no egress needed).
+    for name in (
+        "ingest_document_task",
+        "ingest_book_task",
+        "playlist_complete",
+        "sweep_stale_ingest_jobs",
+    ):
         assert routes[f"tasks.ingest_tasks.{name}"]["queue"] == "ingestion"
     assert "ingest_untrusted" in {q.name for q in cc.celery_app.conf.task_queues}
 

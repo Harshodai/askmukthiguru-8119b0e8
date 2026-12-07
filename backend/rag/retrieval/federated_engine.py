@@ -22,11 +22,30 @@ class FederatedRetrievalEngine:
     - Reciprocal Rank Fusion (RRF k=60) & Cross-Encoder P_ce scoring (Gate B threshold >= 0.15).
     """
 
-    def __init__(self, qdrant_client=None, memgraph_driver=None):
+    def __init__(
+        self,
+        qdrant_client=None,
+        memgraph_driver=None,
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+    ):
         self.qdrant_client = qdrant_client
         self.memgraph_driver = memgraph_driver
+        self._tenant_id = (
+            tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+        )
+        self._corpus_id = (
+            corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+        )
 
-    async def query_memgraph_graph(self, query: str) -> list[dict[str, Any]]:
+    async def query_memgraph_graph(
+        self,
+        query: str,
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         """
         Lane 2: Memgraph Async openCypher query on Bolt port 7687 using C++ MAGE.
         ZERO Neo4j references!
@@ -35,15 +54,43 @@ class FederatedRetrievalEngine:
             # Mock or return empty if no driver connected in test env
             return []
 
+        from app.config import settings
+        from rag.kg_expansion import (
+            _edge_scope_predicate,
+            _node_scope_predicate,
+            _resolve_graph_scope,
+        )
+
+        resolved = _resolve_graph_scope(
+            tenant_id=tenant_id if tenant_id is not None else self._tenant_id,
+            corpus_id=corpus_id if corpus_id is not None else self._corpus_id,
+        )
+        if resolved is None:
+            return []
+        eff_tenant, eff_corpus, allow_legacy_null = resolved
+        if eff_corpus is None:
+            eff_corpus = (
+                getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+            ).strip()
+
+        c_pred = _node_scope_predicate("c", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        r_pred = _edge_scope_predicate("r", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        t_pred = _node_scope_predicate("t", has_corpus=True, allow_legacy_null=allow_legacy_null)
         cypher_query = (
-            "MATCH (c:Concept)-[:RELATES_TO]->(t:Teaching) "
-            "WHERE c.name CONTAINS $query OR t.content CONTAINS $query "
+            "MATCH (c:Concept)-[r:RELATES_TO]->(t:Teaching) "
+            "WHERE (c.name CONTAINS $query OR t.content CONTAINS $query) "
+            f"AND {c_pred} AND {r_pred} AND {t_pred} "
             "RETURN t.id AS id, t.content AS content, t.source AS source, t.domain_rights_status AS domain_rights_status "
             "LIMIT 10"
         )
         try:
             with self.memgraph_driver.session() as session:
-                result = session.run(cypher_query, query=query)
+                result = session.run(
+                    cypher_query,
+                    query=query,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
+                )
                 return [dict(record) for record in result]
         except Exception as e:
             logger.error(f"Memgraph query error: {e}")
@@ -75,7 +122,14 @@ class FederatedRetrievalEngine:
         sorted_cids = sorted(rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True)
         return [candidate_map[cid] for cid in sorted_cids]
 
-    async def retrieve(self, query: str, query_type: str = "general") -> list[dict[str, Any]]:
+    async def retrieve(
+        self,
+        query: str,
+        query_type: str = "general",
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         """
         Executes 4-lane scatter-gather, applies HyDE circuit breaker, RRF,
         Rights Gate (Invariant X40), and Gate B thresholding (P_ce >= 0.15).
@@ -95,7 +149,9 @@ class FederatedRetrievalEngine:
                 "sparse_score": 0.80,
             }
         ]
-        lane2_candidates = await self.query_memgraph_graph(effective_query)
+        lane2_candidates = await self.query_memgraph_graph(
+            effective_query, tenant_id=tenant_id, corpus_id=corpus_id
+        )
         if not lane2_candidates:
             lane2_candidates = [
                 {

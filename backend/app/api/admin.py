@@ -2728,13 +2728,18 @@ async def enqueue_governed_delivery_successor(
     client = telemetry_db._get_client()
     if not client:
         raise HTTPException(status_code=503, detail="Database service unavailable")
+    # The actor is stored on the durable successor link, like the supersession audit row.
+    actor = str(user.get("email") or user.get("id") or "").strip()
+    if not actor:
+        raise HTTPException(status_code=403, detail="Authenticated admin identity required")
     try:
         rows = await asyncio.to_thread(
-            EvidenceGovernanceStore(client).enqueue_successor, body.dead_delivery_id
+            lambda: EvidenceGovernanceStore(client).enqueue_successor(
+                body.dead_delivery_id, actor=actor
+            )
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except APIError as exc:
+        # Only the SQL function's own RAISE (P0001) is a refusal; any other fault stays a 5xx.
         if exc.code != "P0001":
             raise
         raise HTTPException(status_code=409, detail=exc.message or "Enqueue refused") from exc
@@ -2943,12 +2948,28 @@ class ContextualReingestDryRunRequest(BaseModel):
     limit: int = 1
 
 
+def _require_contextual_reingest_worker() -> None:
+    """Refuse contextual re-ingest dispatch when no ingest_untrusted worker is active (OPEN-ENG-37)."""
+    from ingest.youtube_loader import _require_untrusted_ingest_worker
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
+    try:
+        _require_untrusted_ingest_worker()
+    except WebFetchEgressUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Contextual re-ingestion is temporarily unavailable.",
+        ) from exc
+
+
 @admin_router.post("/contextual-reingest/dry-run")
 async def admin_contextual_reingest_dry_run(
     body: ContextualReingestDryRunRequest,
     user=Depends(_require_admin),
 ):
     """Admin-only preview of contextual re-ingestion."""
+    # Why: the check does a blocking celery inspect() (~1.5 s); keep it off the event loop.
+    await asyncio.to_thread(_require_contextual_reingest_worker)
     from tasks.contextual_reingest_task import contextual_reingest_dry_run
 
     task = contextual_reingest_dry_run.delay(
@@ -2989,6 +3010,7 @@ async def admin_reingest(
         return {"task_id": task.id, "source": normalized_url, "mode": "url", "status": "queued"}
 
     if mode == "contextual":
+        await asyncio.to_thread(_require_contextual_reingest_worker)  # blocking inspect()
         from tasks.contextual_reingest_task import contextual_reingest
 
         acquired, owner = await _acquire_reingest_lock(container)
@@ -3076,6 +3098,7 @@ async def admin_contextual_reingest(
 
     Singleton Redis lock prevents overlapping full-corpus rebuilds.
     """
+    await asyncio.to_thread(_require_contextual_reingest_worker)  # blocking inspect()
     from tasks.contextual_reingest_task import contextual_reingest
 
     acquired, owner = await _acquire_reingest_lock(container)

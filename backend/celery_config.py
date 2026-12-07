@@ -177,6 +177,8 @@ worker_process_init.connect(init_worker_observability, weak=False)
 celery_app.conf.task_routes = {
     "tasks.ingest_tasks.orchestrate_ingestion": {"queue": "ingest_untrusted"},
     "tasks.ingest_tasks.ingest_document_task": {"queue": "ingestion"},
+    "tasks.ingest_tasks.ingest_book_task": {"queue": "ingestion"},
+    "tasks.ingest_tasks.post_ingestion_maintenance": {"queue": "ingestion"},
     # Both fetch attacker-influenceable content (yt-dlp download + ffmpeg/Whisper on the media;
     # httpx page fetch + HTML parse), so they belong with the other untrusted-fetch tasks. Left
     # unrouted they landed on the default `celery` queue, which the general worker drains with
@@ -184,6 +186,8 @@ celery_app.conf.task_routes = {
     "tasks.ingest_tasks.ingest_first_person_video_task": {"queue": "ingest_untrusted"},
     "tasks.web_ingest_tasks.ingest_url_task": {"queue": "ingest_untrusted"},
     "tasks.ingest_tasks.ingest_playlist": {"queue": "ingest_untrusted"},
+    "tasks.contextual_reingest_task.contextual_reingest": {"queue": "ingest_untrusted"},
+    "tasks.contextual_reingest_task.contextual_reingest_dry_run": {"queue": "ingest_untrusted"},
     "tasks.ingest_tasks.playlist_complete": {"queue": "ingestion"},
     "tasks.ingest_tasks.sweep_stale_ingest_jobs": {"queue": "ingestion"},
     "tasks.okf_compile_tasks.compile_okf_index": {"queue": "okf"},

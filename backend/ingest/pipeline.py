@@ -3723,6 +3723,14 @@ class IngestionPipeline:
 
         artifact_keep, artifact_rejected = select_clean(chunks)
         if artifact_rejected:
+            # X40 / row 26.4.5: persist rejected chunks before dropping (raises if ledger is down).
+            from ingest.quality_gate import record_gate_rejections
+
+            record_gate_rejections(
+                source_url,
+                "pipeline_artifact_gate",
+                [(i, art, prev) for i, art, prev in artifact_rejected],
+            )
             logger.warning(
                 "LLM artifacts detected in %d/%d chunks from source_url=%s — skipped. "
                 "First: %r in %r",

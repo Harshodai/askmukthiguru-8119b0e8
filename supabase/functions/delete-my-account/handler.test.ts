@@ -532,7 +532,7 @@ Deno.test('deleteMyAccount deletes learning_path_progress scoped to the user', a
     },
   );
 
-  assertEquals(res.status, 200);
+  assertEquals(res.status, 200, 'learning_path_progress deletion status');
   const deletion = deps.queryLogs.find(
     (e) => e.table === 'learning_path_progress' && e.op === 'delete',
   );
@@ -543,4 +543,105 @@ Deno.test('deleteMyAccount deletes learning_path_progress scoped to the user', a
       deps.queryLogs.findIndex((e) => e.table === 'auth.users' && e.op === 'delete'),
     'learning_path_progress must be removed before auth deletion',
   );
+});
+
+Deno.test('deleteMyAccount fails closed if learning_path_progress deletion fails', async () => {
+  const deps = makeFakeDeps({
+    userId: 'seeker-42',
+    tableErrors: {
+      learning_path_progress: { code: '42501', message: 'permission denied' },
+    },
+  });
+
+  const res = await deleteMyAccount(
+    new Request('https://edge.test/delete-my-account', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer valid-token' },
+    }),
+    {
+      createClient: deps.createClient,
+      fetch: deps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
+      backendUrl: 'https://backend.test',
+      supabaseUrl: 'https://supabase.test',
+      supabaseAnonKey: 'anon-key',
+      serviceRoleKey: 'service-role-key',
+    },
+  );
+
+  assertEquals(res.status, 500, 'learning_path_progress failure must stop deletion');
+  assertEquals(deps.deleteUserCalls.length, 0, 'auth user must not be deleted on failure');
+});
+
+Deno.test('deleteMyAccount deletes facilitator_followups by created_by and fails closed on non-missing errors', async () => {
+  const deps = makeFakeDeps({ userId: 'facilitator-7' });
+  const res = await deleteMyAccount(
+    new Request('https://edge.test/delete-my-account', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer valid-token' },
+    }),
+    {
+      createClient: deps.createClient,
+      fetch: deps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
+      backendUrl: 'https://backend.test',
+      supabaseUrl: 'https://supabase.test',
+      supabaseAnonKey: 'anon-key',
+      serviceRoleKey: 'service-role-key',
+    },
+  );
+  assertEquals(res.status, 200, 'facilitator_followups deletion status');
+  const deletion = deps.queryLogs.find(
+    (e) => e.table === 'facilitator_followups' && e.op === 'delete',
+  );
+  assertEquals(deletion?.filterCol, 'created_by', 'facilitator_followups must filter by created_by');
+  assertEquals(deletion?.filterVal, 'facilitator-7', 'facilitator_followups must scope to actor');
+  assert(
+    deps.queryLogs.findIndex((e) => e.table === 'facilitator_followups' && e.op === 'delete') <
+      deps.queryLogs.findIndex((e) => e.table === 'auth.users' && e.op === 'delete'),
+    'facilitator_followups must be removed before auth deletion',
+  );
+
+  const missingDeps = makeFakeDeps({
+    userId: 'facilitator-7',
+    tableErrors: {
+      facilitator_followups: { code: 'PGRST205', message: 'Could not find the table' },
+    },
+  });
+  const missingRes = await deleteMyAccount(
+    new Request('https://edge.test/delete-my-account', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer valid-token' },
+    }),
+    {
+      createClient: missingDeps.createClient,
+      fetch: missingDeps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
+      backendUrl: 'https://backend.test',
+      supabaseUrl: 'https://supabase.test',
+      supabaseAnonKey: 'anon-key',
+      serviceRoleKey: 'service-role-key',
+    },
+  );
+  assertEquals(missingRes.status, 200, 'Pre-migration missing facilitator_followups is tolerated');
+
+  const permDeps = makeFakeDeps({
+    userId: 'facilitator-7',
+    tableErrors: {
+      facilitator_followups: { code: '42501', message: 'permission denied' },
+    },
+  });
+  const permRes = await deleteMyAccount(
+    new Request('https://edge.test/delete-my-account', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer valid-token' },
+    }),
+    {
+      createClient: permDeps.createClient,
+      fetch: permDeps.makeFetch(200, { status: 'ok', restore_protection: 'confirmed' }),
+      backendUrl: 'https://backend.test',
+      supabaseUrl: 'https://supabase.test',
+      supabaseAnonKey: 'anon-key',
+      serviceRoleKey: 'service-role-key',
+    },
+  );
+  assertEquals(permRes.status, 500, 'Permission denied on facilitator_followups must fail closed');
+  assertEquals(permDeps.deleteUserCalls.length, 0, 'auth user must stay intact on failure');
 });

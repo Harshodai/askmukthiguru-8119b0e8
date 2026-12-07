@@ -665,6 +665,10 @@ def test_teachings_library_filters_unverified_unlicensed_withdrawn_and_returns_v
         "pedagogical_role": "direct",
         "concepts": ["beautiful state", "consciousness"],
         "rights_status": "licensed",
+        # Row 26.3.6: no calibration profile, so every item is labelled related-not-direct.
+        "epistemic_category": "verbatim_evidence",
+        "directness": "related_not_direct",
+        "is_direct_answer": False,
     }
 
     # Qdrant scroll filter must push down domain_rights_status, speaker_verified, and teacher filter

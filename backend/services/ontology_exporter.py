@@ -36,6 +36,102 @@ from domain.upper_ontology_mapping import validate_shacl as _validate_shacl
 
 logger = logging.getLogger(__name__)
 
+
+def _is_governed_or_enforced() -> bool:
+    from app.config import settings
+
+    guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+    governed_col = (getattr(settings, "canonical_evidence_collection", None) or "").strip()
+    return guard_mode == "enforce" or bool(governed_col)
+
+
+def _resolve_graph_scope(
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
+    *,
+    require_corpus_when_governed: bool = True,
+) -> tuple[str, str | None, bool] | None:
+    """Resolve (tenant_id, corpus_id, allow_legacy_null) or return None to fail closed."""
+    from app.config import settings
+    from services.tenant_context import TenantContext, TenantScopeError
+
+    default_tenant = (getattr(settings, "default_tenant_id", "oneness") or "oneness").strip()
+    default_corpus = (
+        getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+    ).strip()
+
+    explicit_tenant = (
+        tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+    )
+    explicit_corpus = (
+        corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+    )
+    governed = _is_governed_or_enforced()
+
+    if governed:
+        if explicit_tenant is None:
+            try:
+                explicit_tenant = TenantContext.require()
+            except TenantScopeError:
+                return None
+        if require_corpus_when_governed and explicit_corpus is None:
+            return None
+        return explicit_tenant, explicit_corpus, False
+
+    ambient_tenant = (TenantContext.get() or "").strip()
+    active_tenant = explicit_tenant or ambient_tenant or default_tenant
+    allow_legacy_null = active_tenant == default_tenant and (
+        explicit_corpus is None or explicit_corpus == default_corpus
+    )
+    return active_tenant, explicit_corpus, allow_legacy_null
+
+
+def _node_scope_predicate(alias: str, *, has_corpus: bool, allow_legacy_null: bool) -> str:
+    if allow_legacy_null:
+        corpus_clause = (
+            f" AND ({alias}.corpus_id = $corpus_id OR {alias}.corpus_id IS NULL)"
+            if has_corpus
+            else ""
+        )
+        return (
+            f"({alias}.tenant_id = $tenant_id OR {alias}.tenant_id IS NULL)"
+            f"{corpus_clause}"
+            f" AND ({alias}.rights_status = 'licensed' OR {alias}.rights_status IS NULL)"
+            f" AND ({alias}.review_status = 'approved' OR {alias}.review_status IS NULL)"
+            f" AND NOT {alias}:Quarantined"
+        )
+    corpus_clause = f" AND {alias}.corpus_id = $corpus_id" if has_corpus else ""
+    return (
+        f"{alias}.tenant_id = $tenant_id"
+        f"{corpus_clause}"
+        f" AND {alias}.rights_status = 'licensed'"
+        f" AND {alias}.review_status = 'approved'"
+        f" AND NOT {alias}:Quarantined"
+    )
+
+
+def _edge_scope_predicate(alias: str, *, has_corpus: bool, allow_legacy_null: bool) -> str:
+    if allow_legacy_null:
+        corpus_clause = (
+            f" AND ({alias}.corpus_id = $corpus_id OR {alias}.corpus_id IS NULL)"
+            if has_corpus
+            else ""
+        )
+        return (
+            f"({alias}.tenant_id = $tenant_id OR {alias}.tenant_id IS NULL)"
+            f"{corpus_clause}"
+            f" AND ({alias}.rights_status = 'licensed' OR {alias}.rights_status IS NULL)"
+            f" AND ({alias}.review_status = 'approved' OR {alias}.review_status IS NULL)"
+        )
+    corpus_clause = f" AND {alias}.corpus_id = $corpus_id" if has_corpus else ""
+    return (
+        f"{alias}.tenant_id = $tenant_id"
+        f"{corpus_clause}"
+        f" AND {alias}.rights_status = 'licensed'"
+        f" AND {alias}.review_status = 'approved'"
+    )
+
+
 ONTOLOGY_NAMESPACE = "https://askmukthiguru.org/ontology/"
 
 # Map a Neo4j node label to a ConceptType. The live graph uses
@@ -157,7 +253,14 @@ class OntologyExporter:
 
     ONTOLOGY_NAMESPACE = ONTOLOGY_NAMESPACE
 
-    def __init__(self, neo4j_driver: Any = None) -> None:
+    def __init__(
+        self,
+        neo4j_driver: Any = None,
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+        allow_unscoped: bool = False,
+    ) -> None:
         """
         Parameters
         ----------
@@ -169,6 +272,36 @@ class OntologyExporter:
             in-memory concept/relation lists.
         """
         self._driver = neo4j_driver
+        self._tenant_id = (
+            tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+        )
+        self._corpus_id = (
+            corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+        )
+        self._allow_unscoped = bool(allow_unscoped)
+
+    def _resolve_scope(self) -> tuple[str | None, str | None, bool]:
+        from services.tenant_context import TenantScopeError
+
+        if self._allow_unscoped:
+            return None, None, False
+        resolved = _resolve_graph_scope(tenant_id=self._tenant_id, corpus_id=self._corpus_id)
+        if resolved is None:
+            raise TenantScopeError(
+                "OntologyExporter requires explicit tenant_id and corpus_id in governed/enforced mode"
+            )
+        tenant_id, corpus_id, allow_legacy_null = resolved
+        if _is_governed_or_enforced() and not corpus_id:
+            raise TenantScopeError(
+                "OntologyExporter requires explicit corpus_id in governed/enforced mode"
+            )
+        if corpus_id is None:
+            from app.config import settings
+
+            corpus_id = (
+                getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+            ).strip()
+        return tenant_id, corpus_id, allow_legacy_null
 
     # ── Graph materialization ──────────────────────────────────────────────
 
@@ -190,20 +323,85 @@ class OntologyExporter:
             logger.warning("ontology_exporter: no neo4j_driver; returning empty graph.")
             return concepts, relations
 
+        tenant_id, corpus_id, allow_legacy_null = self._resolve_scope()
+
         # No catch block: let exceptions propagate to the caller's existing
         # exception handling (e.g., the ontology/export route catches timeouts
         # and returns HTTP 504/500). Only the no-driver case returns empty.
         with self._driver.session() as session:
-            concepts = self._fetch_concepts(session)
-            relations = self._fetch_relations(session, concepts)
+            concepts = self._fetch_concepts(
+                session,
+                tenant_id=tenant_id,
+                corpus_id=corpus_id,
+                allow_legacy_null=allow_legacy_null,
+            )
+            relations = self._fetch_relations(
+                session,
+                concepts,
+                tenant_id=tenant_id,
+                corpus_id=corpus_id,
+                allow_legacy_null=allow_legacy_null,
+            )
 
         return concepts, relations
 
-    def _fetch_concepts(self, session: Any) -> list[SpiritualConcept]:
+    @staticmethod
+    def _scope_clauses(
+        alias: str,
+        *,
+        is_node: bool,
+        unscoped: bool,
+        allow_legacy_null: bool,
+    ) -> str:
+        if unscoped:
+            base = (
+                f"({alias}.rights_status = 'licensed' OR {alias}.rights_status IS NULL) "
+                f"AND ({alias}.review_status = 'approved' OR {alias}.review_status IS NULL)"
+            )
+            if is_node:
+                return (
+                    f"{base} AND NOT {alias}:Quarantined "
+                    f"AND NOT any(pl IN labels({alias}) WHERE pl IN ['User', 'GlobalMemory', 'SeekerTurn'])"
+                )
+            return base
+        if allow_legacy_null:
+            base = (
+                f"({alias}.tenant_id = $tenant_id OR {alias}.tenant_id IS NULL) "
+                f"AND ({alias}.corpus_id = $corpus_id OR {alias}.corpus_id IS NULL) "
+                f"AND ({alias}.rights_status = 'licensed' OR {alias}.rights_status IS NULL) "
+                f"AND ({alias}.review_status = 'approved' OR {alias}.review_status IS NULL)"
+            )
+        else:
+            base = (
+                f"{alias}.tenant_id = $tenant_id "
+                f"AND {alias}.corpus_id = $corpus_id "
+                f"AND {alias}.rights_status = 'licensed' "
+                f"AND {alias}.review_status = 'approved'"
+            )
+        if is_node:
+            return (
+                f"{base} AND NOT {alias}:Quarantined "
+                f"AND NOT any(pl IN labels({alias}) WHERE pl IN ['User', 'GlobalMemory', 'SeekerTurn'])"
+            )
+        return base
+
+    def _fetch_concepts(
+        self,
+        session: Any,
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+        allow_legacy_null: bool = False,
+    ) -> list[SpiritualConcept]:
         """Pull all Concept/Practice/Teacher nodes and build SpiritualConcepts."""
-        cypher = """
+        unscoped = tenant_id is None
+        n_pred = self._scope_clauses(
+            "n", is_node=True, unscoped=unscoped, allow_legacy_null=allow_legacy_null
+        )
+        cypher = f"""
         MATCH (n)
         WHERE any(l IN labels(n) WHERE l IN ['Concept', 'Practice', 'Teacher'])
+          AND {n_pred}
         RETURN
             coalesce(n.entity_id, n.name, elementId(n)) AS entity_id,
             coalesce(n.name, n.entity_id, n.description) AS name,
@@ -214,7 +412,10 @@ class OntologyExporter:
         """
         seen_uris: set[str] = set()
         out: list[SpiritualConcept] = []
-        for rec in session.run(cypher):
+        params: dict[str, Any] = (
+            {} if unscoped else {"tenant_id": tenant_id, "corpus_id": corpus_id}
+        )
+        for rec in session.run(cypher, **params):
             entity_id = rec.get("entity_id")
             if not entity_id:
                 continue
@@ -240,7 +441,15 @@ class OntologyExporter:
             )
         return out
 
-    def _fetch_relations(self, session: Any, concepts: list[SpiritualConcept]) -> list[Relation]:
+    def _fetch_relations(
+        self,
+        session: Any,
+        concepts: list[SpiritualConcept],
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+        allow_legacy_null: bool = False,
+    ) -> list[Relation]:
         """Pull all relationships between exported concepts."""
         if not concepts:
             return []
@@ -248,13 +457,29 @@ class OntologyExporter:
         # recursion/descendants that don't carry the base entity_id property).
         uri_index: dict[str, str] = {}
         for c in concepts:
-            if c.entity_id:
-                uri_index[c.entity_id] = c.uri
+            eid = getattr(c, "entity_id", None)
+            if eid:
+                uri_index[eid] = c.uri
             uri_index.setdefault(c.short_id, c.uri)
-        cypher = """
+            if c.label:
+                uri_index.setdefault(_slugify(c.label), c.uri)
+        unscoped = tenant_id is None
+        a_pred = self._scope_clauses(
+            "a", is_node=True, unscoped=unscoped, allow_legacy_null=allow_legacy_null
+        )
+        b_pred = self._scope_clauses(
+            "b", is_node=True, unscoped=unscoped, allow_legacy_null=allow_legacy_null
+        )
+        r_pred = self._scope_clauses(
+            "r", is_node=False, unscoped=unscoped, allow_legacy_null=allow_legacy_null
+        )
+        cypher = f"""
         MATCH (a)-[r]->(b)
         WHERE any(la IN labels(a) WHERE la IN ['Concept', 'Practice', 'Teacher'])
           AND any(lb IN labels(b) WHERE lb IN ['Concept', 'Practice', 'Teacher'])
+          AND {a_pred}
+          AND {b_pred}
+          AND {r_pred}
         RETURN
             coalesce(a.entity_id, a.name, elementId(a)) AS src_id,
             coalesce(b.entity_id, b.name, elementId(b)) AS dst_id,
@@ -264,7 +489,10 @@ class OntologyExporter:
         """
         out: list[Relation] = []
         seen: set[tuple[str, str, str]] = set()
-        for rec in session.run(cypher):
+        params: dict[str, Any] = (
+            {} if unscoped else {"tenant_id": tenant_id, "corpus_id": corpus_id}
+        )
+        for rec in session.run(cypher, **params):
             src_id = rec.get("src_id")
             dst_id = rec.get("dst_id")
             rel_type = rec.get("rel_type")

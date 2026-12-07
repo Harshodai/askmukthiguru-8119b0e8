@@ -181,7 +181,8 @@ def test_playlist_context_never_reaches_dispatch(harness):
 
     checkpoint, _, data = harness
     playlist_url = URL + "&list=PLxxxxxxxxxxxxxxxx&index=3"
-    assert is_playlist_url(playlist_url)  # the raw URL would take the fan-out branch
+    # Lane 8a: a watch URL carrying list= is now classified as one video, not a playlist.
+    assert not is_playlist_url(playlist_url)
     assert run(source=playlist_url)["status"] == "complete"
     dispatched = [call[0] for call in data["calls"]]
     assert dispatched == ["https://www.youtube.com/watch?v=abcdefghijk"]
