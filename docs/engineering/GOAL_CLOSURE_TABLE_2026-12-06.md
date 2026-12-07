@@ -201,6 +201,54 @@ Closure of OPEN-ENG-22..28, 30..34, 36 is engineering-only: the ADR is still "pr
 | OPEN-HUM-07 | Authorize hosted Railway changes | Open-needs-release-authorization | None; no hosted write | Per-change authorization | Harsha |
 | OPEN-HUM-08 | Unblock push and take PR #133 out of draft | Open-needs-release-authorization | PR #133 draft; branch pushed (commits and pushes authorized) | Harsha takes PR #133 out of draft after green CI on the exact head | Harsha |
 
+## H. Goal §5 mandated Docker journeys (coverage map; not additive to the open total)
+
+Added 2026-12-07 from a read-only evidence audit. The Codex goal requires these ten journeys and the infrastructure checks on the local Docker stack. Each line points at existing evidence and its open rows. Nothing in this section was re-run on the current head. No single run covers journeys 1-9 on one frozen candidate with the approved corpus, so none is end-to-end accepted.
+
+| ID | Journey / check | Evidence class | Strongest evidence | Remaining | Rows |
+|---|---|---|---|---|---|
+| J1 | Teaching question, evidence-backed answer | REAL local | `run_seeker_live_chat_e2e.sh` (2 passed, 2026-12-06); `run_live_outage_matrix.sh` abstain | First-person parity unstable (OPEN-ENG-14); approved corpus; hosted | 26.3.1, 26.3.7 |
+| J2 | Source, attribution, citations | REAL local, partial | Signed Chromium source-player check (26.7.5); `source-navigation.spec.ts` not yet cited as evidence | Public playback; semantic entailment; 273 lineage failures | 26.7.5, 26.3.5, 26.4.7 |
+| J3 | Contextual follow-ups | REAL local | `test_chat_learning_journey.py`; 26.8.5 Closed | Anonymous follow-up hint is unit-level only | 26.8.5, 26.5.4 |
+| J4 | Comprehension recovery, learning state | REAL local | Seeker live chat E2E (26.5.2-26.5.4 Closed) | Re-run on final candidate; hosted Auth | 26.5.2-26.5.4 |
+| J5 | Consent-controlled memory | REAL local | `run_settings_account_deletion.sh` (2/2), real-DB DSAR export, erasure restore replay, erasure race | Hosted ledger/backups, retention approval (PV6); Edge purge to backend stubbed | 26.5.5, 26.5.6 |
+| J6 | Editorial project to approval | REAL local | `run_editorial_live_e2e.sh` exit 0 (2 specs, `e5057fe66`+dirty) | One undiagnosed intermittent failure at `editorial-live-worker.spec.ts:160`; approved content; real demand | 26.6.3, P6 |
+| J7 | Ingest authorized source through all stores | REAL local, partial | Web/playlist/PDF broker and recovery drills; egress drill 56 passed | Versioned replay exit not captured; remaining adapters; OPEN-ENG-03/04/37 | 26.4.1, 26.4.2, 26.4.6 |
+| J8 | Correction and revocation propagation | REAL local, partial | Playlist correction/withdrawal drill; TU graph scope 30/30 | Other adapters; remaining serving paths; graph expansion has no scope at its caller | 26.1.7, 26.4.4, 26.2.3 |
+| J9 | Video composition, rendered artifact | REAL local | Editorial E2E FFmpeg render and download; media sandbox 20 passed | Approved corpus/provider; hosted durable storage | 26.7.1, 26.6.8 |
+| J10 | Outages, restarts, retries, recovery | REAL historical; latest re-run FAILED | Outage matrix 5 passed earlier; Memgraph provider outages 3 passed | Latest outage-matrix re-run: seed exited 137 before tests; queued-trace run: Memgraph unhealthy at start. Re-run on frozen candidate with capacity | 26.3.8, 26.9.6, OPEN-ENG-17 |
+| JI | Infra: migrations, Redis/queue, Qdrant, Memgraph, workers, outbox, restarts | REAL local | 201 migrations on throwaway Supabase; Celery/Redis queued-trace drills; release-corpus promote/rollback; four-store restore | Real `/api/chat` queue path never run; `test_cross_store_reconcile_disposable.py` has no recorded result; hosted migration history (OPEN-ENG-16); hosted worker queues (OPEN-ENG-17) | 26.3.9, 26.1.9, 26.9.8 |
+
+## I. Code audit of open rows (2026-12-07; coverage map, no status changed)
+
+Three read-only Claude Sonnet auditors checked every non-Closed row in sections B, E and F against the code at HEAD `0ae8f0d3c`. They read code and confirmed tests exist; they did not run tests, so no row is promoted. Result: **0 rows provably closable from code alone.** Most rows wait on human, legal, hosted or real-data evidence. The concrete code gaps found are listed below; they are new engineering work, not regressions.
+
+| Row | Finding (class) | Evidence |
+|---|---|---|
+| 26.2.3 | CODE-GAP: teaching-unit graph expansion is called without tenant/corpus scope, so it always takes the `missing_scope` branch and returns nothing (fails closed, contributes nothing). `expand_query_concepts` takes no scope at all. | `backend/services/first_person_pipeline.py:3333,3452-3459`; `backend/services/first_person_graph_expansion.py:136,187-215` |
+| 26.1.2 / OPEN-ENG-29 | CODE-GAP: canonical first-person adapter is built and tested but has no runtime caller. | `backend/services/first_person_canonical_adapter.py:116,217`; `backend/tests/test_first_person_canonical_adapter.py:161` |
+| 26.1.9 | CODE-GAP: teaching-unit graph projection stores no word/time offsets. OKF compile code has none either (`compiled.json` content not checked). | `backend/scripts/ops/build_teaching_unit_graph.py` |
+| 26.3.6 | CODE-GAP (small): `/api/teachings` carries no epistemic label; `chat.py:1813` hardcodes `verbatim_evidence`. | `backend/app/api/teachings.py`; `backend/app/api/chat.py:1813` |
+| 26.1.7 | UNVERIFIED: withdrawal guards exist on teachings, search and bridge; other serving paths were not enumerated. | `backend/app/api/teachings.py:340`; `backend/app/api/search_routes.py:92`; `backend/app/pipeline/stages/first_person_bridge.py:2182` |
+| 26.4.1 / 26.4.4 | MIXED: video, social, web-scraper, audio, re-ingest and book adapters do not join the canonical lifecycle; under canonical flags their routes refuse with 503. | `backend/app/api/ingest.py:850,1255`; `backend/ingest/book_ingest.py:229` |
+| 26.4.5 | CODE-GAP: those adapters write nothing to the rejection ledger, and existing ledger writes log rather than raise on failure. | `backend/ingest/pipeline.py:129-132`; `backend/ingest/quality_gate.py:915-920` |
+| 26.4.7 | CODE-GAP: `duration_ms` is set only by `ingest_corpus_gaps_v13.py:309`; v9 builder and canonical builders never set it (matches the 280 empty lineage rows). | `backend/scripts/ops/build_fp_context_from_v9.py`; `backend/services/first_person_canonical_adapter.py` |
+| 26.4.3 | MIXED: ASR comparison tool exists with no test; no WER/alignment-error scoring against gold labels. | `backend/scripts/ops/compare_asr_models.py` |
+| PV3 | CODE-GAP: data inventory is per store, not per field (telemetry, traces, logs). | `docs/operations/memory-plane-inventory.json` |
+| PV4 | MIXED: Second Brain export is fail-closed; `snapshot_consistent` is always `False`; coverage of every personal-data plane not shown. | `backend/services/second_brain/second_brain_service.py:735-770` |
+| PV6 | UNVERIFIED: inventory marks scheduled cleanup `destructive: true`, the row says cleanup is disabled. | `docs/operations/memory-plane-inventory.json` |
+| OPEN-ENG-04 | Row text stale: HTML parser isolation is implemented (child process, `-I`, timeout, RLIMIT) and tested. Production sandbox config and an integrated route proof remain (hosted). | `backend/ingestion/html_extract_isolated.py`; `backend/tests/test_html_extract_isolated_20261206.py:40-68` |
+| OPEN-ENG-03 | MIXED: read-only orphan inventory done and tested; destructive collector needs a registration fence that does not exist. | `backend/ingest/pdf_reconciliation.py:1-30`; `backend/tests/test_pdf_reconciliation.py` |
+| OPEN-ENG-37 | CODE-GAP: only `orchestrate_ingestion` and `ingest_playlist` route to `ingest_untrusted`; `ingest_first_person_video_task`, `ingest_book_task`, `ingest_url_task` and the contextual re-ingest task have no route. Railway worker queues omit `editorial` and `ingest_untrusted`, and no isolated worker is defined there. | `backend/celery_config.py:154-190`; `backend/tasks/web_ingest_tasks.py:55`; `.railway/railway.ts:237` |
+| 26.9.3 | MIXED: spans on outbox, media and evidence retrieval are done and tested; no span on chat retrieval (`rag/nodes/retrieval.py`). | `backend/app/workflow_telemetry.py:111`; `backend/tests/test_observability_coverage_20261204.py` |
+| 26.9.4 | Code done (SLO histogram wired, tested); remainder is measurement on a real stack. | `backend/app/metrics.py:79,124`; `backend/tests/test_slo_observed.py` |
+| X1 | Export done and tested; erasure of `learning_path_progress` has no unit test. | `supabase/functions/delete-my-account/handler.test.ts` |
+| X2 | CODE-GAP: no facilitator follow-up code; durable retry not traced. | `backend/app/api/organization_workspace.py:569-605` |
+| X4 | Code done for shared collections; admin-role lookup only exercised via a scripted RPC fixture. | `backend/tests/test_research_workspace_api.py:59-91` |
+| 26.7.2, 26.8.7, OPEN-ENG-15 | UNVERIFIED: possible code work (pacing, gate-bypass audit, storage port), not read. | — |
+
+All other open rows are non-code: signatures, approved corpus or labels, native/clinical review, hosted deploy, or real-data measurement.
+
 ## Counts
 
 | Status | Rows |
