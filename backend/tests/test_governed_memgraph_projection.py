@@ -32,11 +32,17 @@ def test_constraint_metadata_accepts_optional_fields(extended):
 def test_projection_uses_canonical_coordinates_and_clears_missing(coordinates):
     tx = MagicMock()
     snapshot = {
-        "tenant_id": "tenant", "corpus_id": "corpus", "release_id": "release",
-        "evidence_id": "evidence", "concepts": [{"concept_id": "concept"}],
+        "tenant_id": "tenant",
+        "corpus_id": "corpus",
+        "release_id": "release",
+        "evidence_id": "evidence",
+        "concepts": [{"concept_id": "concept"}],
         "candidate": {
-            "source_id": "source", "source_version": "1", "rights_status": "licensed",
-            "teacher_id": "teacher", "text": "test",
+            "source_id": "source",
+            "source_version": "1",
+            "rights_status": "licensed",
+            "teacher_id": "teacher",
+            "text": "test",
             "provenance": {"release_checksum": "checksum", **coordinates},
         },
     }
@@ -46,18 +52,28 @@ def test_projection_uses_canonical_coordinates_and_clears_missing(coordinates):
     assert source["end_char"] == coordinates.get("end_char")
 
 
-@pytest.mark.parametrize("coordinates", [
-    {"start_char": 4}, {"start_char": True, "end_char": 4},
-    {"start_char": 4, "end_char": 9},
-])
+@pytest.mark.parametrize(
+    "coordinates",
+    [
+        {"start_char": 4},
+        {"start_char": True, "end_char": 4},
+        {"start_char": 4, "end_char": 9},
+    ],
+)
 def test_projection_refuses_invalid_canonical_coordinates(coordinates):
     tx = MagicMock()
     snapshot = {
-        "tenant_id": "tenant", "corpus_id": "corpus", "release_id": "release",
-        "evidence_id": "evidence", "concepts": [{"concept_id": "concept"}],
+        "tenant_id": "tenant",
+        "corpus_id": "corpus",
+        "release_id": "release",
+        "evidence_id": "evidence",
+        "concepts": [{"concept_id": "concept"}],
         "candidate": {
-            "source_id": "source", "source_version": "1", "rights_status": "licensed",
-            "teacher_id": "teacher", "text": "test",
+            "source_id": "source",
+            "source_version": "1",
+            "rights_status": "licensed",
+            "teacher_id": "teacher",
+            "text": "test",
             "provenance": {"release_checksum": "checksum", **coordinates},
         },
     }
@@ -67,8 +83,11 @@ def test_projection_refuses_invalid_canonical_coordinates(coordinates):
 
 def test_invalid_coordinates_commit_withholding_before_retryable_failure():
     snapshot = {
-        "tenant_id": "tenant", "corpus_id": "corpus", "release_id": "release",
-        "evidence_id": "evidence", "concepts": [{"concept_id": "concept"}],
+        "tenant_id": "tenant",
+        "corpus_id": "corpus",
+        "release_id": "release",
+        "evidence_id": "evidence",
+        "concepts": [{"concept_id": "concept"}],
         "candidate": {"text": "test", "provenance": {"start_char": 1}},
     }
     client, driver = MagicMock(), MagicMock()
@@ -85,8 +104,10 @@ def test_invalid_coordinates_commit_withholding_before_retryable_failure():
 def test_replayed_invalid_delivery_stays_retryable():
     tx = MagicMock()
     tx.run.return_value.single.return_value = None
-    snapshot = {"candidate": {"text": "test", "provenance": {"start_char": 1}},
-                "concepts": [{"concept_id": "concept"}]}
+    snapshot = {
+        "candidate": {"text": "test", "provenance": {"start_char": 1}},
+        "concepts": [{"concept_id": "concept"}],
+    }
     assert GovernedMemgraphProjection._reconcile(tx, "key", 1, snapshot) is True
     assert tx.run.call_count == 1
 

@@ -56,12 +56,18 @@ def graph():
 @pytest.mark.parametrize("key", ["one_hop_expansion", "two_hop_expansion", "multi_seed_one_hop"])
 def test_discovery_rejects_foreign_missing_and_ineligible_paths(graph, key):
     queries = json.loads(
-        (Path(__file__).resolve().parents[2] / "config/teaching_unit_graph_queries.json").read_text()
+        (
+            Path(__file__).resolve().parents[2] / "config/teaching_unit_graph_queries.json"
+        ).read_text()
     )["queries"]
     with graph.session() as session:
         rows = session.run(
-            queries[key], span_id="seed", span_ids=["seed", "no-such-seed"],
-            tenant_id="a", corpus_id="one", limit=100,
+            queries[key],
+            span_id="seed",
+            span_ids=["seed", "no-such-seed"],
+            tenant_id="a",
+            corpus_id="one",
+            limit=100,
         )
         assert {row["span_id"] for row in rows} == {"good"}
 
@@ -70,12 +76,18 @@ def test_discovery_rejects_foreign_missing_and_ineligible_paths(graph, key):
 @pytest.mark.parametrize("seed", ["seed_revoked", "seed_foreign", "seed_other", "seed_missing"])
 def test_ineligible_seed_cannot_discover_licensed_target(graph, key, seed):
     queries = json.loads(
-        (Path(__file__).resolve().parents[2] / "config/teaching_unit_graph_queries.json").read_text()
+        (
+            Path(__file__).resolve().parents[2] / "config/teaching_unit_graph_queries.json"
+        ).read_text()
     )["queries"]
     with graph.session() as session:
         rows = session.run(
-            queries[key], span_id=seed, span_ids=[seed, "no-such-seed"],
-            tenant_id="a", corpus_id="one", limit=100,
+            queries[key],
+            span_id=seed,
+            span_ids=[seed, "no-such-seed"],
+            tenant_id="a",
+            corpus_id="one",
+            limit=100,
         )
         assert list(rows) == []
 
@@ -85,7 +97,9 @@ def test_expansion_requires_scope_and_uses_scoped_policy(graph):
 
     with patch("app.dependencies.get_container", return_value=SimpleNamespace(neo4j_driver=graph)):
         assert expand_teaching_units(["seed"], timeout_s=10) == []
-        assert expand_teaching_units(["seed"], tenant_id="a", corpus_id="one", timeout_s=10) == ["good"]
+        assert expand_teaching_units(["seed"], tenant_id="a", corpus_id="one", timeout_s=10) == [
+            "good"
+        ]
         assert expand_teaching_units(
             ["seed"], tenant_id="a", corpus_id="one", max_hops=2, timeout_s=10
         ) == ["good"]
@@ -93,6 +107,6 @@ def test_expansion_requires_scope_and_uses_scoped_policy(graph):
             ["seed", "seed_foreign"], tenant_id="a", corpus_id="one", timeout_s=10
         ) == ["good"]
         with patch("pathlib.Path.exists", return_value=False):
-            assert expand_teaching_units(
-                ["seed"], tenant_id="a", corpus_id="one", timeout_s=10
-            ) == []
+            assert (
+                expand_teaching_units(["seed"], tenant_id="a", corpus_id="one", timeout_s=10) == []
+            )

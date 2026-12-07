@@ -103,17 +103,21 @@ class GovernedMemgraphProjection:
         provenance = candidate.get("provenance") if isinstance(candidate, dict) else None
         start = provenance.get("start_char") if isinstance(provenance, dict) else None
         end = provenance.get("end_char") if isinstance(provenance, dict) else None
-        invalid_coordinates = candidate is not None and bool(concepts) and (
-            (start is None) != (end is None)
-            or (
-                start is not None
-                and (
-                    type(start) is not int
-                    or type(end) is not int
-                    or start < 0
-                    or end <= start
-                    or not isinstance(candidate.get("text"), str)
-                    or end - start != len(candidate["text"])
+        invalid_coordinates = (
+            candidate is not None
+            and bool(concepts)
+            and (
+                (start is None) != (end is None)
+                or (
+                    start is not None
+                    and (
+                        type(start) is not int
+                        or type(end) is not int
+                        or start < 0
+                        or end <= start
+                        or not isinstance(candidate.get("text"), str)
+                        or end - start != len(candidate["text"])
+                    )
                 )
             )
         )

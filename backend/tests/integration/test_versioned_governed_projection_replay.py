@@ -65,19 +65,39 @@ FP_SOURCE_IDENTITY = "versioned-replay-first-person"
 @pytest.mark.skipif(os.getenv("VERSIONED_EVIDENCE_REPLAY") != "1", reason="disposable graph only")
 def test_invalid_coordinate_delivery_withholds_old_graph_and_remains_retryable():
     snapshot = {
-        "tenant_id": TENANT, "corpus_id": CORPUS, "release_id": "malformed-release",
-        "evidence_id": "malformed-evidence", "concepts": [{"concept_id": "c", "name": "C",
-            "review_ref": "ref", "reviewer_id": "reviewer", "reviewed_at": "2026-01-01"}],
-        "candidate": {"source_id": "source", "source_version": "1", "rights_status": "licensed",
-            "teacher_id": "teacher", "text": "test", "provenance": {
-                "release_checksum": "checksum", "start_char": 0, "end_char": 4}},
+        "tenant_id": TENANT,
+        "corpus_id": CORPUS,
+        "release_id": "malformed-release",
+        "evidence_id": "malformed-evidence",
+        "concepts": [
+            {
+                "concept_id": "c",
+                "name": "C",
+                "review_ref": "ref",
+                "reviewer_id": "reviewer",
+                "reviewed_at": "2026-01-01",
+            }
+        ],
+        "candidate": {
+            "source_id": "source",
+            "source_version": "1",
+            "rights_status": "licensed",
+            "teacher_id": "teacher",
+            "text": "test",
+            "provenance": {"release_checksum": "checksum", "start_char": 0, "end_char": 4},
+        },
     }
-    client = SimpleNamespace(rpc=lambda *_: SimpleNamespace(
-        execute=lambda: SimpleNamespace(data=snapshot)))
+    client = SimpleNamespace(
+        rpc=lambda *_: SimpleNamespace(execute=lambda: SimpleNamespace(data=snapshot))
+    )
     with GraphDatabase.driver("bolt://memgraph:7687", connection_timeout=5) as driver:
         projector = GovernedMemgraphProjection(client, driver)
-        delivery = {"id": 1, "delivery_token": "fixture", "evidence_id": "malformed-evidence",
-                    "release_id": "malformed-release"}
+        delivery = {
+            "id": 1,
+            "delivery_token": "fixture",
+            "evidence_id": "malformed-evidence",
+            "release_id": "malformed-release",
+        }
         projector.apply(delivery)
         snapshot["candidate"]["provenance"]["end_char"] = 5
         delivery["id"] = 2
@@ -92,7 +112,10 @@ def test_invalid_coordinate_delivery_withholds_old_graph_and_remains_retryable()
                 ).single()
                 assert "TUTeachingUnit" not in row["labels"]
                 assert row["status"] is None and row["start"] is None
-                assert session.run("MATCH (c:GovernedEvidenceConcept) RETURN count(c)").single()[0] == 0
+                assert (
+                    session.run("MATCH (c:GovernedEvidenceConcept) RETURN count(c)").single()[0]
+                    == 0
+                )
 
 
 def _enabled(monkeypatch):
@@ -880,8 +903,13 @@ def _assert_all_active(
     assert gpoint["release_id"] == release_id
     assert gpoint["source_version"] == str(version)
     assert gpoint["source_hash"] == checksum
-    [canonical] = (db.table("canonical_evidence").select("provenance")
-                   .eq("evidence_id", evidence_id).execute().data)
+    [canonical] = (
+        db.table("canonical_evidence")
+        .select("provenance")
+        .eq("evidence_id", evidence_id)
+        .execute()
+        .data
+    )
     assert gpoint["start_char"] == canonical["provenance"].get("start_char")
     assert gpoint["end_char"] == canonical["provenance"].get("end_char")
     okf_rows = (
@@ -1091,8 +1119,11 @@ async def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotent
             v2["evidence_id"],
             teacher_b["evidence_id"],
         }
-        assert all(row["start_char"] is None and row["end_char"] is None
-                   for row in remaining if row["evidence_id"] in {v1["evidence_id"], v2["evidence_id"]})
+        assert all(
+            row["start_char"] is None and row["end_char"] is None
+            for row in remaining
+            if row["evidence_id"] in {v1["evidence_id"], v2["evidence_id"]}
+        )
         assert all(
             row["release_status"] is None
             for row in remaining

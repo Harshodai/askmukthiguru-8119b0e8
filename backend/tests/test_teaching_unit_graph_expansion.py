@@ -91,13 +91,17 @@ class TestExpandTeachingUnitsEmptyInputs:
     def test_blank_strings_only_returns_empty(self, monkeypatch):
         from services.first_person_graph_expansion import expand_teaching_units
 
-        result = expand_teaching_units(["  ", "", "   "], tenant_id="tenant-a", corpus_id="corpus-a")
+        result = expand_teaching_units(
+            ["  ", "", "   "], tenant_id="tenant-a", corpus_id="corpus-a"
+        )
         assert result == []
 
     def test_max_nodes_zero_returns_empty(self, monkeypatch):
         from services.first_person_graph_expansion import expand_teaching_units
 
-        result = expand_teaching_units(["span_abc"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=0)
+        result = expand_teaching_units(
+            ["span_abc"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=0
+        )
         assert result == []
 
 
@@ -134,7 +138,9 @@ class TestExpandTeachingUnitsTimeout:
                 "app.dependencies.get_container",
                 return_value=SimpleNamespace(neo4j_driver=object()),  # non-None driver
             ):
-                result = expand_teaching_units(["span_abc"], tenant_id="tenant-a", corpus_id="corpus-a", timeout_s=0.001)
+                result = expand_teaching_units(
+                    ["span_abc"], tenant_id="tenant-a", corpus_id="corpus-a", timeout_s=0.001
+                )
         assert result == []
 
 
@@ -153,7 +159,9 @@ class TestExpandTeachingUnitsDeduplication:
                 "app.dependencies.get_container",
                 return_value=SimpleNamespace(neo4j_driver=object()),
             ):
-                result = expand_teaching_units(["span_seed"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=10)
+                result = expand_teaching_units(
+                    ["span_seed"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=10
+                )
 
         assert len(result) == len(set(result))
         assert set(result) == {"span_x", "span_y", "span_z"}
@@ -174,7 +182,9 @@ class TestExpandTeachingUnitsMaxNodesCap:
                 "app.dependencies.get_container",
                 return_value=SimpleNamespace(neo4j_driver=object()),
             ):
-                result = expand_teaching_units(["span_seed"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=5)
+                result = expand_teaching_units(
+                    ["span_seed"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=5
+                )
 
         assert len(result) <= 5
 
@@ -195,7 +205,9 @@ class TestExpandTeachingUnitsNoDuplicateEdges:
                 "app.dependencies.get_container",
                 return_value=SimpleNamespace(neo4j_driver=object()),
             ):
-                result = expand_teaching_units(["span_seed"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=10)
+                result = expand_teaching_units(
+                    ["span_seed"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=10
+                )
 
         # span_seed should NOT appear in results (it was a seed)
         # NOTE: The current implementation does not strip seeds from _run_bounded output
@@ -216,7 +228,10 @@ class TestExpandTeachingUnitsNoDuplicateEdges:
                 return_value=SimpleNamespace(neo4j_driver=object()),
             ):
                 result = expand_teaching_units(
-                    ["span_seed", "span_seed", "span_seed"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=10
+                    ["span_seed", "span_seed", "span_seed"],
+                    tenant_id="tenant-a",
+                    corpus_id="corpus-a",
+                    max_nodes=10,
                 )
 
         assert isinstance(result, list)
@@ -263,7 +278,12 @@ class TestExpandTeachingUnitsMultipleSeeds:
                 "app.dependencies.get_container",
                 return_value=SimpleNamespace(neo4j_driver=object()),
             ):
-                result = expand_teaching_units(["span_a", "span_b", "span_c"], tenant_id="tenant-a", corpus_id="corpus-a", max_nodes=10)
+                result = expand_teaching_units(
+                    ["span_a", "span_b", "span_c"],
+                    tenant_id="tenant-a",
+                    corpus_id="corpus-a",
+                    max_nodes=10,
+                )
 
         assert isinstance(result, list)
         assert len(result) <= 10

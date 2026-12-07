@@ -905,7 +905,8 @@ def apply_build(
             )
             for k, c in enumerate(chunk)
         ]
-        client.upsert(args.target_collection, pts, wait=True)
+        # create_shadow_collection refused an existing target, so this writes a brand-new shadow.
+        client.upsert(args.target_collection, pts, wait=True)  # fp-write-ok
         done += len(pts)
         print(json.dumps({"progress_clips": done, "of": len(res["clips"])}), flush=True)
     carried = [
@@ -924,7 +925,7 @@ def apply_build(
     ]
     for pts in (carried, par):
         for i in range(0, len(pts), 128):
-            client.upsert(args.target_collection, pts[i : i + 128], wait=True)
+            client.upsert(args.target_collection, pts[i : i + 128], wait=True)  # fp-write-ok
     return {
         "target": args.target_collection,
         "children": len(res["clips"]) + len(carried),

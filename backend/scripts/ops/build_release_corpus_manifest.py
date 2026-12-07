@@ -108,14 +108,15 @@ def lineage_audit(points: list[dict]) -> tuple[dict[str, str], dict]:
         if p["payload"].get("record_type") == "parent_unit"
     }
     span_counts = Counter(
-        p["payload"].get("source_span_id") for p in points
+        p["payload"].get("source_span_id")
+        for p in points
         if p["payload"].get("record_type") == "retrieval_child"
         and p["payload"].get("source_span_id")
     )
     parent_counts = Counter(
-        p["payload"].get("parent_unit_id") for p in points
-        if p["payload"].get("record_type") == "parent_unit"
-        and p["payload"].get("parent_unit_id")
+        p["payload"].get("parent_unit_id")
+        for p in points
+        if p["payload"].get("record_type") == "parent_unit" and p["payload"].get("parent_unit_id")
     )
     # Ambiguous identities cannot establish lineage, even if one duplicate happens to match.
     by_span = {key: value for key, value in by_span.items() if span_counts[key] == 1}
@@ -141,8 +142,12 @@ def lineage_audit(points: list[dict]) -> tuple[dict[str, str], dict]:
             status[pid] = "n/a:" + str(pl.get("record_type") or "legacy_no_record_type")
             continue
         status[pid] = "pass"
-        record("unique_source_span_id", bool(pl.get("source_span_id")) and
-               span_counts[pl.get("source_span_id")] == 1, pid, "missing or duplicate span id")
+        record(
+            "unique_source_span_id",
+            bool(pl.get("source_span_id")) and span_counts[pl.get("source_span_id")] == 1,
+            pid,
+            "missing or duplicate span id",
+        )
         text, st = pl.get("verbatim_text") or "", pl.get("source_text_hash")
         record(
             "integrity_sha256_verbatim_eq_source_text_hash", sha(text) == st, pid, "hash mismatch"
