@@ -111,7 +111,8 @@ class CorpusTakedownEngine:
                         report["qdrant"]["matched_points"] += len(matched_ids)
                         report["qdrant"]["collections_affected"].append(coll)
                         if not dry_run:
-                            qdrant.set_payload(
+                            # fp-write-ok: rights takedown quarantines (payload flag, no deletion), reviewed 2026-12-07
+                            qdrant.set_payload(  # fp-write-ok
                                 collection_name=coll,
                                 payload={
                                     "quality_status": "quarantined",
@@ -235,7 +236,8 @@ class CorpusTakedownEngine:
             if not dry_run and keys_to_delete:
                 plain_keys = [k for k in keys_to_delete if "srem" not in k]
                 if plain_keys:
-                    redis_cli.delete(*plain_keys)
+                    # Redis cache keys, not Qdrant points.
+                    redis_cli.delete(*plain_keys)  # fp-write-ok
         except Exception as exc:
             logger.warning(f"Redis cache flush encountered error: {exc}")
 
