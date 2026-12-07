@@ -1,5 +1,10 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+### L-CONSENT-AND-PERMISSION-ARE-NOT-BOOLEANS-1 (2026-12-06).
+- **What:** Cookie banner stored a choice without emitting Consent Mode. Reminder toggle treated the truthy string `denied` as success; native mount requested permission automatically.
+- **Fix:** Purpose-scoped consent defaults/signals, permanent settings, explicit granted check, no native mount prompt, visible push save failures, and service-worker test notifications. Browser verified grant/reject/reload, no page errors, and one test notification; authenticated account push remains unverified.
+- **Migrations:** PR #133 has 22 runtime-coupled migrations, merge conflicts and failed backend/pre-commit checks. Existing checkout's five unmatched migration effects are live; do not replay their non-idempotent SQL or claim the unmerged PR is applied.
+
 ### L-TEST-FIXTURE-MUST-CLOSE-OWNED-EVENT-LOOPS-1 (2026-12-01). Pytest fixtures that replace the current asyncio loop must close the loop they created before replacing it.
 - **What:** The autouse loop fixture installed a fresh selector loop before and after every test without closing prior fixture-created loops. The resulting descriptor leak eventually caused `Too many open files` and an error cascade.
 - **Rule:** Track fixture-owned loops, close only those loops during replacement, and recreate one after `asyncio.run()` leaves no current loop; never raise the process descriptor limit to mask the leak.

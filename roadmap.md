@@ -5,7 +5,8 @@
 - [x] Wire existing cookie banner to independent analytics permission and permanent settings; test save, reload and emitted signals.
 - [x] Fix denied notification permission and automatic native prompts; verify browser service-worker test delivery.
 - [x] Check five unmatched migration files against live columns, functions, triggers, grants and faculty policies; their effective changes already exist, so do not rerun non-idempotent SQL.
-- [ ] Review https://github.com/Harshodai/askmukthiguru-8119b0e8/pull/133 and its pending migrations.
+- [x] Review PR #133 status and migration inventory: 585 changed files, 181 commits, merge conflicts, backend/pre-commit failures; 22 new migrations absent from this checkout.
+- [ ] Apply PR #133 migrations after resolving its conflicts/checks and verifying a matching backend deployment; restore fences and access changes are not safe to activate independently.
 - [ ] Publish requested launch and Chat/consent changes after validation.
 - [ ] Send one authorized final signup email to kharshaengineer@gmail.com and check Brevo delivery.
 - [ ] Real signed-in Profile/account push readback — needs authorized session; current external Supabase project cannot provide one here.
