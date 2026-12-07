@@ -97,6 +97,10 @@
 - **What:** `ChatMessage` fell back to generic `chat.nextStepChips.deeper` / `practice` chips whenever `followUpSuggestions` was empty and did not exclude welcome, crisis/`safety_redirect`, abstention, error, or service-unavailable responses.
 - **Fix:** Extracted pure `getEligibleFollowUpSuggestions` in `src/lib/chat/followUpEligibility.ts` returning `[]` unless verified contextual suggestions exist on an eligible completed guru reply. Pinned in `src/test/chatReadingStreamingRepair.test.tsx`.
 - **Rule:** Treat missing `followUpSuggestions` as intentionally empty, never synthesize generic buttons on unsupported states, and surface assistant personalization provenance separately from verbatim teacher excerpts.
+### L-CONSENT-AND-PERMISSION-ARE-NOT-BOOLEANS-1 (2026-12-06).
+- **What:** Cookie banner stored a choice without emitting Consent Mode. Reminder toggle treated the truthy string `denied` as success; native mount requested permission automatically.
+- **Fix:** Purpose-scoped consent defaults/signals, permanent settings, explicit granted check, no native mount prompt, visible push save failures, and service-worker test notifications. Browser verified grant/reject/reload, no page errors, and one test notification; authenticated account push remains unverified.
+- **Migrations:** PR #133 has 22 runtime-coupled migrations, merge conflicts and failed backend/pre-commit checks. Existing checkout's five unmatched migration effects are live; do not replay their non-idempotent SQL or claim the unmerged PR is applied.
 
 ### L-TEST-FIXTURE-MUST-CLOSE-OWNED-EVENT-LOOPS-1 (2026-12-01). Pytest fixtures that replace the current asyncio loop must close the loop they created before replacing it.
 - **What:** The autouse loop fixture installed a fresh selector loop before and after every test without closing prior fixture-created loops. The resulting descriptor leak eventually caused `Too many open files` and an error cascade.

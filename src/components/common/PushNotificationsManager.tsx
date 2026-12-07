@@ -319,6 +319,7 @@ export const PushNotificationsManager = () => {
 
     const setup = async () => {
       try {
+        // Loading Chat/Profile must never prompt for notification permission.
         clearListeners();
         const permStatus = await PushNotifications.checkPermissions();
         if (disposed || permStatus.receive !== 'granted' || isNativePushOptedOut()) {

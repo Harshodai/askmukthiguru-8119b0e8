@@ -191,7 +191,7 @@ describe('CookieConsentBanner truthful copy, storage sync, and reopen controls',
       </MemoryRouter>,
     );
 
-    const accept = await screen.findByRole('button', { name: 'Accept' }, { timeout: 2000 });
+    const accept = await screen.findByRole('button', { name: 'Accept all' }, { timeout: 2000 });
     expect(accept).toBeInTheDocument();
     expect(screen.queryByText(/no third-party trackers/i)).toBeNull();
     expect(screen.getByText(/strictly necessary storage and hosting security cookies/i)).toBeInTheDocument();
@@ -205,23 +205,23 @@ describe('CookieConsentBanner truthful copy, storage sync, and reopen controls',
       </MemoryRouter>,
     );
 
-    expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Accept all' })).toBeNull();
     expect(l5eScanAnalyticsStorage(window.dataLayer ?? [])).toBe('granted');
 
     act(() => {
       openCookieSettings();
     });
-    expect(await screen.findByRole('button', { name: 'Accept' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Accept all' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(getConsent()).toBe('rejected');
     expect(l5eScanAnalyticsStorage(window.dataLayer ?? [])).toBe('denied');
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Accept all' })).toBeNull());
 
     act(() => {
       openCookieSettings();
     });
-    expect(await screen.findByRole('button', { name: 'Accept' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Accept all' })).toBeInTheDocument();
 
     // Cross-tab update closes banner and updates dataLayer signals.
     act(() => {
@@ -229,7 +229,7 @@ describe('CookieConsentBanner truthful copy, storage sync, and reopen controls',
       window.dispatchEvent(new StorageEvent('storage', { key: COOKIE_CONSENT_STORAGE_KEY, newValue: 'accepted' }));
     });
     expect(l5eScanAnalyticsStorage(window.dataLayer ?? [])).toBe('granted');
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Accept all' })).toBeNull());
   });
 
   it('exposes Cookie settings buttons in Footer, PrivacyPage, TrustPage, and AccountDataCard', async () => {
@@ -242,7 +242,7 @@ describe('CookieConsentBanner truthful copy, storage sync, and reopen controls',
       </MemoryRouter>,
     );
     fireEvent.click(screen.getByRole('button', { name: /cookie settings/i }));
-    expect(await screen.findByRole('button', { name: 'Accept' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Accept all' })).toBeInTheDocument();
     unmount();
 
     const openSpy = vi.fn();

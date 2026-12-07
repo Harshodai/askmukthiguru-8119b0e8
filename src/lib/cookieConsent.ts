@@ -1,3 +1,5 @@
+import { readChoice, saveChoices } from '@/lib/consent';
+
 export const COOKIE_CONSENT_STORAGE_KEY = 'askmukthiguru_consent_v1';
 export const COOKIE_CONSENT_CHANGED_EVENT = 'askmukthiguru:cookie_consent_changed';
 export const OPEN_COOKIE_SETTINGS_EVENT = 'askmukthiguru:open_cookie_settings';
@@ -40,7 +42,16 @@ export function isGlobalPrivacyControlEnabled(): boolean {
 export function getConsent(): CookieConsentChoice | null {
   try {
     const raw = localStorage.getItem(COOKIE_CONSENT_STORAGE_KEY);
-    return raw === 'accepted' || raw === 'rejected' ? raw : null;
+    if (raw === 'accepted' || raw === 'rejected') return raw;
+  } catch {
+    /* storage unavailable: fall through to the per-purpose store */
+  }
+  // Seekers who answered main's per-purpose banner (src/lib/consent.ts, 95254c682) have
+  // no legacy key. Read their analytics answer so they are not asked again. Under GPC
+  // readChoice reports 'denied', which is the correct effective answer.
+  try {
+    const choice = readChoice('analytics');
+    return choice === 'granted' ? 'accepted' : choice === 'denied' ? 'rejected' : null;
   } catch {
     return null;
   }
@@ -91,6 +102,9 @@ export function saveConsentChoice(choice: CookieConsentChoice): CookieConsentSta
   } catch {
     /* storage quota or private mode — still emit runtime consent signals */
   }
+  // Keep main's per-purpose store in step so the two can never disagree: theme-init.js and
+  // this module read the legacy key, index.html's defaults and consent.ts read the purpose key.
+  saveChoices({ analytics: choice === 'accepted' ? 'granted' : 'denied' });
   return applyConsentSignals(choice);
 }
 

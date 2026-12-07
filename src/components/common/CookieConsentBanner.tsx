@@ -1,11 +1,12 @@
 import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Cookie, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Capacitor } from '@capacitor/core';
 import { DISCLAIMER_ACCEPTED_EVENT, isDisclaimerAccepted } from './SafetyDisclaimer';
+import { Switch } from '@/components/ui/switch';
 import {
   COOKIE_CONSENT_STORAGE_KEY,
   OPEN_COOKIE_SETTINGS_EVENT,
@@ -28,6 +29,10 @@ export const CookieConsentBanner = () => {
   const [visible, setVisible] = useState(false);
   const [currentChoice, setCurrentChoice] = useState<CookieConsentChoice | null>(() => getConsent());
   const [gpcActive, setGpcActive] = useState<boolean>(() => isGlobalPrivacyControlEnabled());
+  // Per-purpose settings panel (from main, 95254c682): a seeker can turn analytics on or off
+  // directly instead of only Accept/Reject.
+  const [settings, setSettings] = useState(false);
+  const [analytics, setAnalytics] = useState(false);
   const bannerRef = useRef<HTMLDivElement | null>(null);
 
   // Sync runtime consent signals on mount, cross-tab storage updates, and explicit
@@ -108,11 +113,11 @@ export const CookieConsentBanner = () => {
     setCurrentChoice(choice);
     setGpcActive(isGlobalPrivacyControlEnabled());
     setVisible(false);
+    setSettings(false);
   };
 
-  const location = useLocation();
-
-  if (Capacitor.isNativePlatform() || location.pathname.startsWith('/admin')) return null;
+  // Settings stay reachable on admin routes too (main, 95254c682), so no route check here.
+  if (Capacitor.isNativePlatform()) return null;
 
   return (
     <AnimatePresence>
@@ -162,14 +167,45 @@ export const CookieConsentBanner = () => {
                     : t('common.cookieCurrentRejected', 'Current choice: Strictly necessary storage only.')}
                 </p>
               ) : null}
+              {/* English literals as on main: these strings are not in en.json yet, because the
+                  approved locale sync (npm run i18n:sync) calls a paid translation model. */}
+              {settings && (
+                <div className="space-y-3 text-sm">
+                  <p>Necessary — always on</p>
+                  <label className="flex items-center justify-between gap-3">
+                    Analytics, provided by Lovable
+                    <Switch
+                      aria-label="Analytics, provided by Lovable"
+                      checked={analytics && !gpcActive}
+                      disabled={gpcActive}
+                      onCheckedChange={setAnalytics}
+                    />
+                  </label>
+                  <Button variant="outline" onClick={() => decide(analytics && !gpcActive ? 'accepted' : 'rejected')}>
+                    Save choices
+                  </Button>
+                </div>
+              )}
               <div className="flex gap-2 pt-0.5">
                 <Button size="sm" variant="outline" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4" onClick={() => decide('rejected')}>
-                  {t('common.reject') === 'common.reject' ? 'Reject' : t('common.reject')}
+                  Reject all
                 </Button>
                 <Button size="sm" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4 bg-ojas hover:bg-ojas-dark !text-primary-foreground" onClick={() => decide('accepted')}>
-                  {t('common.accept') === 'common.accept' ? 'Accept' : t('common.accept')}
+                  Accept all
                 </Button>
               </div>
+              {!settings && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setAnalytics(currentChoice === 'accepted');
+                    setSettings(true);
+                  }}
+                >
+                  {t('common.cookieSettings', 'Cookie settings')}
+                </Button>
+              )}
             </div>
             <button
               type="button"

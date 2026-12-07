@@ -1,5 +1,17 @@
 # Active UI and backend reliability roadmap
 
+## Current request — 2026-12-06: consent, notifications, migrations and publication
+
+- [x] Wire existing cookie banner to independent analytics permission and permanent settings; test save, reload and emitted signals.
+- [x] Fix denied notification permission and automatic native prompts; browser service-worker test produced one notification. Permission was granted in the isolated browser context, not by a real signed-in user.
+- [x] Check five unmatched migration files against live columns, functions, triggers, grants and faculty policies; their effective changes already exist, so do not rerun non-idempotent SQL.
+- [x] Review PR #133 status and migration inventory: 585 changed files, 181 commits, merge conflicts, backend/pre-commit failures; 22 new migrations absent from this checkout.
+- [ ] Apply PR #133 migrations after resolving its conflicts/checks and verifying a matching backend deployment; restore fences and access changes are not safe to activate independently.
+- [x] Publish requested launch and Chat/consent changes; publication confirmed and /launch HTTP 200 includes new consent defaults.
+- [x] Send one authorized final signup email to kharshaengineer@gmail.com; Brevo reports delivered for the exact message ID. Inbox placement is not independently visible.
+- [ ] Real signed-in Profile/account push readback — needs authorized session; current external Supabase project cannot provide one here.
+
+
 ## Current request — 2026-12-04: Profile and Chat sizing / streaming review
 
 - [x] Research chatbot reading patterns and reproduce long-send / recovery layouts at phone, tablet and desktop sizes.
