@@ -5,7 +5,10 @@
 #   repo migration; unique project_id, ports 563xx, scratch copy of supabase/), the
 #   production export-my-data / delete-my-account handlers under Deno, the production
 #   FastAPI memory router (DELETE /api/account/purge-memory) over disposable
-#   Postgres/PostgREST/Qdrant/Redis/Memgraph, and the built frontend in Chromium.
+#   Postgres/PostgREST/Qdrant/Redis/Memgraph, and the built frontend in Chromium. The
+#   journey seeds the user's data in each of those backend stores plus the JSONL compliance
+#   log, then asserts each is empty and a completed erasure receipt exists afterwards.
+#   Not a disposable real store: the exact-answer cache (in-memory adapter in the harness).
 # FIXTURE: the Deno router + backend-down switch (settings_deletion_edge.ts), and the
 #   seeker-live harness app. Nothing reaches a hosted service; all ports are loopback.
 # Never runs `supabase link`, `db push` or deploy, and never touches other stacks.
@@ -82,7 +85,16 @@ enable_confirmations = false
 TOML
 echo "[settings-del] Starting throwaway Supabase on $supa_port..."
 supa_started=1
-supabase start --workdir "$supa_dir" >"$fixture_dir/supa-start.log" 2>&1 || { tail -30 "$fixture_dir/supa-start.log" >&2; exit 1; }
+# Why retry: 56320/56322 sit inside macOS's ephemeral source-port range, so another local
+# process's outbound sockets can briefly hold them ("address already in use" on bind). That
+# clears in seconds; any other start failure still fails after the last attempt.
+for (( attempt = 1; attempt <= 6; attempt++ )); do
+    supabase start --workdir "$supa_dir" >"$fixture_dir/supa-start.log" 2>&1 && break
+    supabase stop --workdir "$supa_dir" --no-backup >/dev/null 2>&1 || true
+    (( attempt == 6 )) && { tail -30 "$fixture_dir/supa-start.log" >&2; exit 1; }
+    echo "[settings-del] supabase start attempt $attempt failed; retrying in 20s..." >&2
+    sleep 20
+done
 supa_json="$(supabase status --workdir "$supa_dir" --output json 2>/dev/null | python3 -c 'import sys; s=sys.stdin.read(); print(s[s.index("{"):])')"
 field() { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1],""))' "$1" <<< "$supa_json"; }
 supa_api_url="$(field API_URL)"; anon="$(field ANON_KEY)"; service="$(field SERVICE_ROLE_KEY)"

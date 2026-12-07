@@ -158,6 +158,34 @@ async function mirrorUserIntoBackendDb(backendUrl: string, userId: string): Prom
   }
 }
 
+const FIXTURE_HEADERS = { 'X-Fixture-Key': 'settings-deletion-fixture-only' };
+
+interface BackendResidue {
+  qdrant: number;
+  memgraph: number;
+  redis: number;
+  postgres: Record<string, number>;
+  jsonl_files_with_user_id: number;
+  receipts: { status: string; store_counts: Record<string, number> }[];
+}
+
+/** Fixture only: seed personal data for the user into every real disposable backend store. */
+async function seedBackendStores(backendUrl: string, userId: string): Promise<void> {
+  const res = await fetch(`${backendUrl}/__test/seed-backend-stores/${userId}`, {
+    method: 'POST',
+    headers: FIXTURE_HEADERS,
+  });
+  if (!res.ok) throw new Error(`seedBackendStores failed: ${res.status} ${await res.text()}`);
+  if (!(await res.json()).vector_and_graph_written) throw new Error('Qdrant/Memgraph seed failed');
+}
+
+/** What each real backend store still holds for the user (read from the stores themselves). */
+async function backendResidue(backendUrl: string, userId: string): Promise<BackendResidue> {
+  const res = await fetch(`${backendUrl}/__test/backend-residue/${userId}`, { headers: FIXTURE_HEADERS });
+  if (!res.ok) throw new Error(`backendResidue failed: ${res.status} ${await res.text()}`);
+  return (await res.json()) as BackendResidue;
+}
+
 async function adminSelect(
   cfg: SupabaseConfig,
   table: string,
@@ -267,6 +295,16 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
   await mirrorUserIntoBackendDb(backendUrl, owner.id);
   await grantMemoryConsent(cfg, owner.id);
   await grantMemoryConsent(cfg, other.id);
+  // Real backend stores must hold the owner's data BEFORE deletion, or "now empty" proves nothing.
+  await seedBackendStores(backendUrl, owner.id);
+  const seeded = await backendResidue(backendUrl, owner.id);
+  expect(seeded.qdrant, 'Qdrant memory point seeded').toBeGreaterThan(0);
+  expect(seeded.memgraph, 'Memgraph memory nodes seeded').toBeGreaterThan(0);
+  expect(seeded.redis, 'Redis ephemeral memory seeded').toBeGreaterThan(0);
+  expect(seeded.postgres.guru_memories, 'backend Postgres memory row seeded').toBeGreaterThan(0);
+  expect(seeded.postgres.guru_core_memory, 'backend Postgres core-memory row seeded').toBeGreaterThan(0);
+  expect(seeded.jsonl_files_with_user_id, 'JSONL compliance log holds the raw user id').toBeGreaterThan(0);
+  expect(seeded.receipts).toEqual([]);
   const runSuffix = randomUUID().replace(/-/g, '').slice(0, 10);
   const ownerMemoryStatement = `Owner private reflection ${runSuffix}`;
   const otherMemoryStatement = `Other private reflection ${runSuffix}`;
@@ -481,6 +519,17 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
     expect(await adminSelect(cfg, 'assistant_access', { user_id: `eq.${owner.id}` })).toEqual([]);
     expect(await adminSelect(cfg, 'assistants', { created_by: `eq.${owner.id}` })).toEqual([]);
     expect(await adminSelect(cfg, 'assistants', { id: `eq.${ownerAssistantId}` })).toEqual([]);
+
+    // 3b. The REAL backend purge (reached through the real Edge handler) emptied every
+    // backend store and wrote a completed deletion receipt (read from the stores directly).
+    const after = await backendResidue(backendUrl, owner.id);
+    expect(after.qdrant, 'Qdrant memory points removed').toBe(0);
+    expect(after.memgraph, 'Memgraph memory nodes removed').toBe(0);
+    expect(after.redis, 'Redis ephemeral memory removed').toBe(0);
+    expect(after.postgres, 'backend Postgres memory rows removed').toEqual({ guru_memories: 0, guru_core_memory: 0 });
+    expect(after.jsonl_files_with_user_id, 'JSONL compliance logs scrubbed of the raw user id').toBe(0);
+    expect(after.receipts).toHaveLength(1);
+    expect(after.receipts[0].status).toBe('completed');
 
     // Control account + historical NULL-owner curated assistant must remain intact.
     const otherProfileRows = await adminSelect(cfg, 'user_profiles', {
