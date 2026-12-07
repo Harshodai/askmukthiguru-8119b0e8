@@ -69,7 +69,29 @@ def governed(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "canonical_evidence_document_intake_enabled", True)
     monkeypatch.setattr(s, "canonical_pdf_intake_enabled", True)
     monkeypatch.setattr(s, "canonical_pdf_storage_dir", str(tmp_path))
+    monkeypatch.setattr(s, "canonical_pdf_sandbox_inbox_dir", str(tmp_path / "inbox"))
+    monkeypatch.setattr(s, "canonical_pdf_sandbox_outbox_dir", str(tmp_path / "outbox"))
+    from ingest.pdf_sandbox_client import PdfSandboxClient
+
+    def fake_sandbox(_self, content, timeout_s):
+        manifest = intake.parse_pdf_isolated(content, timeout_s)
+        return {
+            "extractor": manifest.extractor,
+            "extractor_version": manifest.extractor_version,
+            "pages": [page.text for page in manifest.pages],
+        }
+
+    monkeypatch.setattr(PdfSandboxClient, "parse", fake_sandbox)
     return tmp_path
+
+
+def test_missing_sandbox_fails_closed_before_reading_upload(governed, monkeypatch):
+    monkeypatch.setattr(ingest_api.settings, "canonical_pdf_sandbox_inbox_dir", "")
+    monkeypatch.setattr(ingest_api.settings, "canonical_pdf_sandbox_outbox_dir", "")
+    with pytest.raises(HTTPException) as exc:
+        _upload(_pdf("x"))
+    assert exc.value.status_code == 503
+    assert not list(governed.rglob("*.part"))
 
 
 def _upload(content, tenant="tenant-a", client=None):
@@ -99,6 +121,25 @@ def test_flag_off_keeps_the_original_refusal(monkeypatch):
             )
         )
     assert exc.value.status_code == 503 and "unavailable" in exc.value.detail
+
+
+def test_legacy_upload_cannot_parse_without_governance(monkeypatch):
+    monkeypatch.setattr(ingest_api.settings, "canonical_evidence_document_intake_enabled", False)
+    monkeypatch.setattr(ingest_api.settings, "canonical_pdf_intake_enabled", False)
+    endpoint = ingest_api.ingest_upload_endpoint.__wrapped__
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            endpoint(
+                request=None,
+                file=FakeUpload(_pdf("x")),
+                max_accuracy=False,
+                tags="general",
+                user={"is_superuser": True},
+                container=SimpleNamespace(supabase_client=FakeClient()),
+                _tenant=None,
+            )
+        )
+    assert exc.value.status_code == 503
 
 
 def test_flag_on_stores_content_addressed_and_registers_pending(governed):

@@ -5,9 +5,12 @@ client's contract: no heartbeat or stale heartbeat refuses, a refusal payload is
 raises, the exchange dir is reaped, and a configured sandbox is never bypassed by the in-process parse.
 """
 
+import importlib.util
 import json
+import os
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -64,7 +67,7 @@ def test_success_refusal_timeout_and_reaping(dirs):
     assert list(inbox.iterdir()) == []  # every job dir and job file reaped, even on failure
 
 
-@pytest.mark.parametrize("bad", [b"", "text", b"x" * (intake.MAX_PDF_BYTES + 1)])
+@pytest.mark.parametrize("bad", [b"", "text", b"not a pdf", b"x" * (intake.MAX_PDF_BYTES + 1)])
 def test_invalid_input_is_refused_before_any_job_is_written(dirs, bad):
     inbox, outbox = dirs
     _beat(outbox)
@@ -82,3 +85,32 @@ def test_configured_sandbox_failure_never_falls_back_to_in_process_parse(dirs, m
     monkeypatch.setattr(intake, "parse_pdf_isolated", boom)
     with pytest.raises(intake.PDFIntakeError):
         PdfSandboxClient(inbox, outbox).parse(PDF, 1)
+
+
+@pytest.mark.parametrize("pages", [[], [None], ["\x00"], ["  "], ["x"] * 501])
+def test_parent_rejects_invalid_sandbox_pages(pages):
+    with pytest.raises(intake.PDFIntakeError, match="invalid result"):
+        intake.manifest_from_payload(
+            PDF, {"pages": pages, "extractor": "pypdf", "extractor_version": "1"}
+        )
+
+
+def test_supervisor_reaps_only_abandoned_old_jobs(dirs, monkeypatch):
+    inbox, outbox = dirs
+    path = Path(__file__).resolve().parents[2] / "infrastructure/pdf-sandbox/supervisor.py"
+    spec = importlib.util.spec_from_file_location("pdf_sandbox_supervisor_test", path)
+    supervisor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supervisor)
+    monkeypatch.setattr(supervisor, "INBOX", inbox)
+    monkeypatch.setattr(supervisor, "OUTBOX", outbox)
+    old_id, live_id, recent_id = "a" * 32, "b" * 32, "c" * 32
+    for job_id in (old_id, live_id, recent_id):
+        (outbox / job_id).mkdir()
+        (outbox / f"{job_id}.claimed").touch()
+    for job_id in (old_id, live_id):
+        os.utime(outbox / job_id, (1, 1))
+        os.utime(outbox / f"{job_id}.claimed", (1, 1))
+    (inbox / f"{live_id}.job.json").touch()
+    supervisor.reap_abandoned()
+    assert not (outbox / old_id).exists() and not (outbox / f"{old_id}.claimed").exists()
+    assert (outbox / live_id).exists() and (outbox / recent_id).exists()

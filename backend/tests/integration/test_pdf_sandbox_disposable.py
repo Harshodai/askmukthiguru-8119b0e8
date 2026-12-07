@@ -119,6 +119,17 @@ def test_hostile_active_content_is_inert_and_never_licensed(governed, db):
     assert rel["status"] == "pending" and rel["rights_status"] != "licensed"
 
 
+def test_retry_keeps_one_release_and_one_stored_object(governed, db):
+    content = _pdf("Repeatable sandbox upload")
+    sha = hashlib.sha256(content).hexdigest()
+    first, second = _upload(db, content), _upload(db, content)
+    assert first.source_url == second.source_url
+    assert len(_rows(db, "source_releases", content_checksum=sha)) == 1
+    assert len(_rows(db, "pdf_source_objects", source_sha256=sha)) == 1
+    assert len(list(governed.rglob(f"{sha}.pdf"))) == 1
+    assert not list(governed.rglob("*.part"))
+
+
 @pytest.mark.parametrize(
     "content",
     [

@@ -229,9 +229,25 @@ def parse_pdf_isolated(content: bytes, timeout_s: int) -> PDFExtractionManifest:
 
 def manifest_from_payload(content: bytes, payload: dict[str, Any]) -> PDFExtractionManifest:
     """Build the manifest from a child/sandbox payload, recomputing every hash in the parent."""
+    if not isinstance(payload, dict):
+        raise PDFIntakeError("PDF sandbox returned an invalid result")
+    texts = payload.get("pages")
+    extractor, version = payload.get("extractor"), payload.get("extractor_version")
+    if (
+        not isinstance(texts, list)
+        or not 0 < len(texts) <= MAX_PAGES
+        or any(not isinstance(text, str) or "\x00" in text for text in texts)
+        or sum(len(text) for text in texts) > MAX_EXTRACTED_CHARS
+        or not any(text.strip() for text in texts)
+        or not isinstance(extractor, str)
+        or not 0 < len(extractor) <= 100
+        or not isinstance(version, str)
+        or not 0 < len(version) <= 100
+    ):
+        raise PDFIntakeError("PDF sandbox returned an invalid result")
     pages = tuple(
         PDFPage(n, text, hashlib.sha256(text.encode("utf-8")).hexdigest())
-        for n, text in enumerate(payload["pages"], start=1)
+        for n, text in enumerate(texts, start=1)
     )
     return PDFExtractionManifest(
         source_sha256=hashlib.sha256(content).hexdigest(),

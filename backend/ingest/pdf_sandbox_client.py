@@ -38,7 +38,11 @@ class PdfSandboxClient:
 
     def parse(self, content: bytes, timeout_s: int) -> dict[str, Any]:
         """Return the sandbox's parse payload ({extractor, extractor_version, pages})."""
-        if type(content) is not bytes or not content or len(content) > MAX_PDF_BYTES:
+        if (
+            type(content) is not bytes
+            or not content.startswith(b"%PDF-")
+            or len(content) > MAX_PDF_BYTES
+        ):
             raise PDFIntakeError("PDF input is empty, oversized, or invalid")
         self._check_alive()
         job_id = uuid.uuid4().hex  # the supervisor accepts exactly this shape
@@ -61,7 +65,9 @@ class PdfSandboxClient:
                 payload = json.loads(result.read_text())
             except ValueError as exc:
                 raise PDFIntakeError("PDF sandbox returned an invalid result") from exc
-            if not payload.get("ok") or "pages" not in payload:
+            if not isinstance(payload, dict):
+                raise PDFIntakeError("PDF sandbox returned an invalid result")
+            if payload.get("ok") is not True or "pages" not in payload:
                 raise PDFIntakeError(str(payload.get("error", "PDF parsing failed"))[:200])
             return payload
         finally:  # best-effort reaping; the sandbox side reaps if the outbox is read-only here

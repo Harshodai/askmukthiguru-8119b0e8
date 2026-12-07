@@ -1,0 +1,7 @@
+# PDF sandbox workstream evidence — 2026-12-07
+
+Baseline `dd4ba7f49` adds the isolated parser and disposable drill. The follow-up closes the public legacy upload and requires both sandbox directories for governed upload. Parser responses are validated again by the parent, and abandoned exchange artifacts are reaped. Generic remote PDF fetching remains under the separate egress fail-closed gate.
+
+The disposable Docker drill uses an isolated PostgreSQL/PostgREST project, a networkless parser container and synthetic documents. It passed six network/filesystem isolation checks and eight direct-handler-to-database tests, including malformed, encrypted and active-content PDFs, unavailable sandbox, rights state and retry. This does not exercise the HTTP transport, production deployment, real external sources or worker-to-app shared storage.
+
+OPEN-ENG-03 remains open: the database registration commits before the source file is promoted, so a disk or process failure between those steps can leave a source without its bytes. Recovery and transactional storage semantics need an explicit design and failure-injection test. OPEN-ENG-04 remains open for HTML parsing and production sandbox deployment; the direct `parse_pdf_isolated` helper is process isolation only. OPEN-ENG-15 remains open pending authorized hosted shared storage and delivery verification. No deployment or hosted data changes were made.

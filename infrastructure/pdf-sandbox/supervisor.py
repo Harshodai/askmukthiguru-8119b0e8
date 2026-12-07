@@ -88,6 +88,10 @@ def handle(job_file: Path) -> None:
         result = {"ok": False, "error": "PDF input is empty, oversized, or invalid"}
     else:
         result = parse(src.read_bytes())
+    # The caller may have timed out and removed the job while the child was running.
+    if not job_file.exists():
+        (OUTBOX / f"{job_id}.claimed").unlink(missing_ok=True)
+        return
     body = json.dumps(result)
     if len(body) > MAX_RESULT_BYTES:
         body = json.dumps({"ok": False, "error": "PDF extracted text exceeds the limit"})
@@ -95,6 +99,23 @@ def handle(job_file: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "result.json.tmp").write_text(body)
     os.replace(dest / "result.json.tmp", dest / "result.json")  # last: presence means done
+
+
+def reap_abandoned() -> None:
+    """Reap completed or interrupted jobs after their caller has disappeared."""
+    cutoff = time.time() - max(120, WALL_TIMEOUT_S * 2)
+    for item in OUTBOX.iterdir():
+        name = item.name.removesuffix(".claimed")
+        if not JOB_ID_RE.fullmatch(name) or (INBOX / f"{name}.job.json").exists():
+            continue
+        try:
+            if item.stat().st_mtime < cutoff:
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass  # the client can clean up concurrently
 
 
 def main() -> None:
@@ -108,6 +129,7 @@ def main() -> None:
                 handle(jf)
             except OSError:  # a full/read-only outbox must not kill the loop; caller times out
                 shutil.rmtree(OUTBOX / jf.name[: -len(".job.json")], ignore_errors=True)
+        reap_abandoned()
         time.sleep(POLL_S)
 
 

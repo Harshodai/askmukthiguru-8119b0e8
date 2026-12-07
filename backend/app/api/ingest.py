@@ -7,7 +7,6 @@ import hashlib
 import logging
 import os
 import re
-import unicodedata
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -474,9 +473,6 @@ async def ingest_raw_text_endpoint(
     )
 
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25MB
-
-
 @router.post("/ingest/upload", response_model=IngestResponse)
 @limiter.limit("5/minute")
 async def ingest_upload_endpoint(
@@ -504,83 +500,9 @@ async def ingest_upload_endpoint(
         # Governed PDF registration without governed intake would skip tenant/rights lifecycle.
         raise HTTPException(status_code=503, detail="Governed PDF intake is misconfigured.")
 
-    filename = file.filename or "upload.pdf"
-    if not filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF uploads are supported")
-
-    # Bounded read: read one byte past the limit so we can detect over-size without
-    # buffering the entire upload.  Same pattern as chat.py:83.
-    content = await file.read(MAX_UPLOAD_BYTES + 1)
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=400, detail=f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)}MB limit"
-        )
-    # Magic-byte gate: PDF files must start with %PDF (\x25\x50\x44\x46).
-    # The suffix check above can be bypassed by renaming any file to .pdf;
-    # this check ensures we only pass genuine PDF bytes to the parser.
-    _PDF_MAGIC = b"%PDF"
-    if not content[:4] == _PDF_MAGIC:
-        raise HTTPException(status_code=400, detail="Uploaded file is not a valid PDF")
-
-    import io
-
-    from pypdf import PdfReader
-
-    try:
-        with PdfReader(io.BytesIO(content)) as doc:
-            pages_text = [
-                (p.extract_text() or "").strip()
-                for p in doc.pages
-                if (p.extract_text() or "").strip()
-            ]
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Could not parse PDF: {e}")
-
-    text = "\n\n".join(pages_text).replace("\x00", "")
-    text = unicodedata.normalize("NFC", text).strip()
-    if not text:
-        raise HTTPException(status_code=400, detail="PDF contains no readable text")
-
-    title = filename.rsplit(".", 1)[0].replace("-", " ").replace("_", " ").title()
-    tag_list = list({t.strip().lower() for t in tags.split(",") if t.strip()}) or ["general"]
-    source_url = f"upload:{filename}"
-
-    job_id = None
-    if container.supabase_client:
-        try:
-            resp = (
-                container.supabase_client.table("ingest_jobs")
-                .insert(
-                    {
-                        "source_url": source_url,
-                        "status": "pending",
-                        "progress_pct": 0,
-                    }
-                )
-                .execute()
-            )
-            if resp.data and isinstance(resp.data[0], Mapping):
-                raw_id = resp.data[0].get("id")
-                job_id = str(raw_id) if raw_id is not None else None
-        except Exception as e:
-            logger.warning(f"Failed to create job in Supabase: {e}")
-
-    from tasks.ingest_tasks import ingest_document_task
-
-    dispatch_kwargs = {"task_id": job_id} if job_id else {}
-    ingest_document_task.apply_async(
-        args=[text, source_url, title, tag_list, max_accuracy, job_id],
-        **dispatch_kwargs,
-    )
-
-    return IngestResponse(
-        status="processing",
-        message=f"Document ingestion queued via Celery. Job ID: {job_id or 'N/A'}",
-        source_url=source_url,
-        job_id=job_id,
-    )
+    # The legacy route parses untrusted bytes inside the API process. Keep it unavailable
+    # until all uploads use governed registration and the network-isolated parser.
+    raise HTTPException(status_code=503, detail="PDF upload requires governed sandboxed intake.")
 
 
 def _resolve_governed_pdf_tenant(user: dict, request: Request | None = None) -> str:
@@ -635,8 +557,11 @@ async def _governed_pdf_upload(
     if not client or not settings.canonical_pdf_storage_dir:
         raise HTTPException(status_code=503, detail="Governed PDF intake is not configured.")
     sandbox = None
-    inbox, outbox = settings.canonical_pdf_sandbox_inbox_dir, settings.canonical_pdf_sandbox_outbox_dir
-    if bool(inbox) != bool(outbox):
+    inbox, outbox = (
+        settings.canonical_pdf_sandbox_inbox_dir,
+        settings.canonical_pdf_sandbox_outbox_dir,
+    )
+    if not inbox or not outbox:
         raise HTTPException(status_code=503, detail="Governed PDF intake is misconfigured.")
     if inbox:
         from ingest.pdf_sandbox_client import PdfSandboxClient
