@@ -21,8 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
-import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -179,52 +178,67 @@ def test_sync_bridge_on_its_own_loop_thread_raises_instead_of_deadlocking() -> N
         fut.result(timeout=5)
 
 
-def _timed_burst(use_async_lane: bool, caplog) -> tuple[float, list[str]]:
-    async def _burst() -> float:
+class _BarrierLLM(FakeLLM):
+    """FakeLLM whose reply of each kind waits until CONCURRENCY calls of that kind are in flight.
+
+    The barrier turns "the lane overlaps the requests" into a pass/fail fact with no clock:
+    if the lane serialised or starved the requests the barrier would never fill.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.arrived: dict[str, int] = {}
+        self.peak: dict[str, int] = {}
+        self._full: dict[str, asyncio.Event] = {}
+
+    async def generate(self, *, system_prompt: str, user_prompt: str, **kw: Any) -> str:
+        kind = "answerability" if system_prompt == fpp._ANSWERABILITY_SYSTEM_PROMPT else "scorer"
+        full = self._full.setdefault(kind, asyncio.Event())
+        self.arrived[kind] = self.arrived.get(kind, 0) + 1
+        self.peak[kind] = max(self.peak.get(kind, 0), self.arrived[kind])
+        if self.arrived[kind] >= CONCURRENCY:
+            full.set()
+        # The timeout only bounds a failing run (a starved lane); a pass never waits on it.
+        await asyncio.wait_for(full.wait(), timeout=30)
+        return await super().generate(system_prompt=system_prompt, user_prompt=user_prompt, **kw)
+
+
+def test_c20_async_lane_does_not_starve_the_executor(harness_gates_on) -> None:
+    """why: this used to time a 20-request burst (``< 2.5 * one_request_s``), scan asyncio's
+    0.1 s slow-callback log, and race a ``to_thread`` baseline, with a GITHUB_ACTIONS branch
+    that skipped the baseline. All of it measured host load, not the lane (it flaked 3 of 3
+    on a loaded Mac). The properties are now asserted as facts: (1) every sync store call
+    ran off the loop thread, so the loop was never blocked; (2) all CONCURRENCY requests had
+    their provider calls in flight at the same moment (barrier), so a 4-thread executor
+    cannot have serialised them into waves.
+    """
+    store_threads: list[int] = []
+    loop_thread: list[int] = []
+    llm = _BarrierLLM()
+
+    async def _burst() -> list[Any]:
         loop = asyncio.get_running_loop()
+        loop_thread.append(threading.get_ident())
         loop.set_default_executor(ThreadPoolExecutor(max_workers=EXECUTOR_THREADS))
-        loop.set_debug(True)
-        loop.slow_callback_duration = 0.1
         pipeline = _loop_pipeline(loop)
+        pipeline._llm_service = llm
+        real_retrieve = pipeline._context_store.retrieve.side_effect
 
-        async def _one() -> Any:
-            if use_async_lane:
-                return await serve_first_person(pipeline, **_request())
-            return await asyncio.to_thread(pipeline.execute, **_request())
+        def _retrieve(**kw: Any) -> list[Any]:
+            store_threads.append(threading.get_ident())
+            return real_retrieve(**kw)
 
-        start = time.monotonic()
-        results = await asyncio.gather(*(_one() for _ in range(CONCURRENCY)))
-        elapsed = time.monotonic() - start
-        assert all(r.status in ("success", "weak_match") for r in results)
-        return elapsed
+        pipeline._context_store.retrieve.side_effect = _retrieve
+        return await asyncio.gather(
+            *(serve_first_person(pipeline, **_request()) for _ in range(CONCURRENCY))
+        )
 
-    with caplog.at_level(logging.WARNING, logger="asyncio"):
-        elapsed = asyncio.run(_burst())
-    slow = [r.getMessage() for r in caplog.records if "Executing" in r.getMessage()]
-    return elapsed, slow
-
-
-def test_c20_async_lane_does_not_starve_the_executor(harness_gates_on, caplog) -> None:
-    one_request_s = 2 * LLM_DELAY_S + 2 * STORE_SLEEP_S
-    async_s, slow = _timed_burst(True, caplog)
-    assert not slow, f"sync work blocked the loop: {slow[:3]}"
-    # One wave plus scheduling slack, against five waves for the thread shape.
-    assert async_s < 2.5 * one_request_s, async_s
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        # The to_thread baseline is only a contrast (it shows the starvation this lane
-        # avoids). On a 2-vCPU GitHub runner it starves past the pipeline's own 120 s
-        # budget and raises TimeoutError (run 47647784000), which proves the point but
-        # fails the job. The async-lane assertions above, the property under test, still
-        # run in CI; the contrast runs everywhere else.
-        print(f"\nc{CONCURRENCY} async lane {async_s:.2f}s (thread baseline skipped in CI)")
-        return
-    caplog.clear()
-    thread_s, _ = _timed_burst(False, caplog)
-    print(
-        f"\nc{CONCURRENCY}, {EXECUTOR_THREADS} executor threads, one request "
-        f"~{one_request_s:.2f}s: async lane {async_s:.2f}s, to_thread(execute) {thread_s:.2f}s"
-    )
-    assert thread_s > (CONCURRENCY / EXECUTOR_THREADS - 1) * one_request_s, thread_s
+    results = asyncio.run(_burst())
+    assert all(r.status in ("success", "weak_match") for r in results)
+    assert len(store_threads) >= CONCURRENCY, store_threads
+    assert loop_thread[0] not in store_threads, "a sync store call ran on the event loop"
+    assert llm.peak.get("answerability") == CONCURRENCY, llm.peak
+    assert llm.peak.get("scorer") == CONCURRENCY, llm.peak
 
 
 def test_chat_bridge_stage_runs_the_pipeline_on_the_request_loop(harness_gates_on, monkeypatch):
