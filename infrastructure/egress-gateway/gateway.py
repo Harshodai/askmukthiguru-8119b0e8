@@ -92,7 +92,16 @@ def load_config(env: dict[str, str] | None = None) -> Config:
             k.startswith("RAILWAY_") for k in env
         ):
             raise ConfigError("drill profile refused: not a disposable drill environment")
-        allowlist: tuple[str, ...] = ("*.drill.test",)
+        # Why an env extension: production code builds hard-coded www.youtube.com URLs, so the
+        # drill must let that NAME through to its in-drill fixture (resolved by the drill DNS to
+        # a 45.200.200.x fixture, never the real YouTube). Still behind the drill double guard
+        # above; the allowlist is the only thing widened, the IP policy is untouched.
+        drill_extra = tuple(
+            h.strip().lower()
+            for h in env.get("EGRESS_DRILL_EXTRA_HOSTS", "").split(",")
+            if h.strip()
+        )
+        allowlist: tuple[str, ...] = ("*.drill.test", *drill_extra)
         ca_pem = env.get("DRILL_CA_PEM") or None
     elif profile == "untrusted_fetch":
         extra = tuple(

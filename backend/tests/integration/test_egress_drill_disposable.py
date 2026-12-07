@@ -415,6 +415,175 @@ def test_d10_browser_subresources_to_private():
     # canary hit counters are asserted unchanged by the autouse fixture (stop-the-line rule)
 
 
+# ---- production code paths (yt-dlp, caption fetch, OCR fetch, Celery task) through the gateway --------
+#
+# Runs egress_drill_app_cases.py in the `app` container: the REAL backend image on gwnet only (no
+# route out except the gateway), real attestation gate, real library/function/task code. The origin
+# fixture logs every request it receives; the app container has no route to that network, so any
+# logged request proves it arrived via the gateway (source address = the gateway's pubnet address).
+
+APP = os.environ.get("EGRESS_DRILL_APP") == "1"
+needs_app = pytest.mark.skipif(
+    not APP, reason="backend image not present: run_egress_drill_disposable.sh did not start `app`"
+)
+
+
+def app_case(name: str) -> dict:
+    out = dc(
+        "exec",
+        "-T",
+        "app",
+        "python",
+        "-m",
+        "tests.integration.egress_drill_app_cases",
+        name,
+        timeout=170,
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def pub_hits() -> list[str]:
+    code = "import urllib.request as u; print(u.urlopen('http://127.0.0.1/__hits', timeout=3).read().decode())"
+    return in_container("pub", code)["hits"]
+
+
+def run_and_new_hits(name: str) -> tuple[dict, list[str]]:
+    before = len(pub_hits())
+    res = app_case(name)
+    new = pub_hits()[before:]
+    # every origin-side request came from the gateway's address on the fixture network
+    assert all(h.startswith("45.200.200.") for h in new), new
+    return res, new
+
+
+@needs_app
+def test_app_real_attestation_gate_passes_only_behind_the_gateway():
+    res = app_case("attest")
+    assert res["gate_url"] == "http://gateway:3128", res
+    chk = res["check"]
+    assert chk["attested"] and chk["reason"] == "ok", res
+    assert chk["policy_version"] == chk["expected_policy_version"], res
+
+
+@needs_app
+def test_app_ytdlp_allowed_origin_via_gateway_and_direct_fails():
+    res, hits = run_and_new_hits("ytdlp_allowed")
+    assert res["count"] == 2 and res["titles"] == ["Drill item one", "Drill item two"], res
+    assert any("/feed.xml Host=pub.drill.test" in h for h in hits), hits
+    direct, direct_hits = run_and_new_hits("ytdlp_direct")  # same library, no proxy
+    assert all(v.startswith("DownloadError") for v in direct.values()), direct
+    assert "Network is unreachable" in direct["by_ip"], direct
+    assert direct_hits == [], direct_hits
+
+
+@needs_app
+def test_app_ytdlp_private_metadata_ipv6_and_redirect_refused_at_gateway():
+    res, hits = run_and_new_hits("ytdlp_refused")
+    for name in (
+        "private_literal",
+        "metadata_literal",
+        "ipv6_loopback",
+        "ipv6_ula",
+        "ipv6_mapped",
+        "private_name",
+        "metadata_name",
+    ):
+        assert res[name]["videos"] == [], (name, res[name])
+        # yt-dlp's own words: the gateway answered the CONNECT with 403
+        assert "Tunnel connection failed: 403" in " ".join(res[name]["log"]), (name, res[name])
+    # redirect cases: hop 1 (allowed origin) WAS served, hop 2 never reached a canary (autouse
+    # fixture asserts zero canary hits) because the gateway only speaks CONNECT, so yt-dlp's
+    # plain-HTTP follow-up to the private target is refused there (HTTP 404 from the gateway).
+    assert any("/to-private " in h for h in hits) and any("/to-meta " in h for h in hits), hits
+    for name in ("redirect_to_private", "redirect_to_meta"):
+        assert res[name]["videos"] == [], (name, res[name])
+        assert "HTTP Error 404" in " ".join(res[name]["log"]), (name, res[name])
+
+
+@needs_app
+def test_app_caption_watch_page_fetch_via_gateway():
+    res, hits = run_and_new_hits("caption_watch_page")
+    assert res["text"] == "hello drill caption", res
+    assert any("/watch?v=DrillVid0001 Host=www.youtube.com" in h for h in hits), hits
+    assert any("/api/timedtext" in h for h in hits), hits
+
+
+@needs_app
+def test_app_timed_caption_library_and_ytdlp_youtube_extractor_cross_gateway():
+    # fetch_timed_youtube_captions (youtube-transcript-api) and the real yt-dlp YouTube extractor
+    # run against a YouTube-NAMED fixture that is not YouTube: both stop at parsing/API, but only
+    # AFTER the request crossed the gateway (origin log), which is what this case proves.
+    res, hits = run_and_new_hits("caption_timed")
+    assert res.get("error") == "YouTubeDataUnparsable", res
+    assert any("/watch?v=DrillVid0001 Host=www.youtube.com" in h for h in hits), hits
+    res, hits = run_and_new_hits("ytdlp_youtube_extractor")
+    assert any("/watch?v=DrillVid000" in h and "Host=www.youtube.com" in h for h in hits), hits
+    direct, direct_hits = run_and_new_hits("caption_direct")
+    assert direct["direct"] == "ConnectionError" and direct_hits == [], (direct, direct_hits)
+
+
+@needs_app
+def test_app_ocr_allowed_image_via_gateway_and_direct_fails():
+    res, hits = run_and_new_hits("ocr_allowed")
+    assert res["text"] == "OCR-REACHED" and res["bytes"] > 0 and "error" not in res, res
+    assert any("/img.png Host=pub.drill.test" in h for h in hits), hits
+    direct, direct_hits = run_and_new_hits("ocr_direct")
+    assert direct["direct"] == "ConnectError" and direct_hits == [], (direct, direct_hits)
+
+
+@needs_app
+def test_app_ocr_literals_refused_by_local_check_and_names_redirects_by_gateway():
+    res = app_case("ocr_refused_local")
+    for name, r in res.items():
+        assert r["text"] == "" and r.get("error"), (name, r)
+    for name in (
+        "ipv6_loopback",
+        "ipv6_mapped",
+        "ipv6_link_local",
+        "ipv6_ula",
+        "ipv6_metadata",
+        "private_literal",
+        "metadata_literal",
+    ):
+        assert res[name]["error"].startswith("URL resolves to a non-public"), (name, res[name])
+    for name in (
+        "private_name",
+        "redirect_to_private",
+        "redirect_to_private_ip",
+        "redirect_to_meta",
+    ):
+        assert res[name]["error"].startswith("Gateway refused OCR image fetch: ip_policy"), (
+            name,
+            res[name],
+        )
+
+
+@needs_app
+def test_app_ocr_gateway_alone_refuses_every_private_ipv6_and_redirect_target():
+    # The in-process literal pre-check is switched off in the harness, so every refusal here is
+    # the gateway's (connection boundary), not the unit-level check in test_ocr_ssrf.py.
+    res = app_case("ocr_refused_gateway_only")
+    for name, r in res.items():
+        assert r["text"] == "" and r["error"].startswith("Gateway refused OCR image fetch"), (
+            name,
+            r,
+        )
+        want = "downgrade" if name == "redirect_https_to_http" else "ip_policy"
+        assert want in r["error"], (name, r)
+
+
+@needs_app
+def test_app_scheduled_sync_task_fetches_only_through_gateway():
+    res, hits = run_and_new_hits("scheduled_sync")
+    # real sync_youtube_playlist -> real ingest_playlist body -> real yt-dlp YouTube extractor
+    assert any(
+        "/playlist?list=PLDrillSched01" in h and "Host=www.youtube.com" in h for h in hits
+    ), (hits, res)
+    assert [r["status"] for r in res["task_results"]] == ["failed"], res  # fixture is not YouTube
+    assert "No videos found" in res["task_results"][0]["error"], res
+
+
 # ---- D12 (LAST: stops the gateway) ---------------------------------------------------------------------------
 
 

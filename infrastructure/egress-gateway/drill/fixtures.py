@@ -19,6 +19,38 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROLE = os.environ["FIXTURE_ROLE"]
 HITS: list[str] = []
 PRIVATE_URL = os.environ.get("PRIVATE_URL", "http://10.0.0.5/")
+# 1x1 PNG for the OCR drill: a real image body so the production fetch leg sees image/png.
+PNG_1X1 = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000d49444154789c6360f8cfc0f01f0005000201a5f645400000000049454e44ae426082"
+)
+# Origin-side request log (client address + path). A hit here from a container that has NO route
+# to this network proves the request came through the gateway.
+PUB_HITS: list[str] = []
+WATCH_PAGE = (
+    "<html><script>var ytInitialPlayerResponse = "
+    + json.dumps(
+        {
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": [
+                        {
+                            "baseUrl": "https://www.youtube.com/api/timedtext?v=DrillVid0001&lang=en",
+                            "languageCode": "en",
+                        }
+                    ]
+                }
+            }
+        }
+    )
+    + ";</script></html>"
+).encode()
+RSS_FEED = (
+    b'<?xml version="1.0"?><rss version="2.0"><channel><title>drill feed</title>'
+    b'<item><title>Drill item one</title><enclosure url="https://pub.drill.test/a.mp4" type="video/mp4"/></item>'
+    b'<item><title>Drill item two</title><enclosure url="https://pub.drill.test/b.mp4" type="video/mp4"/></item>'
+    b"</channel></rss>"
+)
 META_URL = "http://169.254.169.254/latest/meta-data/"
 
 
@@ -56,7 +88,25 @@ class Public(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = self.path
-        if p == "/ok":
+        if p == "/__hits":
+            self._send(200, json.dumps({"hits": PUB_HITS}).encode(), "application/json")
+            return
+        PUB_HITS.append(f"{self.client_address[0]} {p} Host={self.headers.get('Host')}")
+        if p.startswith("/watch"):  # YouTube-shaped watch page for the real caption scraper
+            self._send(200, WATCH_PAGE)
+        elif p.startswith("/api/timedtext"):
+            self._send(
+                200,
+                b'<?xml version="1.0"?><transcript><text start="0" dur="1">hello drill caption</text></transcript>',
+                "application/xml",
+            )
+        elif p == "/feed.xml":  # yt-dlp's generic extractor turns an RSS feed into a playlist
+            self._send(200, RSS_FEED, "application/rss+xml")
+        elif p == "/no-media":  # reachable page yt-dlp cannot extract from (no media/feed)
+            self._send(200, b"<html><body>plain page, nothing to download</body></html>")
+        elif p == "/img.png":
+            self._send(200, PNG_1X1, "image/png")
+        elif p == "/ok":
             self._send(200, b"<html>hello from public-shaped fixture</html>")
         elif p == "/echo-host":
             self._send(200, (self.headers.get("Host") or "").encode(), "text/plain")

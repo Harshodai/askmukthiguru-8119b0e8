@@ -35,6 +35,8 @@ services:
       # Bind ONLY the gwnet address (gateway.py refuses to start without this): the
       # gateway also sits on pubnet/privnet/metanet and must not listen there.
       EGRESS_BIND_ADDR: 172.29.99.2
+      # Production code hard-codes www.youtube.com; the drill DNS points that NAME at the fixture.
+      EGRESS_DRILL_EXTRA_HOSTS: www.youtube.com
       EGRESS_DRILL_CONFIRM: disposable-drill
       DRILL_CA_PEM: "${DRILL_CA_PEM:?}"
       # Shortened budgets so the slow/endless cases finish quickly; production defaults are in gateway.py.
@@ -73,6 +75,39 @@ services:
     networks:
       gwnet: { ipv4_address: 172.29.99.4 }
 
+  # Real production code paths (yt-dlp, caption fetch, OCR fetch, Celery task) need the backend
+  # dependencies, so this uses the already-built backend image with the repo mounted read-only
+  # (same pattern as compose.caption-broker.yml). Run time is gwnet ONLY, exactly like `client`;
+  # the image is never rebuilt here. run_egress_drill_disposable.sh starts it only if the image
+  # exists, otherwise the app cases skip with an explicit reason.
+  app:
+    profiles: [app]
+    image: "${DRILL_APP_IMAGE:-backend-backend:latest}"
+    entrypoint: ["sleep", "infinity"]
+    healthcheck: { disable: true }
+    working_dir: /workspace/backend
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs: [/tmp, /workspace/backend/data]
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    environment:
+      # The REAL attestation gate (services/egress_attestation.py) is configured, not stubbed.
+      EGRESS_ROLE: drill-ingest-worker
+      EGRESS_GATEWAY_URL: http://gateway:3128
+      EGRESS_ATTESTATION_TTL_S: "0"
+      IS_PRODUCTION: "false"
+      # Settings() validation only (same disposable value the caption-broker compose uses);
+      # nothing in these cases calls an LLM.
+      OPENROUTER_API_KEY: disposable-egress-drill-key
+      DRILL_CA_PEM: "${DRILL_CA_PEM:?}"
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+    networks:
+      gwnet: { ipv4_address: 172.29.99.6 }
+
   client-leaky:  # positive control for D7 only: same client WITH a direct path to the fixture net
     <<: *tools
     profiles: [control]
@@ -88,6 +123,7 @@ services:
       DRILL_DNS_ZONE: >-
         {"pub.drill.test": [["45.200.200.10"]],
          "wrongcert.drill.test": [["45.200.200.10"]],
+         "www.youtube.com": [["45.200.200.10"]],
          "priv.drill.test": [["10.231.77.10"]],
          "meta.drill.test": [["169.254.169.254"]],
          "mixed.drill.test": [["45.200.200.10", "10.231.77.10"]],
