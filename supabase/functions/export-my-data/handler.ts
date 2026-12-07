@@ -9,8 +9,9 @@ const NOT_EXPORTED_SECTIONS = [
   { section: "push_devices", reason: "Contains device push tokens used as delivery credentials." },
   { section: "assistant_invite_codes", reason: "Invitation codes grant access and are treated as credentials." },
   { section: "chat_response_internal_scoring", reason: "Only caller-linked response text, citations, and timestamps are exported; internal evaluator scores, flags, confidence, and reasoning are excluded." },
-  { section: "memory_outbox", reason: "Transient queue payloads and worker state are not durable account records." },
-  { section: "pending_extractions", reason: "Transient extraction payloads are not durable account records." },
+  { section: "memory_outbox_other_payload_fields", reason: "Only message and answer text are included; other queue payload fields and worker state are excluded." },
+  { section: "pending_extractions_other_payload_fields", reason: "Only message and answer text and their conversation reference are included; other extraction payload fields and worker state are excluded." },
+  { section: "second_brain_vault", reason: "Encrypted personal vault nodes and relationships are not included in this export." },
   { section: "whatsapp_link_challenges", reason: "Contains short-lived account-link tokens and raw contact details." },
 ];
 
@@ -281,6 +282,8 @@ export async function exportMyData(
       chatQueries,
       assistantAccess,
       assistants,
+      memoryOutbox,
+      pendingExtractions,
     ] = await Promise.all([
       supabase.from("profiles").select("*").eq("id", userId).maybeSingle().then(
         requireExportResult,
@@ -402,6 +405,10 @@ export async function exportMyData(
         ownerScopedClient.from("assistant_access").select("user_id,assistant_id,granted_via,created_at", { count: "exact" }).eq("user_id", userId).order("assistant_id").range(start, end)),
       readSection("assistants", (start, end) =>
         ownerScopedClient.from("assistants").select("id,created_by,name,description,avatar_url,system_prompt,starter_questions,knowledge_tags,visibility,created_at,updated_at", { count: "exact" }).eq("created_by", userId).order("id").range(start, end)),
+      readSection("memory_outbox", (start, end) =>
+        ownerScopedClient.from("memory_outbox").select("id,user_id,tenant_id,session_id,payload,created_at", { count: "exact" }).eq("user_id", userId).order("id").range(start, end)),
+      readSection("pending_extractions", (start, end) =>
+        ownerScopedClient.from("pending_extractions").select("id,user_id,tenant_id,payload,created_at", { count: "exact" }).eq("user_id", userId).order("id").range(start, end)),
     ]);
 
     // chat_responses has no user_id column. Its owner scope is the set of
@@ -475,7 +482,7 @@ export async function exportMyData(
     for (const [name, { returned, total }] of [...tally.entries()].sort(([a], [b]) => a.localeCompare(b))) {
       sectionCompleteness[name] = { returned, total_count: total, complete: total === null ? null : total === returned };
     }
-    const exportComplete = uniqueOmitted.length === 0 &&
+    const sectionCountsMatch = uniqueOmitted.length === 0 &&
       Object.values(sectionCompleteness).every((c) => c.complete === true);
 
     const payload = {
@@ -484,7 +491,11 @@ export async function exportMyData(
       // disclosure as the Python export). Do not flip without a real
       // REPEATABLE READ snapshot (e.g. an RPC).
       snapshot_consistent: false,
-      export_complete: exportComplete,
+      // Count agreement only describes queried sections, and concurrent changes
+      // can still evade it. Other personal-data planes have not been reconciled.
+      section_counts_match: sectionCountsMatch,
+      export_complete: false,
+      completeness_limitation: "Queried section counts are not a snapshot; other personal-data stores are not included or fully reconciled.",
       // Settings export is the account-wide data-access request: it returns the
       // user's rows from every tenant (owner-side decision 2026-12-05, Claude lead:
       // narrowing to the JWT tenant would silently omit data the user holds
@@ -492,6 +503,25 @@ export async function exportMyData(
       tenant_scope: "all_tenants",
       jwt_tenant: tenantId,
       section_completeness: sectionCompleteness,
+      memory_outbox: memoryOutbox?.map((row) => {
+        const entry = row as Record<string, unknown>;
+        const payload = entry.payload && typeof entry.payload === "object" && !Array.isArray(entry.payload)
+          ? entry.payload as Record<string, unknown> : {};
+        return { id: entry.id, user_id: entry.user_id, tenant_id: entry.tenant_id,
+          session_id: entry.session_id, created_at: entry.created_at,
+          user_message: typeof payload.user_message === "string" ? payload.user_message : null,
+          assistant_answer: typeof payload.assistant_answer === "string" ? payload.assistant_answer : null };
+      }) ?? null,
+      pending_extractions: pendingExtractions?.map((row) => {
+        const entry = row as Record<string, unknown>;
+        const payload = entry.payload && typeof entry.payload === "object" && !Array.isArray(entry.payload)
+          ? entry.payload as Record<string, unknown> : {};
+        return { id: entry.id, user_id: entry.user_id, tenant_id: entry.tenant_id,
+          created_at: entry.created_at,
+          user_message: typeof payload.user_message === "string" ? payload.user_message : null,
+          assistant_message: typeof payload.assistant_message === "string" ? payload.assistant_message : null,
+          conversation_id: typeof payload.conversation_id === "string" ? payload.conversation_id : null };
+      }) ?? null,
       user: { id: userId, email: userRes.user.email },
       profile,
       user_profiles: userProfiles,

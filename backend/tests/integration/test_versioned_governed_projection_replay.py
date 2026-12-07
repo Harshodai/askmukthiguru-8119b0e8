@@ -5,10 +5,9 @@ disposable PostgreSQL, Qdrant, and Memgraph services alive. Phase one commits a 
 release and review decisions but deliberately exits before starting projection consumers.
 Phase two creates fresh clients, drains the durable outbox, then corrects and withdraws.
 
-The current Memgraph and OKF projections do not carry document character offsets. This test
-therefore verifies those offsets against the canonical registry, and verifies every supported
-projection attribute (canonical ID, release version/checksum, and active/tombstoned state).
-It does not claim that offsets are currently replicated into every projection.
+The graph projection carries document character offsets; OKF does not yet. This test
+compares graph offsets to the canonical registry and checks identity, release version,
+checksum, and active/tombstoned state across supported projections.
 """
 
 from __future__ import annotations
@@ -40,7 +39,10 @@ from domain.first_person_context import (
     clip_text_hash,
     make_source_span_id,
 )
-from services.evidence_adapters.memgraph_projection import PROJECTION_CONSTRAINT
+from services.evidence_adapters.memgraph_projection import (
+    PROJECTION_CONSTRAINT,
+    GovernedMemgraphProjection,
+)
 from services.evidence_governance import EvidenceGovernanceStore
 from services.first_person_canonical_adapter import (
     CanonicalFirstPersonMappingError,
@@ -58,6 +60,39 @@ FP_VIDEO_ID = "fpvrsion001"
 FP_SOURCE_URL = f"https://www.youtube.com/watch?v={FP_VIDEO_ID}"
 FP_SOURCE_ID = make_source_id(FP_SOURCE_URL)
 FP_SOURCE_IDENTITY = "versioned-replay-first-person"
+
+
+@pytest.mark.skipif(os.getenv("VERSIONED_EVIDENCE_REPLAY") != "1", reason="disposable graph only")
+def test_invalid_coordinate_delivery_withholds_old_graph_and_remains_retryable():
+    snapshot = {
+        "tenant_id": TENANT, "corpus_id": CORPUS, "release_id": "malformed-release",
+        "evidence_id": "malformed-evidence", "concepts": [{"concept_id": "c", "name": "C",
+            "review_ref": "ref", "reviewer_id": "reviewer", "reviewed_at": "2026-01-01"}],
+        "candidate": {"source_id": "source", "source_version": "1", "rights_status": "licensed",
+            "teacher_id": "teacher", "text": "test", "provenance": {
+                "release_checksum": "checksum", "start_char": 0, "end_char": 4}},
+    }
+    client = SimpleNamespace(rpc=lambda *_: SimpleNamespace(
+        execute=lambda: SimpleNamespace(data=snapshot)))
+    with GraphDatabase.driver("bolt://memgraph:7687", connection_timeout=5) as driver:
+        projector = GovernedMemgraphProjection(client, driver)
+        delivery = {"id": 1, "delivery_token": "fixture", "evidence_id": "malformed-evidence",
+                    "release_id": "malformed-release"}
+        projector.apply(delivery)
+        snapshot["candidate"]["provenance"]["end_char"] = 5
+        delivery["id"] = 2
+        for _ in range(2):
+            with pytest.raises(ValueError, match="Invalid canonical character coordinates"):
+                projector.apply(delivery)
+            with driver.session() as session:
+                row = session.run(
+                    "MATCH (p:GovernedEvidenceProjection {evidence_id:$id}) "
+                    "RETURN labels(p) AS labels, p.release_status AS status, p.start_char AS start",
+                    id="malformed-evidence",
+                ).single()
+                assert "TUTeachingUnit" not in row["labels"]
+                assert row["status"] is None and row["start"] is None
+                assert session.run("MATCH (c:GovernedEvidenceConcept) RETURN count(c)").single()[0] == 0
 
 
 def _enabled(monkeypatch):
@@ -813,7 +848,8 @@ def _active_projection_ids(db, qdrant, graph):
                 "MATCH (n:GovernedEvidenceProjection:TUTeachingUnit) "
                 "WHERE n.tenant_id=$tenant AND n.release_status='active' "
                 "RETURN n.evidence_id AS evidence_id,n.source_version AS source_version,"
-                "n.source_hash AS source_hash,n.release_id AS release_id,n.source_id AS source_id",
+                "n.source_hash AS source_hash,n.release_id AS release_id,n.source_id AS source_id,"
+                "n.start_char AS start_char,n.end_char AS end_char",
                 tenant=TENANT,
             )
         }
@@ -844,6 +880,10 @@ def _assert_all_active(
     assert gpoint["release_id"] == release_id
     assert gpoint["source_version"] == str(version)
     assert gpoint["source_hash"] == checksum
+    [canonical] = (db.table("canonical_evidence").select("provenance")
+                   .eq("evidence_id", evidence_id).execute().data)
+    assert gpoint["start_char"] == canonical["provenance"].get("start_char")
+    assert gpoint["end_char"] == canonical["provenance"].get("end_char")
     okf_rows = (
         db.rpc(
             "search_evidence_okf_projection",
@@ -1041,7 +1081,8 @@ async def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotent
             remaining = list(
                 session.run(
                     "MATCH (n:GovernedEvidenceProjection) WHERE n.tenant_id=$tenant "
-                    "RETURN n.evidence_id AS evidence_id,n.release_status AS release_status",
+                    "RETURN n.evidence_id AS evidence_id,n.release_status AS release_status,"
+                    "n.start_char AS start_char,n.end_char AS end_char",
                     tenant=TENANT,
                 )
             )
@@ -1050,6 +1091,8 @@ async def test_fresh_projection_consumers_resume_correct_and_withdraw_idempotent
             v2["evidence_id"],
             teacher_b["evidence_id"],
         }
+        assert all(row["start_char"] is None and row["end_char"] is None
+                   for row in remaining if row["evidence_id"] in {v1["evidence_id"], v2["evidence_id"]})
         assert all(
             row["release_status"] is None
             for row in remaining

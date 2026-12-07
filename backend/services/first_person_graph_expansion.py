@@ -187,6 +187,8 @@ def expand_query_concepts(
 def expand_teaching_units(
     seed_span_ids: list[str],
     *,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
     max_hops: int = 1,
     max_nodes: int = 8,
     timeout_s: float = _DEFAULT_TIMEOUT_S,
@@ -203,12 +205,19 @@ def expand_teaching_units(
     disabled/unavailable, on timeout, or on any exception.  Never raises, never
     writes, never calls an LLM.
 
-    Expansion only crosses ``rights_status = "licensed"`` nodes (X40 filter)
-    and never returns a node connected by a ``TU_DUPLICATE_OF`` edge to any
-    seed.
+    Requires explicit tenant and corpus; every path node and relationship must
+    carry those exact scope values and licensed rights. Missing scope or query
+    policy returns no expansion. The legacy projection lacks this metadata.
     """
     if not seed_span_ids or max_nodes <= 0:
         return []
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        record_graph_degraded("expand_teaching_units", "unavailable", "missing_scope")
+        return []
+    if not isinstance(corpus_id, str) or not corpus_id.strip():
+        record_graph_degraded("expand_teaching_units", "unavailable", "missing_scope")
+        return []
+    tenant_id, corpus_id = tenant_id.strip(), corpus_id.strip()
 
     # Deduplicate seeds to avoid wasted Cypher parameter bytes.
     unique_seeds: list[str] = list(
@@ -230,37 +239,10 @@ def expand_teaching_units(
 
     import json as _json  # noqa: PLC0415 — lazy to keep module-level imports minimal
 
-    try:
-        from config import teaching_unit_graph_queries_path as _qpath  # type: ignore[import]
-    except Exception:
-        _qpath = None
-
-    # Load query templates from the config JSON.  Fall back to a baked-in
-    # string if the config file is unavailable (test / offline environments).
-    _FALLBACK_ONE_HOP = (
-        "MATCH (seed:TUTeachingUnit) WHERE seed.span_id = $span_id "
-        "AND coalesce(seed.tenant_id, $tenant_id) = $tenant_id "
-        "MATCH (seed)-[:TU_CONTINUES|TU_HAS_TOPIC|TU_HAS_CONCEPT*1..1]-"
-        "(neighbor:TUTeachingUnit) "
-        "WHERE neighbor.span_id <> $span_id "
-        "AND coalesce(neighbor.tenant_id, $tenant_id) = $tenant_id "
-        "AND neighbor.rights_status = 'licensed' "
-        "AND NOT (seed)-[:TU_DUPLICATE_OF]-(neighbor) "
-        "RETURN DISTINCT neighbor.span_id AS span_id LIMIT $limit"
-    )
-    _FALLBACK_TWO_HOP = _FALLBACK_ONE_HOP.replace("*1..1", "*1..2")
-    _FALLBACK_MULTI_ONE_HOP = (
-        "UNWIND $span_ids AS sid "
-        "MATCH (seed:TUTeachingUnit) WHERE seed.span_id = sid "
-        "AND coalesce(seed.tenant_id, $tenant_id) = $tenant_id "
-        "MATCH (seed)-[:TU_CONTINUES|TU_HAS_TOPIC|TU_HAS_CONCEPT*1..1]-"
-        "(neighbor:TUTeachingUnit) "
-        "WHERE neighbor.rights_status = 'licensed' "
-        "AND coalesce(neighbor.tenant_id, $tenant_id) = $tenant_id "
-        "AND NOT neighbor.span_id IN $span_ids "
-        "AND NOT (seed)-[:TU_DUPLICATE_OF]-(neighbor) "
-        "RETURN DISTINCT neighbor.span_id AS span_id LIMIT $limit"
-    )
+    # Load the packaged policy; missing or unreadable policy disables expansion.
+    # Never substitute a less restrictive query when the packaged policy is absent.
+    # The legacy projection lacks scope on nodes/edges and is therefore ineligible.
+    _FALLBACK_ONE_HOP = _FALLBACK_TWO_HOP = _FALLBACK_MULTI_ONE_HOP = ""
 
     def _load_query_template(key: str, fallback: str) -> str:
         try:
@@ -288,16 +270,13 @@ def expand_teaching_units(
         if max_hops <= 1:
             query_template = multi_template
 
+    if not query_template:
+        record_graph_degraded("expand_teaching_units", "unavailable", "missing_query_policy")
+        return []
+
     timeout_val = max(0.01, float(timeout_s))
     limit = int(max_nodes)
     seed_set = set(unique_seeds)
-
-    try:
-        from services.tenant_context import TenantContext  # noqa: PLC0415
-
-        tenant_id = TenantContext.get() or "oneness"
-    except Exception:
-        tenant_id = "oneness"
 
     def _collect_row(row: Any, results: list[str], seen: set[str]) -> bool:
         span_id_val = row.get("span_id") if hasattr(row, "get") else None
@@ -330,6 +309,7 @@ def expand_teaching_units(
                             span_ids=unique_seeds,
                             limit=limit,
                             tenant_id=tenant_id,
+                            corpus_id=corpus_id,
                         )
                         for row in records:
                             if _collect_row(row, results, seen):
@@ -341,6 +321,7 @@ def expand_teaching_units(
                                 span_id=seed,
                                 limit=limit,
                                 tenant_id=tenant_id,
+                                corpus_id=corpus_id,
                             )
                             for row in records:
                                 if _collect_row(row, results, seen):
@@ -357,6 +338,7 @@ def expand_teaching_units(
                     span_ids=unique_seeds,
                     limit=limit,
                     tenant_id=tenant_id,
+                    corpus_id=corpus_id,
                 )
                 async for row in records:
                     if _collect_row(row, results, seen):
@@ -368,6 +350,7 @@ def expand_teaching_units(
                         span_id=seed,
                         limit=limit,
                         tenant_id=tenant_id,
+                        corpus_id=corpus_id,
                     )
                     async for row in records:
                         if _collect_row(row, results, seen):

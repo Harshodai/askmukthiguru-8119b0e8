@@ -31,13 +31,18 @@ pick_free_port() {
 cleanup() {
     local rc=$?
     if (( rc != 0 )); then
-        "${compose[@]}" logs --no-color --tail=60 seeker-api >&2 || true
+        SEEKER_LIVE_SUPABASE_ANON_KEY="${SEEKER_LIVE_SUPABASE_ANON_KEY:-cleanup-only}" \
+            "${compose[@]}" logs --no-color --tail=60 seeker-api memgraph >&2 || true
         tail -40 "$fixture_dir/edge.log" >&2 2>/dev/null || true
     fi
     for pid in "$preview_pid" "$edge_pid"; do
         if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then kill "$pid" >/dev/null 2>&1 || true; wait "$pid" >/dev/null 2>&1 || true; fi
     done
-    "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
+    # Compose interpolates all services even if startup failed before Auth
+    # supplied its scratch key. A placeholder permits cleanup only; no service
+    # is started with it.
+    SEEKER_LIVE_SUPABASE_ANON_KEY="${SEEKER_LIVE_SUPABASE_ANON_KEY:-cleanup-only}" \
+        "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
     # Only the stack this script started (its own unique project_id) is stopped.
     if [[ -n "$supa_started" ]]; then supabase stop --workdir "$supa_dir" --no-backup >/dev/null 2>&1 || true; fi
     # Failure artifacts (screenshots/traces) survive only when the caller names a directory.
@@ -46,7 +51,9 @@ cleanup() {
     fi
     rm -rf -- "$fixture_dir"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 for tool in supabase deno docker; do
     command -v "$tool" >/dev/null || { echo "ERROR: $tool is required." >&2; exit 1; }

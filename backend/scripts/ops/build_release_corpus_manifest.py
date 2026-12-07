@@ -61,6 +61,8 @@ def load_register(path: Path = REGISTER) -> dict[str, str]:
             decision = (row["decision_approve_exclude_hold"] or "").strip()
             for k in (row["asset_key"], video_key(row["canonical_source_url"])):
                 if k:
+                    if k in reg and reg[k] != decision:
+                        raise ValueError(f"Conflicting rights decisions for asset {k}")
                     reg[k] = decision
     return reg
 
@@ -105,7 +107,21 @@ def lineage_audit(points: list[dict]) -> tuple[dict[str, str], dict]:
         for p in points
         if p["payload"].get("record_type") == "parent_unit"
     }
+    span_counts = Counter(
+        p["payload"].get("source_span_id") for p in points
+        if p["payload"].get("record_type") == "retrieval_child"
+        and p["payload"].get("source_span_id")
+    )
+    parent_counts = Counter(
+        p["payload"].get("parent_unit_id") for p in points
+        if p["payload"].get("record_type") == "parent_unit"
+        and p["payload"].get("parent_unit_id")
+    )
+    # Ambiguous identities cannot establish lineage, even if one duplicate happens to match.
+    by_span = {key: value for key, value in by_span.items() if span_counts[key] == 1}
+    parents = {key: value for key, value in parents.items() if parent_counts[key] == 1}
     status: dict[str, str] = {}
+    failures: dict[str, list[str]] = {}
     exact_miss = [0]
     checks: dict[str, Counter] = {}
     examples: dict[str, list] = {}
@@ -116,6 +132,7 @@ def lineage_audit(points: list[dict]) -> tuple[dict[str, str], dict]:
             lst = examples.setdefault(check, [])
             if len(lst) < EXAMPLES:
                 lst.append({"point_id": pid, "why": why})
+            failures.setdefault(pid, []).append(check)
             status[pid] = f"fail:{check}"
 
     for p in points:
@@ -124,6 +141,8 @@ def lineage_audit(points: list[dict]) -> tuple[dict[str, str], dict]:
             status[pid] = "n/a:" + str(pl.get("record_type") or "legacy_no_record_type")
             continue
         status[pid] = "pass"
+        record("unique_source_span_id", bool(pl.get("source_span_id")) and
+               span_counts[pl.get("source_span_id")] == 1, pid, "missing or duplicate span id")
         text, st = pl.get("verbatim_text") or "", pl.get("source_text_hash")
         record(
             "integrity_sha256_verbatim_eq_source_text_hash", sha(text) == st, pid, "hash mismatch"
@@ -135,7 +154,7 @@ def lineage_audit(points: list[dict]) -> tuple[dict[str, str], dict]:
         record(
             "offset_verbatim_words_inside_source_transcript",
             # why: pad with spaces so "he art" cannot match inside "the art" (whole-word sequence).
-            bool(text) and f" {_words(text)} " in f" {_words(src)} ",
+            bool(_words(text)) and f" {_words(text)} " in f" {_words(src)} ",
             pid,
             "word sequence not in source",
         )
@@ -215,7 +234,11 @@ def lineage_audit(points: list[dict]) -> tuple[dict[str, str], dict]:
         joins[hit] += 1
     summary = {
         "checks": {k: dict(v) for k, v in sorted(checks.items())},
+        "word_sequence_check_scope": "normalized whole-word sequence anywhere in stored transcript; not byte or offset reconstruction",
+        "duplicate_source_span_ids": sum(count > 1 for count in span_counts.values()),
+        "duplicate_parent_unit_ids": sum(count > 1 for count in parent_counts.values()),
         "failure_examples": examples,
+        "failures_by_point": failures,
         "parent_text_hash_reproduction": dict(joins),
         "verbatim_not_byte_exact_substring_of_source_transcript": exact_miss[0],
         "not_checkable_records": dict(Counter(v for v in status.values() if v.startswith("n/a"))),
@@ -267,6 +290,14 @@ def build(points: list[dict], register: dict[str, str]) -> dict:
         ),
         "lineage": lin_summary,
         "lineage_included_fail": sum(1 for r in inc if r["lineage"].startswith("fail")),
+        "lineage_included_failures_by_check": dict(
+            Counter(
+                check
+                for pid, point_failures in lin_summary["failures_by_point"].items()
+                if pid in inc_ids
+                for check in point_failures
+            )
+        ),
         # why: included points with no checkable chain (legacy/passage/parent rows) are reported apart,
         # so "not failing" is never read as "checked and passing".
         "lineage_included_not_checkable": sum(1 for r in inc if r["lineage"].startswith("n/a")),

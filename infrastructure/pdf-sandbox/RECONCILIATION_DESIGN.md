@@ -1,0 +1,11 @@
+# PDF object reconciliation: proposed fence
+
+Status: design only. The inventory in `backend/ingest/pdf_reconciliation.py` is read-only. No deletion or scheduled cleanup is enabled.
+
+An absent `pdf_source_objects` row, even after a long delay, cannot prove an object is unused: a registration transaction can commit after its client times out. A filesystem lock or expiring client lease alone does not fence that transaction.
+
+Before enabling deletion, introduce a durable database state per `(tenant_id, source_sha256)` and a generation token. Uploaders must acquire a generation before publishing bytes; the registration RPC must take the same database lock as the collector, validate that generation and its state, and register the source in that transaction. The collector must atomically reserve an unregistered generation for deletion under that lock. While reserved, all registrations for it must fail closed. It may then revalidate the tenant-scoped file, age and content and remove it; completion must be recorded durably before another generation can publish and register.
+
+The reservation must survive collector crashes: a crash after deletion must not permit an old registration to commit against missing bytes. Recovery must inspect the reserved state and object before releasing it. A timed-out or expired uploader must be unable to commit under an old generation. Existing registration RPCs and all direct callers need an atomic cutover that rejects unfenced requests; mixed old/new writers are unsafe. Existing registered objects must remain protected throughout migration. Database availability or an ambiguous response must always stop deletion.
+
+Acceptance requires real PostgreSQL and shared-filesystem tests for active upload, delayed commit after timeout, collector/upload races, expired generations, crashes before and after deletion, stale tokens, malformed and replaced files, permissions, retries, and repeat cleanup. Hosted storage needs its own equivalent atomicity and object identity guarantees; local hard-link behavior is not evidence for an object bucket. Do not activate cleanup until the protocol, migration, rollout, recovery and these tests have been independently reviewed.

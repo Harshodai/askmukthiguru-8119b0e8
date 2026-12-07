@@ -258,6 +258,8 @@ def _deterministic_settings(monkeypatch):
         "first_person_editorial_set_selection_enabled": False,
         "first_person_enrichment_window_enabled": False,
         "first_person_graph_expansion_enabled": False,
+        "first_person_teaching_unit_graph_enabled": False,
+        "first_person_memgraph_sizing_enabled": False,
         "first_person_abstain_related_clips_enabled": False,
         "first_person_serve_weak_match": True,
         "first_person_primary_mode": True,

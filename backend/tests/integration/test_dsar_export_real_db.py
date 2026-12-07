@@ -382,7 +382,8 @@ async def test_real_db_dsar_export_scope_keyset_paging_and_truncation(monkeypatc
                 not str(row.get("evidence_id", "")).startswith("lp-decoy")
                 for row in body["learning_path_progress"]
             )
-            assert body["export_complete"] is True
+            assert body["section_counts_match"] is True
+            assert body["export_complete"] is False
 
             # Honest truncation flag when per-section cap is hit on real DB rows.
             monkeypatch.setattr(canonical_memory, "_EXPORT_SECTION_ROW_CAP", 502)

@@ -175,9 +175,14 @@ class GDPRExportResponse(BaseModel):
     learning_path_progress: list[dict[str, Any]] = Field(default_factory=list)
     learning_path_progress_total_count: Optional[int] = None
     learning_path_progress_complete: Optional[bool] = None
-    # True only when every section's completeness flag is positively true; an unknown (None)
-    # or incomplete section keeps this False so a client never treats a partial export as whole.
+    # Count agreement is limited to the queried sections and does not prove a snapshot.
+    section_counts_match: bool = False
+    # Other personal-data planes are not included or fully reconciled.
     export_complete: bool = False
+    completeness_limitation: str = (
+        "Queried section counts are not a snapshot; other personal-data stores "
+        "are not included or fully reconciled."
+    )
     page_size: int = 1000
 
 
@@ -1252,8 +1257,8 @@ async def export_canonical_memories(
             consent_receipts_truncated=_truncated(consent_complete),
             audit_events_total_count=event_count,
             audit_events_truncated=_truncated(events_complete),
-            # None/False anywhere means the export is not provably whole.
-            export_complete=all(
+            # Count agreement covers only these sections, not the whole account.
+            section_counts_match=all(
                 flag is True
                 for flag in (
                     memories_complete,

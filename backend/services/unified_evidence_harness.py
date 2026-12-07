@@ -23,6 +23,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.workflow_telemetry import workflow_span
 from domain.evidence_contract import (
     ClaimEvidenceMapping,
     ClaimVerificationReport,
@@ -51,6 +52,18 @@ logger = logging.getLogger(__name__)
 # One slow store must not create an unbounded thread pool or submission queue.
 _POOL = ThreadPoolExecutor(max_workers=12, thread_name_prefix="evidence")
 _CAPACITY = BoundedSemaphore(12)
+
+
+def _store_call(store: str, call: Callable, *args: Any, **kwargs: Any) -> Any:
+    """Trace an actual store call without recording its inputs or error message."""
+    with workflow_span("evidence.retrieve", store=store) as span:
+        try:
+            result = call(*args, **kwargs)
+        except BaseException:
+            span.set_attribute("workflow.outcome", "error")
+            raise
+        span.set_attribute("workflow.outcome", "ok")
+        return result
 
 
 def _read_lanes(calls: Mapping[str, Callable], deadline: float, degraded: list[str]) -> dict:
@@ -167,6 +180,8 @@ class HarnessConfig:
     model_version: str = "retrieval_only"
     prompt_version: str = "v1"
     vector_only: bool = False
+    graph_enabled: bool = True
+    okf_enabled: bool = True
     allowed_teachers: tuple[str, ...] = ()
     allow_unattributed: bool = False
     strict_teacher_registry: bool = False
@@ -242,10 +257,16 @@ class UnifiedEvidenceHarness:
 
         plan: RetrievalPlan = plan_retrieval(understanding)
         eff_teacher = teacher_scope or understanding.teacher_scope or plan.teacher_scope
-        use_memgraph = not self._config.vector_only and (
-            research_mode or ("memgraph" in plan.adapters and plan.graph_depth > 0)
+        use_memgraph = (
+            not self._config.vector_only
+            and self._config.graph_enabled
+            and (research_mode or ("memgraph" in plan.adapters and plan.graph_depth > 0))
         )
-        use_okf = not self._config.vector_only and (research_mode or "okf" in plan.adapters)
+        use_okf = (
+            not self._config.vector_only
+            and self._config.okf_enabled
+            and (research_mode or "okf" in plan.adapters)
+        )
         effective_top_k = max(self._config.vector_top_k, plan.top_k) if plan.top_k > 0 else 0
         effective_rerank = (
             max(self._config.rerank_depth, plan.rerank_depth) if plan.rerank_depth > 0 else 0
@@ -342,6 +363,8 @@ class UnifiedEvidenceHarness:
             degraded.append("qdrant:unavailable")
         else:
             calls["qdrant"] = partial(
+                _store_call,
+                "qdrant",
                 self._qdrant.search,
                 query_dense=query_dense,
                 query_sparse=query_sparse,
@@ -358,6 +381,8 @@ class UnifiedEvidenceHarness:
                 degraded.append("memgraph:unavailable")
             else:
                 calls["memgraph"] = partial(
+                    _store_call,
+                    "memgraph",
                     self._memgraph.discover_by_concepts,
                     concepts_seed,
                     limit=self._config.graph_limit,
@@ -381,7 +406,9 @@ class UnifiedEvidenceHarness:
                     merged: list[EvidenceCandidate] = []
                     for tid in tids:
                         merged.extend(
-                            self._okf.search(  # type: ignore[union-attr]
+                            _store_call(
+                                "okf",
+                                self._okf.search,  # type: ignore[union-attr]
                                 query_dense=query_dense,
                                 teacher_id=tid,
                                 limit=self._config.okf_limit,
@@ -395,6 +422,8 @@ class UnifiedEvidenceHarness:
                 calls["okf"] = _search_okf_multi
             else:
                 calls["okf"] = partial(
+                    _store_call,
+                    "okf",
                     self._okf.search,
                     query_dense=query_dense,
                     teacher_id=teacher or (teacher_ids[0] if teacher_ids else None),
@@ -427,6 +456,8 @@ class UnifiedEvidenceHarness:
             expansion = _read_lanes(
                 {
                     "memgraph_adj": partial(
+                        _store_call,
+                        "memgraph",
                         self._memgraph.expand_from_evidence_ids,
                         seed_ids,
                         limit=self._config.graph_limit,

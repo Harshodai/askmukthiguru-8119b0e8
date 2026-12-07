@@ -28,6 +28,69 @@ def test_constraint_metadata_accepts_optional_fields(extended):
     session.run.assert_called_once_with("SHOW CONSTRAINT INFO")
 
 
+@pytest.mark.parametrize("coordinates", [{"start_char": 4, "end_char": 8}, {}])
+def test_projection_uses_canonical_coordinates_and_clears_missing(coordinates):
+    tx = MagicMock()
+    snapshot = {
+        "tenant_id": "tenant", "corpus_id": "corpus", "release_id": "release",
+        "evidence_id": "evidence", "concepts": [{"concept_id": "concept"}],
+        "candidate": {
+            "source_id": "source", "source_version": "1", "rights_status": "licensed",
+            "teacher_id": "teacher", "text": "test",
+            "provenance": {"release_checksum": "checksum", **coordinates},
+        },
+    }
+    GovernedMemgraphProjection._reconcile(tx, "key", 1, snapshot)
+    source = tx.run.call_args_list[-1].kwargs["source"]
+    assert source["start_char"] == coordinates.get("start_char")
+    assert source["end_char"] == coordinates.get("end_char")
+
+
+@pytest.mark.parametrize("coordinates", [
+    {"start_char": 4}, {"start_char": True, "end_char": 4},
+    {"start_char": 4, "end_char": 9},
+])
+def test_projection_refuses_invalid_canonical_coordinates(coordinates):
+    tx = MagicMock()
+    snapshot = {
+        "tenant_id": "tenant", "corpus_id": "corpus", "release_id": "release",
+        "evidence_id": "evidence", "concepts": [{"concept_id": "concept"}],
+        "candidate": {
+            "source_id": "source", "source_version": "1", "rights_status": "licensed",
+            "teacher_id": "teacher", "text": "test",
+            "provenance": {"release_checksum": "checksum", **coordinates},
+        },
+    }
+    assert GovernedMemgraphProjection._reconcile(tx, "key", 1, snapshot) is True
+    assert "REMOVE p:TUTeachingUnit" in tx.run.call_args_list[-1].args[0]
+
+
+def test_invalid_coordinates_commit_withholding_before_retryable_failure():
+    snapshot = {
+        "tenant_id": "tenant", "corpus_id": "corpus", "release_id": "release",
+        "evidence_id": "evidence", "concepts": [{"concept_id": "concept"}],
+        "candidate": {"text": "test", "provenance": {"start_char": 1}},
+    }
+    client, driver = MagicMock(), MagicMock()
+    client.rpc.return_value.execute.return_value.data = snapshot
+    session = driver.session.return_value.__enter__.return_value
+    session.execute_write.return_value = True
+    with pytest.raises(ValueError, match="Invalid canonical character coordinates"):
+        GovernedMemgraphProjection(client, driver).apply(
+            {"id": 1, "delivery_token": "token", "evidence_id": "evidence", "release_id": "release"}
+        )
+    session.execute_write.assert_called_once()
+
+
+def test_replayed_invalid_delivery_stays_retryable():
+    tx = MagicMock()
+    tx.run.return_value.single.return_value = None
+    snapshot = {"candidate": {"text": "test", "provenance": {"start_char": 1}},
+                "concepts": [{"concept_id": "concept"}]}
+    assert GovernedMemgraphProjection._reconcile(tx, "key", 1, snapshot) is True
+    assert tx.run.call_count == 1
+
+
 def test_reviewed_canonical_graph_projection_is_replayable_and_revocable():
     dsn = os.environ.get("GOVERNED_MEMGRAPH_TEST_PG_DSN")
     port = os.environ.get("GOVERNED_MEMGRAPH_TEST_PORT")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -14,6 +15,49 @@ from anyio import Semaphore as AsyncSemaphore
 from app.context import correlation_id_var, queue_timing_var
 
 logger = logging.getLogger(__name__)
+
+
+def _queue_traceparent() -> str:
+    """Capture only the W3C trace parent, never baggage or vendor state."""
+    try:
+        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+        carrier: dict[str, str] = {}
+        TraceContextTextMapPropagator().inject(carrier)
+        return carrier.get("traceparent", "")
+    except Exception:
+        logger.debug("Unable to capture queue trace context")
+        return ""
+
+
+@contextlib.contextmanager
+def _queue_execution_span(traceparent: str):
+    """Start from the persisted parent, without inheriting worker baggage."""
+    try:
+        from opentelemetry import trace
+        from opentelemetry.context import Context
+        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+        parent = TraceContextTextMapPropagator().extract(
+            {"traceparent": traceparent}, context=Context()
+        )
+        span_context = trace.get_tracer("mukthiguru.chat.queue").start_as_current_span(
+            "chat.queue.execute",
+            context=parent,
+            kind=trace.SpanKind.CONSUMER,
+            record_exception=False,
+            set_status_on_exception=False,
+        )
+    except Exception:
+        logger.debug("Unable to create queue trace span")
+        yield
+        return
+    with span_context as span:
+        try:
+            yield
+        except Exception:
+            span.set_status(trace.StatusCode.ERROR)
+            raise
 
 
 class JobStatus(str, Enum):
@@ -522,6 +566,7 @@ class JobQueueService:
                 "created_at": str(now),
                 "admitted_at": str(now),
                 "correlation_id": str(correlation_id_var.get() or "-")[:128],
+                "traceparent": _queue_traceparent(),
                 "request_data": json.dumps(request_data),
             },
         )
@@ -975,7 +1020,8 @@ class JobQueueService:
             accumulator = TokenAccumulator()
             cost_token = token_accumulator_var.set(accumulator)
             try:
-                result = await worker_factory(request_data, is_stream, job_id)
+                with _queue_execution_span(str(meta.get("traceparent") or "")):
+                    result = await worker_factory(request_data, is_stream, job_id)
             finally:
                 queue_timing_var.reset(queue_token)
                 correlation_id_var.reset(correlation_token)

@@ -75,6 +75,8 @@ def test_bulk_ingest_video_passes_explicit_tenant_id(monkeypatch):
         mod.bulk_ingest_async(
             ["https://www.youtube.com/watch?v=abcdefghijk"],
             tenant_id="tenant-alpha",
+            # Governed intake now also requires an explicit corpus scope.
+            corpus_id="corpus-alpha",
             enable_okf=False,
         )
     )

@@ -444,6 +444,7 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
     expect(downloadPath).toBeTruthy();
     const exported = JSON.parse(await readFile(downloadPath!, 'utf8')) as {
       export_complete?: boolean;
+      section_counts_match?: boolean;
       section_completeness?: Record<string, unknown>;
       user?: { id?: string; email?: string };
       user_profiles?: Array<{ user_id?: string }>;
@@ -455,9 +456,10 @@ test('signed browser Settings DSAR export and immediate Edge account deletion ca
 
     expect(exported.user).toEqual({ id: owner.id, email: owner.email });
     expect(
-      exported.export_complete,
-      `export must be complete; sections: ${JSON.stringify(exported.section_completeness)}`,
+      exported.section_counts_match,
+      `queried section counts must match; sections: ${JSON.stringify(exported.section_completeness)}`,
     ).toBe(true);
+    expect(exported.export_complete).toBe(false);
     expect(exported.user_profiles?.some((row) => row.user_id === owner.id)).toBe(true);
     expect(exported.canonical_memories?.some((m) => m.statement === ownerMemoryStatement)).toBe(
       true,

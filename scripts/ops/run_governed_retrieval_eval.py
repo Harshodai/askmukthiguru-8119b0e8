@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import sys
@@ -67,6 +68,7 @@ def implementation_digest(scope: dict) -> str:
         for path in (
             "scripts/ops/run_governed_retrieval_eval.py",
             "scripts/ops/build_retrieval_review_packet.py",
+            "scripts/ops/collection_fingerprint.py",
             "backend/services/unified_evidence_harness.py",
             "backend/services/evidence_governance.py",
             "backend/services/semantic_understanding.py",
@@ -158,7 +160,12 @@ def run(args: argparse.Namespace) -> dict:
             qdrant_adapter=QdrantEvidenceAdapter(
                 vector_store, args.collection, tenant_id=args.tenant, corpus_id=args.corpus
             ),
-            memgraph_adapter=MemgraphEvidenceAdapter(graph, tenant_id=args.tenant),
+            # Graph discovery must share the run's corpus scope: without it, log mode spends
+            # discovery limits on cross-corpus hits before canonical rejection (biasing arms)
+            # and enforce mode refuses to construct the adapter.
+            memgraph_adapter=MemgraphEvidenceAdapter(
+                graph, tenant_id=args.tenant, corpus_id=args.corpus
+            ),
             okf_adapter=GovernedOKFEvidenceAdapter(
                 database, tenant_id=args.tenant, corpus_id=args.corpus
             ),
@@ -187,9 +194,10 @@ def run(args: argparse.Namespace) -> dict:
     if implementation_digest(scope) != digest:
         report["mechanical_failures"].append({"reason": "implementation_changed"})
     observed: dict[str, set[str]] = {}
-    for item in report["observations"] + report.get("graph_ablation", {}).get(
-        "vector_only_observations", []
-    ):
+    all_observations = list(report["observations"])
+    for arm in report.get("graph_ablation", {}).get("arm_reports", {}).values():
+        all_observations.extend(arm["observations"])
+    for item in all_observations:
         for evidence_id, revision in item["evidence_fingerprints"].items():
             observed.setdefault(evidence_id, set()).add(revision)
     observed_ids = list(observed)
@@ -219,9 +227,17 @@ def _ablation_report(ablation: dict) -> dict:
         "summary": summary,
         "per_item": ablation["per_item"],
         "vector_only_observations": ablation["vector_only_observations"],
+        "arm_reports": copy.deepcopy(ablation["arm_reports"]),
+        "arm_comparisons": ablation["arm_comparisons"],
+        "replay_status": ablation["replay_status"],
     }
-    if summary["comparable_cases"] != summary["total_cases"]:
+    if any(
+        comparison["comparable_cases"] != summary["total_cases"]
+        for comparison in ablation["arm_comparisons"].values()
+    ):
         report["mechanical_failures"].append({"reason": "incomplete_ablation"})
+    if any(not result["stable"] for result in ablation["replay_status"].values()):
+        report["mechanical_failures"].append({"reason": "ablation_replay_changed"})
     return report
 
 
@@ -241,7 +257,7 @@ def main() -> int:
     parser.add_argument(
         "--ablation",
         action="store_true",
-        help="Also run vector-only baseline harness to measure graph/OKF contribution",
+        help="Compare vector, vector+graph, vector+OKF and combined retrieval",
     )
     args = parser.parse_args()
     if not args.collection.startswith("governed_evidence_"):

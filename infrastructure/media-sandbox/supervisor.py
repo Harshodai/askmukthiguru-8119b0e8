@@ -199,7 +199,8 @@ def check_wav(path: Path, max_bytes: int) -> float:
     size = path.stat().st_size
     if size < 44 or size > max_bytes:
         raise JobError("bad_output", f"size {size}")
-    h = path.read_bytes()[:44]
+    with path.open("rb") as wav:
+        h = wav.read(44)
     if h[:4] != b"RIFF" or h[8:12] != b"WAVE" or h[12:16] != b"fmt ":
         raise JobError("bad_output", "not a WAV header")
     fmt, ch, rate, _, _, bits = struct.unpack("<HHIIHH", h[20:36])

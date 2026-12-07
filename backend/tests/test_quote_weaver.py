@@ -398,6 +398,10 @@ def test_first_person_pipeline_okf_and_weaver_wiring(sample_clip, compiled_data,
     # 6-word toy clip: the content quality gate (default ON since 2026-10-07)
     # rejects clips under 25 words by design; this test is about OKF/weaver wiring.
     monkeypatch.setattr(settings, "first_person_content_quality_gate_enabled", False)
+    # This unit test exercises OKF and weaving with a mock store, not graph services.
+    monkeypatch.setattr(settings, "first_person_graph_expansion_enabled", False)
+    monkeypatch.setattr(settings, "first_person_teaching_unit_graph_enabled", False)
+    monkeypatch.setattr(settings, "first_person_memgraph_sizing_enabled", False)
     mock_store = MagicMock()
     mock_store.collection = "first_person_v1"
 

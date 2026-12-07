@@ -1463,7 +1463,8 @@ class TestExportEndpoint:
         assert len(body["audit_events"]) == 1001
         assert body["audit_events_total_count"] == 1001
         assert body["audit_events_truncated"] is False
-        assert body["export_complete"] is True
+        assert body["section_counts_match"] is True
+        assert body["export_complete"] is False
         assert "next_cursor" not in body
 
     @pytest.mark.anyio
@@ -1496,6 +1497,7 @@ class TestExportEndpoint:
         assert body["memories_total_count"] == 700
         assert body["memories_truncated"] is True
         assert body["export_complete"] is False
+        assert body["section_counts_match"] is False
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(

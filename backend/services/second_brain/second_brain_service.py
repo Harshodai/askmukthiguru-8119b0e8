@@ -104,6 +104,9 @@ _MODE_B = "session_unlock"
 _MAX_CONTEXT_ITEMS = 8  # cap personal context injected into prompts
 _MAX_TEXT_LEN = 8_000  # per-artifact plaintext cap (chars)
 _DEFAULT_WRAP_MODE = _MODE_A
+# Export paging: rows per DB fetch, and a hard cap so a runaway table can't loop forever.
+_EXPORT_PAGE_SIZE = 500
+_EXPORT_ROW_CAP = 10000
 
 
 def _aad(user_id: str, kind: str, item_id: str) -> bytes:
@@ -654,21 +657,78 @@ class SecondBrainService:
     async def export(self, user_id: str, *, vault: UnlockedVault) -> dict:
         """GDPR/DSAR export — only ever callable with the owner's unlocked
         vault in hand (i.e., from the owner's own authenticated session)."""
+        page_size, row_cap = _EXPORT_PAGE_SIZE, _EXPORT_ROW_CAP
+
+        async def read_rows(table: str) -> tuple[list[dict], Optional[int], Optional[bool]]:
+            def count() -> Optional[int]:
+                result = (
+                    self._db.table(table)
+                    .select("id", count="exact")
+                    .eq("user_id", user_id)
+                    .limit(1)
+                    .execute()
+                )
+                n = getattr(result, "count", None)
+                return n if type(n) is int and n >= 0 else None
+
+            before = await asyncio.to_thread(count)
+            rows: list[dict] = []
+            cursor = None
+            while len(rows) < row_cap:
+                q = self._db.table(table).select("*").eq("user_id", user_id)
+                if cursor is not None:
+                    q = q.gt("id", cursor)
+                result = await asyncio.to_thread(
+                    q.order("id").limit(min(page_size, row_cap - len(rows))).execute
+                )
+                page = result.data
+                if not isinstance(page, list):
+                    raise RuntimeError("Vault export returned invalid rows")
+                if not page:
+                    break
+                for row in page:
+                    ident = row.get("id") if isinstance(row, dict) else None
+                    if (
+                        not isinstance(ident, str)
+                        or not ident
+                        or (cursor is not None and ident <= cursor)
+                    ):
+                        raise RuntimeError("Vault export returned invalid row ordering")
+                    cursor = ident
+                rows.extend(page)
+            after = await asyncio.to_thread(count)
+            complete = None if before is None or after is None else before == after == len(rows)
+            return rows, after, complete
+
+        nodes_raw, node_count, nodes_complete = await read_rows("user_brain_nodes")
+        edges_raw, edge_count, edges_complete = await read_rows("user_brain_edges")
         all_items = []
-        offset = 0
-        page_size = 1000
-        while True:
-            page = await self.list_items(user_id, vault=vault, limit=page_size, offset=offset)
-            if not page:
-                break
-            all_items.extend(page)
-            offset += len(page)
-        edges_raw = (
-            await asyncio.to_thread(
-                self._db.table("user_brain_edges").select("*").eq("user_id", user_id).execute
-            )
-        ).data or []
+        corrupt_nodes = 0
+        for r in nodes_raw:
+            try:
+                text = decrypt_payload(
+                    vault.dek, r["ciphertext"], aad=_aad(user_id, r["kind"], r["id"])
+                ).decode()
+                all_items.append(
+                    BrainItem(
+                        id=r["id"],
+                        user_id=user_id,
+                        kind=r["kind"],
+                        text=text,
+                        confidence=float(r.get("confidence", 0.8)),
+                        created_at=_epoch_seconds(r.get("created_at", 0)),
+                        access_count=int(r.get("access_count", 0)),
+                        valid_from=r.get("valid_from"),
+                        valid_to=r.get("valid_to"),
+                        is_superseded=bool(r.get("is_superseded", False)),
+                        superseded_by=r.get("superseded_by"),
+                        decay=float(r.get("decay", 1.0)),
+                    )
+                )
+            except (VaultIntegrityError, UnicodeDecodeError):
+                corrupt_nodes += 1
         edges = []
+        corrupt_edges = 0
         for e in edges_raw:
             try:
                 rel = decrypt_payload(
@@ -682,13 +742,41 @@ class SecondBrainService:
                         "weight": e.get("weight", 1.0),
                     }
                 )
-            except VaultIntegrityError:
-                continue
+            except (VaultIntegrityError, UnicodeDecodeError):
+                corrupt_edges += 1
         self._audit(user_id, "vault_exported", {"items": len(all_items)})
+        # Fail closed: complete only if both sections were fully paged (counts
+        # matched before/after, so the row cap was not hit) and nothing failed
+        # decryption. Counts only — never ciphertext/plaintext of corrupt rows.
+        export_complete = (
+            nodes_complete is True
+            and edges_complete is True
+            and corrupt_nodes == 0
+            and corrupt_edges == 0
+        )
         return {
             "user_id": user_id,
             "exported_at": time.time(),
             "format": "mukthi-brain-export/v1",
+            # No DB snapshot is taken, so consistency stays unproven even when
+            # the counts reconcile (a concurrent insert+delete could mask).
+            "snapshot_consistent": False,
+            "export_complete": export_complete,
+            "integrity": {"items_corrupt": corrupt_nodes, "edges_corrupt": corrupt_edges},
+            "section_completeness": {
+                "nodes": {
+                    "rows_read": len(nodes_raw),
+                    "total_count": node_count,
+                    "counts_match": nodes_complete,
+                    "integrity_failures": corrupt_nodes,
+                },
+                "edges": {
+                    "rows_read": len(edges_raw),
+                    "total_count": edge_count,
+                    "counts_match": edges_complete,
+                    "integrity_failures": corrupt_edges,
+                },
+            },
             "items": [vars(i) for i in all_items],
             "edges": edges,
         }

@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from qdrant_client.http.exceptions import ResponseHandlingException
 from qdrant_client.http.models import FieldCondition, PointStruct
 
 from app.config import settings
@@ -467,6 +468,47 @@ def test_missing_parent_record_is_an_error_not_an_empty_answer():
     del client.points[parent_point_id("parentA")]
     with pytest.raises(FirstPersonContextStoreError, match="parent record missing"):
         adapter.fetch_parent_context("parentA", [s1.source_span_id])
+
+
+def test_parent_retrieve_retries_one_transport_failure():
+    s1 = span(0)
+    client = FakeClient()
+    adapter = store(client)
+    adapter.upsert(parent([s1]), [s1])
+    original = client.retrieve
+    calls = {"count": 0}
+
+    def flaky_retrieve(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise ResponseHandlingException(ConnectionError("stale keep-alive"))
+        return original(*args, **kwargs)
+
+    client.retrieve = flaky_retrieve
+
+    context = adapter.fetch_parent_context("parentA", [s1.source_span_id])
+
+    assert context.parent.parent_unit_id == "parentA"
+    assert calls["count"] == 2
+
+
+def test_parent_retrieve_does_not_retry_persistent_transport_failure():
+    s1 = span(0)
+    client = FakeClient()
+    adapter = store(client)
+    adapter.upsert(parent([s1]), [s1])
+    calls = {"count": 0}
+
+    def unavailable_retrieve(*args, **kwargs):
+        calls["count"] += 1
+        raise ResponseHandlingException(ConnectionError("qdrant unavailable"))
+
+    client.retrieve = unavailable_retrieve
+
+    with pytest.raises(ResponseHandlingException, match="qdrant unavailable"):
+        adapter.fetch_parent_context("parentA", [s1.source_span_id])
+
+    assert calls["count"] == 2
 
 
 def test_fetch_rejects_parent_text_hash_mismatch():

@@ -483,7 +483,7 @@ Deno.test('exportMyData includes owner-owned personal records with bounded owner
   // Push tokens, judgment records, transient payloads, and one-time account-link
   // challenges are intentionally excluded because they contain credentials or
   // internal processing data rather than durable caller-owned account content.
-  for (const excluded of ['push_subscriptions', 'push_devices', 'memory_outbox', 'pending_extractions', 'whatsapp_link_challenges']) {
+  for (const excluded of ['push_subscriptions', 'push_devices', 'whatsapp_link_challenges']) {
     assert(!(excluded in payload), `${excluded} stays excluded because it contains delivery credentials, transient processing payloads, or one-time account-link tokens`);
   }
 });
@@ -588,6 +588,11 @@ Deno.test('exportMyData omits unproven service-only sections without trusting an
   assert(payload.omitted_service_role_sections.includes('chat_queries'), 'Service-only query section is disclosed');
   assert(payload.omitted_service_role_sections.includes('chat_responses'), 'Dependent response section omission is disclosed');
   assert(payload.omitted_service_role_sections.includes('guru_session_summaries'), 'Unproven section is disclosed');
+  for (const queue of ['memory_outbox', 'pending_extractions']) {
+    assertEquals(payload[queue], null, `${queue} is unavailable without a service key`);
+    assert(payload.omitted_service_role_sections.includes(queue), `${queue} omission is disclosed`);
+    assert(!fake.anonQueriedTables.includes(queue), `${queue} does not rely on an unproven read`);
+  }
   assert(!fake.anonQueriedTables.includes('chat_queries'), 'No ambiguous RLS-filtered query is issued');
   assert(!fake.anonQueriedTables.includes('guru_session_summaries'), 'No unproven privileged read is issued');
 });
@@ -625,7 +630,7 @@ Deno.test('exportMyData includes owned assistant data and discloses excluded cre
     'Assistant rows have creator filter, stable ordering, and no invitation credential');
   assert(Array.isArray(payload.not_exported_sections), 'Export explains intentionally excluded sections');
   const exclusions = Object.fromEntries(payload.not_exported_sections.map((item: { section: string; reason: string }) => [item.section, item.reason]));
-  for (const section of ['push_subscriptions', 'push_devices', 'assistant_invite_codes', 'chat_response_internal_scoring', 'memory_outbox', 'pending_extractions', 'whatsapp_link_challenges']) {
+  for (const section of ['push_subscriptions', 'push_devices', 'assistant_invite_codes', 'chat_response_internal_scoring', 'memory_outbox_other_payload_fields', 'pending_extractions_other_payload_fields', 'whatsapp_link_challenges']) {
     assert(typeof exclusions[section] === 'string' && exclusions[section].length > 0,
       `${section} must include a concrete exclusion reason`);
   }

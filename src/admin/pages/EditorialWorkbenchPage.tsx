@@ -159,6 +159,9 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   const [dossier, setDossier] = useState<DossierResponse | null>(null);
   const [savedDossier, setSavedDossier] = useState(false);
   const [opportunities, setOpportunities] = useState<OpportunityItem[]>([]);
+  const [opportunityStatus, setOpportunityStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [opportunityError, setOpportunityError] = useState("");
+  const opportunityController = useRef<AbortController | null>(null);
   const [scriptText, setScriptText] = useState("");
   const [blockType, setBlockType] = useState<ScriptBlock["block_type"]>("exact_quote");
   const [attributedTeacher, setAttributedTeacher] = useState("");
@@ -278,10 +281,14 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
   };
 
   const loadOpportunities = async () => {
+    opportunityController.current?.abort();
     const controller = new AbortController();
+    opportunityController.current = controller;
     const unregister = registerController(controller);
     setLoading(true);
-    setError(null);
+    setOpportunityError("");
+    setOpportunities([]);
+    setOpportunityStatus("loading");
     try {
       const res = await fetchWithAuth<{ opportunities: OpportunityItem[] }>("/api/editorial/opportunities", {
         method: "POST",
@@ -289,11 +296,14 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
       });
       if (controller.signal.aborted) return;
       setOpportunities(res.opportunities || []);
+      setOpportunityStatus("ready");
     } catch (e) {
       if (controller.signal.aborted || isAbortError(e)) return;
-      setError(e instanceof Error ? e.message : "Failed to load content opportunities");
+      setOpportunityStatus("error");
+      setOpportunityError(e instanceof Error ? e.message : "Failed to load content opportunities");
     } finally {
       unregister();
+      if (opportunityController.current === controller) opportunityController.current = null;
       if (!controller.signal.aborted) setLoading(false);
     }
   };
@@ -1058,8 +1068,15 @@ function LegacyEditorialWorkbench({ onBusyChange }: { onBusyChange: (busy: boole
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              {opportunities.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Seeker demand clusters are unavailable.</p>
+              {opportunityStatus === "loading" || opportunityStatus === "idle" ? (
+                <p role="status" className="text-sm text-muted-foreground">Loading content opportunities…</p>
+              ) : opportunityStatus === "error" ? (
+                <div className="space-y-2">
+                  <p role="alert">{opportunityError}</p>
+                  <Button type="button" variant="outline" onClick={() => void loadOpportunities()}>Retry opportunities</Button>
+                </div>
+              ) : opportunities.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No content opportunities found.</p>
               ) : (
                 opportunities.map((o, idx) => (
                   <div key={idx} className="rounded-md border p-3 space-y-1 text-sm">

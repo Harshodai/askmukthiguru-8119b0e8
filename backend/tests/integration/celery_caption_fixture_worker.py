@@ -120,6 +120,9 @@ def main() -> None:
             Redis.from_url(os.environ["CELERY_BROKER_URL"]).rpush(
                 "caption-broker-fixture:executions", f"{sender.name}:{task_id}"
             )
+            Redis.from_url(os.environ["CELERY_BROKER_URL"]).rpush(
+                "caption-broker-fixture:execution-workers", f"{sender.name}:{task_id}:{sender.request.hostname}"
+            )
 
     celery_app.worker_main(
         [

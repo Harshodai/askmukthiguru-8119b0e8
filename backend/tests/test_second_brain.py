@@ -24,16 +24,25 @@ from services.second_brain.second_brain_service import SecondBrainService  # noq
 
 
 class _Exec:
-    def __init__(self, data=None):
+    def __init__(self, data=None, count=None):
         self.data = data or []
+        self.count = count
 
 
 class _Query:
     def __init__(self, store, table):
         self.store, self.table = store, table
         self._filters = []
+        self._gt = []
+        self._order = None
+        self._count = False
 
-    def select(self, *_a, **_k):
+    def select(self, *_a, **k):
+        self._count = k.get("count") == "exact"
+        return self
+
+    def gt(self, col, val):
+        self._gt.append((col, val))
         return self
 
     def eq(self, col, val):
@@ -44,7 +53,8 @@ class _Query:
         self._filters.append(("in", col, vals))
         return self
 
-    def order(self, *_a, **_k):
+    def order(self, col=None, *_a, **_k):
+        self._order = col
         return self
 
     def range(self, start, end):
@@ -108,11 +118,17 @@ class _Query:
                 rows = [r for r in rows if r.get(col) == val]
             elif op == "in":
                 rows = [r for r in rows if r.get(col) in val]
-            elif op == "limit":
+        for col, val in self._gt:  # keyset cursor (export pagination)
+            rows = [r for r in rows if r.get(col) > val]
+        if self._order:  # PostgREST orders before limit/range
+            rows.sort(key=lambda r: r[self._order])
+        total = len(rows)
+        for op, col, val in self._filters:
+            if op == "limit":
                 rows = rows[:val]
             elif op == "range":
                 rows = rows[col : val + 1]
-        return _Exec(rows)
+        return _Exec(rows, count=total if self._count else None)
 
 
 class FakeDB:

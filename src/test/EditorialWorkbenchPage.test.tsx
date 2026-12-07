@@ -31,6 +31,49 @@ describe("EditorialWorkbenchPage research selection, revision visibility, and ex
     vi.useRealTimers();
   });
 
+  it("distinguishes empty opportunities from a failed refresh and permits retry", async () => {
+    let attempts = 0;
+    mockFetchWithAuth.mockImplementation(async (path: string) => {
+      if (path !== "/api/editorial/opportunities") throw new Error(`Unexpected ${path}`);
+      attempts += 1;
+      if (attempts === 1) throw new Error("Demand service unavailable");
+      return { opportunities: [] };
+    });
+    render(<EditorialWorkbenchPage />);
+    const tab = await screen.findByRole("tab", { name: /content opportunities/i });
+    fireEvent.mouseDown(tab, { button: 0 });
+    fireEvent.click(tab);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Demand service unavailable");
+    expect(screen.queryByText("No content opportunities found.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /retry opportunities/i }));
+    expect(await screen.findByText("No content opportunities found.")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("discards a late opportunities response after a newer request", async () => {
+    let resolveFirst!: (value: unknown) => void;
+    let calls = 0;
+    mockFetchWithAuth.mockImplementation((path: string) => {
+      if (path !== "/api/editorial/opportunities") return Promise.reject(new Error(`Unexpected ${path}`));
+      calls += 1;
+      if (calls === 1) return new Promise((resolve) => { resolveFirst = resolve; });
+      return Promise.resolve({ opportunities: [] });
+    });
+    render(<EditorialWorkbenchPage />);
+    const tab = await screen.findByRole("tab", { name: /content opportunities/i });
+    fireEvent.mouseDown(tab, { button: 0 });
+    fireEvent.click(tab);
+    expect(await screen.findByRole("status")).toHaveTextContent(/loading content opportunities/i);
+    const research = screen.getByRole("tab", { name: /research/i });
+    fireEvent.mouseDown(research, { button: 0 });
+    fireEvent.click(research);
+    fireEvent.mouseDown(tab, { button: 0 });
+    fireEvent.click(tab);
+    expect(await screen.findByText("No content opportunities found.")).toBeVisible();
+    await act(async () => resolveFirst({ opportunities: [{ topic: "Outdated topic" }] }));
+    expect(screen.queryByText("Outdated topic")).not.toBeInTheDocument();
+  });
+
   it("withdraws idle workbench evidence and recovers focus onto the alert", async () => {
     vi.useFakeTimers();
     mockFetchWithAuth.mockImplementation(async (path: string) => {

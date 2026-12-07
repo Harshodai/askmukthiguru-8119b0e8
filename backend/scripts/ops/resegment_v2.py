@@ -11,7 +11,8 @@ Rules (all measured/decided 2026-11-16, see the constants):
 * Segment at sentence ends, DP over each contiguous teacher run: grow to a complete thought,
   never end on a conjunction / promissory setup, never start on an orphan opener
   (v1's gate imports), cut at a sentence end before the cap. Clips never overlap.
-* Text = exact transcript words of the window -> ``asr_cleaner``; both hashes = sha256(text).
+* The cleaned text must remain an exact substring of the window. Abort before writing if
+  cleaning changes interior words or punctuation; both hashes = sha256(text).
 * Voice verification is NOT carried over: a re-cut span has no per-span ECAPA verdict, so it is
   written ``speaker_verified=False`` / ``pending_voice_check`` (invariant 23; the store only
   serves ``speaker_verified=True``). Run the span-slice regenerator on the output to promote.
@@ -368,6 +369,11 @@ def _clip_payload(
     text = clean_verbatim_text(raw)
     if not text.strip():
         return None
+    if text not in raw:
+        raise ValueError(
+            f"{video}: cleaned quote is not an exact source substring "
+            f"at word range [{a}, {b + 1}); refusing resegmentation"
+        )
     h = v1._sha(text)
     al = [words[k] for k in range(a, b + 1) if words[k]["al"]]
     p = {

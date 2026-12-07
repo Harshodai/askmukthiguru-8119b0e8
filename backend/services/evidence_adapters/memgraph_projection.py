@@ -27,6 +27,7 @@ DETACH DELETE c
 _WITHHOLD_PROJECTION = """
 MATCH (p:GovernedEvidenceProjection {projection_key: $projection_key})
 SET p.release_status = null
+REMOVE p.start_char, p.end_char
 REMOVE p:TUTeachingUnit
 """
 
@@ -85,26 +86,48 @@ class GovernedMemgraphProjection:
             ).encode("utf-8")
         ).hexdigest()
         with self._driver.session() as session:
-            session.execute_write(self._reconcile, projection_key, delivery["id"], snapshot)
+            invalid_coordinates = session.execute_write(
+                self._reconcile, projection_key, delivery["id"], snapshot
+            )
+        if invalid_coordinates:
+            # The graph transaction has committed the withholding before the outbox is
+            # told to retry. Raising inside the transaction would restore stale edges.
+            raise ValueError("Invalid canonical character coordinates")
 
     @staticmethod
     def _reconcile(
         tx: Any, projection_key: str, delivery_id: int, snapshot: dict[str, Any]
-    ) -> None:
+    ) -> bool:
+        candidate = snapshot["candidate"]
+        concepts = snapshot["concepts"]
+        provenance = candidate.get("provenance") if isinstance(candidate, dict) else None
+        start = provenance.get("start_char") if isinstance(provenance, dict) else None
+        end = provenance.get("end_char") if isinstance(provenance, dict) else None
+        invalid_coordinates = candidate is not None and bool(concepts) and (
+            (start is None) != (end is None)
+            or (
+                start is not None
+                and (
+                    type(start) is not int
+                    or type(end) is not int
+                    or start < 0
+                    or end <= start
+                    or not isinstance(candidate.get("text"), str)
+                    or end - start != len(candidate["text"])
+                )
+            )
+        )
         changed = tx.run(
             _CLAIM_PROJECTION, projection_key=projection_key, delivery_id=delivery_id
         ).single()
         if not changed:
-            return
+            return invalid_coordinates
 
         tx.run(_DROP_REVIEWED_ASSOCIATIONS, projection_key=projection_key).consume()
-        candidate = snapshot["candidate"]
-        concepts = snapshot["concepts"]
-        if candidate is None or not concepts:
+        if candidate is None or not concepts or invalid_coordinates:
             tx.run(_WITHHOLD_PROJECTION, projection_key=projection_key).consume()
-            return
+            return invalid_coordinates
 
-        provenance = candidate.get("provenance") if isinstance(candidate, dict) else None
         raw_corpus_id = snapshot.get("corpus_id") or (
             provenance.get("corpus_id") if isinstance(provenance, dict) else None
         )
@@ -122,6 +145,8 @@ class GovernedMemgraphProjection:
             "review_status": "approved",
             "release_status": "active",
         }
+        # Null properties remove coordinates left by an older delivery.
+        source.update(start_char=start, end_char=end)
         tx.run(
             _PROJECT_REVIEWED_ASSOCIATIONS,
             projection_key=projection_key,
@@ -130,3 +155,4 @@ class GovernedMemgraphProjection:
             teacher_id=candidate["teacher_id"],
             concepts=concepts,
         ).consume()
+        return False

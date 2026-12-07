@@ -235,6 +235,8 @@ class TestMemgraphSyncDriverExpansion(unittest.TestCase):
         try:
             out = expand_teaching_units(
                 ["span-seed-1"],
+                tenant_id="tenant-a",
+                corpus_id="corpus-a",
                 max_hops=1,
                 max_nodes=5,
                 timeout_s=2.0,

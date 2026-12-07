@@ -22,6 +22,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Optional, TypedDict, cast, overload
 
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import ResponseHandlingException
 from qdrant_client.http.models import (
     Condition,
     FieldCondition,
@@ -1872,12 +1873,23 @@ class FirstPersonContextStore:
         return out
 
     def _get_record(self, point_id: str) -> Any:
-        records = self._client.retrieve(
-            collection_name=self._collection,
-            ids=[point_id],
-            with_payload=True,
-            with_vectors=False,
-        )
+        kwargs = {
+            "collection_name": self._collection,
+            "ids": [point_id],
+            "with_payload": True,
+            "with_vectors": False,
+        }
+        try:
+            records = self._client.retrieve(**kwargs)
+        except ResponseHandlingException as exc:
+            # Qdrant's REST client can hold an idle keep-alive socket between the
+            # grouped query and parent hydration. Retry this one read once; any
+            # persistent transport failure must still propagate to the caller.
+            logger.info(
+                "[FirstPersonContextStore] retrying parent read after transport failure: %s",
+                type(exc).__name__,
+            )
+            records = self._client.retrieve(**kwargs)
         return records[0] if records else None
 
     def _scroll_children(self, parent_unit_id: str) -> list[Any]:

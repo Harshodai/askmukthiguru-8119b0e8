@@ -1,0 +1,2129 @@
+-- =====================================================================
+-- AskMukthiGuru: 22 pending migrations for hosted Supabase project
+-- ozmjeuqbholoxypfxixb (production), in order. Generated 2026-12-07 from
+-- branch codex/first-person-delivery-withdrawal (supabase/migrations).
+--
+-- 1. TAKE A BACKUP FIRST. Dashboard > Database > Backups: confirm a recent
+--    backup exists (or run `supabase db dump --linked` for schema and
+--    `supabase db dump --linked --data-only` for data) before pasting.
+-- 2. Paste and run ONE migration block at a time in the SQL editor, in the
+--    order below. If one fails, stop: everything after it depends on it.
+-- 3. Each block ends with an INSERT into supabase_migrations.schema_migrations
+--    so `supabase migration list` stays in step with what ran.
+--
+-- Already applied on production (do NOT re-run): 20261126130000-133000
+-- evidence_* and 20261128120000 faculty_labels_admin_role are present under
+-- other timestamps (20261129174747..174857, 20261128115405); their stored
+-- text differs from the repo only in comments.
+--
+-- Column / table drops: NONE of these 22 migrations drops a column or a
+-- table. The DROP COLUMN / DROP TABLE text in 20261205170000 and
+-- 20261205220000 is inside the commented REVERT notes only.
+-- Blocks that change or delete existing rows, or drop and recreate objects,
+-- are marked  >>> DATA CHANGE  below.
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- [1/22] 20261204010000_learning_path_reviews.sql
+-- ---------------------------------------------------------------------
+-- Drafts and review decisions are append-only and accessible only to the API's
+-- service role. Tenant and reviewer identities are supplied by authenticated API.
+CREATE TABLE public.learning_path_revisions (
+    revision_id uuid PRIMARY KEY,
+    tenant_id text NOT NULL,
+    corpus_id text NOT NULL,
+    title text NOT NULL,
+    evidence_ids jsonb NOT NULL CHECK (jsonb_typeof(evidence_ids) = 'array'),
+    prerequisites jsonb NOT NULL CHECK (jsonb_typeof(prerequisites) = 'array'),
+    author_id uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (revision_id, tenant_id)
+);
+CREATE TABLE public.learning_path_reviews (
+    revision_id uuid PRIMARY KEY,
+    tenant_id text NOT NULL,
+    reviewer_id uuid NOT NULL,
+    decision text NOT NULL CHECK (decision IN ('approved', 'rejected')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (revision_id, tenant_id) REFERENCES public.learning_path_revisions(revision_id, tenant_id)
+);
+ALTER TABLE public.learning_path_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.learning_path_reviews ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.learning_path_revisions, public.learning_path_reviews FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, INSERT ON public.learning_path_revisions, public.learning_path_reviews TO service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261204010000', 'learning_path_reviews') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [2/22] 20261204020000_grant_owner_scoped_export_reads.sql
+-- ---------------------------------------------------------------------
+-- The account export uses the caller's authenticated role. These tables
+-- already have SELECT policies tied to auth.uid(). Supply missing read grants
+-- without granting anonymous access or changing any write privileges.
+GRANT SELECT ON public.profiles, public.canonical_memories TO authenticated;
+
+-- Legacy user_roles policies also permit administrator reads. Keep their
+-- existing table privileges and expose only the caller's roles for export.
+CREATE FUNCTION public.export_own_account_roles()
+RETURNS TABLE (role public.app_role)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT account_role.role
+  FROM public.user_roles AS account_role
+  WHERE account_role.user_id = (SELECT auth.uid())
+  ORDER BY account_role.role;
+$$;
+
+REVOKE ALL ON FUNCTION public.export_own_account_roles() FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.export_own_account_roles() TO authenticated;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261204020000', 'grant_owner_scoped_export_reads') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [3/22] 20261204030000_organization_membership_foundation.sql
+-- ---------------------------------------------------------------------
+-- Additive foundation only: no existing tenant or personal data is reassigned.
+CREATE TABLE public.organizations (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id text GENERATED ALWAYS AS ('org_' || id::text) STORED UNIQUE,
+    name text NOT NULL CHECK (btrim(name) <> ''),
+    active boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE public.organization_memberships (
+    organization_id uuid NOT NULL REFERENCES public.organizations(id),
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    active boolean NOT NULL DEFAULT true,
+    permissions text[] NOT NULL DEFAULT '{}',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (organization_id, user_id),
+    CHECK (permissions <@ ARRAY['editorial.read', 'editorial.write', 'editorial.approve']::text[]),
+    CHECK (array_position(permissions, NULL) IS NULL)
+);
+
+ALTER TABLE public.organizations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.organization_memberships ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.organizations, public.organization_memberships FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.organizations, public.organization_memberships TO service_role;
+
+-- The API supplies the verified auth identity, never an identity from request input.
+CREATE FUNCTION public.resolve_organization_access(p_organization_id uuid, p_user_id uuid)
+RETURNS TABLE (tenant_id text, permissions text[])
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $$
+    SELECT o.tenant_id, m.permissions
+    FROM public.organizations AS o
+    JOIN public.organization_memberships AS m ON m.organization_id = o.id
+    WHERE o.id = p_organization_id AND m.user_id = p_user_id
+      AND o.active AND m.active;
+$$;
+REVOKE ALL ON FUNCTION public.resolve_organization_access(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.resolve_organization_access(uuid, uuid) TO service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261204030000', 'organization_membership_foundation') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [4/22] 20261204040000_organization_discovery.sql
+-- ---------------------------------------------------------------------
+-- Identity is supplied only by the authenticated API through its service role.
+CREATE FUNCTION public.list_user_organizations(p_user_id uuid)
+RETURNS TABLE (organizations jsonb)
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $$
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'id', memberships.id, 'name', memberships.name, 'permissions', memberships.permissions
+    ) ORDER BY memberships.name, memberships.id), '[]'::jsonb)
+    FROM (
+        SELECT o.id, o.name, m.permissions
+        FROM public.organizations o
+        JOIN public.organization_memberships m ON m.organization_id = o.id
+        WHERE m.user_id = p_user_id AND m.active AND o.active
+        ORDER BY o.name, o.id
+        LIMIT 501
+    ) memberships;
+$$;
+REVOKE ALL ON FUNCTION public.list_user_organizations(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.list_user_organizations(uuid) TO service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261204040000', 'organization_discovery') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [5/22] 20261204050000_harden_ingest_jobs_access.sql
+-- >>> DATA CHANGE: drops two public read POLICIES on ingest_jobs (no data loss)
+-- ---------------------------------------------------------------------
+-- Ingest job rows can contain private source URLs and operational failure details.
+-- Access them only through the authenticated admin API, which uses service_role.
+-- This forward-only hardening also repairs databases that retained older grants.
+BEGIN;
+
+ALTER TABLE public.ingest_jobs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Anon read-only on ingest_jobs" ON public.ingest_jobs;
+DROP POLICY IF EXISTS "Public read on ingest_jobs" ON public.ingest_jobs;
+
+REVOKE ALL PRIVILEGES ON TABLE public.ingest_jobs FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.ingest_jobs TO service_role;
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261204050000', 'harden_ingest_jobs_access') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [6/22] 20261204060000_learning_path_progress.sql
+-- ---------------------------------------------------------------------
+-- Personal learning progress is append-only, tenant-scoped and bound to the
+-- exact active memory-consent receipt used when each event was recorded.
+CREATE UNIQUE INDEX IF NOT EXISTS memory_consent_receipts_identity_scope_uq
+    ON public.memory_consent_receipts (id, user_id, tenant_id);
+
+CREATE TABLE public.learning_path_progress (
+    event_sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id text NOT NULL,
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    revision_id uuid NOT NULL,
+    evidence_id text NOT NULL,
+    event_type text NOT NULL CHECK (event_type IN ('completed', 'reopened')),
+    consent_receipt_id uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (revision_id, tenant_id)
+        REFERENCES public.learning_path_revisions (revision_id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (consent_receipt_id, user_id, tenant_id)
+        REFERENCES public.memory_consent_receipts (id, user_id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE INDEX learning_path_progress_owner_path_order
+    ON public.learning_path_progress (tenant_id, user_id, revision_id, consent_receipt_id, event_sequence);
+CREATE INDEX learning_path_progress_owner_export
+    ON public.learning_path_progress (tenant_id, user_id, event_sequence);
+
+ALTER TABLE public.learning_path_progress ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.learning_path_progress FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, INSERT, DELETE ON public.learning_path_progress TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE public.learning_path_progress_event_sequence_seq TO service_role;
+
+CREATE OR REPLACE FUNCTION public.enforce_learning_path_progress_consent()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $learning_path_progress_consent$
+DECLARE
+    latest public.memory_consent_receipts;
+BEGIN
+    -- Serialize progress writes with the consent ledger's own before-write
+    -- trigger, so a concurrent revoke is ordered before or after this event.
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(
+            NEW.user_id::text || '|' || NEW.tenant_id || '|memory-v1',
+            0
+        )
+    );
+
+    SELECT receipt.* INTO latest
+    FROM public.memory_consent_receipts AS receipt
+    WHERE receipt.user_id = NEW.user_id
+      AND receipt.tenant_id = NEW.tenant_id
+      AND receipt.consent_version = 'memory-v1'
+    ORDER BY receipt.event_sequence DESC
+    LIMIT 1;
+
+    IF latest.id IS NULL
+       OR latest.granted IS NOT TRUE
+       OR latest.revoked_at IS NOT NULL
+       OR latest.id IS DISTINCT FROM NEW.consent_receipt_id THEN
+        RAISE EXCEPTION 'current memory consent receipt required for learning progress'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$learning_path_progress_consent$;
+
+REVOKE ALL ON FUNCTION public.enforce_learning_path_progress_consent()
+    FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER learning_path_progress_requires_current_consent
+    BEFORE INSERT ON public.learning_path_progress
+    FOR EACH ROW EXECUTE FUNCTION public.enforce_learning_path_progress_consent();
+
+COMMENT ON TABLE public.learning_path_progress IS
+    'Private learning progress events are append-only during their consent receipt lifetime. Reads and writes require current consent; revocation or account erasure removes the receipt-bound rows.';
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261204060000', 'learning_path_progress') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [7/22] 20261204090000_research_collections.sql
+-- ---------------------------------------------------------------------
+-- Saved research collections (Lane 5). Collections group dossiers (by editorial project) or
+-- evidence IDs under ONE tenant. Only IDs are stored, never teaching text, so a withdrawn source
+-- drops out of every view on the next read instead of lingering in a copy.
+CREATE TABLE public.research_collections (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id text NOT NULL CHECK (btrim(tenant_id) <> ''),
+    -- Set only for organization tenants; the CHECKs tie it to the 'org_<uuid>' tenant so an
+    -- organization collection can never be read through a personal/legacy tenant or vice versa.
+    organization_id uuid REFERENCES public.organizations(id),
+    name text NOT NULL CHECK (btrim(name) <> '' AND char_length(name) <= 200),
+    description text NOT NULL DEFAULT '' CHECK (char_length(description) <= 1000),
+    -- Text (not an auth.users FK) so account erasure never blocks on, or silently rewrites, history.
+    created_by text NOT NULL CHECK (btrim(created_by) <> ''),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (organization_id IS NULL OR tenant_id = 'org_' || organization_id::text),
+    CHECK (organization_id IS NOT NULL OR tenant_id NOT LIKE 'org\_%'),
+    UNIQUE (id, tenant_id)
+);
+CREATE INDEX research_collections_tenant_idx ON public.research_collections (tenant_id, created_at);
+
+-- The composite project FK below needs (id, tenant_id) to be unique on the
+-- parent; id is already the primary key, so this index only adds the pair.
+CREATE UNIQUE INDEX IF NOT EXISTS editorial_projects_id_tenant_uq
+    ON public.editorial_projects (id, tenant_id);
+
+CREATE TABLE public.research_collection_items (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    collection_id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('dossier', 'evidence')),
+    project_id uuid,
+    evidence_id text CHECK (evidence_id IS NULL OR (btrim(evidence_id) <> '' AND char_length(evidence_id) <= 256)),
+    added_by text NOT NULL CHECK (btrim(added_by) <> ''),
+    added_at timestamptz NOT NULL DEFAULT now(),
+    -- Composite FK: an item cannot point at a collection of another tenant.
+    FOREIGN KEY (collection_id, tenant_id)
+        REFERENCES public.research_collections (id, tenant_id) ON DELETE CASCADE,
+    -- Review 2026-12-04: tenant-bound project reference, so a dossier item can
+    -- never point at another tenant's editorial project. MATCH SIMPLE skips
+    -- the check for evidence items, whose project_id is NULL.
+    FOREIGN KEY (project_id, tenant_id)
+        REFERENCES public.editorial_projects (id, tenant_id) ON DELETE CASCADE,
+    CHECK ((kind = 'dossier' AND project_id IS NOT NULL AND evidence_id IS NULL)
+        OR (kind = 'evidence' AND evidence_id IS NOT NULL AND project_id IS NULL))
+);
+CREATE UNIQUE INDEX research_collection_items_unique_ref
+    ON public.research_collection_items (collection_id, kind, coalesce(project_id::text, evidence_id));
+
+ALTER TABLE public.research_collections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.research_collection_items ENABLE ROW LEVEL SECURITY;
+-- Same posture as the editorial tables: only the backend (service_role) touches them.
+REVOKE ALL ON public.research_collections, public.research_collection_items
+    FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.research_collections,
+    public.research_collection_items TO service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261204090000', 'research_collections') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [8/22] 20261204100000_restore_serving_fence.sql
+-- >>> DATA CHANGE: UPDATEs restore_serving_fence rows (fence bookkeeping)
+-- ---------------------------------------------------------------------
+-- Restore serving fence (DPDP Art. 17, plan section 26.5.6).
+--
+-- WHY: after a backup restore, personal data may include rows of seekers who
+-- were erased AFTER the snapshot was taken. Serving the restored data before
+-- those erasures are replayed would resurrect erased personal data. This
+-- migration adds (a) a single-row fence the API reads before serving personal
+-- data and (b) per-receipt replay markers recorded only after a replay was
+-- verified. The fence can only be cleared when every erasure receipt at or
+-- after the snapshot watermark has a verified marker (enforced here in the
+-- database, not only in Python, so no client can skip the check).
+--
+-- WHAT IS REAL vs ASSUMED: the receipt ledger is whatever has been imported
+-- into memory_deletion_receipts; this migration cannot prove that import was
+-- complete or authentic (hosted ledger authenticity stays an open item). The
+-- operator therefore must attest ledger_high_water when clearing.
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS public.restore_serving_fence (
+    -- Single-row table: the boolean PK + CHECK makes a second row impossible.
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    state text NOT NULL CHECK (state IN ('fenced', 'clear')),
+    snapshot_watermark timestamptz,
+    ledger_high_water timestamptz,
+    reason text,
+    fenced_at timestamptz,
+    cleared_at timestamptz,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    -- A fenced fence without a watermark could never be cleared correctly.
+    CONSTRAINT restore_fence_fenced_has_watermark
+        CHECK (state <> 'fenced' OR snapshot_watermark IS NOT NULL)
+);
+
+-- Fresh databases start clear; a restore sets the fence explicitly (ops script).
+INSERT INTO public.restore_serving_fence (singleton, state)
+VALUES (true, 'clear')
+ON CONFLICT (singleton) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS public.restore_replay_markers (
+    -- One marker per erasure receipt; existence means "replayed AND verified".
+    receipt_id uuid PRIMARY KEY,
+    verified_at timestamptz NOT NULL DEFAULT now(),
+    verification jsonb NOT NULL
+        CHECK (jsonb_typeof(verification) = 'object' AND verification <> '{}'::jsonb),
+    -- Review 2026-12-04: a marker must carry the erasure core's own verdict.
+    -- The database refuses anything but a completed replay with no failures,
+    -- so a client cannot record a half-replay as verified.
+    CONSTRAINT restore_marker_verified
+        CHECK (verification->>'status' = 'completed'
+               AND COALESCE(verification->'failures', '[]'::jsonb) = '[]'::jsonb)
+);
+
+-- Guard: refuse the fenced -> clear transition while any receipt at/after the
+-- watermark lacks a verified marker. All receipt statuses count: a
+-- partial_failure receipt is an erasure that did not finish, so it must keep
+-- the fence closed until a human resolves it.
+CREATE OR REPLACE FUNCTION public.restore_fence_guard_clear()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    unreplayed integer;
+    newest_receipt timestamptz;
+BEGIN
+    -- Review 2026-12-04: while fenced, the watermark may only move EARLIER.
+    -- Moving it later would shrink the must-replay window and drop receipts.
+    IF OLD.state = 'fenced' AND NEW.state = 'fenced'
+       AND NEW.snapshot_watermark > OLD.snapshot_watermark THEN
+        RAISE EXCEPTION 'restore fence: watermark may not move later while fenced'
+            USING ERRCODE = '55000';
+    END IF;
+    IF NEW.state = 'clear' AND OLD.state = 'fenced' THEN
+        -- The attested ledger must cover every receipt the DB actually holds;
+        -- an attestation older than the newest receipt is provably incomplete.
+        SELECT max(r.deleted_at) INTO newest_receipt FROM public.memory_deletion_receipts r;
+        IF newest_receipt IS NOT NULL AND NEW.ledger_high_water < newest_receipt THEN
+            RAISE EXCEPTION 'restore fence: ledger_high_water is older than the newest receipt'
+                USING ERRCODE = '55000';
+        END IF;
+        IF OLD.snapshot_watermark IS NULL OR NEW.ledger_high_water IS NULL
+           OR NEW.ledger_high_water < OLD.snapshot_watermark THEN
+            RAISE EXCEPTION 'restore fence: ledger_high_water must be attested and >= snapshot_watermark'
+                USING ERRCODE = '55000';
+        END IF;
+        SELECT count(*) INTO unreplayed
+        FROM public.memory_deletion_receipts r
+        WHERE r.deleted_at >= OLD.snapshot_watermark
+          AND NOT EXISTS (
+              SELECT 1 FROM public.restore_replay_markers m WHERE m.receipt_id = r.id
+          );
+        IF unreplayed > 0 THEN
+            RAISE EXCEPTION 'restore fence: % erasure receipt(s) not replayed and verified', unreplayed
+                USING ERRCODE = '55000';
+        END IF;
+        NEW.cleared_at := now();
+    END IF;
+    NEW.updated_at := now();
+    RETURN NEW;
+END;
+$$;
+
+-- Monotonic DB-side ledger mark (re-review 2026-12-04, blocker). Receipts can
+-- be deleted (account erasure cascades memory_deletion_receipts.user_id), so
+-- max(deleted_at) can move BACKWARDS on a healthy database and falsely look
+-- like a restore. This column only ever moves forward, is bumped by every
+-- receipt insert, and is what the startup check compares with Redis. A
+-- restored snapshot carries the value it had when backed up, which is exactly
+-- the "how far did this DB's ledger get" fact the check needs.
+ALTER TABLE public.restore_serving_fence
+    ADD COLUMN IF NOT EXISTS ledger_last_receipt_at timestamptz;
+CREATE OR REPLACE FUNCTION public.restore_fence_bump_ledger_mark()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    UPDATE public.restore_serving_fence
+    SET ledger_last_receipt_at = GREATEST(ledger_last_receipt_at, NEW.deleted_at)
+    WHERE singleton;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.restore_fence_bump_ledger_mark() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS restore_fence_bump_ledger_mark ON public.memory_deletion_receipts;
+CREATE TRIGGER restore_fence_bump_ledger_mark
+    AFTER INSERT ON public.memory_deletion_receipts
+    FOR EACH ROW EXECUTE FUNCTION public.restore_fence_bump_ledger_mark();
+
+-- Backfill AFTER the bump trigger exists (third review 2026-12-04): a receipt
+-- inserted between a backfill and trigger creation would never be counted.
+UPDATE public.restore_serving_fence f
+SET ledger_last_receipt_at = GREATEST(
+        f.ledger_last_receipt_at,
+        (SELECT max(r.deleted_at) FROM public.memory_deletion_receipts r))
+WHERE f.singleton;
+
+DROP TRIGGER IF EXISTS restore_fence_guard_clear ON public.restore_serving_fence;
+CREATE TRIGGER restore_fence_guard_clear
+    BEFORE UPDATE ON public.restore_serving_fence
+    FOR EACH ROW EXECUTE FUNCTION public.restore_fence_guard_clear();
+
+-- Service-role only: the fence is operational state, never user-readable.
+ALTER TABLE public.restore_serving_fence ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.restore_replay_markers ENABLE ROW LEVEL SECURITY;
+REVOKE ALL PRIVILEGES ON TABLE public.restore_serving_fence, public.restore_replay_markers
+    FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.restore_serving_fence TO service_role;
+GRANT SELECT, INSERT ON TABLE public.restore_replay_markers TO service_role;
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261204100000', 'restore_serving_fence') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [9/22] 20261205110000_restore_fence_personal_data_reads.sql
+-- ---------------------------------------------------------------------
+-- Prevent a restored database from exposing personal rows before erasure replay.
+-- §26.5.6: API dependencies protect backend routes, but authenticated clients
+-- can query these tables directly through PostgREST. A RESTRICTIVE SELECT policy
+-- composes with (and cannot be bypassed by) the existing owner/admin policies.
+-- Writes and erasure DELETE paths are deliberately unchanged.
+BEGIN;
+
+CREATE OR REPLACE FUNCTION public.personal_data_serving_allowed()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+    SELECT COALESCE(
+        (SELECT f.state = 'clear'
+         FROM public.restore_serving_fence AS f
+         WHERE f.singleton = true),
+        false
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.personal_data_serving_allowed() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.personal_data_serving_allowed() TO authenticated, service_role;
+
+-- Keep RLS enabled even if a prior/manual schema change disabled it. Do not
+-- FORCE RLS: service_role is the backend erasure/recovery principal and has
+-- BYPASSRLS in Supabase.
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.conversations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.chat_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.message_citations ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS restore_fence_profiles_read ON public.profiles;
+CREATE POLICY restore_fence_profiles_read ON public.profiles
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_user_profiles_read ON public.user_profiles;
+CREATE POLICY restore_fence_user_profiles_read ON public.user_profiles
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_conversations_read ON public.conversations;
+CREATE POLICY restore_fence_conversations_read ON public.conversations
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_chat_messages_read ON public.chat_messages;
+CREATE POLICY restore_fence_chat_messages_read ON public.chat_messages
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_message_citations_read ON public.message_citations;
+CREATE POLICY restore_fence_message_citations_read ON public.message_citations
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205110000', 'restore_fence_personal_data_reads') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [10/22] 20261205113000_restore_fence_activity_reads.sql
+-- ---------------------------------------------------------------------
+-- The browser reads these owner-scoped activity tables directly through PostgREST.
+BEGIN;
+
+DO $$
+DECLARE
+    activity_table text;
+BEGIN
+    FOREACH activity_table IN ARRAY ARRAY['notes', 'meditation_sessions', 'user_course_progress']
+    LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', activity_table);
+        EXECUTE format('DROP POLICY IF EXISTS restore_fence_activity_read ON public.%I', activity_table);
+        EXECUTE format(
+            'CREATE POLICY restore_fence_activity_read ON public.%I '
+            'AS RESTRICTIVE FOR SELECT TO authenticated '
+            'USING ((SELECT public.personal_data_serving_allowed()))',
+            activity_table
+        );
+    END LOOP;
+END;
+$$;
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205113000', 'restore_fence_activity_reads') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [11/22] 20261205120000_restore_fence_memory_rpc.sql
+-- ---------------------------------------------------------------------
+-- Fence the browser-callable SECURITY DEFINER memory search as well as direct
+-- table reads. API middleware alone cannot protect an authenticated RPC call.
+-- Keep the public signature and existing EXECUTE grants intact.
+BEGIN;
+
+CREATE OR REPLACE FUNCTION public.match_user_memories(
+    p_query_embedding public.vector(1024),
+    p_k integer,
+    p_min_sim double precision
+)
+RETURNS TABLE (id uuid, content text, similarity double precision)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'not_authenticated';
+    END IF;
+    IF NOT public.personal_data_serving_allowed() THEN
+        RAISE EXCEPTION 'restore_replay_incomplete';
+    END IF;
+    IF p_query_embedding IS NULL THEN
+        RAISE EXCEPTION 'query_embedding_required';
+    END IF;
+    IF p_k IS NULL OR p_k < 1 OR p_k > 100 THEN
+        RAISE EXCEPTION 'invalid_result_limit';
+    END IF;
+    IF p_min_sim IS NULL OR p_min_sim < 0 OR p_min_sim > 1 THEN
+        RAISE EXCEPTION 'invalid_min_similarity';
+    END IF;
+
+    RETURN QUERY
+    SELECT
+        memory.id,
+        memory.content,
+        (1 - (memory.embedding OPERATOR(public.<=>) p_query_embedding))::double precision
+    FROM public.guru_memories AS memory
+    WHERE memory.user_id = auth.uid()
+      AND (1 - (memory.embedding OPERATOR(public.<=>) p_query_embedding)) >= p_min_sim
+    ORDER BY memory.embedding OPERATOR(public.<=>) p_query_embedding
+    LIMIT p_k;
+END;
+$$;
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205120000', 'restore_fence_memory_rpc') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [12/22] 20261205130000_restore_fence_memory_relation_reads.sql
+-- ---------------------------------------------------------------------
+-- Apply the restore fence to other authenticated, owner-scoped memory relations.
+-- These tables already have RLS and authenticated SELECT policies. The
+-- RESTRICTIVE policy composes with their owner/tenant rules, preserving their
+-- row scopes, existing grants, and DELETE permissions.
+BEGIN;
+
+DROP POLICY IF EXISTS restore_fence_guru_memories_read ON public.guru_memories;
+CREATE POLICY restore_fence_guru_memories_read ON public.guru_memories
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_canonical_memories_read ON public.canonical_memories;
+CREATE POLICY restore_fence_canonical_memories_read ON public.canonical_memories
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_user_streaks_read ON public.user_streaks;
+CREATE POLICY restore_fence_user_streaks_read ON public.user_streaks
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_guru_core_memory_read ON public.guru_core_memory;
+CREATE POLICY restore_fence_guru_core_memory_read ON public.guru_core_memory
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_guru_session_summaries_read ON public.guru_session_summaries;
+CREATE POLICY restore_fence_guru_session_summaries_read ON public.guru_session_summaries
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_chat_sessions_read ON public.chat_sessions;
+CREATE POLICY restore_fence_chat_sessions_read ON public.chat_sessions
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+DROP POLICY IF EXISTS restore_fence_memory_consent_receipts_read ON public.memory_consent_receipts;
+CREATE POLICY restore_fence_memory_consent_receipts_read ON public.memory_consent_receipts
+    AS RESTRICTIVE FOR SELECT TO authenticated
+    USING ((SELECT public.personal_data_serving_allowed()));
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205130000', 'restore_fence_memory_relation_reads') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [13/22] 20261205140000_restore_replay_marker_integrity.sql
+-- >>> DATA CHANGE: DELETEs restore_replay_markers rows (replay markers are recomputed; no user data)
+-- ---------------------------------------------------------------------
+-- A verified replay belongs to one restore. Restoring an older snapshot can
+-- restore markers too, so a new clear-to-fenced transition discards them.
+BEGIN;
+
+DELETE FROM public.restore_replay_markers
+WHERE (verification->>'status' = 'completed'
+       AND verification->'failures' = '[]'::jsonb) IS NOT TRUE;
+
+ALTER TABLE public.restore_replay_markers
+    DROP CONSTRAINT restore_marker_verified,
+    ADD CONSTRAINT restore_marker_verified
+        CHECK ((verification->>'status' = 'completed'
+                AND verification->'failures' = '[]'::jsonb) IS TRUE);
+
+CREATE FUNCTION public.restore_fence_reset_replay_markers()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+    DELETE FROM public.restore_replay_markers;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.restore_fence_reset_replay_markers()
+    FROM PUBLIC, anon, authenticated;
+
+CREATE TRIGGER restore_fence_reset_replay_markers
+    AFTER UPDATE ON public.restore_serving_fence
+    FOR EACH ROW
+    WHEN (OLD.state = 'clear' AND NEW.state = 'fenced')
+    EXECUTE FUNCTION public.restore_fence_reset_replay_markers();
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205140000', 'restore_replay_marker_integrity') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [14/22] 20261205150000_restore_fence_inventory_guard.sql
+-- ---------------------------------------------------------------------
+-- Verify the independently supplied receipt IDs against the actual replay window.
+BEGIN;
+
+ALTER TABLE public.restore_serving_fence
+    ADD COLUMN receipt_inventory_sha256 text;
+
+CREATE FUNCTION public.restore_fence_guard_inventory()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+    actual_digest text;
+BEGIN
+    IF NEW.state = 'fenced' THEN
+        NEW.receipt_inventory_sha256 := NULL;
+    ELSIF OLD.state = 'fenced' AND NEW.state = 'clear' THEN
+        SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+            COALESCE(pg_catalog.string_agg(r.id::text, E'\n' ORDER BY r.id), ''), 'UTF8'
+        )), 'hex')
+        INTO actual_digest
+        FROM public.memory_deletion_receipts AS r
+        WHERE r.deleted_at >= OLD.snapshot_watermark;
+
+        IF NEW.receipt_inventory_sha256 IS DISTINCT FROM actual_digest THEN
+            RAISE EXCEPTION 'restore fence: receipt inventory differs from the preserved ledger'
+                USING ERRCODE = '55000';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER restore_fence_guard_inventory
+    BEFORE UPDATE ON public.restore_serving_fence
+    FOR EACH ROW EXECUTE FUNCTION public.restore_fence_guard_inventory();
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205150000', 'restore_fence_inventory_guard') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [15/22] 20261205160000_restore_replay_marker_fence_epoch.sql
+-- >>> DATA CHANGE: DELETEs restore_replay_markers rows (same table as above)
+-- ---------------------------------------------------------------------
+-- Reject a replay result whose erasure started under an earlier fence.
+BEGIN;
+
+CREATE FUNCTION public.restore_replay_check_marker_fence()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    active_fence timestamptz;
+BEGIN
+    SELECT fenced_at INTO active_fence
+    FROM public.restore_serving_fence
+    WHERE singleton AND state = 'fenced'
+    FOR UPDATE;
+
+    IF active_fence IS NULL OR
+       (NEW.verification->>'fenced_at')::timestamptz IS DISTINCT FROM active_fence THEN
+        RAISE EXCEPTION 'restore replay: marker does not match the active fence'
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.restore_replay_check_marker_fence()
+    FROM PUBLIC, anon, authenticated;
+
+CREATE TRIGGER restore_replay_check_marker_fence
+    BEFORE INSERT ON public.restore_replay_markers
+    FOR EACH ROW EXECUTE FUNCTION public.restore_replay_check_marker_fence();
+
+DROP TRIGGER restore_fence_reset_replay_markers ON public.restore_serving_fence;
+CREATE TRIGGER restore_fence_reset_replay_markers
+    AFTER UPDATE ON public.restore_serving_fence
+    FOR EACH ROW
+    WHEN (NEW.state = 'fenced' AND
+          (OLD.state <> 'fenced' OR OLD.fenced_at IS DISTINCT FROM NEW.fenced_at))
+    EXECUTE FUNCTION public.restore_fence_reset_replay_markers();
+
+-- Existing markers did not carry the fence generation.
+DELETE FROM public.restore_replay_markers;
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205160000', 'restore_replay_marker_fence_epoch') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [16/22] 20261205170000_corpus_gate_rejection_source_coordinates.sql
+-- ---------------------------------------------------------------------
+-- REVERT: ALTER TABLE public.corpus_gate_rejections
+--     DROP COLUMN IF EXISTS source_start_time_ms,
+--     DROP COLUMN IF EXISTS source_end_time_ms;
+-- Add source timing coordinates to rejection lineage when the rejected cue
+-- carried exact integer milliseconds. Existing rejection rows remain NULL.
+ALTER TABLE public.corpus_gate_rejections
+    ADD COLUMN IF NOT EXISTS source_start_time_ms BIGINT,
+    ADD COLUMN IF NOT EXISTS source_end_time_ms BIGINT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205170000', 'corpus_gate_rejection_source_coordinates') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [17/22] 20261205180000_account_erasure_assistant_race_guard.sql
+-- >>> DATA CHANGE: drops and recreates the assistants.created_by foreign key
+-- ---------------------------------------------------------------------
+-- User-created assistant content is part of the account's personal data.
+-- The account-deletion Edge Function removes owned assistants before Auth
+-- deletion, but another authenticated INSERT can race between those calls.
+-- Make the ownership relationship itself enforce deletion atomically. Rows
+-- with created_by IS NULL (curated/shared assistants) are unaffected.
+--
+-- REVERT (review before use):
+-- ALTER TABLE public.assistants DROP CONSTRAINT assistants_created_by_fkey;
+-- ALTER TABLE public.assistants ADD CONSTRAINT assistants_created_by_fkey
+--   FOREIGN KEY (created_by) REFERENCES auth.users(id) ON DELETE SET NULL;
+
+BEGIN;
+
+ALTER TABLE public.assistants
+    DROP CONSTRAINT assistants_created_by_fkey,
+    ADD CONSTRAINT assistants_created_by_fkey
+        FOREIGN KEY (created_by)
+        REFERENCES auth.users(id)
+        ON DELETE CASCADE;
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205180000', 'account_erasure_assistant_race_guard') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [18/22] 20261205190000_sync_first_person_span_release_version.sql
+-- ---------------------------------------------------------------------
+-- REVERT: MANUAL ONLY. Restoring the previous function would leave nested first-person
+-- provenance at the caller's provisional version after a timed-source correction.
+-- Keep release assignment and nested source-span versioning in the same transaction.
+CREATE OR REPLACE FUNCTION public.validate_first_person_speaker_provenance(p_provenance jsonb)
+RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    fp jsonb;
+    canonical_teacher text;
+    nested_teacher text;
+    nested_speaker text;
+    method text;
+    expected_choice text;
+BEGIN
+    IF jsonb_typeof(p_provenance) IS DISTINCT FROM 'object'
+        OR NOT (p_provenance ? 'first_person_span') THEN
+        RETURN;
+    END IF;
+
+    fp := p_provenance->'first_person_span';
+    IF jsonb_typeof(fp) IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION 'first-person speaker provenance must be an object';
+    END IF;
+
+    canonical_teacher := regexp_replace(regexp_replace(lower(trim(coalesce(
+        p_provenance->>'teacher_id', ''))), '[_[:space:]]+', ' ', 'g'), '^sri[[:space:]]+', '');
+    nested_teacher := regexp_replace(regexp_replace(lower(trim(coalesce(
+        fp->>'guru_id', ''))), '[_[:space:]]+', ' ', 'g'), '^sri[[:space:]]+', '');
+    nested_speaker := regexp_replace(regexp_replace(lower(trim(coalesce(
+        fp->>'speaker_id', ''))), '[_[:space:]]+', ' ', 'g'), '^sri[[:space:]]+', '');
+
+    IF canonical_teacher NOT IN ('krishnaji', 'preethaji')
+        OR nested_teacher IS DISTINCT FROM canonical_teacher THEN
+        RAISE EXCEPTION 'first-person canonical teacher identity mismatch or unknown';
+    END IF;
+    IF nested_speaker IN ('krishnaji', 'preethaji')
+        AND nested_speaker IS DISTINCT FROM canonical_teacher THEN
+        RAISE EXCEPTION 'first-person nested speaker identity contradicts canonical teacher';
+    END IF;
+
+    expected_choice := CASE canonical_teacher
+        WHEN 'krishnaji' THEN 'sri_krishnaji'
+        WHEN 'preethaji' THEN 'sri_preethaji'
+        ELSE NULL
+    END;
+    IF fp->>'speaker_verified' = 'true' THEN
+        method := NULLIF(trim(fp->>'voice_verification_method'), '');
+        IF method IS NULL THEN
+            RAISE EXCEPTION 'first-person verified speaker requires a method';
+        END IF;
+        IF method NOT IN (
+            'ecapa_voxceleb_span_slice_v2', 'ecapa_voxceleb_windowed_v1', 'human_listen_v1'
+        ) THEN
+            RAISE EXCEPTION 'first-person verified speaker method is unknown or refused: %', method;
+        END IF;
+        IF NULLIF(trim(fp->>'speaker_verification_status'), '') IS NOT NULL
+            AND fp->>'speaker_verification_status' <> 'verified' THEN
+            RAISE EXCEPTION 'first-person speaker status contradicts verified flag';
+        END IF;
+
+        IF method = 'human_listen_v1' THEN
+            IF NULLIF(trim(fp->>'reviewer_id'), '') IS NULL
+                OR NULLIF(trim(fp->>'reviewed_at'), '') IS NULL
+                OR coalesce(fp->>'reviewed_audio_sha256', '') !~ '^[0-9a-f]{64}$' THEN
+                RAISE EXCEPTION 'first-person human speaker review provenance is incomplete';
+            END IF;
+            IF fp->>'review_choice' IS DISTINCT FROM expected_choice THEN
+                RAISE EXCEPTION 'first-person speaker review choice does not confirm canonical teacher';
+            END IF;
+            IF jsonb_typeof(fp->'start_ms') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(fp->'end_ms') IS DISTINCT FROM 'number' THEN
+                RAISE EXCEPTION 'first-person human speaker review clip bounds are invalid';
+            END IF;
+            IF (fp->>'end_ms')::numeric - (fp->>'start_ms')::numeric < 2000 THEN
+                RAISE EXCEPTION 'first-person human speaker review clip bounds are invalid';
+            END IF;
+        ELSE
+            IF NULLIF(trim(fp->>'voice_calibration_id'), '') IS NULL
+                OR NULLIF(trim(fp->>'voice_model_revision'), '') IS NULL
+                OR jsonb_typeof(fp->'voice_score') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(fp->'voice_margin') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(fp->'voice_threshold_applied') IS DISTINCT FROM 'object'
+                OR jsonb_typeof(fp->'voice_threshold_applied'->'cosine_floor') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(fp->'voice_threshold_applied'->'margin_threshold') IS DISTINCT FROM 'number' THEN
+                RAISE EXCEPTION 'first-person ECAPA speaker provenance is incomplete';
+            END IF;
+            IF (fp->>'voice_score')::numeric
+                    < (fp->'voice_threshold_applied'->>'cosine_floor')::numeric
+                OR (fp->>'voice_margin')::numeric
+                    < (fp->'voice_threshold_applied'->>'margin_threshold')::numeric THEN
+                RAISE EXCEPTION 'first-person ECAPA speaker score or margin is below threshold';
+            END IF;
+            IF fp->>'voice_window_check' = 'fail' THEN
+                RAISE EXCEPTION 'first-person ECAPA speaker window check failed';
+            END IF;
+            IF nested_speaker IS NOT NULL
+                AND nested_speaker NOT IN ('krishnaji', 'preethaji') THEN
+                RAISE EXCEPTION 'opaque first-person speaker requires human-listen verification';
+            END IF;
+        END IF;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_first_person_speaker_provenance()
+RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    fp jsonb;
+    canonical_teacher text;
+    column_teacher text;
+    provenance_teacher text;
+    span_video_id text;
+    release_row public.source_releases;
+BEGIN
+    IF jsonb_typeof(NEW.provenance) IS DISTINCT FROM 'object'
+        OR NOT (NEW.provenance ? 'first_person_span') THEN
+        RETURN NEW;
+    END IF;
+
+    fp := NEW.provenance->'first_person_span';
+    canonical_teacher := coalesce(NEW.teacher_id, NEW.provenance->>'teacher_id');
+    column_teacher := regexp_replace(regexp_replace(lower(trim(coalesce(NEW.teacher_id, ''))), '[_[:space:]]+', ' ', 'g'), '^sri[[:space:]]+', '');
+    provenance_teacher := regexp_replace(regexp_replace(lower(trim(coalesce(NEW.provenance->>'teacher_id', ''))), '[_[:space:]]+', ' ', 'g'), '^sri[[:space:]]+', '');
+    span_video_id := substring(NEW.canonical_uri FROM '[?]v=([A-Za-z0-9_-]{11})');
+
+    IF NEW.source_type IS DISTINCT FROM 'video'
+        OR jsonb_typeof(fp->'speaker_verified') IS DISTINCT FROM 'boolean'
+        OR jsonb_typeof(fp->'rights_cleared') IS DISTINCT FROM 'boolean'
+        OR jsonb_typeof(fp->'speaker_id') IS DISTINCT FROM 'string'
+        OR nullif(trim(fp->>'speaker_id'), '') IS NULL
+        OR NEW.start_time_ms IS NULL OR NEW.end_time_ms IS NULL
+        OR NEW.start_time_ms < 0 OR NEW.end_time_ms <= NEW.start_time_ms
+        OR NEW.source_version IS DISTINCT FROM fp->>'source_version'
+        OR NEW.canonical_uri IS DISTINCT FROM fp->>'source_url'
+        OR NEW.original_text IS DISTINCT FROM fp->>'verbatim_text'
+        OR NEW.content_hash IS DISTINCT FROM encode(sha256(convert_to(NEW.original_text, 'UTF8')), 'hex')
+        OR NEW.content_hash IS DISTINCT FROM fp->>'source_text_hash'
+        OR NEW.evidence_id IS DISTINCT FROM fp->>'evidence_id'
+        OR jsonb_typeof(fp->'start_ms') IS DISTINCT FROM 'number'
+        OR jsonb_typeof(fp->'end_ms') IS DISTINCT FROM 'number'
+        OR fp->>'start_ms' !~ '^[0-9]{1,19}$'
+        OR fp->>'end_ms' !~ '^[0-9]{1,19}$'
+        OR NEW.start_time_ms IS DISTINCT FROM (fp->>'start_ms')::bigint
+        OR NEW.end_time_ms IS DISTINCT FROM (fp->>'end_ms')::bigint
+        OR NEW.language IS DISTINCT FROM fp->>'language'
+        OR NEW.chunker_version IS DISTINCT FROM fp->>'chunker_version'
+        OR NEW.chunker_version = 'unknown_legacy'
+        OR NEW.chunker_version !~ '^(boundary_v1:.+|recursive_v1:.+|adaptive_v1|semantic_v1)$'
+        OR NEW.source_id IS NULL
+        OR nullif(trim(canonical_teacher), '') IS NULL
+        OR coalesce(NEW.provenance->>'source_artifact_sha256', '') IS DISTINCT FROM fp->>'source_artifact_sha256'
+        OR coalesce(NEW.provenance->>'source_artifact_sha256', '') !~ '^[0-9a-f]{64}$'
+        OR (column_teacher <> '' AND provenance_teacher <> '' AND column_teacher IS DISTINCT FROM provenance_teacher)
+        OR NEW.canonical_uri !~ '^https://(www[.])?youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}$'
+        OR span_video_id IS NULL
+        OR span_video_id IS DISTINCT FROM fp->>'video_id' THEN
+        RAISE EXCEPTION 'first-person provenance does not match canonical evidence fields';
+    END IF;
+
+    IF NEW.release_id IS NOT NULL THEN
+        SELECT * INTO STRICT release_row FROM public.source_releases WHERE id = NEW.release_id;
+        IF release_row.source_url IS DISTINCT FROM NEW.canonical_uri
+            OR release_row.release_version::text IS DISTINCT FROM NEW.source_version
+            OR release_row.content_checksum IS DISTINCT FROM NEW.release_checksum
+            OR (NEW.provenance ? 'release_checksum'
+                AND NEW.provenance->>'release_checksum' IS DISTINCT FROM release_row.content_checksum) THEN
+            RAISE EXCEPTION 'first-person canonical evidence does not match its source release';
+        END IF;
+    END IF;
+
+    PERFORM public.validate_first_person_speaker_provenance(
+        NEW.provenance || jsonb_build_object('teacher_id', canonical_teacher)
+    );
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS guard_first_person_speaker_provenance ON public.canonical_evidence;
+CREATE TRIGGER guard_first_person_speaker_provenance
+    BEFORE INSERT OR UPDATE ON public.canonical_evidence
+    FOR EACH ROW EXECUTE FUNCTION public.guard_first_person_speaker_provenance();
+
+CREATE OR REPLACE FUNCTION public.register_evidence_timed_source(
+    p_corpus_id text, p_source_url text, p_source_identity text, p_checksum text,
+    p_spans jsonb, p_tenant_id text)
+RETURNS uuid LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    rel public.source_releases;
+    versioned_spans jsonb;
+BEGIN
+    IF jsonb_typeof(p_spans) IS DISTINCT FROM 'array'
+        OR jsonb_array_length(p_spans) NOT BETWEEN 1 AND 4000
+        OR EXISTS (
+            SELECT FROM jsonb_array_elements(p_spans) AS entries(span)
+            WHERE span->>'source_type' IS DISTINCT FROM 'video'
+                OR jsonb_typeof(span->'start_time_ms') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(span->'end_time_ms') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(span->'caption_cues') IS DISTINCT FROM 'array'
+                OR jsonb_array_length(span->'caption_cues') < 1
+                OR public.resolve_editorial_caption_cues(
+                    span, (span->>'start_time_ms')::bigint, (span->>'end_time_ms')::bigint,
+                    span->>'original_text'
+                ) IS DISTINCT FROM span->'caption_cues'
+                OR (
+                    span ? 'first_person_span'
+                    AND (
+                        jsonb_typeof(span->'first_person_span') IS DISTINCT FROM 'object'
+                        OR NULLIF(trim(span->>'evidence_id'), '')
+                            IS DISTINCT FROM NULLIF(trim(span->'first_person_span'->>'evidence_id'), '')
+                        OR span->>'source_version'
+                            IS DISTINCT FROM span->'first_person_span'->>'source_version'
+                        OR span->>'canonical_uri'
+                            IS DISTINCT FROM span->'first_person_span'->>'source_url'
+                        OR span->>'canonical_uri' !~ '^https://(www\.)?youtube\.com/watch\?v=[A-Za-z0-9_-]{11}$'
+                        OR split_part(span->>'canonical_uri', '?v=', 2)
+                            IS DISTINCT FROM span->'first_person_span'->>'video_id'
+                        OR span->>'original_text'
+                            IS DISTINCT FROM span->'first_person_span'->>'verbatim_text'
+                        OR span->>'content_hash'
+                            IS DISTINCT FROM encode(
+                                sha256(convert_to(span->>'original_text', 'UTF8')), 'hex'
+                            )
+                        OR span->'first_person_span'->>'source_text_hash'
+                            IS DISTINCT FROM encode(
+                                sha256(convert_to(span->>'original_text', 'UTF8')), 'hex'
+                            )
+                        OR span->'start_time_ms' IS DISTINCT FROM span->'first_person_span'->'start_ms'
+                        OR span->'end_time_ms' IS DISTINCT FROM span->'first_person_span'->'end_ms'
+                        OR span->>'language'
+                            IS DISTINCT FROM span->'first_person_span'->>'language'
+                        OR span->>'chunker_version'
+                            IS DISTINCT FROM span->'first_person_span'->>'chunker_version'
+                        OR span->>'chunker_version' = 'unknown_legacy'
+                        OR span->>'chunker_version' !~ '^(boundary_v1:.+|recursive_v1:.+|adaptive_v1|semantic_v1)$'
+                        OR span->>'source_artifact_sha256'
+                            IS DISTINCT FROM span->'first_person_span'->>'source_artifact_sha256'
+                        OR span->>'source_artifact_sha256' !~ '^[0-9a-f]{64}$'
+                        OR NULLIF(trim(span->'first_person_span'->>'source_asset_id'), '') IS NULL
+                        OR NULLIF(trim(span->'first_person_span'->>'source_span_id'), '') IS NULL
+                        OR NULLIF(trim(span->'first_person_span'->>'parent_unit_id'), '') IS NULL
+                        OR NULLIF(trim(span->'first_person_span'->>'turn_id'), '') IS NULL
+                        OR jsonb_typeof(span->'first_person_span'->'word_start') IS DISTINCT FROM 'number'
+                        OR jsonb_typeof(span->'first_person_span'->'word_end') IS DISTINCT FROM 'number'
+                        OR span->'first_person_span'->>'word_start' !~ '^[0-9]{1,19}$'
+                        OR span->'first_person_span'->>'word_end' !~ '^[0-9]{1,19}$'
+                        OR jsonb_typeof(span->'first_person_span'->'speaker_verified') IS DISTINCT FROM 'boolean'
+                        OR jsonb_typeof(span->'first_person_span'->'rights_cleared') IS DISTINCT FROM 'boolean'
+                    )
+                )
+        ) THEN
+        RAISE EXCEPTION 'bounded source-backed timed video spans with consistent first-person provenance are required';
+    END IF;
+
+    rel := public.register_source_release(p_corpus_id, p_source_url, p_source_identity, p_checksum, NULL);
+    SELECT jsonb_agg(
+        (span || jsonb_build_object('source_version', rel.release_version::text))
+        || CASE WHEN span ? 'first_person_span' THEN
+            jsonb_build_object(
+                'first_person_span',
+                span->'first_person_span'
+                    || jsonb_build_object('source_version', rel.release_version::text)
+            )
+        ELSE '{}'::jsonb END
+        ORDER BY ordinality
+    )
+    INTO versioned_spans
+    FROM jsonb_array_elements(p_spans) WITH ORDINALITY AS entries(span, ordinality);
+
+    PERFORM public.register_evidence_spans(rel.id, p_checksum, versioned_spans, p_tenant_id);
+    RETURN rel.id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.register_evidence_timed_source(text,text,text,text,jsonb,text)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.register_evidence_timed_source(text,text,text,text,jsonb,text)
+    TO service_role;
+REVOKE ALL ON FUNCTION public.validate_first_person_speaker_provenance(jsonb),
+    public.guard_first_person_speaker_provenance() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.validate_first_person_speaker_provenance(jsonb)
+    TO service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205190000', 'sync_first_person_span_release_version') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [19/22] 20261205200000_canonical_pdf_page_locators.sql
+-- ---------------------------------------------------------------------
+-- Keep PDF page extraction coordinates attached to canonical evidence without
+-- treating extraction metadata as a rights or speaker approval.
+ALTER TABLE public.canonical_evidence
+    ADD COLUMN pdf_page_text_sha256 text,
+    ADD COLUMN pdf_extraction_provenance jsonb,
+    ADD CONSTRAINT canonical_evidence_pdf_page_hash CHECK (
+        pdf_page_text_sha256 IS NULL OR pdf_page_text_sha256 ~ '^[0-9a-f]{64}$'
+    ),
+    ADD CONSTRAINT canonical_evidence_pdf_locator_pair CHECK (
+        (pdf_page_text_sha256 IS NULL) = (pdf_extraction_provenance IS NULL)
+    ),
+    ADD CONSTRAINT canonical_evidence_pdf_extraction_object CHECK (
+        pdf_extraction_provenance IS NULL OR jsonb_typeof(pdf_extraction_provenance) = 'object'
+    );
+
+CREATE FUNCTION public.capture_pdf_page_locator() RETURNS trigger
+LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    locator jsonb;
+    extraction jsonb;
+    rel public.source_releases;
+BEGIN
+    IF NOT (NEW.provenance ? 'pdf_page_locator') THEN
+        IF NEW.pdf_page_text_sha256 IS NOT NULL OR NEW.pdf_extraction_provenance IS NOT NULL THEN
+            RAISE EXCEPTION 'PDF locator columns must come from registered locator provenance';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    locator := NEW.provenance->'pdf_page_locator';
+    extraction := locator->'extraction';
+    IF jsonb_typeof(locator) IS DISTINCT FROM 'object'
+        OR jsonb_typeof(extraction) IS DISTINCT FROM 'object'
+        OR NEW.source_type <> 'document'
+        OR NEW.page_number IS NULL OR NEW.page_number < 1
+        OR (locator->>'page_number') IS DISTINCT FROM NEW.page_number::text
+        OR (locator->>'text_sha256') IS DISTINCT FROM
+            encode(sha256(convert_to(NEW.original_text,'UTF8')),'hex')
+        OR (SELECT count(*) FROM jsonb_object_keys(extraction)) <> 3
+        OR jsonb_typeof(extraction->'extractor') IS DISTINCT FROM 'string'
+        OR jsonb_typeof(extraction->'extractor_version') IS DISTINCT FROM 'string'
+        OR jsonb_typeof(extraction->'source_sha256') IS DISTINCT FROM 'string'
+        OR length(extraction->>'extractor') NOT BETWEEN 1 AND 128
+        OR length(extraction->>'extractor_version') NOT BETWEEN 1 AND 128
+        OR (extraction->>'source_sha256') !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'PDF page locator does not match canonical page text or provenance';
+    END IF;
+
+    SELECT * INTO STRICT rel FROM public.source_releases WHERE id=NEW.release_id;
+    IF extraction->>'source_sha256' IS DISTINCT FROM rel.content_checksum THEN
+        RAISE EXCEPTION 'PDF extraction provenance does not match registered source checksum';
+    END IF;
+    NEW.pdf_page_text_sha256 := locator->>'text_sha256';
+    NEW.pdf_extraction_provenance := extraction;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER canonical_evidence_capture_pdf_locator
+    BEFORE INSERT ON public.canonical_evidence
+    FOR EACH ROW EXECUTE FUNCTION public.capture_pdf_page_locator();
+REVOKE ALL ON FUNCTION public.capture_pdf_page_locator() FROM PUBLIC, anon, authenticated;
+
+-- Preserve the established resolver contract and add a resolved page locator only
+-- when the registered record carries validated PDF extraction provenance.
+CREATE OR REPLACE FUNCTION public.resolve_active_evidence(
+    p_ids text[], p_corpus_id text, p_tenant_id text
+) RETURNS SETOF jsonb
+LANGUAGE sql STABLE SET search_path = '' AS $$
+    SELECT jsonb_build_object(
+        'evidence_id',e.evidence_id,'source_id',e.source_id,'source_version',e.source_version,
+        'source_type',e.source_type,'source_title',e.source_title,'source_url',r.source_url,
+        'teacher_id',s.teacher_id,'speaker_verified',s.evidence_id IS NOT NULL,
+        'verification_status',CASE WHEN s.evidence_id IS NULL THEN 'unverified' ELSE 'human_verified' END,
+        'rights_status',r.rights_status,'text',e.original_text,'content_hash',e.content_hash,
+        'start_time',e.start_time_ms/1000.0,'end_time',e.end_time_ms/1000.0,
+        'page_number',e.page_number,'chapter',e.chapter,'language',e.language,'retrieval_source','canonical',
+        'provenance',jsonb_build_object('tenant_id',e.tenant_id,'corpus_id',r.corpus_id,
+            'release_id',r.id,'release_checksum',r.content_checksum,'source_identity',r.source_identity,
+            'speaker_evidence_ref',s.evidence_ref,'rights_basis_ref',r.rights_basis_ref) ||
+            CASE WHEN e.provenance ? 'tags' THEN jsonb_build_object('tags',e.provenance->'tags') ELSE '{}'::jsonb END ||
+            CASE WHEN e.pdf_page_text_sha256 IS NOT NULL THEN jsonb_build_object(
+                'pdf_page_locator',jsonb_build_object(
+                    'source_identity',r.source_identity,'release_id',r.id,
+                    'page_number',e.page_number,'text_sha256',e.pdf_page_text_sha256,
+                'extraction',jsonb_build_object(
+                    'extractor',e.pdf_extraction_provenance->>'extractor',
+                    'extractor_version',e.pdf_extraction_provenance->>'extractor_version',
+                    'source_sha256',e.pdf_extraction_provenance->>'source_sha256'
+                )
+                )) ELSE '{}'::jsonb END)
+    FROM public.canonical_evidence e JOIN public.source_releases r ON e.release_id=r.id
+    LEFT JOIN public.evidence_speaker_reviews s ON s.evidence_id=e.evidence_id
+    WHERE cardinality(p_ids) BETWEEN 1 AND 256 AND e.tenant_id=p_tenant_id
+        AND r.corpus_id=p_corpus_id AND e.evidence_id=ANY(p_ids)
+        AND r.status='active' AND r.withdrawn_at IS NULL AND r.rights_status='licensed'
+        AND e.release_checksum=r.content_checksum AND e.source_version=r.release_version::text
+        AND e.canonical_uri=r.source_url
+        AND e.content_hash=encode(sha256(convert_to(e.original_text,'UTF8')),'hex')
+        AND e.verification_status NOT IN ('quarantined','revoked');
+$$;
+REVOKE ALL ON FUNCTION public.resolve_active_evidence(text[],text,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.resolve_active_evidence(text[],text,text) TO service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205200000', 'canonical_pdf_page_locators') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [20/22] 20261205210000_restore_fence_mirror_receipts.sql
+-- ---------------------------------------------------------------------
+-- A receipt and its retry state are committed atomically. Existing receipts
+-- predate this control and still require the preserved-ledger restore procedure.
+BEGIN;
+
+CREATE TABLE public.restore_fence_mirror_receipts (
+    receipt_id uuid PRIMARY KEY REFERENCES public.memory_deletion_receipts(id) ON DELETE RESTRICT,
+    user_id uuid NOT NULL,
+    deleted_at timestamptz NOT NULL,
+    mirrored_at timestamptz
+);
+ALTER TABLE public.restore_fence_mirror_receipts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.restore_fence_mirror_receipts FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON public.restore_fence_mirror_receipts TO service_role;
+GRANT UPDATE (mirrored_at) ON public.restore_fence_mirror_receipts TO service_role;
+CREATE INDEX restore_fence_mirror_pending_user ON public.restore_fence_mirror_receipts(user_id)
+    WHERE mirrored_at IS NULL;
+
+CREATE FUNCTION public.restore_fence_enqueue_mirror() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+    INSERT INTO public.restore_fence_mirror_receipts(receipt_id, user_id, deleted_at)
+    VALUES (NEW.id, NEW.user_id, NEW.deleted_at);
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.restore_fence_enqueue_mirror() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER restore_fence_enqueue_mirror AFTER INSERT ON public.memory_deletion_receipts
+    FOR EACH ROW EXECUTE FUNCTION public.restore_fence_enqueue_mirror();
+
+CREATE FUNCTION public.restore_fence_guard_receipt_deletion() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+    -- Missing retry state is just as unsafe as pending state: never let a
+    -- cascaded account deletion erase the only durable deletion receipt.
+    IF NOT EXISTS (
+        SELECT 1 FROM public.restore_fence_mirror_receipts
+        WHERE receipt_id = OLD.id AND mirrored_at IS NOT NULL
+    ) THEN
+        RAISE EXCEPTION 'restore fence: receipt mirror pending';
+    END IF;
+    DELETE FROM public.restore_fence_mirror_receipts WHERE receipt_id = OLD.id;
+    RETURN OLD;
+END $$;
+REVOKE ALL ON FUNCTION public.restore_fence_guard_receipt_deletion() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER restore_fence_guard_receipt_deletion BEFORE DELETE ON public.memory_deletion_receipts
+    FOR EACH ROW EXECUTE FUNCTION public.restore_fence_guard_receipt_deletion();
+
+-- Existing receipts cannot be assumed mirrored: Redis may have been unavailable
+-- before this ledger existed. Backfill them as pending so account deletion has
+-- to reconcile the original persisted timestamps before it removes their rows.
+-- The INSERT trigger and fail-closed delete guard are installed first, so an
+-- insert or account cascade cannot race past this backfill window.
+INSERT INTO public.restore_fence_mirror_receipts(receipt_id, user_id, deleted_at)
+SELECT id, user_id, deleted_at FROM public.memory_deletion_receipts
+ON CONFLICT (receipt_id) DO NOTHING;
+
+
+COMMIT;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205210000', 'restore_fence_mirror_receipts') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [21/22] 20261205220000_pdf_source_registration.sql
+-- ---------------------------------------------------------------------
+-- REVERT: DROP FUNCTION public.register_pdf_source(text,text,text,bigint,text,jsonb);
+--         DROP TABLE public.pdf_source_objects;
+-- Atomic, idempotent registration of an uploaded PDF: the content-addressed byte
+-- location, the immutable page-locator release and the projection outbox events
+-- commit together or not at all. This never sets rights to licensed: the release
+-- keeps the source_releases default (pending/unverified) until a human decides.
+CREATE TABLE public.pdf_source_objects (
+    tenant_id text NOT NULL CHECK (
+        tenant_id ~ '^[A-Za-z0-9_.:-]{1,128}$' AND tenant_id NOT IN ('.', '..')
+    ),
+    source_sha256 text NOT NULL CHECK (source_sha256 ~ '^[0-9a-f]{64}$'),
+    byte_size bigint NOT NULL CHECK (byte_size BETWEEN 1 AND 26214400),
+    storage_key text NOT NULL,
+    corpus_id text NOT NULL,
+    release_id uuid NOT NULL REFERENCES public.source_releases(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, source_sha256),
+    -- The key is derived, never caller-chosen, so one tenant cannot point at another's bytes.
+    CHECK (storage_key = tenant_id || '/' || left(source_sha256, 2) || '/' || source_sha256 || '.pdf')
+);
+ALTER TABLE public.pdf_source_objects ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.pdf_source_objects FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.pdf_source_objects TO service_role;
+
+CREATE FUNCTION public.register_pdf_source(
+    p_corpus_id text, p_tenant_id text, p_source_sha256 text, p_byte_size bigint,
+    p_storage_key text, p_spans jsonb)
+RETURNS uuid LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    existing public.pdf_source_objects;
+    source_url text;
+    rel_id uuid;
+BEGIN
+    IF p_tenant_id IS NULL OR p_tenant_id !~ '^[A-Za-z0-9_.:-]{1,128}$'
+        OR p_tenant_id IN ('.', '..')
+        OR p_source_sha256 IS NULL OR p_source_sha256 !~ '^[0-9a-f]{64}$'
+        OR nullif(trim(p_corpus_id), '') IS NULL
+        OR p_spans IS NULL OR jsonb_typeof(p_spans) <> 'array'
+        OR jsonb_array_length(p_spans) NOT BETWEEN 1 AND 500 THEN
+        RAISE EXCEPTION 'valid tenant, corpus, source checksum and page spans are required';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('pdf|' || p_tenant_id || '|' || p_source_sha256, 0));
+    SELECT * INTO existing FROM public.pdf_source_objects
+        WHERE tenant_id = p_tenant_id AND source_sha256 = p_source_sha256;
+    IF FOUND THEN
+        IF existing.corpus_id IS DISTINCT FROM p_corpus_id THEN
+            RAISE EXCEPTION 'PDF bytes are already registered under a different corpus';
+        END IF;
+        RETURN existing.release_id;  -- Idempotent retry: no new release, evidence or outbox rows.
+    END IF;
+
+    source_url := 'pdf-source://' || p_tenant_id || '/' || p_source_sha256;
+    rel_id := public.register_evidence_source(
+        p_corpus_id, source_url, 'pdf:' || p_tenant_id || ':' || p_source_sha256,
+        p_source_sha256, p_spans, p_tenant_id);
+    INSERT INTO public.pdf_source_objects
+        (tenant_id, source_sha256, byte_size, storage_key, corpus_id, release_id)
+    VALUES (p_tenant_id, p_source_sha256, p_byte_size, p_storage_key, p_corpus_id, rel_id);
+    RETURN rel_id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.register_pdf_source(text,text,text,bigint,text,jsonb)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.register_pdf_source(text,text,text,bigint,text,jsonb) TO service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261205220000', 'pdf_source_registration') ON CONFLICT (version) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- [22/22] 20261206000000_multi_guru_evidence_isolation.sql
+-- >>> DATA CHANGE: UPDATEs evidence_speaker_reviews and source_releases (normalises teacher/scope fields); drops and recreates search_evidence_okf_projection
+-- ---------------------------------------------------------------------
+-- REVERT (manual, human-reviewed, never run automatically; see docs/runbooks/MIGRATION_ROLLBACK.md).
+-- Why a comment block: the repo's migration-revert-check requires one per changed migration,
+-- and rollback must be a reviewed decision, not an automatic down-migration.
+-- Order: triggers, indexes, columns, then tables. Functions this file REPLACED must be restored
+-- (re-run their CREATE from the migration that last defined them), not removed:
+--   remove trigger guard_source_release_isolation_before_write on public.source_releases
+--   remove trigger validate_evidence_speaker_review_before_write on public.evidence_speaker_reviews
+--   remove functions public.guard_source_release_isolation() and public.validate_evidence_speaker_review()
+--   remove indexes source_releases_tenant_corpus_idx and evidence_speaker_reviews_tenant_idx
+--   remove columns source_releases(tenant_id, rights_holder, licensed_teacher_ids, rights_basis),
+--     evidence_speaker_reviews(tenant_id), evidence_okf_projection(embedding_model)
+--   restore register_evidence_spans, write_evidence_okf_projection, search_evidence_okf_projection
+--     from 20261126130000_evidence_governance.sql / 20261126134000_evidence_okf_reviews.sql
+--   restore resolve_active_evidence from 20261205200000_canonical_pdf_page_locators.sql
+--   restore guard_first_person_speaker_provenance from 20261205190000_sync_first_person_span_release_version.sql
+--   remove functions validate_first_person_speaker_provenance(jsonb), normalize_teacher_code(text)
+--   remove table public.teacher_registry only after confirming no tenant depends on its rows
+-- Data note: the added columns are backfilled; removing them loses tenant/rights-scope metadata.
+
+-- Multi-Guru Evidence Isolation & Governance Migration (ADR G3, G4, G5, G11)
+-- Additive migration preserving backward compatibility for legacy P&K tenant
+-- while enforcing tenant/teacher binding, rights scope, and embedding profiles.
+
+-- 1. G3: Canonical Teacher Registry in Postgres, seeded from P&K config defaults.
+CREATE TABLE IF NOT EXISTS public.teacher_registry (
+    teacher_id text NOT NULL
+        CHECK (
+            teacher_id = lower(trim(teacher_id))
+            AND teacher_id <> ''
+            AND teacher_id NOT IN ('both', 'all', 'shared', 'unattributed')
+        ),
+    tenant_id text NOT NULL
+        CHECK (tenant_id = lower(trim(tenant_id)) AND tenant_id <> ''),
+    display_name text NOT NULL CHECK (trim(display_name) <> ''),
+    confirming_review_choice text NOT NULL CHECK (trim(confirming_review_choice) <> ''),
+    aliases text[] NOT NULL DEFAULT '{}',
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'retired')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, teacher_id)
+);
+
+ALTER TABLE public.teacher_registry ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.teacher_registry FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.teacher_registry TO service_role;
+
+INSERT INTO public.teacher_registry (tenant_id, teacher_id, display_name, confirming_review_choice, aliases)
+VALUES
+    ('oneness', 'preethaji', 'Sri Preethaji', 'sri_preethaji', ARRAY['preethaji', 'sri preethaji', 'amma bhagavan', 'preetha']),
+    ('oneness', 'krishnaji', 'Sri Krishnaji', 'sri_krishnaji', ARRAY['krishnaji', 'sri krishnaji', 'sri bhagavan', 'krishna'])
+ON CONFLICT (tenant_id, teacher_id) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION public.normalize_teacher_code(p_value text)
+RETURNS text LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+    SELECT regexp_replace(
+        regexp_replace(lower(trim(coalesce(p_value, ''))), '[_[:space:]]+', ' ', 'g'),
+        '^sri[[:space:]]+',
+        ''
+    );
+$$;
+REVOKE ALL ON FUNCTION public.normalize_teacher_code(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.normalize_teacher_code(text) TO service_role;
+
+-- Replace hardcoded P&K checks in validate_first_person_speaker_provenance with
+-- tenant-aware teacher_registry lookups.
+CREATE OR REPLACE FUNCTION public.validate_first_person_speaker_provenance(p_provenance jsonb)
+RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    fp jsonb;
+    prov_tenant text;
+    canonical_teacher text;
+    nested_teacher text;
+    nested_speaker text;
+    method text;
+    reg_teacher public.teacher_registry;
+    expected_choice text;
+    known_speaker boolean;
+BEGIN
+    IF jsonb_typeof(p_provenance) IS DISTINCT FROM 'object'
+        OR NOT (p_provenance ? 'first_person_span') THEN
+        RETURN;
+    END IF;
+
+    fp := p_provenance->'first_person_span';
+    IF jsonb_typeof(fp) IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION 'first-person speaker provenance must be an object';
+    END IF;
+
+    prov_tenant := nullif(lower(trim(coalesce(p_provenance->>'tenant_id', ''))), '');
+    canonical_teacher := public.normalize_teacher_code(p_provenance->>'teacher_id');
+    nested_teacher := public.normalize_teacher_code(fp->>'guru_id');
+    nested_speaker := public.normalize_teacher_code(fp->>'speaker_id');
+
+    SELECT tr.* INTO reg_teacher
+    FROM public.teacher_registry tr
+    WHERE tr.status = 'active'
+      -- Why: canonical_teacher is normalize_teacher_code() output (underscores become
+      -- spaces), but registry ids are stored in raw lowercase form (e.g. guru_fp_x), so
+      -- compare normalized-to-normalized. The speaker-review trigger already accepts both
+      -- forms; without this an underscore guru id could never pass first-person provenance.
+      AND public.normalize_teacher_code(tr.teacher_id) = canonical_teacher
+      AND (prov_tenant IS NULL OR tr.tenant_id = prov_tenant)
+    ORDER BY (tr.tenant_id = 'oneness') DESC, tr.tenant_id ASC
+    LIMIT 1;
+
+    IF NOT FOUND OR nested_teacher IS DISTINCT FROM canonical_teacher THEN
+        RAISE EXCEPTION 'first-person canonical teacher identity mismatch or unknown';
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.teacher_registry tr
+        WHERE tr.status = 'active'
+          AND public.normalize_teacher_code(tr.teacher_id) = nested_speaker
+          AND (prov_tenant IS NULL OR tr.tenant_id = prov_tenant)
+    ) INTO known_speaker;
+
+    IF known_speaker AND nested_speaker IS DISTINCT FROM canonical_teacher THEN
+        RAISE EXCEPTION 'first-person nested speaker identity contradicts canonical teacher';
+    END IF;
+
+    expected_choice := reg_teacher.confirming_review_choice;
+    IF fp->>'speaker_verified' = 'true' THEN
+        method := NULLIF(trim(fp->>'voice_verification_method'), '');
+        IF method IS NULL THEN
+            RAISE EXCEPTION 'first-person verified speaker requires a method';
+        END IF;
+        IF method NOT IN (
+            'ecapa_voxceleb_span_slice_v2', 'ecapa_voxceleb_windowed_v1', 'human_listen_v1'
+        ) THEN
+            RAISE EXCEPTION 'first-person verified speaker method is unknown or refused: %', method;
+        END IF;
+        IF NULLIF(trim(fp->>'speaker_verification_status'), '') IS NOT NULL
+            AND fp->>'speaker_verification_status' <> 'verified' THEN
+            RAISE EXCEPTION 'first-person speaker status contradicts verified flag';
+        END IF;
+
+        IF method = 'human_listen_v1' THEN
+            IF NULLIF(trim(fp->>'reviewer_id'), '') IS NULL
+                OR NULLIF(trim(fp->>'reviewed_at'), '') IS NULL
+                OR coalesce(fp->>'reviewed_audio_sha256', '') !~ '^[0-9a-f]{64}$' THEN
+                RAISE EXCEPTION 'first-person human speaker review provenance is incomplete';
+            END IF;
+            IF fp->>'review_choice' IS DISTINCT FROM expected_choice THEN
+                RAISE EXCEPTION 'first-person speaker review choice does not confirm canonical teacher';
+            END IF;
+            IF jsonb_typeof(fp->'start_ms') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(fp->'end_ms') IS DISTINCT FROM 'number' THEN
+                RAISE EXCEPTION 'first-person human speaker review clip bounds are invalid';
+            END IF;
+            IF (fp->>'end_ms')::numeric - (fp->>'start_ms')::numeric < 2000 THEN
+                RAISE EXCEPTION 'first-person human speaker review clip bounds are invalid';
+            END IF;
+        ELSE
+            IF NULLIF(trim(fp->>'voice_calibration_id'), '') IS NULL
+                OR NULLIF(trim(fp->>'voice_model_revision'), '') IS NULL
+                OR jsonb_typeof(fp->'voice_score') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(fp->'voice_margin') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(fp->'voice_threshold_applied') IS DISTINCT FROM 'object'
+                OR jsonb_typeof(fp->'voice_threshold_applied'->'cosine_floor') IS DISTINCT FROM 'number'
+                OR jsonb_typeof(fp->'voice_threshold_applied'->'margin_threshold') IS DISTINCT FROM 'number' THEN
+                RAISE EXCEPTION 'first-person ECAPA speaker provenance is incomplete';
+            END IF;
+            IF (fp->>'voice_score')::numeric
+                    < (fp->'voice_threshold_applied'->>'cosine_floor')::numeric
+                OR (fp->>'voice_margin')::numeric
+                    < (fp->'voice_threshold_applied'->>'margin_threshold')::numeric THEN
+                RAISE EXCEPTION 'first-person ECAPA speaker score or margin is below threshold';
+            END IF;
+            IF fp->>'voice_window_check' = 'fail' THEN
+                RAISE EXCEPTION 'first-person ECAPA speaker window check failed';
+            END IF;
+            IF nested_speaker IS NOT NULL AND NOT known_speaker THEN
+                RAISE EXCEPTION 'opaque first-person speaker requires human-listen verification';
+            END IF;
+        END IF;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_first_person_speaker_provenance()
+RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    fp jsonb;
+    canonical_teacher text;
+    column_teacher text;
+    provenance_teacher text;
+    span_video_id text;
+    release_row public.source_releases;
+BEGIN
+    IF jsonb_typeof(NEW.provenance) IS DISTINCT FROM 'object'
+        OR NOT (NEW.provenance ? 'first_person_span') THEN
+        RETURN NEW;
+    END IF;
+
+    fp := NEW.provenance->'first_person_span';
+    canonical_teacher := coalesce(NEW.teacher_id, NEW.provenance->>'teacher_id');
+    column_teacher := public.normalize_teacher_code(NEW.teacher_id);
+    provenance_teacher := public.normalize_teacher_code(NEW.provenance->>'teacher_id');
+    span_video_id := substring(NEW.canonical_uri FROM '[?]v=([A-Za-z0-9_-]{11})');
+
+    IF NEW.source_type IS DISTINCT FROM 'video'
+        OR jsonb_typeof(fp->'speaker_verified') IS DISTINCT FROM 'boolean'
+        OR jsonb_typeof(fp->'rights_cleared') IS DISTINCT FROM 'boolean'
+        OR jsonb_typeof(fp->'speaker_id') IS DISTINCT FROM 'string'
+        OR nullif(trim(fp->>'speaker_id'), '') IS NULL
+        OR NEW.start_time_ms IS NULL OR NEW.end_time_ms IS NULL
+        OR NEW.start_time_ms < 0 OR NEW.end_time_ms <= NEW.start_time_ms
+        OR NEW.source_version IS DISTINCT FROM fp->>'source_version'
+        OR NEW.canonical_uri IS DISTINCT FROM fp->>'source_url'
+        OR NEW.original_text IS DISTINCT FROM fp->>'verbatim_text'
+        OR NEW.content_hash IS DISTINCT FROM encode(sha256(convert_to(NEW.original_text, 'UTF8')), 'hex')
+        OR NEW.content_hash IS DISTINCT FROM fp->>'source_text_hash'
+        OR NEW.evidence_id IS DISTINCT FROM fp->>'evidence_id'
+        OR jsonb_typeof(fp->'start_ms') IS DISTINCT FROM 'number'
+        OR jsonb_typeof(fp->'end_ms') IS DISTINCT FROM 'number'
+        OR fp->>'start_ms' !~ '^[0-9]{1,19}$'
+        OR fp->>'end_ms' !~ '^[0-9]{1,19}$'
+        OR NEW.start_time_ms IS DISTINCT FROM (fp->>'start_ms')::bigint
+        OR NEW.end_time_ms IS DISTINCT FROM (fp->>'end_ms')::bigint
+        OR NEW.language IS DISTINCT FROM fp->>'language'
+        OR NEW.chunker_version IS DISTINCT FROM fp->>'chunker_version'
+        OR NEW.chunker_version = 'unknown_legacy'
+        OR NEW.chunker_version !~ '^(boundary_v1:.+|recursive_v1:.+|adaptive_v1|semantic_v1)$'
+        OR NEW.source_id IS NULL
+        OR nullif(trim(canonical_teacher), '') IS NULL
+        OR (NEW.provenance ? 'tenant_id'
+            AND nullif(trim(NEW.provenance->>'tenant_id'), '') IS NOT NULL
+            AND NEW.provenance->>'tenant_id' IS DISTINCT FROM NEW.tenant_id)
+        OR coalesce(NEW.provenance->>'source_artifact_sha256', '') IS DISTINCT FROM fp->>'source_artifact_sha256'
+        OR coalesce(NEW.provenance->>'source_artifact_sha256', '') !~ '^[0-9a-f]{64}$'
+        OR (column_teacher <> '' AND provenance_teacher <> '' AND column_teacher IS DISTINCT FROM provenance_teacher)
+        OR NEW.canonical_uri !~ '^https://(www[.])?youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}$'
+        OR span_video_id IS NULL
+        OR span_video_id IS DISTINCT FROM fp->>'video_id' THEN
+        RAISE EXCEPTION 'first-person provenance does not match canonical evidence fields';
+    END IF;
+
+    IF NEW.release_id IS NOT NULL THEN
+        SELECT * INTO STRICT release_row FROM public.source_releases WHERE id = NEW.release_id;
+        IF release_row.source_url IS DISTINCT FROM NEW.canonical_uri
+            OR release_row.release_version::text IS DISTINCT FROM NEW.source_version
+            OR release_row.content_checksum IS DISTINCT FROM NEW.release_checksum
+            OR (NEW.provenance ? 'release_checksum'
+                AND NEW.provenance->>'release_checksum' IS DISTINCT FROM release_row.content_checksum) THEN
+            RAISE EXCEPTION 'first-person canonical evidence does not match its source release';
+        END IF;
+    END IF;
+
+    PERFORM public.validate_first_person_speaker_provenance(
+        NEW.provenance || jsonb_build_object('teacher_id', canonical_teacher, 'tenant_id', NEW.tenant_id)
+    );
+    RETURN NEW;
+END;
+$$;
+
+-- 2. G4: Bind evidence_speaker_reviews to tenant_id and canonical_evidence.teacher_id.
+ALTER TABLE public.evidence_speaker_reviews
+    ADD COLUMN IF NOT EXISTS tenant_id text CHECK (trim(tenant_id) <> '');
+
+UPDATE public.evidence_speaker_reviews s
+SET tenant_id = e.tenant_id
+FROM public.canonical_evidence e
+WHERE e.evidence_id = s.evidence_id
+  AND s.tenant_id IS NULL
+  AND e.tenant_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS evidence_speaker_reviews_tenant_idx
+    ON public.evidence_speaker_reviews(tenant_id, teacher_id);
+
+CREATE OR REPLACE FUNCTION public.validate_evidence_speaker_review()
+RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    ce public.canonical_evidence;
+    norm_review_teacher text;
+    norm_ce_teacher text;
+BEGIN
+    SELECT * INTO ce FROM public.canonical_evidence WHERE evidence_id = NEW.evidence_id;
+    IF NOT FOUND OR ce.release_id IS NULL THEN
+        RAISE EXCEPTION 'speaker review requires a governed release';
+    END IF;
+
+    IF TG_OP = 'UPDATE' AND (
+        NEW.evidence_id IS DISTINCT FROM OLD.evidence_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+    ) THEN
+        RAISE EXCEPTION 'speaker review must remain attached to the reviewed span and tenant';
+    END IF;
+
+    IF NEW.tenant_id IS NULL THEN
+        NEW.tenant_id := ce.tenant_id;
+    END IF;
+    IF NULLIF(trim(NEW.tenant_id), '') IS NULL OR NEW.tenant_id IS DISTINCT FROM ce.tenant_id THEN
+        RAISE EXCEPTION 'speaker review tenant_id does not match canonical evidence tenant_id';
+    END IF;
+
+    norm_review_teacher := public.normalize_teacher_code(NEW.teacher_id);
+    IF lower(trim(NEW.teacher_id)) IN ('both', 'all', 'shared', 'unattributed') OR norm_review_teacher = '' THEN
+        RAISE EXCEPTION 'speaker review teacher_id cannot be wildcard or unattributed';
+    END IF;
+
+    IF NULLIF(trim(ce.teacher_id), '') IS NOT NULL THEN
+        norm_ce_teacher := public.normalize_teacher_code(ce.teacher_id);
+        IF norm_review_teacher IS DISTINCT FROM norm_ce_teacher THEN
+            RAISE EXCEPTION 'speaker review teacher_id (%) does not match canonical_evidence teacher_id (%)',
+                NEW.teacher_id, ce.teacher_id;
+        END IF;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM public.teacher_registry tr
+        WHERE tr.status = 'active' AND tr.tenant_id = lower(trim(NEW.tenant_id))
+    ) THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM public.teacher_registry tr
+            WHERE tr.status = 'active'
+              AND tr.tenant_id = lower(trim(NEW.tenant_id))
+              AND (tr.teacher_id = norm_review_teacher OR tr.teacher_id = lower(trim(NEW.teacher_id)))
+        ) THEN
+            RAISE EXCEPTION 'speaker review teacher_id (%) is not registered for tenant (%)',
+                NEW.teacher_id, NEW.tenant_id;
+        END IF;
+    ELSIF EXISTS (
+        SELECT 1 FROM public.teacher_registry tr
+        WHERE tr.status = 'active'
+          AND tr.tenant_id <> lower(trim(NEW.tenant_id))
+          AND (tr.teacher_id = norm_review_teacher OR tr.teacher_id = lower(trim(NEW.teacher_id)))
+    ) THEN
+        RAISE EXCEPTION 'speaker review teacher_id (%) belongs to a different tenant', NEW.teacher_id;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS validate_evidence_speaker_review_before_write ON public.evidence_speaker_reviews;
+CREATE TRIGGER validate_evidence_speaker_review_before_write
+    BEFORE INSERT OR UPDATE ON public.evidence_speaker_reviews
+    FOR EACH ROW EXECUTE FUNCTION public.validate_evidence_speaker_review();
+REVOKE ALL ON FUNCTION public.validate_evidence_speaker_review() FROM PUBLIC, anon, authenticated;
+
+-- 3. G5: Tenant & teacher/rights-holder scoping on source_releases.
+ALTER TABLE public.source_releases
+    ADD COLUMN IF NOT EXISTS tenant_id text CHECK (trim(tenant_id) <> ''),
+    ADD COLUMN IF NOT EXISTS rights_holder text,
+    ADD COLUMN IF NOT EXISTS licensed_teacher_ids text[],
+    ADD COLUMN IF NOT EXISTS rights_basis jsonb;
+
+UPDATE public.source_releases r
+SET tenant_id = sub.tenant_id
+FROM (
+    SELECT DISTINCT ON (release_id) release_id, tenant_id
+    FROM public.canonical_evidence
+    WHERE release_id IS NOT NULL AND tenant_id IS NOT NULL
+    ORDER BY release_id, evidence_id
+) sub
+WHERE r.id = sub.release_id
+  AND r.tenant_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS source_releases_tenant_corpus_idx
+    ON public.source_releases(tenant_id, corpus_id);
+
+CREATE OR REPLACE FUNCTION public.guard_source_release_isolation()
+RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    basis_teachers text[];
+BEGIN
+    IF TG_OP = 'UPDATE' AND OLD.tenant_id IS NOT NULL AND NEW.tenant_id IS DISTINCT FROM OLD.tenant_id THEN
+        RAISE EXCEPTION 'source release tenant_id is immutable';
+    END IF;
+
+    IF NEW.rights_basis IS NOT NULL THEN
+        IF jsonb_typeof(NEW.rights_basis) IS DISTINCT FROM 'object' THEN
+            RAISE EXCEPTION 'source release rights_basis must be a JSON object';
+        END IF;
+        IF NEW.rights_basis ? 'tenant_id'
+            AND NULLIF(trim(NEW.rights_basis->>'tenant_id'), '') IS NOT NULL
+            AND NEW.tenant_id IS NOT NULL
+            AND NEW.rights_basis->>'tenant_id' IS DISTINCT FROM NEW.tenant_id THEN
+            RAISE EXCEPTION 'source release rights_basis tenant_id does not match release tenant_id';
+        END IF;
+        IF NEW.rights_status = 'licensed'
+            AND NEW.rights_basis ? 'expires_at'
+            AND (NEW.rights_basis->>'expires_at')::timestamptz <= now() THEN
+            RAISE EXCEPTION 'source release rights_basis has expired';
+        END IF;
+        IF NEW.rights_basis ? 'teacher_ids' THEN
+            IF jsonb_typeof(NEW.rights_basis->'teacher_ids') IS DISTINCT FROM 'array'
+                OR jsonb_array_length(NEW.rights_basis->'teacher_ids') = 0 THEN
+                RAISE EXCEPTION 'source release rights_basis teacher_ids must be a nonempty array';
+            END IF;
+            SELECT ARRAY(
+                SELECT lower(trim(val))
+                FROM jsonb_array_elements_text(NEW.rights_basis->'teacher_ids') val
+                WHERE trim(val) <> ''
+            ) INTO basis_teachers;
+            IF coalesce(cardinality(basis_teachers), 0) = 0 THEN
+                RAISE EXCEPTION 'source release rights_basis teacher_ids must be nonempty';
+            END IF;
+            IF NEW.licensed_teacher_ids IS NULL THEN
+                NEW.licensed_teacher_ids := basis_teachers;
+            END IF;
+        END IF;
+    END IF;
+
+    IF NEW.licensed_teacher_ids IS NOT NULL AND EXISTS (
+        SELECT 1 FROM unnest(NEW.licensed_teacher_ids) t
+        WHERE lower(trim(t)) IN ('', 'both', 'all', 'shared', 'unattributed')
+    ) THEN
+        RAISE EXCEPTION 'licensed_teacher_ids cannot contain blank, wildcard, or unattributed values';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS guard_source_release_isolation_before_write ON public.source_releases;
+CREATE TRIGGER guard_source_release_isolation_before_write
+    BEFORE INSERT OR UPDATE ON public.source_releases
+    FOR EACH ROW EXECUTE FUNCTION public.guard_source_release_isolation();
+REVOKE ALL ON FUNCTION public.guard_source_release_isolation() FROM PUBLIC, anon, authenticated;
+
+-- Update register_evidence_spans to bind source_releases.tenant_id and persist
+-- canonical_evidence.teacher_id cleanly.
+CREATE OR REPLACE FUNCTION public.register_evidence_spans(
+    p_release_id uuid, p_checksum text, p_spans jsonb, p_tenant_id text
+) RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    rel public.source_releases;
+    span jsonb;
+    stored public.canonical_evidence;
+    inserted_id text;
+    registered_count integer;
+    span_teacher text;
+BEGIN
+    SELECT * INTO STRICT rel FROM public.source_releases WHERE id = p_release_id FOR UPDATE;
+    IF nullif(trim(p_tenant_id), '') IS NULL THEN
+        RAISE EXCEPTION 'tenant required';
+    END IF;
+    IF rel.tenant_id IS NOT NULL AND rel.tenant_id IS DISTINCT FROM p_tenant_id THEN
+        RAISE EXCEPTION 'source release belongs to a different tenant';
+    END IF;
+    UPDATE public.source_releases
+    SET tenant_id = p_tenant_id
+    WHERE id = rel.id AND tenant_id IS NULL;
+
+    IF p_checksum IS DISTINCT FROM rel.content_checksum OR rel.withdrawn_at IS NOT NULL THEN
+        RAISE EXCEPTION 'release checksum or withdrawal prevents registration';
+    END IF;
+    IF jsonb_typeof(p_spans) IS DISTINCT FROM 'array' OR jsonb_array_length(p_spans) = 0 THEN
+        RAISE EXCEPTION 'expected a nonempty batch';
+    END IF;
+    SELECT count(*) INTO registered_count FROM public.canonical_evidence WHERE release_id = rel.id;
+    IF registered_count > 0 AND registered_count <> jsonb_array_length(p_spans) THEN
+        RAISE EXCEPTION 'registered span set is immutable';
+    END IF;
+    IF (SELECT count(DISTINCT value->>'evidence_id') FROM jsonb_array_elements(p_spans))
+        <> jsonb_array_length(p_spans) THEN
+        RAISE EXCEPTION 'duplicate or missing evidence ID';
+    END IF;
+    IF EXISTS (
+        SELECT FROM public.canonical_evidence other
+        JOIN public.source_releases prev ON prev.id = other.release_id
+        WHERE prev.corpus_id = rel.corpus_id AND prev.source_identity = rel.source_identity
+          AND (other.tenant_id IS DISTINCT FROM p_tenant_id OR
+               other.source_id IS DISTINCT FROM (p_spans->0->>'source_id'))
+    ) THEN
+        RAISE EXCEPTION 'registered source or tenant identity differs';
+    END IF;
+    FOR span IN SELECT value FROM jsonb_array_elements(p_spans) LOOP
+        IF NULLIF(trim(span->>'original_text'), '') IS NULL OR NULLIF(trim(span->>'evidence_id'), '') IS NULL
+            OR span->>'canonical_uri' IS DISTINCT FROM rel.source_url
+            OR span->>'source_version' IS DISTINCT FROM rel.release_version::text
+            OR nullif(trim(span->>'source_id'), '') IS NULL
+            OR span->>'source_id' IS DISTINCT FROM (p_spans->0->>'source_id')
+            OR span->>'content_hash' IS DISTINCT FROM
+                encode(sha256(convert_to(span->>'original_text', 'UTF8')), 'hex') THEN
+            RAISE EXCEPTION 'span coordinates, version or verbatim checksum do not match';
+        END IF;
+        IF span ? 'tags' THEN
+            IF jsonb_typeof(span->'tags') <> 'array' THEN
+                RAISE EXCEPTION 'tags must be an array';
+            END IF;
+            IF EXISTS (
+                SELECT FROM jsonb_array_elements(span->'tags') tag
+                WHERE jsonb_typeof(tag) <> 'string' OR trim(tag#>>'{}') = ''
+            ) THEN
+                RAISE EXCEPTION 'tags must contain nonempty strings';
+            END IF;
+        END IF;
+        IF registered_count > 0 AND NOT EXISTS (
+            SELECT FROM public.canonical_evidence WHERE release_id = rel.id AND evidence_id = span->>'evidence_id'
+        ) THEN
+            RAISE EXCEPTION 'registered span set is immutable';
+        END IF;
+        span_teacher := coalesce(
+            nullif(trim(span->>'teacher_id'), ''),
+            nullif(trim(span->'first_person_span'->>'guru_id'), '')
+        );
+        INSERT INTO public.canonical_evidence
+            (evidence_id, source_id, source_type, source_title, canonical_uri, teacher_id, original_text,
+             start_time_ms, end_time_ms, page_number, chapter, language, source_version, content_hash,
+             transcript_version, segment_version, chunker_version, release_id, release_checksum, provenance, tenant_id)
+        VALUES (
+            span->>'evidence_id', span->>'source_id', span->>'source_type', coalesce(span->>'source_title', ''),
+            rel.source_url, span_teacher, span->>'original_text',
+            (span->>'start_time_ms')::bigint, (span->>'end_time_ms')::bigint,
+            (span->>'page_number')::integer, span->>'chapter', coalesce(span->>'language', 'en'),
+            rel.release_version::text, span->>'content_hash',
+            coalesce(span->>'transcript_version', '1'), coalesce(span->>'segment_version', '1'),
+            coalesce(span->>'chunker_version', 'unknown_legacy'), rel.id, rel.content_checksum, span, p_tenant_id
+        )
+        ON CONFLICT (evidence_id) DO NOTHING RETURNING evidence_id INTO inserted_id;
+        IF inserted_id IS NULL THEN
+            SELECT * INTO STRICT stored FROM public.canonical_evidence WHERE evidence_id = span->>'evidence_id';
+            IF stored.tenant_id IS DISTINCT FROM p_tenant_id
+                OR stored.release_id IS DISTINCT FROM rel.id
+                OR stored.provenance IS DISTINCT FROM span THEN
+                RAISE EXCEPTION 'evidence ID already belongs to a different registration';
+            END IF;
+        ELSE
+            PERFORM public.evidence_enqueue(rel.id, inserted_id, 'upsert_evidence');
+        END IF;
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.register_evidence_spans(uuid, text, jsonb, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.register_evidence_spans(uuid, text, jsonb, text) TO service_role;
+
+-- Update resolve_active_evidence to enforce release tenant binding, teacher
+-- consistency between review & canonical evidence, and licensed_teacher_ids /
+-- rights_basis validity while preserving pdf_page_locator provenance.
+CREATE OR REPLACE FUNCTION public.resolve_active_evidence(
+    p_ids text[], p_corpus_id text, p_tenant_id text
+) RETURNS SETOF jsonb
+LANGUAGE sql STABLE SET search_path = '' AS $$
+    SELECT jsonb_build_object(
+        'evidence_id', e.evidence_id,
+        'source_id', e.source_id,
+        'source_version', e.source_version,
+        'source_type', e.source_type,
+        'source_title', e.source_title,
+        'source_url', r.source_url,
+        'teacher_id', s.teacher_id,
+        'speaker_verified', s.evidence_id IS NOT NULL,
+        'verification_status', CASE WHEN s.evidence_id IS NULL THEN 'unverified' ELSE 'human_verified' END,
+        'rights_status', r.rights_status,
+        'text', e.original_text,
+        'content_hash', e.content_hash,
+        'start_time', e.start_time_ms / 1000.0,
+        'end_time', e.end_time_ms / 1000.0,
+        'page_number', e.page_number,
+        'chapter', e.chapter,
+        'language', e.language,
+        'retrieval_source', 'canonical',
+        'provenance', jsonb_build_object(
+            'tenant_id', e.tenant_id,
+            'corpus_id', r.corpus_id,
+            'release_id', r.id,
+            'release_checksum', r.content_checksum,
+            'source_identity', r.source_identity,
+            'speaker_evidence_ref', s.evidence_ref,
+            'rights_basis_ref', r.rights_basis_ref
+        )
+        || CASE WHEN r.rights_holder IS NOT NULL
+            THEN jsonb_build_object('rights_holder', r.rights_holder)
+            ELSE '{}'::jsonb END
+        || CASE WHEN e.provenance ? 'tags'
+            THEN jsonb_build_object('tags', e.provenance->'tags')
+            ELSE '{}'::jsonb END
+        || CASE WHEN e.pdf_page_text_sha256 IS NOT NULL THEN jsonb_build_object(
+            'pdf_page_locator', jsonb_build_object(
+                'source_identity', r.source_identity,
+                'release_id', r.id,
+                'page_number', e.page_number,
+                'text_sha256', e.pdf_page_text_sha256,
+                'extraction', jsonb_build_object(
+                    'extractor', e.pdf_extraction_provenance->>'extractor',
+                    'extractor_version', e.pdf_extraction_provenance->>'extractor_version',
+                    'source_sha256', e.pdf_extraction_provenance->>'source_sha256'
+                )
+            )
+        ) ELSE '{}'::jsonb END
+    )
+    FROM public.canonical_evidence e
+    JOIN public.source_releases r ON e.release_id = r.id
+    LEFT JOIN public.evidence_speaker_reviews s ON s.evidence_id = e.evidence_id
+    WHERE cardinality(p_ids) BETWEEN 1 AND 256
+      AND NULLIF(trim(p_tenant_id), '') IS NOT NULL
+      AND NULLIF(trim(p_corpus_id), '') IS NOT NULL
+      AND e.tenant_id = p_tenant_id
+      AND r.tenant_id = p_tenant_id
+      AND r.corpus_id = p_corpus_id
+      AND e.evidence_id = ANY(p_ids)
+      AND r.status = 'active'
+      AND r.withdrawn_at IS NULL
+      AND r.rights_status = 'licensed'
+      AND (r.rights_basis IS NULL OR NOT (r.rights_basis ? 'expires_at')
+           OR (r.rights_basis->>'expires_at')::timestamptz > now())
+      AND (r.licensed_teacher_ids IS NULL
+           OR coalesce(nullif(lower(trim(s.teacher_id)), ''), nullif(lower(trim(e.teacher_id)), ''))
+              = ANY(r.licensed_teacher_ids))
+      AND (s.evidence_id IS NULL
+           OR (s.tenant_id = p_tenant_id
+               AND (nullif(trim(e.teacher_id), '') IS NULL
+                    OR public.normalize_teacher_code(s.teacher_id) = public.normalize_teacher_code(e.teacher_id))))
+      AND e.release_checksum = r.content_checksum
+      AND e.source_version = r.release_version::text
+      AND e.canonical_uri = r.source_url
+      AND e.content_hash = encode(sha256(convert_to(e.original_text, 'UTF8')), 'hex')
+      AND e.verification_status NOT IN ('quarantined', 'revoked');
+$$;
+REVOKE ALL ON FUNCTION public.resolve_active_evidence(text[], text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.resolve_active_evidence(text[], text, text) TO service_role;
+
+-- 4. G11: Governed OKF embedding_model profile binding and two-sided lowercase teacher filter.
+ALTER TABLE public.evidence_okf_projection
+    ADD COLUMN IF NOT EXISTS embedding_model text;
+
+CREATE OR REPLACE FUNCTION public.write_evidence_okf_projection(
+    p_id bigint, p_token uuid, p_notes jsonb
+) RETURNS boolean LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    delivery public.corpus_sync_outbox;
+    current_notes jsonb;
+BEGIN
+    SELECT * INTO delivery FROM public.corpus_sync_outbox
+    WHERE id = p_id AND delivery_token = p_token AND status = 'processing'
+      AND target_store = 'okf' AND lease_until >= clock_timestamp()
+    FOR UPDATE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    current_notes := public.read_evidence_okf_projection(p_id, p_token)->'notes';
+    IF current_notes IS NULL OR
+       ARRAY(SELECT value->>'revision_id' FROM jsonb_array_elements(current_notes) ORDER BY 1)
+       IS DISTINCT FROM
+       ARRAY(SELECT value->>'revision_id' FROM jsonb_array_elements(p_notes) ORDER BY 1)
+    THEN RETURN false; END IF;
+
+    DELETE FROM public.evidence_okf_projection WHERE evidence_id = delivery.evidence_id;
+    INSERT INTO public.evidence_okf_projection(review_id, revision_id, evidence_id, embedding, embedding_model)
+    SELECT
+        (value->>'review_id')::uuid,
+        (value->>'revision_id')::uuid,
+        delivery.evidence_id,
+        ARRAY(SELECT component::real FROM jsonb_array_elements_text(value->'embedding') component),
+        nullif(trim(value->>'embedding_model'), '')
+    FROM jsonb_array_elements(p_notes)
+    WHERE EXISTS (
+        SELECT FROM jsonb_array_elements(current_notes) note
+        WHERE note->>'review_id' = value->>'review_id'
+          AND note->>'revision_id' = value->>'revision_id'
+    );
+    RETURN true;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.write_evidence_okf_projection(bigint, uuid, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.write_evidence_okf_projection(bigint, uuid, jsonb) TO service_role;
+
+DROP FUNCTION IF EXISTS public.search_evidence_okf_projection(text, text, real[], integer, real, text);
+DROP FUNCTION IF EXISTS public.search_evidence_okf_projection(text, text, real[], integer, real, text, text);
+
+CREATE FUNCTION public.search_evidence_okf_projection(
+    p_tenant_id text,
+    p_corpus_id text,
+    p_vector real[],
+    p_limit integer,
+    p_floor real,
+    p_teacher_id text,
+    p_embedding_model text DEFAULT NULL
+) RETURNS SETOF jsonb
+LANGUAGE sql STABLE SET search_path = '' AS $$
+    SELECT jsonb_build_object(
+        'evidence_id', e.evidence_id,
+        'source_id', e.source_id,
+        'source_version', e.source_version,
+        'source_type', e.source_type,
+        'source_hash', r.content_checksum,
+        'teacher_id', s.teacher_id,
+        'title', g.title,
+        'concepts', g.concepts,
+        'review_ref', g.review_ref,
+        'embedding_model', p.embedding_model,
+        'retrieval_score', metric.similarity
+    )
+    FROM public.evidence_okf_projection p
+    JOIN public.evidence_okf_reviews g
+        ON p.review_id = g.review_id
+       AND p.revision_id = g.revision_id
+       AND p.evidence_id = g.evidence_id
+    JOIN public.canonical_evidence e
+        ON e.evidence_id = g.evidence_id
+       AND e.tenant_id = g.tenant_id
+    JOIN public.source_releases r
+        ON r.id = e.release_id
+       AND r.tenant_id = e.tenant_id
+    LEFT JOIN public.evidence_speaker_reviews s
+        ON s.evidence_id = e.evidence_id
+       AND s.tenant_id = e.tenant_id
+    CROSS JOIN LATERAL (
+        SELECT sum(x * y) / NULLIF(sqrt(sum(x * x) * sum(y * y)), 0) AS similarity
+        FROM ROWS FROM (unnest(p.embedding), unnest(p_vector)) AS coordinates(x, y)
+    ) metric
+    WHERE NULLIF(trim(p_tenant_id), '') IS NOT NULL
+      AND NULLIF(trim(p_corpus_id), '') IS NOT NULL
+      AND e.tenant_id = p_tenant_id
+      AND r.corpus_id = p_corpus_id
+      AND g.review_status = 'approved'
+      AND (p_teacher_id IS NULL
+           OR lower(trim(coalesce(s.teacher_id, e.teacher_id, ''))) = lower(trim(p_teacher_id)))
+      AND (nullif(trim(p_embedding_model), '') IS NULL
+           OR p.embedding_model IS NOT DISTINCT FROM trim(p_embedding_model))
+      AND cardinality(p.embedding) = cardinality(p_vector)
+      AND metric.similarity >= p_floor
+      AND EXISTS (
+          SELECT FROM public.resolve_active_evidence(
+              ARRAY[e.evidence_id], r.corpus_id, e.tenant_id
+          )
+      )
+    ORDER BY metric.similarity DESC, g.review_id
+    LIMIT greatest(0, least(50, p_limit));
+$$;
+REVOKE ALL ON FUNCTION public.search_evidence_okf_projection(text, text, real[], integer, real, text, text)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.search_evidence_okf_projection(text, text, real[], integer, real, text, text)
+    TO service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+VALUES ('20261206000000', 'multi_guru_evidence_isolation') ON CONFLICT (version) DO NOTHING;

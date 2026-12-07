@@ -1,146 +1,192 @@
-"""P0 (INGESTION_SAFETY Rule 3): bulk_ingest_video.py must cross-validate the
-IngestionCheckpoint skip against live store state before trusting it.
-
-Before this fix, `checkpoint.is_processed(src)` at the batch-scan skip site
-short-circuited with no store check. The checkpoint keyspace (raw source URL)
-is disjoint from Qdrant state, so a wiped Qdrant plus a surviving checkpoint
-silently phantom-skipped every source (`{"status": "success",
-"chunks_indexed": 0}` with zero real work). The skip must now consult
-`qdrant.check_source_exists()` first: store-empty-but-checkpoint-full means a
-stale checkpoint, which is ignored and the source is re-ingested.
-
-Three checks:
-  1. Behavioral: checkpoint-full + store-empty -> re-ingested (succeeded=1).
-  2. Behavioral: checkpoint-full + store-has-source -> skipped (no ingest call).
-  3. Regression guard: the skip site still references check_source_exists, so
-     the blind skip cannot silently come back (AST source assertion, same
-     pattern as test_bulk_ingest_lock_release.py).
-"""
+"""Bulk checkpoint decisions must never substitute for canonical registration."""
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import importlib.util
-import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ingestion" / "bulk_ingest_video.py"
-
-_mod = None
-
-
-def _load_module():
-    global _mod
-    if _mod is not None:
-        return _mod
-    spec = importlib.util.spec_from_file_location("bulk_ingest_video_under_test", _SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["bulk_ingest_video_under_test"] = module
-    spec.loader.exec_module(module)
-    _mod = module
-    return module
+_spec = importlib.util.spec_from_file_location("bulk_scoped_test", _SCRIPT)
+mod = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = mod
+_spec.loader.exec_module(mod)
+URL = "https://www.youtube.com/watch?v=abcdefghijk"
 
 
-def _run_with_store(monkeypatch, sources, *, source_exists: bool):
-    """Drive bulk_ingest_async with a fully mocked service layer.
-
-    Returns (result_dict, ingest_calls, qdrant_mock).
-    """
-    mod = _load_module()
+@pytest.fixture
+def harness(monkeypatch):
+    monkeypatch.setattr(mod.settings, "canonical_evidence_timed_caption_intake_enabled", True)
     monkeypatch.delenv("NEO4J_PASSWORD", raising=False)
     monkeypatch.delenv("AUDIT_LLM_PROVIDER", raising=False)
-    monkeypatch.setenv("SUPABASE_URL", "http://localhost:54321")
-
-    qdrant = MagicMock()
-    qdrant.check_source_exists.return_value = source_exists
-    qdrant.count.return_value = 0 if not source_exists else 42
-    monkeypatch.setattr(mod, "QdrantService", lambda: qdrant)
-    monkeypatch.setattr(mod, "EmbeddingService", lambda: MagicMock())
-    monkeypatch.setattr(mod, "OpenRouterService", lambda: MagicMock())
-
     checkpoint = MagicMock()
-    checkpoint.is_processed.return_value = True
+    checkpoint.redis_client = MagicMock()
     checkpoint.acquire_lock.return_value = True
-    monkeypatch.setattr(mod, "IngestionCheckpoint", lambda filepath=None: checkpoint)
+    monkeypatch.setattr(mod, "IngestionCheckpoint", lambda **_: checkpoint)
+    qdrant = MagicMock()
+    monkeypatch.setattr(mod, "QdrantService", lambda: qdrant)
+    monkeypatch.setattr(mod, "EmbeddingService", MagicMock)
+    monkeypatch.setattr(mod, "OpenRouterService", MagicMock)
+    data = {"content": "version one", "rows": {}, "calls": [], "unavailable": False}
 
-    ingest_calls: list[str] = []
+    def make_pipeline(**kwargs):
+        corpus = kwargs["corpus_id"]
+        pipeline = MagicMock()
+        pipeline._raptor = None
 
-    async def _fake_ingest_url(src: str, **kwargs):
-        ingest_calls.append(src)
-        return {"status": "success", "chunks_indexed": 3, "summaries_created": 0}
+        async def ingest(source, **kw):
+            data["calls"].append((source, kw["tenant_id"], corpus))
+            if data["unavailable"]:
+                raise RuntimeError("registry unavailable")
+            key = (kw["tenant_id"], corpus, mod.canonical_governed_video_id(source))
+            versions = data["rows"].setdefault(key, [])
+            if data["content"] not in versions:
+                versions.append(data["content"])
+            return {"status": "success", "chunks_indexed": 0}
 
-    async def _fake_ingest_file(src: str, **kwargs):
-        ingest_calls.append(src)
-        return {"status": "success", "chunks_indexed": 2, "summaries_created": 0}
+        pipeline.ingest_url = ingest
+        return pipeline
 
-    pipeline = MagicMock()
-    pipeline._raptor = None
-    pipeline.ingest_url = _fake_ingest_url
-    pipeline.ingest_file = _fake_ingest_file
-    monkeypatch.setattr(mod, "IngestionPipeline", lambda **kwargs: pipeline)
+    monkeypatch.setattr(mod, "IngestionPipeline", make_pipeline)
+    return checkpoint, qdrant, data
 
+
+def run(tenant="a", corpus="one", source=URL):
+    return asyncio.run(
+        mod.bulk_ingest_async([source], tenant_id=tenant, corpus_id=corpus, enable_okf=False)
+    )
+
+
+def test_replays_current_content_and_scopes_same_url(harness):
+    checkpoint, qdrant, data = harness
+    assert run()["status"] == "complete"
+    key_a = checkpoint.acquire_lock.call_args.args[0]
+    assert run()["status"] == "complete"
+    assert checkpoint.acquire_lock.call_args.args[0] == key_a
+    assert data["rows"][("a", "one", "abcdefghijk")] == ["version one"]
+    data["content"] = "corrected version"
+    assert run()["status"] == "complete"
+    assert data["rows"][("a", "one", "abcdefghijk")] == ["version one", "corrected version"]
+    assert run(tenant="b")["status"] == "complete"
+    key_b = checkpoint.acquire_lock.call_args.args[0]
+    assert run(corpus="two")["status"] == "complete"
+    key_c = checkpoint.acquire_lock.call_args.args[0]
+    assert len({key_a, key_b, key_c}) == 3
+    assert checkpoint.tenant_id == "a"
+    assert len(data["rows"]) == 3
+    checkpoint.is_processed.assert_not_called()
+    checkpoint.save.assert_not_called()
+    qdrant.check_source_exists.assert_not_called()
+
+
+def test_aliases_share_source_lock(harness):
+    checkpoint, _, _ = harness
+    run()
+    first = checkpoint.acquire_lock.call_args.args[0]
+    run(source="https://youtu.be/abcdefghijk")
+    assert checkpoint.acquire_lock.call_args.args[0] == first
+
+
+def test_caption_registration_checksum_tracks_corrections_and_scope():
+    from ingest.caption_timing_intake import register_video_caption_track
+
+    store = MagicMock()
+    store.register_source.side_effect = lambda **kw: kw["source_checksum"]
+
+    def register(tenant, corpus, text):
+        return register_video_caption_track(
+            store,
+            corpus_id=corpus,
+            tenant_id=tenant,
+            video_id="abcdefghijk",
+            title="fixture",
+            language="en",
+            tags=[],
+            cues=[{"start_time_ms": 0, "end_time_ms": 1000, "text": text}],
+        )[0]
+
+    first = register("a", "one", "Original caption")
+    assert register("a", "one", "Original caption") == first
+    assert register("a", "one", "Corrected caption") != first
+    register("b", "one", "Original caption")
+    tenant_b = store.register_source.call_args.kwargs
+    register("a", "two", "Original caption")
+    corpus_two = store.register_source.call_args.kwargs
+    assert (tenant_b["tenant_id"], tenant_b["corpus_id"]) == ("b", "one")
+    assert (corpus_two["tenant_id"], corpus_two["corpus_id"]) == ("a", "two")
+    assert tenant_b["spans"][0].evidence_id != corpus_two["spans"][0].evidence_id
+    assert tenant_b["assign_timed_release_version"] is True
+
+
+def test_lock_contention_and_unknown_store_fail_closed(harness):
+    checkpoint, _, data = harness
+    checkpoint.acquire_lock.return_value = False
+    assert run()["status"] == "failed"
+    assert data["calls"] == []
+    checkpoint.acquire_lock.assert_called_once()
+    checkpoint.release_lock.assert_not_called()
+    checkpoint.redis_client = None
+    result = run()
+    assert result["status"] == "failed"
+    assert result["results"][0]["error"] == "lock_store_unavailable"
+    assert data["calls"] == []
+
+
+def test_batch_limit_reports_unexamined_sources(harness):
+    _, _, data = harness
+    sources = [URL, "https://www.youtube.com/watch?v=abcdefghij2"]
     result = asyncio.run(
-        mod.bulk_ingest_async(
-            sources, workers=1, batch_size=5, enable_okf=False, max_accuracy=False
-        )
+        mod.bulk_ingest_async(sources, tenant_id="a", corpus_id="one", batch_size=1)
     )
-    return result, ingest_calls, qdrant
+    assert result["status"] == "partial"
+    assert result["scan_truncated"] is True
+    assert [call[0] for call in data["calls"]] == [URL]
 
 
-def test_stale_checkpoint_reingests_when_store_empty(monkeypatch):
-    """Checkpoint claims processed, live store has nothing -> must re-ingest."""
-    result, ingest_calls, qdrant = _run_with_store(
-        monkeypatch, ["https://www.youtube.com/watch?v=abc123"], source_exists=False
-    )
-    assert qdrant.check_source_exists.call_count == 1
-    assert ingest_calls == ["https://www.youtube.com/watch?v=abc123"]
-    assert result["stats"]["succeeded"] == 1
-    assert result["stats"]["skipped"] == 0
+def test_registry_outage_never_reports_success(harness):
+    checkpoint, _, data = harness
+    data["unavailable"] = True
+    result = run()
+    assert result["status"] == "failed"
+    assert not data["rows"]
+    checkpoint.release_lock.assert_called_once_with(checkpoint.acquire_lock.call_args.args[0])
 
 
-def test_checkpoint_skip_honored_when_store_has_source(monkeypatch):
-    """Checkpoint claims processed and store agrees -> skip, no ingest call."""
-    result, ingest_calls, qdrant = _run_with_store(
-        monkeypatch, ["https://www.youtube.com/watch?v=abc123"], source_exists=True
-    )
-    assert qdrant.check_source_exists.call_count == 1
-    assert ingest_calls == []
-    assert result["stats"]["skipped"] == 1
-    assert result["stats"]["succeeded"] == 0
+def test_missing_scope_and_unsupported_sources_refused(harness, monkeypatch):
+    monkeypatch.delenv("INGEST_TENANT_ID", raising=False)
+    monkeypatch.delenv("TENANT_ID", raising=False)
+    monkeypatch.delenv("INGEST_CORPUS_ID", raising=False)
+    monkeypatch.delenv("DEFAULT_CORPUS_ID", raising=False)
+    with pytest.raises(ValueError, match="tenant_id"):
+        run(tenant="")
+    with pytest.raises(ValueError, match="corpus_id"):
+        run(corpus="")
+    with pytest.raises(ValueError, match="individual governed"):
+        run(source="/tmp/file.mp4")
+    monkeypatch.setattr(mod.settings, "canonical_evidence_timed_caption_intake_enabled", False)
+    with pytest.raises(ValueError, match="governed timed-caption"):
+        run()
 
 
-def test_file_source_checked_by_basename(monkeypatch):
-    """ingest_file() persists basename(path) as source_url, so the store
-    cross-check for local files must use the basename, not the raw path."""
-    result, ingest_calls, qdrant = _run_with_store(
-        monkeypatch, ["some/relative/video.mp4"], source_exists=False
-    )
-    store_lookup = qdrant.check_source_exists.call_args[0][0]
-    assert store_lookup == os.path.basename("some/relative/video.mp4")
-    assert ingest_calls == ["some/relative/video.mp4"]
-    assert result["stats"]["succeeded"] == 1
+def test_playlist_context_never_reaches_dispatch(harness):
+    """Sol P1: a watch URL validated as one video may still carry list=/index=.
+    IngestionPipeline.ingest_url checks is_playlist_url before the video branch, so
+    forwarding the raw URL would fan out a whole playlist under a single-video lease.
+    """
+    from ingest.youtube_loader import is_channel_url, is_playlist_url
 
-
-def test_skip_site_cross_validates_against_store():
-    """Source assertion: the is_processed() skip branch must consult the live
-    store (check_source_exists) before skipping — the Rule 3 blind-skip guard."""
-    text = _SCRIPT.read_text()
-    tree = ast.parse(text)  # syntax sanity: edited file must still parse
-    skip_idx = text.index("if checkpoint.is_processed(src):")
-    acquire_idx = text.index("if not checkpoint.acquire_lock(src):")
-    skip_block = text[skip_idx:acquire_idx]
-    assert "check_source_exists" in skip_block, (
-        "bulk_ingest_video.py's is_processed() skip must cross-validate via "
-        "qdrant check_source_exists before skipping — Rule 3 blind-skip regression"
-    )
-    assert any(
-        isinstance(node, ast.AsyncFunctionDef) and node.name == "bulk_ingest_async"
-        for node in ast.walk(tree)
-    )
-
-
-if __name__ == "__main__":
-    print("OK (run under pytest: needs monkeypatch fixture)")
+    checkpoint, _, data = harness
+    playlist_url = URL + "&list=PLxxxxxxxxxxxxxxxx&index=3"
+    assert is_playlist_url(playlist_url)  # the raw URL would take the fan-out branch
+    assert run(source=playlist_url)["status"] == "complete"
+    dispatched = [call[0] for call in data["calls"]]
+    assert dispatched == ["https://www.youtube.com/watch?v=abcdefghijk"]
+    assert not any(is_playlist_url(u) or is_channel_url(u) for u in dispatched)
+    # Same lease as the bare video URL: list= does not widen the lock scope.
+    key = checkpoint.acquire_lock.call_args.args[0]
+    run()
+    assert checkpoint.acquire_lock.call_args.args[0] == key

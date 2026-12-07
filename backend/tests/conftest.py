@@ -424,6 +424,14 @@ def _reset_rate_limiters():
 
     OpenRouterService.reset_shared_rate_limiter()
 
+    # app/api/kg.py keeps module-level TTLRateLimiters keyed by user id; every
+    # TestClient call from "admin-1" anywhere in the process counts against the
+    # same 30/min bucket, so a late /kg/subgraph assertion sees 429 in full runs.
+    import app.api.kg as _kg
+
+    for _name in ("_KG_SUBGRAPH_RATE_LIMITER", "_KG_PERSONAL_RATE_LIMITER"):
+        getattr(_kg, _name)._store.clear()
+
     # HealthMonitor (services/health_monitor.py) is a process-wide singleton
     # doing phi-accrual failure detection per dependency. A circuit breaker's
     # can_execute() consults it (settings.phi_accrual_enabled defaults True)

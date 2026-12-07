@@ -261,6 +261,14 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             ops = Path(__file__).resolve().parents[3] / "scripts" / "ops"
             monkeypatch.syspath_prepend(str(ops))
             runner = importlib.import_module("run_governed_retrieval_eval")
+            # The synthetic tenant deliberately uses unattributed documents. Keep the
+            # evaluator's rights and speaker gates while declaring this fixture's scope.
+            monkeypatch.setattr(
+                "services.unified_evidence_harness.HarnessConfig",
+                lambda **kwargs: HarnessConfig(
+                    **kwargs, allow_unattributed=True, tenant_scoped_teachers=True
+                ),
+            )
             dataset = tmp_path / "governed-cases.jsonl"
             dataset.write_text(json.dumps(baseline) + "\n", encoding="utf-8")
             receipt_path = tmp_path / "shadow-build.json"
@@ -294,6 +302,18 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             assert ablation_summary["total_cases"] == 1
             assert ablation_summary["combined_mechanical_passed"] is True
             assert ablation_summary["combined_answered"] == 1
+            ablation = run["graph_ablation"]
+            assert set(ablation["arm_reports"]) == {
+                "vector_only",
+                "vector_graph",
+                "vector_okf",
+                "combined",
+            }
+            assert all(arm["mechanical_passed"] for arm in ablation["arm_reports"].values())
+            assert all(
+                pair["comparable_cases"] == 1 for pair in ablation["arm_comparisons"].values()
+            )
+            assert all(len(arm["observations"]) == 1 for arm in ablation["arm_reports"].values())
             if use_local_model:
                 assert run["scope"]["embedding"]["revision"]
             packet = tmp_path / "review-packet"

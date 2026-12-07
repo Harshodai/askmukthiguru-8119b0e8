@@ -18,14 +18,12 @@ comparative breach. Thresholds are p95 targets per `tier` label on
 `SLO_CHAT_LATENCY` (`slo_latency_seconds`), implemented as `SLO_THRESHOLDS` in
 `backend/app/metrics.py` and observed via `observe_slo_latency()` at the
 whole-request wall-time point (`PipelineCoordinator.execute`, cache-hit
-patched). Prometheus pattern per tier (Google SRE multi-tier + multi-window
-burn-rate): good =
-`sum(rate(slo_latency_seconds_bucket{tier="<t>",le="<th>"}[W]))`,
-total = `sum(rate(slo_latency_seconds_count{tier="<t>"}[W]))`,
-error-rate = `(total − good) / total`; page at 2× burn (1h + 5m), ticket at
-1× burn (6h + 30m). Histogram buckets
-`[0.5,1,2,3,4,8,12,20,25,30,65]` contain every tier boundary; `le="8.0"`
-is retained for alert-rule continuity during migration.
+patched). Alert rules divide the per-tier `slo_latency_violations_total` rate
+by the corresponding `slo_latency_seconds_count` rate. They page above 5%
+in both the 1-hour and 5-minute windows, and warn above 1% in both the 6-hour
+and 30-minute windows. Against the 5% slow-request budget, these thresholds
+are 1× and 0.2×, respectively. Histogram buckets
+`[0.5,1,2,3,4,8,12,20,25,30,65]` retain every tier boundary.
 
 | tier | p95 target | Basis (isolated_latency_2026-09-06.json) |
 |------|-----------|-------------------------------------------|
@@ -48,23 +46,26 @@ is retained for alert-rule continuity during migration.
 
 Alerting rules defined in `infrastructure/prometheus/alerting-rules.yml` follow standard multi-window multi-burn-rate alerting principles (Google SRE standard) to minimize false positives and alert quickly on significant error budget consumption:
 
-| Alert | Window | Burn Rate | Condition | Severity |
-|-------|--------|-----------|-----------|----------|
-| `ChatLatencySLOPage` | 1h (long) & 5m (short) | 2× | Latency error rate > 10% on `slo_latency_seconds_bucket{le="8.0"}` | **page** |
-| `ChatLatencySLOHigh` | 6h | 1× | Latency p95 > 8s (sustained slow burn) | warn |
-| `HealthReadySLOPage` | 15m | - | `result="not_ready"` > 0.5% of probes | **page** |
-| `FiveXXRateSLOPage` | 30m | 1× | 5xx share > 0.1% | **page** |
-| `FiveXXRateElevated` | 1h | 0.5× | 5xx share > 0.05% | warn |
+| Alert | Rate windows; required duration | Condition | Severity |
+|-------|--------------------------------|-----------|----------|
+| `ChatLatencySLOPage` | 1h and 5m; 2m | Per-tier violation share > 5% in both windows (1× budget) | **page** |
+| `ChatLatencySLOHigh` | 6h and 30m; 30m | Per-tier violation share > 1% in both windows (0.2× budget) | warn |
+| `SLOViolationPresent` | 10m; 5m | Any aggregate violation rate > 0 | info |
+| `HealthReadySLOPage` | 5m; 15m | `result="not_ready"` > 0.5% of probes | **page** |
+| `FiveXXRateSLOPage` | 5m; 30m | 5xx share > 0.1% | **page** |
+| `FiveXXRateElevated` | 10m; 1h | 5xx share > 0.05% | warn |
 
 ### Latency Burn-Rate Math (SLO 1, per tier; legacy 8s retired)
-- **Objective (example — fast tier):** 95% of `tier="fast"` requests complete
-  in < 1.0s (error budget = 5% exceeding 1.0s). Same formula per tier with its
-  own `le` boundary from the tier table.
-- **Good requests (fast):** `slo_latency_seconds_bucket{tier="fast",le="1.0"}`
-- **Total requests (fast):** `slo_latency_seconds_count{tier="fast"}`
-- **Error Rate calculation:**
-  $$\text{ErrorRate} = \frac{\text{rate}(\text{slo\_latency\_seconds\_count}[W]) - \text{rate}(\text{slo\_latency\_seconds\_bucket}\{le="8.0"\}[W])}{\text{rate}(\text{slo\_latency\_seconds\_count}[W]) + 10^{-9}}$$
-- **2× Burn Rate Trigger:** $\text{ErrorRate} > 0.10$ (10% of requests exceeding 8s) simultaneously across a 1-hour long window and a 5-minute short window (`for: 2m`).
+
+- **Objective (fast tier):** 95% of `tier="fast"` requests complete within
+  1.0s. `observe_slo_latency` counts a violation when elapsed time is strictly
+  greater than the relevant tier threshold.
+- **Violation share:** for each tier and window `W`, divide
+  `sum by (tier) (rate(slo_latency_violations_total[W]))` by
+  `sum by (tier) (rate(slo_latency_seconds_count[W])) + 1e-9`.
+- **Page:** share > 0.05 in both the 1-hour and 5-minute windows for 2 minutes.
+  **Warn:** share > 0.01 in both the 6-hour and 30-minute windows for 30 minutes.
+  Matching by tier prevents healthy fast traffic from masking a slower tier.
 
 ## Active vs. Aspirational Alerting Infrastructure
 

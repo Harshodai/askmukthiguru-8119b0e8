@@ -114,6 +114,34 @@ const base = (): Record<string, Row[]> => ({
   profiles: [{ id: "u1", full_name: "One" }],
 });
 
+Deno.test("outbox export: only the owner's message and answer are projected", async () => {
+  const tables = base();
+  tables.memory_outbox = [
+    { id: "one", user_id: "u1", tenant_id: "t1", payload: { user_message: "question", assistant_answer: "answer", whatsapp_session: "secret", prior_messages: ["unreviewed"] } },
+    { id: "two", user_id: "u2", tenant_id: "t1", payload: { user_message: "foreign" } },
+  ];
+  const p = await (await call(makeFake({ userId: "u1", tables }))).json();
+  assertEq(p.memory_outbox.length, 1, "only owner rows");
+  assertEq(p.memory_outbox[0].user_message, "question", "message included");
+  assertEq(p.memory_outbox[0].assistant_answer, "answer", "answer included");
+  assert(!JSON.stringify(p.memory_outbox).includes("secret"), "channel identifier excluded");
+  assert(!JSON.stringify(p.memory_outbox).includes("unreviewed"), "other payload fields excluded");
+});
+
+Deno.test("extraction export: owner scope and payload allowlist", async () => {
+  const tables = base();
+  tables.pending_extractions = [
+    { id: "one", user_id: "u1", tenant_id: "t1", payload: { user_message: "question", assistant_message: "answer", conversation_id: "c1", secret: "private-token" } },
+    { id: "two", user_id: "u2", tenant_id: "t1", payload: { user_message: "foreign" } },
+  ];
+  const p = await (await call(makeFake({ userId: "u1", tables }))).json();
+  assertEq(p.pending_extractions.length, 1, "only owner rows");
+  assertEq(p.pending_extractions[0].user_message, "question", "message included");
+  assertEq(p.pending_extractions[0].assistant_message, "answer", "answer included");
+  assertEq(p.pending_extractions[0].conversation_id, "c1", "conversation included");
+  assert(!JSON.stringify(p.pending_extractions).includes("private-token"), "unreviewed fields excluded");
+});
+
 Deno.test("scope: identity and tenant come from the verified JWT, never the request body", async () => {
   const tables = base();
   const ids = ["canonical_memories", "canonical_memory_events", "memory_consent_receipts",
@@ -170,6 +198,8 @@ Deno.test("pagination: capped pages are fully drained and completeness is disclo
   assertEq(p.canonical_memories.length, 7, "no silent truncation at the server row cap");
   assertEq(p.section_completeness.canonical_memories, { returned: 7, total_count: 7, complete: true }, "exact count matches");
   assertEq(p.snapshot_consistent, false, "no transactional snapshot is disclosed");
+  assertEq(p.export_complete, false, "unreconciled stores must not be reported as a complete account export");
+  assert(typeof p.completeness_limitation === "string", "coverage limitation is disclosed");
 });
 
 Deno.test("completeness: unknown count is null (not 'complete'); mismatch is false; export_complete requires proof", async () => {
@@ -180,10 +210,12 @@ Deno.test("completeness: unknown count is null (not 'complete'); mismatch is fal
   const unknown = await (await call(makeFake({ userId: "u1", tables, countOverride: { canonical_memories: null } }))).json();
   assertEq(unknown.section_completeness.canonical_memories, { returned: 1, total_count: null, complete: null }, "unknown count");
   assertEq(unknown.export_complete, false, "unknown count => export_complete false");
+  assertEq(unknown.section_counts_match, false, "unknown count => section counts do not match");
 
   const mismatch = await (await call(makeFake({ userId: "u1", tables, countOverride: { guru_memories: 5 } }))).json();
   assertEq(mismatch.section_completeness.guru_memories, { returned: 1, total_count: 5, complete: false }, "count mismatch");
   assertEq(mismatch.export_complete, false, "mismatch => export_complete false");
+  assertEq(mismatch.section_counts_match, false, "mismatch => section counts do not match");
 });
 
 Deno.test("erasure race: an existing account-erasure receipt withholds the export", async () => {

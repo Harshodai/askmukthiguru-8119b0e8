@@ -115,27 +115,30 @@ def test_governed_pdf_refused_before_read_or_enqueue(monkeypatch):
     enqueue.assert_not_called()
 
 
-def test_legacy_pdf_still_enqueues(monkeypatch):
+def test_legacy_pdf_upload_fails_closed(monkeypatch):
+    """e4a3b0838: the legacy route no longer parses untrusted bytes in the API process."""
     import pypdf
 
     monkeypatch.setattr(settings, "canonical_evidence_document_intake_enabled", False)
+    monkeypatch.setattr(settings, "canonical_pdf_intake_enabled", False)
     enqueue = MagicMock()
     monkeypatch.setattr(ingest_document_task, "apply_async", enqueue)
-    page = SimpleNamespace(extract_text=lambda: "Page text")
     reader = MagicMock()
-    reader.__enter__.return_value.pages = [page]
-    monkeypatch.setattr(pypdf, "PdfReader", lambda _: reader)
+    monkeypatch.setattr(pypdf, "PdfReader", reader)
     file = SimpleNamespace(filename="test.pdf", read=AsyncMock(return_value=b"%PDF fixture"))
-    result = asyncio.run(
-        ingest.ingest_upload_endpoint.__wrapped__(
-            request=MagicMock(),
-            file=file,
-            max_accuracy=False,
-            tags="general",
-            user={"is_superuser": True},
-            container=SimpleNamespace(supabase_client=None),
-            _tenant=None,
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(
+            ingest.ingest_upload_endpoint.__wrapped__(
+                request=MagicMock(),
+                file=file,
+                max_accuracy=False,
+                tags="general",
+                user={"is_superuser": True},
+                container=SimpleNamespace(supabase_client=None),
+                _tenant=None,
+            )
         )
-    )
-    assert result.status == "processing"
-    assert enqueue.call_args.kwargs["args"][:3] == ["Page text", "upload:test.pdf", "Test"]
+    assert refused.value.status_code == 503
+    reader.assert_not_called()
+    file.read.assert_not_called()
+    enqueue.assert_not_called()

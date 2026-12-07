@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -49,7 +50,7 @@ os.environ.setdefault("RERANKER_BACKEND", "onnx_int8")
 
 from app.config import settings
 from ingest.handlers.checkpoint import IngestionCheckpoint
-from ingest.pipeline import IngestionPipeline, _okf_extract_for_video
+from ingest.pipeline import IngestionPipeline, _okf_extract_for_video, canonical_governed_video_id
 from services.embedding_service import EmbeddingService
 from services.openrouter_service import OpenRouterService
 from services.qdrant_service import QdrantService
@@ -143,11 +144,27 @@ async def bulk_ingest_async(
     batch_size: int = 25,
     dry_run: bool = False,
     max_accuracy: bool = True,
-    enable_okf: bool = True,
+    enable_okf: bool = False,
     tenant_id: Optional[str] = None,
+    corpus_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Master asynchronous bulk ingestion orchestrator."""
     resolved_tenant_id = resolve_bulk_tenant_id(tenant_id)
+    if not resolved_tenant_id:
+        raise ValueError("Explicit tenant_id is required for bulk ingestion")
+    resolved_corpus_id = (
+        corpus_id
+        if isinstance(corpus_id, str)
+        else (os.environ.get("INGEST_CORPUS_ID") or os.environ.get("DEFAULT_CORPUS_ID") or "")
+    ).strip()
+    if not resolved_corpus_id:
+        raise ValueError("Explicit corpus_id (--corpus-id or INGEST_CORPUS_ID) is required")
+    if not settings.canonical_evidence_timed_caption_intake_enabled:
+        raise ValueError("Bulk ingestion requires governed timed-caption intake")
+    if enable_okf:
+        raise ValueError("Bulk OKF extraction is unsupported in governed intake")
+    if any(not canonical_governed_video_id(src) for src in sources):
+        raise ValueError("Bulk ingestion supports only individual governed YouTube video URLs")
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
     if workers < 1:
@@ -171,6 +188,17 @@ async def bulk_ingest_async(
         return {"status": "dry_run", "total": len(sources)}
 
     checkpoint = IngestionCheckpoint(filepath=str(STATE_FILE))
+    # Lock namespace must follow the supplied tenant, never ambient task context.
+    checkpoint.tenant_id = resolved_tenant_id
+    if not checkpoint.redis_client:
+        return {
+            "status": "failed",
+            "stats": {"succeeded": 0, "skipped": 0, "failed": len(sources), "okf_queued": 0},
+            "results": [
+                {"source": src, "status": "error", "error": "lock_store_unavailable"}
+                for src in sources
+            ],
+        }
     okf_tasks: list[asyncio.Task] = []
 
     # NOTE: the Supabase-URL / EMBEDDING_BACKEND / RERANKER_BACKEND env
@@ -224,6 +252,7 @@ async def bulk_ingest_async(
         ollama_service=llm_svc,
         neo4j_driver=_neo4j_driver,
         lightrag_service=_lightrag_svc,
+        corpus_id=resolved_corpus_id,
     )
 
     # Lower RAPTOR cluster_size: default 8 skips short discourses (3-5 chunks)
@@ -255,80 +284,36 @@ async def bulk_ingest_async(
 
     semaphore = asyncio.Semaphore(workers)
     stats = {"succeeded": 0, "skipped": 0, "failed": 0, "okf_queued": 0}
+    scan_failures: list[dict[str, Any]] = []
 
-    # Discover unprocessed sources for this batch
+    # Always replay the canonical registration: only fetched content establishes its
+    # version. A URL checkpoint or an unrelated Qdrant point cannot prove freshness.
     batch_tasks_args = []
-    # Set when the batch cap cuts the source scan short — the run then only
-    # processed a prefix of the source list and must NOT report "complete".
-    truncated_scan = False
-    for idx, src in enumerate(sources, 1):
-        if checkpoint.is_processed(src):
-            # INGESTION_SAFETY Rule 3: this checkpoint's keyspace (raw source
-            # URL) is disjoint from live store state — a wiped Qdrant plus a
-            # surviving checkpoint would phantom-skip here with 0 chunks done.
-            # Cross-validate against the live store before trusting the skip.
-            # ingest_file() persists basename(file_path) as source_url, so
-            # local files must be looked up by basename, not by raw path.
-            store_key = src
-            if not (src.startswith("http://") or src.startswith("https://")):
-                store_key = os.path.basename(src)
-            try:
-                store_has_source = await asyncio.to_thread(
-                    qdrant_svc.check_source_exists, store_key
-                )
-                if not store_has_source:
-                    # check_source_exists() swallows store errors into False,
-                    # so disambiguate genuine absence from an unreachable
-                    # store: only a reachable store proves the checkpoint stale.
-                    await asyncio.to_thread(qdrant_svc.count)
-            except Exception as exc:
-                logger.warning(
-                    "  [%d/%d] ⚠ Store cross-check failed for %s (%s) — trusting checkpoint",
-                    idx,
-                    len(sources),
-                    src,
-                    exc,
-                )
-                store_has_source = True
-            if store_has_source:
-                stats["skipped"] += 1
-                logger.info(
-                    "  [%d/%d] ⏭ Skipping already processed source: %s", idx, len(sources), src
-                )
-                continue
-            logger.warning(
-                "  [%d/%d] ⚠ Checkpoint claims %s is processed but live store "
-                "has no points for it — ignoring stale checkpoint, re-ingesting",
-                idx,
-                len(sources),
-                src,
-            )
-        # production-audit finding IC-4: this outer checkpoint's keyspace (raw
-        # source URL) is disjoint from the pipeline's own internal idempotency
-        # checkpoint (content-hash keyed), so this reservation only protects
-        # against a SECOND bulk_ingest_video.py invocation racing this one on
-        # the same source URL — not a full fix for the deeper keyspace split
-        # (which would need threading a shared checkpoint instance through the
-        # pipeline, a larger refactor left out of scope here — see F-CKPT-1).
-        # F-ING-1 (fixed): released in ingest_one's `finally` below on every
-        # completion path this process lives to reach; a real kill -9 still
-        # relies on the documented TTL self-expiry (acquire_lock docstring) —
-        # no in-process code can run after the process is gone.
-        if not checkpoint.acquire_lock(src):
-            stats["skipped"] += 1
-            logger.info(
-                "  [%d/%d] ⏭ Skipping source already claimed by another run: %s",
-                idx,
-                len(sources),
-                src,
+    truncated_scan = len(sources) > batch_size
+    for idx, src in enumerate(sources[:batch_size], 1):
+        video_id = canonical_governed_video_id(src)
+        scope = json.dumps(
+            [resolved_tenant_id, resolved_corpus_id, video_id], separators=(",", ":")
+        )
+        lock_key = "bulk-governed-v1:" + hashlib.sha256(scope.encode()).hexdigest()
+        if not checkpoint.acquire_lock(lock_key):
+            stats["failed"] += 1
+            scan_failures.append(
+                {
+                    "source": src,
+                    "status": "deferred",
+                    "error": "source_claimed_or_lock_store_unavailable",
+                }
             )
             continue
-        batch_tasks_args.append((src, idx))
-        if len(batch_tasks_args) >= batch_size:
-            truncated_scan = True
-            break
+        # Dispatch only the canonical watch URL rebuilt from the validated ID: the
+        # original may carry list=/index= and the loader would fan out to the whole
+        # playlist while this run holds a single-video lease.
+        batch_tasks_args.append((f"https://www.youtube.com/watch?v={video_id}", idx, lock_key))
 
     if not batch_tasks_args:
+        if scan_failures:
+            return {"status": "failed", "stats": stats, "results": scan_failures}
         logger.info("🎉 All %d sources are already processed and checkpointed!", len(sources))
         return {"status": "complete", "stats": stats, "results": []}
 
@@ -338,7 +323,7 @@ async def bulk_ingest_async(
         len(sources),
     )
 
-    async def ingest_one(src: str, idx: int) -> dict[str, Any]:
+    async def ingest_one(src: str, idx: int, lock_key: str) -> dict[str, Any]:
         async with semaphore:
             start_t = time.time()
             logger.info("  [%d/%d] ▶ Ingesting source: %s", idx, len(sources), src)
@@ -369,7 +354,6 @@ async def bulk_ingest_async(
 
                 if status == "success":
                     stats["succeeded"] += 1
-                    await asyncio.to_thread(checkpoint.save, src)
 
                     chunks = res.get("chunks_indexed", 0)
                     summaries = res.get("summaries_created", 0)
@@ -425,9 +409,6 @@ async def bulk_ingest_async(
                         msg,
                         src,
                     )
-                    await asyncio.to_thread(
-                        checkpoint.save, src, {"status": "failed", "error": str(msg)}
-                    )
                     return {"source": src, "status": "failed", "error": msg}
 
             except Exception as e:
@@ -436,7 +417,6 @@ async def bulk_ingest_async(
                 logger.error(
                     "  [%d/%d] ❌ Error (%0.1fs): %s — %s", idx, len(sources), elapsed, e, src
                 )
-                await asyncio.to_thread(checkpoint.save, src, {"status": "error", "error": str(e)})
                 return {"source": src, "status": "error", "error": str(e)}
             finally:
                 # F-ING-1: acquire_lock() at line ~233 was never paired with a
@@ -447,13 +427,21 @@ async def bulk_ingest_async(
                 # release_lock() is itself best-effort (self-expires via TTL
                 # on failure, see its docstring), so this cannot raise past
                 # the ingest result above.
-                await asyncio.to_thread(checkpoint.release_lock, src)
+                await asyncio.to_thread(checkpoint.release_lock, lock_key)
                 import gc
 
                 gc.collect()
 
-    tasks = [ingest_one(src, idx) for src, idx in batch_tasks_args]
+    tasks = [ingest_one(src, idx, lock_key) for src, idx, lock_key in batch_tasks_args]
     results = await asyncio.gather(*tasks, return_exceptions=True)
+    for index, result in enumerate(results):
+        if isinstance(result, BaseException):
+            stats["failed"] += 1
+            results[index] = {
+                "source": batch_tasks_args[index][0],
+                "status": "error",
+                "error": "worker_failed_before_completion",
+            }
 
     if okf_tasks:
         okf_results = await asyncio.gather(*okf_tasks, return_exceptions=True)
@@ -490,7 +478,7 @@ async def bulk_ingest_async(
     return {
         "status": status,
         "stats": stats,
-        "results": results,
+        "results": scan_failures + results,
         "scheduled": len(batch_tasks_args),
         "total_sources": len(sources),
         "scan_truncated": truncated_scan,
@@ -513,12 +501,17 @@ if __name__ == "__main__":
         "--batch-size", type=int, default=25, help="Batch size before memory recycling"
     )
     parser.add_argument("--dry-run", action="store_true", help="List sources without ingesting")
-    parser.add_argument("--disable-okf", action="store_true", help="Disable OKF extraction")
+    parser.add_argument(
+        "--disable-okf", action="store_true", help="Retained for compatibility; OKF is disabled"
+    )
     parser.add_argument(
         "--tenant-id",
         type=str,
         default=None,
         help="Explicit tenant_id for governed ingestion (or set INGEST_TENANT_ID)",
+    )
+    parser.add_argument(
+        "--corpus-id", default=None, help="Explicit corpus ID (or INGEST_CORPUS_ID)"
     )
     args = parser.parse_args()
 
@@ -532,13 +525,12 @@ if __name__ == "__main__":
     if not sources:
         print("Error: Please provide --input <file_or_dir> or --url <url>")
         sys.exit(1)
+    if any(not canonical_governed_video_id(src) for src in sources):
+        print("Error: Bulk ingestion supports only individual governed YouTube video URLs")
+        sys.exit(2)
 
-    # A single bulk_ingest_async() call processes at most one batch_size worth
-    # of *unprocessed* sources — previously __main__ ran exactly one call and
-    # the call reported "complete", so a 487-source list with --batch-size 25
-    # ingested 25 sources and exited as a success. Loop until the scan comes
-    # back non-partial (all sources handled), bounded so permanently-failing
-    # sources cannot spin forever.
+    # Advance through fixed slices; replaying a URL must not cause the next
+    # round to restart at the first slice or suppress source corrections.
     if args.batch_size < 1:
         print("Error: --batch-size must be >= 1")
         sys.exit(1)
@@ -547,21 +539,28 @@ if __name__ == "__main__":
     final_status = "unknown"
     ok_total = failed_total = 0  # across rounds: a failure in round 1 must not vanish in round 2
     for _round in range(1, max_rounds + 1):
-        result = asyncio.run(
-            bulk_ingest_async(
-                sources,
-                workers=args.workers,
-                batch_size=args.batch_size,
-                dry_run=args.dry_run,
-                enable_okf=not args.disable_okf,
-                tenant_id=resolved_tenant,
+        try:
+            result = asyncio.run(
+                bulk_ingest_async(
+                    sources[(_round - 1) * args.batch_size : _round * args.batch_size],
+                    workers=args.workers,
+                    batch_size=args.batch_size,
+                    dry_run=args.dry_run,
+                    enable_okf=False,
+                    tenant_id=resolved_tenant,
+                    corpus_id=args.corpus_id,
+                )
             )
-        )
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            sys.exit(2)
         final_status = str(result.get("status", "unknown"))
         round_stats = result.get("stats", {})
         ok_total += round_stats.get("succeeded", 0)
         failed_total += round_stats.get("failed", 0)
-        if final_status != "partial":
+        if final_status not in ("complete", "dry_run"):
+            break
+        if _round * args.batch_size >= len(sources):
             break
     else:
         # Loop exhausted while still partial: the remainder genuinely was not
