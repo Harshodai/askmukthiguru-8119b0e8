@@ -306,6 +306,10 @@ def fp_write_problems(path: str, text: str) -> list[str]:
         return []
     out = []
     for i, line in enumerate(text.splitlines()):
+        # A decorator line (`@router.delete("/admin/...")`) declares an HTTP route; it can
+        # never write points, so it is not a candidate. Every other `.delete(` still is.
+        if line.lstrip().startswith("@"):
+            continue
         if FP_WRITE_CALL.search(line) and "fp-write-ok" not in line:
             out.append(
                 f"{path}:{i + 1}: write call in a file that names a first_person_* collection"

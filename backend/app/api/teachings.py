@@ -642,7 +642,7 @@ async def add_curated_teaching(
     redis_client = _get_redis()
     if redis_client is not None:
         try:
-            redis_client.delete(TIPS_CACHE_KEY)  # fp-write-ok: Redis tips-cache key / HTTP route, not a Qdrant write
+            redis_client.delete(TIPS_CACHE_KEY)  # fp-write-ok: Redis key
         except (OSError, RuntimeError, ValueError, TypeError) as exc:
             logger.warning("Tips cache delete failed: %s", exc)
 
@@ -650,7 +650,7 @@ async def add_curated_teaching(
     return new_entry
 
 
-@router.delete("/admin/teachings/curated/{item_id}")  # fp-write-ok: Redis tips-cache key / HTTP route, not a Qdrant write
+@router.delete("/admin/teachings/curated/{item_id}")
 async def delete_curated_teaching(
     item_id: str,
     user: dict = Depends(require_aal2),
@@ -669,7 +669,7 @@ async def delete_curated_teaching(
     redis_client = _get_redis()
     if redis_client is not None:
         try:
-            redis_client.delete(TIPS_CACHE_KEY)  # fp-write-ok: Redis tips-cache key / HTTP route, not a Qdrant write
+            redis_client.delete(TIPS_CACHE_KEY)  # fp-write-ok: Redis key
         except (OSError, RuntimeError, ValueError, TypeError) as exc:
             logger.warning("Tips cache delete failed: %s", exc)
 
@@ -688,7 +688,7 @@ async def regenerate_wisdom_tips(
     redis_client = _get_redis()
     if redis_client is not None:
         try:
-            redis_client.delete(TIPS_CACHE_KEY)  # fp-write-ok: Redis tips-cache key / HTTP route, not a Qdrant write
+            redis_client.delete(TIPS_CACHE_KEY)  # fp-write-ok: Redis key
         except Exception as exc:
             logger.warning("Tips cache delete failed: %s", exc)
     payload = await _generate_tips(container)

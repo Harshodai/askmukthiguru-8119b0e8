@@ -219,3 +219,13 @@ def test_fp_write_guard_flags_new_writers_and_allows_ops_build_and_tests():
         )
         == []
     )
+
+
+def test_fp_write_guard_ignores_route_decorators_but_not_writes():
+    # An HTTP DELETE route in a file that names a first_person collection is not a write.
+    code = 'COL = "first_person_v10"\n@router.delete("/admin/x/{item_id}")\nasync def f(): ...\n'
+    assert g.fp_write_problems("backend/app/api/x.py", code) == []
+    # The same file with a real delete call is still flagged.
+    assert g.fp_write_problems(
+        "backend/app/api/x.py", code + "client.delete(collection_name=COL)\n"
+    )
