@@ -18,4 +18,3 @@ CREATE POLICY "Anon read-only on ingest_jobs"
 GRANT ALL PRIVILEGES ON TABLE public.ingest_jobs TO PUBLIC, anon, authenticated, service_role;
 INSERT INTO public.ingest_jobs (source_url, status, error_message)
 VALUES ('https://private.example/source', 'failed', 'private worker traceback');
-

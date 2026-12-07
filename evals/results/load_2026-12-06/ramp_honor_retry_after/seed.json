@@ -1,1 +1,20 @@
-{"collection": "first_person_v1", "dimension": 1024, "clips": [{"evidence_id": "4634881a-7fbe-4f42-a8ab-944015d36106", "release_id": "67128457-0be9-45de-a08b-585e3027ed09", "video_id": "dQw4w9WgXcQ", "verbatim_text": "Stillness in daily meditation begins when you notice the breath and allow each thought to pass without following where it leads."}, {"evidence_id": "f84a15c2-b5a3-4d7d-9b95-52efb53df059", "release_id": "bc44e4e3-8dae-413a-bf83-a2d96a51cdd2", "video_id": "jNQXAC9IVRw", "verbatim_text": "During daily meditation you can notice the space between two breaths and return to that quiet moment whenever attention wanders."}]}
+{
+  "collection": "first_person_v1",
+  "dimension": 1024,
+  "clips": [
+    {
+      "evidence_id": "4634881a-7fbe-4f42-a8ab-944015d36106",
+      "release_id": "67128457-0be9-45de-a08b-585e3027ed09",
+      "video_id": "dQw4w9WgXcQ",
+      "text_sha256": "e06626f3f8b56587db5daa7ac21ff7911f2a61a7501f34146e09c3daf91aca0d",
+      "text_chars": 128
+    },
+    {
+      "evidence_id": "f84a15c2-b5a3-4d7d-9b95-52efb53df059",
+      "release_id": "bc44e4e3-8dae-413a-bf83-a2d96a51cdd2",
+      "video_id": "jNQXAC9IVRw",
+      "text_sha256": "d4147993851713791417522f85a41950c714383c858c087fb2c076e0c65ea5fe",
+      "text_chars": 128
+    }
+  ]
+}

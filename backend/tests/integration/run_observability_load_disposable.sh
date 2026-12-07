@@ -33,7 +33,20 @@ trap cleanup EXIT
 echo "[obs-load] stores ($project)"
 dc up -d --wait db editorial-integration-rest seeker-redis qdrant memgraph jaeger
 dc run --rm -T --no-deps --entrypoint python seeker-api \
-    /workspace/backend/tests/integration/seed_seeker_live.py seed >"$out/seed.json"
+    /workspace/backend/tests/integration/seed_seeker_live.py seed >"$out/seed.raw.json"
+# L-PUBLIC-REPO-1: results are committed; keep only a hash and length of the (synthetic)
+# seeded clip text, never the text itself.
+python3 - "$out/seed.raw.json" "$out/seed.json" <<'PY'
+import hashlib, json, sys
+d = json.load(open(sys.argv[1]))
+for c in d.get("clips", []):
+    t = c.pop("verbatim_text", None)
+    if t is not None:
+        c["text_sha256"] = hashlib.sha256(t.encode()).hexdigest()
+        c["text_chars"] = len(t)
+json.dump(d, open(sys.argv[2], "w"), indent=2)
+PY
+rm -f "$out/seed.raw.json"
 dc up -d --wait seeker-api
 
 {

@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -206,15 +207,23 @@ def _timed_burst(use_async_lane: bool, caplog) -> tuple[float, list[str]]:
 def test_c20_async_lane_does_not_starve_the_executor(harness_gates_on, caplog) -> None:
     one_request_s = 2 * LLM_DELAY_S + 2 * STORE_SLEEP_S
     async_s, slow = _timed_burst(True, caplog)
+    assert not slow, f"sync work blocked the loop: {slow[:3]}"
+    # One wave plus scheduling slack, against five waves for the thread shape.
+    assert async_s < 2.5 * one_request_s, async_s
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # The to_thread baseline is only a contrast (it shows the starvation this lane
+        # avoids). On a 2-vCPU GitHub runner it starves past the pipeline's own 120 s
+        # budget and raises TimeoutError (run 47647784000), which proves the point but
+        # fails the job. The async-lane assertions above, the property under test, still
+        # run in CI; the contrast runs everywhere else.
+        print(f"\nc{CONCURRENCY} async lane {async_s:.2f}s (thread baseline skipped in CI)")
+        return
     caplog.clear()
     thread_s, _ = _timed_burst(False, caplog)
     print(
         f"\nc{CONCURRENCY}, {EXECUTOR_THREADS} executor threads, one request "
         f"~{one_request_s:.2f}s: async lane {async_s:.2f}s, to_thread(execute) {thread_s:.2f}s"
     )
-    assert not slow, f"sync work blocked the loop: {slow[:3]}"
-    # One wave plus scheduling slack, against five waves for the thread shape.
-    assert async_s < 2.5 * one_request_s, async_s
     assert thread_s > (CONCURRENCY / EXECUTOR_THREADS - 1) * one_request_s, thread_s
 
 

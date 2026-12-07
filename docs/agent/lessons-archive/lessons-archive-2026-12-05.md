@@ -507,4 +507,3 @@ Report: `docs/analysis/ENGINEERING_READINESS_AUDIT_2026-11-13.md`.
 - **Fix:** healthcheck `timeout: 20s` (`backend/docker-compose.yml`). Deep check and autoheal unchanged. Pinned by `backend/tests/test_health_timeout_contract.py`, which fails if the timeout is not above the handler's bound.
 - **Rule:** a container healthcheck timeout must exceed every bound the probed endpoint can take. Put the number in one place and test the relation.
 - **Open:** the root cause of the long deep-check time under load is not yet measured. Sample `/api/health` latency during the next capture before calling the stall fixed.
-

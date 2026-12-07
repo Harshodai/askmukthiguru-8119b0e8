@@ -14,6 +14,17 @@ import pytest
 
 from app.config import settings
 
+
+@pytest.fixture(autouse=True)
+def _script_import_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The root bulk scripts read NEO4J_PASSWORD / REDIS_PASSWORD at import time and
+    # raise without them. Locally backend/.env supplies them; CI has no .env, so the
+    # module import failed before the behaviour under test ran. Dummy values only:
+    # every store these tests touch is a stub.
+    monkeypatch.setenv("NEO4J_PASSWORD", os.environ.get("NEO4J_PASSWORD", "test-only"))
+    monkeypatch.setenv("REDIS_PASSWORD", os.environ.get("REDIS_PASSWORD", "test-only"))
+
+
 ROOT = Path(__file__).resolve().parents[2]
 
 

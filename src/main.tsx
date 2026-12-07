@@ -17,7 +17,7 @@ initWebVitals();
 // from message channel comes from browser extensions (Grammarly, Honey, etc.).
 if (typeof window !== "undefined") {
   const handleExtensionError = (msg: string, source?: string) => {
-    const isExtension = 
+    const isExtension =
       (typeof source === "string" && source.includes("chrome-extension://")) ||
       (typeof msg === "string" && (
         msg.includes("message port closed") ||
