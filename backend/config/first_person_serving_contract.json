@@ -200,7 +200,7 @@
       "tenant_id": "oneness",
       "corpus_id": "askmukthiguru",
       "frozen_legacy_pnk_only": true,
-      "collection_digest": "f8b2d7a941e0c5e2b7a98d4e1f0c3b6a9d2e5f8a1b4c7d0e3f6a9b2c5d8e1f4a",
+      "collection_digest": "24d38e169a02230a8dd3b81de7d82ce121f185c1b39e095b62e8a5e240a26e56",
       "corpus_version": "fp-context-transcript-v1",
       "embedding_model": "BAAI/bge-m3",
       "embedding_dimension": 1024,
