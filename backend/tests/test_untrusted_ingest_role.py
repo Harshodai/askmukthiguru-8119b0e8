@@ -75,7 +75,7 @@ def test_compose_untrusted_worker_has_no_direct_route():
     assert "ports" not in worker
     assert "--queues=ingest_untrusted" in " ".join(worker["command"].split())
     assert "ingestion-untrusted" in worker["profiles"]
-    assert worker["env_file"][-1] == "../infrastructure/egress-gateway/ingest-untrusted.env"
+    assert worker["env_file"][-1] == "../infrastructure/egress-gateway/ingest-untrusted-role.conf"
     assert not any(
         entry.split("=", 1)[0] in {"EGRESS_ROLE", "EGRESS_GATEWAY_URL"}
         for entry in worker["environment"]

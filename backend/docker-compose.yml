@@ -605,7 +605,7 @@ services:
       - path: ../.env
         required: false
       # Role marker last, so a stray .env value can never override the egress role/gateway.
-      - ../infrastructure/egress-gateway/ingest-untrusted.env
+      - ../infrastructure/egress-gateway/ingest-untrusted-role.conf
     environment: *backend-env
     command: >
       celery -A celery_config worker
