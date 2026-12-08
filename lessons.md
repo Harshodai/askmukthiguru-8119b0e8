@@ -1,5 +1,12 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 8, 2026 — durable ledger migration
+
+### L-READ-LEGACY-STATE-BEFORE-IMPORTING-INTO-APPEND-ONLY-1. Read the legacy data before you copy it into an append-only store.
+- **What:** the alias rollback ledger moved from `~/mukthiguru_attribution_data/qdrant_alias_ledger.json` to the append-only Supabase table `governance_audit_ledger`, and the handoff said to import the old file. Reading it showed all 29 entries were test residue (`brand_new_alias`->`col_new`, `spiritual_wisdom_v1`->`v2`, written every few minutes on 2026-09-25/26) from tests that used the real default path. Neither alias exists; the only live alias, `first_person`, had no entry at all. Importing would have put fake history into a table nobody can edit or delete from, and a rollback is bound to the latest entry.
+- **Fix:** did not import. Register and closure table now record the decision; handoff `docs/handoffs/HANDOFF_2026_12_08_ALIAS_LEDGER.md`. The default path is gone: tests use a fake ledger client, and under pytest `default_client()` raises instead of writing.
+- **Rule:** before any one-off import into an append-only or audit table, read the source and check each subject against live state (here Qdrant `/aliases`). A default path that tests can reach is production data pollution waiting to happen: make stores explicit and fail closed in tests.
+
 ## Dec 7, 2026 — release artifact pins
 
 ### L-TRANSITIVE-ARTIFACT-PINS-CHANGE-TOGETHER-1. When a pinned artifact changes, update every current manifest that authenticates it in the same reviewed change.
