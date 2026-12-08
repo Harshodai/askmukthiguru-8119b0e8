@@ -202,3 +202,36 @@ The snapshot blocker remains open and honestly represented. The export still per
 Fresh current-head local evidence supersedes the older counts for the tested areas: privacy/erasure/evaluation/reliability/withdrawal tests passed 256 with 1 skip; the canonical/evidence matrix passed 168 with 4 skips. Disposable PostgreSQL account-erasure race passed, disposable multi-store erasure/restore replay passed, and the disposable Redis/Qdrant/PostgREST/Memgraph outage matrix passed 5/5. Ruff and virtualenv compileall passed on inspected paths.
 
 These results close only the corresponding local/disposable evidence gaps. They do not close the database snapshot blocker, because the Edge handler still performs independent reads; they do not create hosted Supabase proof, exact-candidate Qdrant fingerprint evidence, human-review decisions, production SLO evidence, or privacy/legal sign-off. The lanes remain `PARTIAL`.
+
+## 26.8 — Five-lane audit pass (2026-12-08, HEAD `d1c6997f8`, Claude)
+
+Read-only Sonnet auditors, one per lane, each told to skip ingestion-lifecycle, graph-ontology and runtime-serving. Editorial-media and egress-workers are new lanes; canonical, privacy and evaluation add findings not in 26.5. All five are `PARTIAL`. Every prior checkpoint number (SHAs `e5057fe66`, `663559dc7`, `ca44bc8b4`, `b7fe631ab`) is historical; nothing here closes a row.
+
+### P1 findings
+
+| Lane | Finding | Where | State |
+| --- | --- | --- | --- |
+| canonical-evidence | Assistant corpus overrode the user/TenantContext corpus with no conflict check | `first_person_bridge.py:1111`, `cache_stage.py:151-156` | **Fixed** in the next commit: coordinator refuses a conflicting assistant like an unresolved one; scope applies only when `assistant_authorized is True`. `tests/test_assistant_corpus_conflict_20261208.py` (8), related suites 157 + 145 passed |
+| canonical-evidence | Missing `assistant_authorized` read as authorized | `context.py:77`, `first_person_bridge.py:1067`, `cache_stage.py:151` | Only the coordinator builds `PipelineContext` and it sets the flag, so not live. Hardened with the same commit (scope readers default to False). Dataclass default left `True` because the bridge refuses on `is False`; changing it needs a broader pass |
+| privacy-erasure | Account deletion misses the three `*_tenant_backfill_archive_20261119` tables (memory text, summaries, 1024-d embeddings, keyed by `user_id`, no FK) | `20261119120000_backfill_legacy_memory_tenant_to_oneness.sql:14-58`; `delete-my-account/handler.ts:5-42, 281-326` | Open. Purge or drop (owner retention decision), plus a guard test diffing every `user_id` table against the delete list |
+| evaluation-reliability | Backend suite is the only full backend gate and has not passed on any head since `24738532b` | `lint-test.yml:97-185` | In progress: `d1c6997f8` adds `timeout-minutes: 60` and `--timeout=300`. Branch-protection required checks not verified |
+| evaluation-reliability | No PR-triggered security, dependency, eval, SLO or load gate: CodeQL, security-audit, dependency-check, eval-gate, golden25 and others are `workflow_dispatch`/schedule only | `.github/workflows/*` | Owner decision: restore `pull_request` for the cheap guards or record them as manual release gates with a dated run per candidate SHA |
+| egress-workers | No hosted egress enforcement; Railway cannot deny direct egress | `.railway/railway.ts:239`; `docker-compose.yml:557-623` | Open. Hosted untrusted ingestion must stay refused until a Railway boundary is built and drilled |
+| egress-workers | Attestation probes only four canaries; a partial route passes | `services/egress_attestation.py:123-131` | Open. Add internal-service, high-port and second public-IP canaries; re-attest at task start |
+| egress-workers | Direct-fetch fallback when egress env is unset (fail-open on missing config) | `services/youtube_availability.py:136-139, 176, 226-228`; `services/ocr_service.py:244-251` | Open. Fail closed when the egress role is unset in hosted environments |
+
+### P2/P3 (short)
+
+- canonical: no real Redis/Postgres proof of cache withdrawal in strict mode; concurrent lease vs supersede untested on real Postgres; no single-sequence replay to Memgraph; withdrawal-during-rail proven only for the breathing route, not chat/stream.
+- privacy: governance ledger is append-only and accepts free-text `reason` (undeletable personal data risk; needs a payload allowlist and retention note); export pagination is not snapshot-consistent (draft RPC `docs/handoffs/PR133_EXPORT_SNAPSHOT_RPC_DRAFT_2026-12-08.sql` not applied; handler honestly reports `false`); `telemetry_events` keeps `session_id`/`tags` after `user_id` is nulled; follow-up deletion swallows missing-table errors and contradicts its migration comment; deletion is not transactional.
+- evaluation: several jobs lack `timeout-minutes` (frontend, release-invariants, pre-commit, CodeQL, dependency-check and others; add a `lesson_guards` check); no CI runs `promtool`; load/SLO evidence is local fixture data; ablation packet lacks a corpus-level fingerprint; release corpus still has 273 lineage failures and 68 undecided rights rows.
+- egress: unproxied aiohttp search session follows redirects (`web_search_service.py:453-456`); host-side yt-dlp with browser cookies (`cookie_helper.py:97-140`) must be unreachable in hosted roles; attestation cached by TTL.
+- editorial-media: `runResearch` does not abort its predecessor and shares one `loading` flag (`EditorialWorkbenchPage.tsx:247-282`); intermittent 5 s excerpt failure in `tests/e2e/editorial-live-worker.spec.ts` undiagnosed; `check_wav` does not verify the data chunk (`infrastructure/media-sandbox/supervisor.py:196-209`); fake-sandbox test threads loop without a deadline; hosted, device, microphone and approved-corpus rows have no evidence.
+
+### CI hang suspects ruled out locally
+
+Media and PDF sandbox tests (5 files, 0.2-2.0 s each), `test_egress_gateway_client.py` (38 passed, 8.5 s; has unbounded `await entered.wait()`/`r.read()` worth wrapping) and `test_first_person_egress_readiness_20261205.py` (3 passed). Graph warm-up thread is daemon with a 300 s bounded atexit join since 2026-10-11, so not a new hang source. The hang is unnamed until the `d1c6997f8` CI run reports.
+
+### Fresh checks run by the auditors (local, fixture-backed)
+
+`test_fp_canonical_adapter_e2e_20261207.py`, `test_breath_teaching_grounding.py`, `test_evidence_supersede_admin_route.py`: 31 passed. `test_governed_retrieval_evaluation.py`, `test_retrieval_review_packet.py`: 33 passed. Five media/PDF sandbox files: 59 passed. `EditorialWorkbenchPage.test.tsx`: 17 passed. Egress files: 41 passed. No Docker, hosted, CI or human evidence was produced.
