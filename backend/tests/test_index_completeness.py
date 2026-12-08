@@ -191,9 +191,13 @@ def test_containment_keeps_verified_child_under_unverified_parent():
 
 
 def test_extended_orphan_opener_yes_comma_extends_back():
-    text = "Are you seeking freedom from suffering? Yes, this practice brings freedom."
+    text = (
+        "Are you seeking freedom from suffering? "
+        "Yes, this daily practice of quiet awareness brings lasting freedom "
+        "from inner conflict and restless sorrow."
+    )
     words = _words(text)
-    clip = _clip(words, 6, len(words))  # "Yes, this practice brings freedom."
+    clip = _clip(words, 6, len(words))  # "Yes, this daily practice..."
     out, reason = bfpi.complete_clip(clip, words, None)
     assert reason is None and out["thought_extended"] is True
     assert out["verbatim_text"] == text
