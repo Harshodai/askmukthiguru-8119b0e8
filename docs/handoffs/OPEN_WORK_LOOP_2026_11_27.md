@@ -2,6 +2,7 @@
 
 Goal (owner): Railway healthy and cheap, many concurrent users served, nothing pending, everything documented.
 Tests: read `docs/agent/KNOWN_TEST_FAILURES_AND_RUNNING_TESTS.md` before running or fixing any test.
+Latest (2026-12-08): PR #133 state, prod migrations and the open list are in `docs/handoffs/HANDOFF_2026_12_08_PR133_SESSION.md`; read it before this table, which predates it.
 Rule: a row closes only with evidence you ran. Every agent change gets an independent review before it ships. Agents cannot push (the owner pushes); never raise a guard baseline or the exception ceiling (759) without the owner. Scope (owner, 2026-11-27): never edit the `codex/evidence-platform-integration` checkout; work in a worktree on its own branch.
 
 ## State: the 2026-11-27 Railway review is MERGED and DEPLOYED
