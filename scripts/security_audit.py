@@ -343,18 +343,31 @@ def check_secrets():
         record("Secrets", ".gitignore exists", "FAIL", "No .gitignore found")
 
     # .env committed to git history
+    # Only real dotenv files (.env, .env.local, backend/.env.production, ...) count; the old
+    # `*.env` pattern flagged the non-secret role marker infrastructure/egress-gateway/
+    # ingest-untrusted.env (EGRESS_ROLE + gateway URL only), a false critical (2026-12-08).
+    # .env.example templates are meant to be committed.
     result = subprocess.run(
-        ["git", "log", "--all", "--full-history", "--", "*.env", ".env", "**/.env"],
+        ["git", "log", "--all", "--full-history", "--name-only", "--format="],
         cwd=ROOT,
         capture_output=True,
         text=True,
     )
-    if result.stdout.strip():
+    dotenv = re.compile(r"(^|/)\.env(\.[^/]+)?$")
+    leaked = sorted(
+        {
+            path
+            for path in result.stdout.splitlines()
+            if dotenv.search(path) and not path.endswith(".env.example")
+        }
+    )
+    if result.returncode != 0 or leaked:
         record(
             "Secrets",
             ".env never committed to git",
             "FAIL",
-            ".env appears in git history — keys may be exposed",
+            ".env appears in git history — keys may be exposed: "
+            + (", ".join(leaked) if leaked else f"git log failed (rc={result.returncode})"),
             "Run: git filter-repo --path .env --invert-paths (then force-push)",
         )
     else:

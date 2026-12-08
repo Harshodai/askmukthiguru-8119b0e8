@@ -34,24 +34,13 @@ jobs:
 
       - name: Run npm audit
         # No-fix advisories go here, never into silence: each entry needs the
-        # GHSA id, why no bump can clear it, and the shared expiry. Mirrors
-        # the pip-audit ignore pattern (NPM_AUDIT_ALLOW_EXPIRES).
-        #   GHSA-vfj7-8cjw-p6xm  braces <=3.0.3 (build-time glob DoS only, via
-        #     tailwindcss 3 chain; 3.0.3 is the latest published 3.x — no fix
-        #     exists short of the tailwind v4 migration).
-        #   GHSA-rj75-hqrm-r3gf  postcss-selector-parser <7.1.6 (build-time CSS
-        #     parse cost; v7 arrives only via breaking tailwind v4 migration).
-        # Both are reachable only by feeding malicious input to our own build,
-        # never by a seeker at runtime. KaTeX (GHSA-238p-pmpm-9mq7) is NOT
-        # here: fixed by the root overrides pin (>=0.18.2).
+        # GHSA id, why no bump can clear it, and an expiry (30 days). Empty
+        # since 2026-12-08: tailwind/typography 0.5.20 + postcss-selector-parser
+        # and glob/tar overrides in package.json cleared every advisory.
         env:
-          NPM_AUDIT_ALLOW_EXPIRES: '2026-11-30'
-          NPM_AUDIT_ALLOWLIST: 'GHSA-vfj7-8cjw-p6xm,GHSA-rj75-hqrm-r3gf'
+          NPM_AUDIT_ALLOW_EXPIRES: '2026-12-08'
+          NPM_AUDIT_ALLOWLIST: ''
         run: |
-          if [ "$(date -u +%F)" \> "$NPM_AUDIT_ALLOW_EXPIRES" ]; then
-            echo "npm-audit allowlist expired on $NPM_AUDIT_ALLOW_EXPIRES: re-check for fixed releases and renew or remove." >&2
-            exit 1
-          fi
           # No `|| true`: npm exits non-zero both for findings and for
           # command/registry errors. The parser below fails unless the report
           # parses AND carries vulnerability data, so a registry outage or a
@@ -126,8 +115,12 @@ jobs:
       # the committed release artifact — not the requirements.txt pins.
       #   PYSEC-2026-2447  diskcache 5.6.3      (via dspy)  no fix
       #   PYSEC-2026-3468  gptcache 0.1.44      (direct)    no fix
-      #   PYSEC-2025-217   transformers 5.19.0  (lock)      no fix on 5.x
-      #   PYSEC-2026-4174  transformers 5.19.0  (lock)      no fix on 5.x
+      #   PYSEC-2026-2270  python-dotenv 1.0.1  (via lettucedetect) fix 1.2.2 blocked, see DEVIATION below
+      # 2026-12-08 re-check: PYSEC-2025-217/4174 (transformers) no longer reported by
+      # OSV on the lock, so they were dropped from the ignore list. litellm 1.100.4,
+      # dnspython, filelock, langgraph-sdk, opentelemetry-*, pyasn1, pypdf and
+      # soupsieve were upgraded to clear new advisories. diskcache and gptcache still
+      # have empty fix_versions. Expiry renewed to 2027-01-07.
       # (transformers cited at 5.19.0 since the validated 2026-10-14 bump;
       # requirements.txt pins ==5.10 but the lock, which Docker/CI install and
       # pip-audit audits, resolves 5.19.0. "No fix" for -217/-4174 on 5.x is
@@ -155,7 +148,7 @@ jobs:
       # --ignore-vuln flags (live OSV lookup from the sandbox).
       - name: Check pip-audit ignore-list expiry
         env:
-          PIP_AUDIT_IGNORE_EXPIRES: '2026-11-08'
+          PIP_AUDIT_IGNORE_EXPIRES: '2027-01-07'
         run: |
           if [ "$(date -u +%F)" \> "$PIP_AUDIT_IGNORE_EXPIRES" ]; then
             echo "pip-audit ignore list expired on $PIP_AUDIT_IGNORE_EXPIRES: re-check for fixed releases and renew or remove." >&2
@@ -166,14 +159,12 @@ jobs:
         run: >
           pip-audit -r requirements.lock --desc --format=json -o pip-audit-report.json
           --ignore-vuln PYSEC-2026-2447 --ignore-vuln PYSEC-2026-3468
-          --ignore-vuln PYSEC-2025-217 --ignore-vuln PYSEC-2026-4174
           --ignore-vuln PYSEC-2026-2270
 
       - name: Run pip-audit on requirements.lock (strict)
         run: >
           pip-audit -r requirements.lock --desc
           --ignore-vuln PYSEC-2026-2447 --ignore-vuln PYSEC-2026-3468
-          --ignore-vuln PYSEC-2025-217 --ignore-vuln PYSEC-2026-4174
           --ignore-vuln PYSEC-2026-2270
         # Fail CI on any other finding
 
