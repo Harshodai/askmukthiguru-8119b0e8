@@ -96,12 +96,12 @@ def test_bot_pr_with_only_ordinary_files_passes():
     assert _run(["src/pages/Index.tsx"], BOT, "").returncode == 0
 
 
-def test_workflow_is_manual_only_runs_the_guards_and_never_merges():
-    # Owner decision 2026-11-12: no paid GitHub Actions, so no pull_request trigger.
+def test_workflow_runs_on_pr_runs_the_guards_and_never_merges():
+    # Owner decision 2026-12-08: cheap security guards run on every PR (reverses 2026-11-12).
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     on = data.get("on") or data.get(True)
     assert "workflow_dispatch" in on
-    assert "pull_request" not in on
+    assert "pull_request" in on
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "scripts/guards/lovable_pr_paths.py" in text
     assert "scripts/guards/lesson_guards.py" in text

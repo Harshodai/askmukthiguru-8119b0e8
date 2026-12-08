@@ -254,3 +254,15 @@ def test_root_allowlist_covers_every_tracked_path():
     ).stdout.splitlines()
     assert tracked, "git ls-files returned nothing"
     assert [p for p in tracked if g.root_layout_problem(p)] == []
+
+
+def test_workflow_job_without_timeout_is_caught(tmp_path):
+    (tmp_path / "a.yml").write_text(
+        "on: push\njobs:\n  ok:\n    runs-on: x\n    timeout-minutes: 5\n  bad:\n    runs-on: x\n"
+    )
+    problems = g.workflow_timeout_problems(tmp_path)
+    assert len(problems) == 1 and "`bad`" in problems[0]
+
+
+def test_repo_workflows_all_have_timeouts():
+    assert g.workflow_timeout_problems() == []

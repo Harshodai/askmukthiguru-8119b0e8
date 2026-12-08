@@ -4,6 +4,7 @@
   publication FILES...  L-PUBLIC-REPO-1   block NEW clip-text/audio/dump files in the public repo
   claims FILES...       L-GO-NEEDS-COMMAND-1 / L-PRELAUNCH-SKIP-1  block unqualified "ready/GO/green" in added doc lines
   fp-writes FILES...    block point writes in files that name a first_person_* collection
+  workflow-timeouts     every job in .github/workflows/*.yml must set timeout-minutes (hung job = 360 min of runner)
   root-layout FILES...  Clean Root Policy: a root file or top-level dir must be in root_allowlist.txt
 
 Run by pre-commit (local hooks) and by the CI pre-commit step, so --no-verify does not bypass them.
@@ -342,12 +343,31 @@ def root_layout_problem(path: str) -> str | None:
     )
 
 
+# --- workflow timeout guard -------------------------------------------------------
+# GitHub's default job timeout is 360 minutes; a hung job holds a runner for 6 hours.
+def workflow_timeout_problems(wf_dir: Path | None = None) -> list[str]:
+    import yaml  # PyYAML is a pre-commit/CI dependency already
+
+    out = []
+    wf = wf_dir or ROOT / ".github/workflows"
+    # GitHub accepts both extensions; a .yaml workflow must not escape the guard.
+    for f in sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]):
+        for name, job in (yaml.safe_load(f.read_text(encoding="utf-8")).get("jobs") or {}).items():
+            # a reusable-workflow call (`uses:`) cannot carry timeout-minutes
+            if "uses" not in job and "timeout-minutes" not in job:
+                out.append(f"{f.name}: job `{name}` has no timeout-minutes")
+    return out
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[1] not in {"publication", "claims", "fp-writes", "root-layout"}:
+    if len(argv) < 2 or argv[1] not in {"publication", "claims", "fp-writes", "root-layout", "workflow-timeouts"}:
         print(__doc__)
         return 2
     mode, files = argv[1], argv[2:]
     problems: list[str] = []
+    if mode == "workflow-timeouts":
+        files = []
+        problems = workflow_timeout_problems()
     for f in files:
         if mode == "fp-writes":
             try:

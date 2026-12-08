@@ -23,6 +23,7 @@ jobs:
   rls:
     name: Cross-User Staging RLS Policy Verification
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: staging
     env:
       STAGING_ENVIRONMENT: staging

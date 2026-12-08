@@ -5,6 +5,8 @@
 name: Migration Revert Block Check
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -15,6 +17,7 @@ jobs:
   check-revert-blocks:
     name: Verify rollback contract (no automatic down migration)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:

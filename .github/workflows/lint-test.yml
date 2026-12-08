@@ -22,6 +22,7 @@ jobs:
   frontend-lint-test:
     name: Frontend Lint & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: .
@@ -173,9 +174,20 @@ jobs:
           for ((offset=0; offset<${#files[@]}; offset+=50)); do
             echo "::group::Backend test batch $((offset/50+1))"
             # --timeout fails one hung test (named in the log) instead of stalling the job.
-            pytest "${files[@]:offset:50}" -q --tb=short -o faulthandler_timeout=300 --timeout=300 --durations=10 \
+            # `timeout -s ABRT` bounds the whole batch too: a hang outside a test (collection,
+            # session fixture, interpreter exit) is not caught by --timeout. SIGABRT makes
+            # pytest's faulthandler print every thread's stack, and the step then FAILS instead
+            # of being cancelled at the job limit, which keeps no log (2026-12-08).
+            rc=0
+            timeout -s ABRT -k 30 600 pytest "${files[@]:offset:50}" -q --tb=short -o faulthandler_timeout=300 --timeout=300 --durations=10 \
               --cov=app --cov=rag --cov=domain --cov=services --cov=routers \
-              --cov=ingest --cov=schemas --cov=tasks --cov-report= --cov-fail-under=0 --cov-append || status=1
+              --cov=ingest --cov=schemas --cov=tasks --cov-report= --cov-fail-under=0 --cov-append || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              status=1
+              if [ "$rc" -ge 124 ]; then
+                echo "::error::Backend test batch $((offset/50+1)) exceeded 600 s (rc=$rc): ${files[*]:offset:50}"
+              fi
+            fi
             echo '::endgroup::'
           done
           coverage report || status=1
@@ -234,6 +246,7 @@ jobs:
   release-invariants:
     name: release-invariants
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
@@ -264,6 +277,7 @@ jobs:
   pre-commit-check:
     name: Validate Pre-commit Hooks
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v6
@@ -289,6 +303,9 @@ jobs:
 
       - name: Install pre-commit
         run: pip install pre-commit
+
+      - name: Every workflow job sets timeout-minutes
+        run: pip install pyyaml && python3 scripts/guards/lesson_guards.py workflow-timeouts
 
       - name: INV-6 — no PII dumps in working tree (CRIT-6)
         # Belt-and-suspenders alongside the pre-commit local hook: even if a
@@ -333,3 +350,17 @@ jobs:
           fi
           printf 'Validating %d changed file(s)\n' "${#files[@]}"
           pre-commit run --files "${files[@]}" --show-diff-on-failure
+
+  # SLO alert rules evaluated by the real Prometheus engine (the pytest next to the
+  # rules is a static check only). Image pinned to the version backend/docker-compose.yml runs.
+  promtool-slo-rules:
+    name: promtool test SLO rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: promtool test rules
+        run: >
+          docker run --rm -v "$PWD/infrastructure/prometheus:/w" -w /w
+          --entrypoint promtool prom/prometheus:v2.51.0
+          test rules slo-alerts.test.yml
