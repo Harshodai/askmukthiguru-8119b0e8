@@ -148,7 +148,8 @@ def _cache_scope_from_ctx(ctx: PipelineContext) -> tuple[str | None, str | None]
     )
     corpus_id: str | None = None
     assistant_scope = getattr(ctx, "assistant_scope", None)
-    if assistant_scope is not None and getattr(ctx, "assistant_authorized", True):
+    # Only an explicitly authorized assistant scope applies; a missing flag is not consent.
+    if assistant_scope is not None and getattr(ctx, "assistant_authorized", False) is True:
         raw_scope_corpus = getattr(assistant_scope, "corpus_id", None)
         if isinstance(raw_scope_corpus, str) and raw_scope_corpus.strip():
             corpus_id = raw_scope_corpus.strip()

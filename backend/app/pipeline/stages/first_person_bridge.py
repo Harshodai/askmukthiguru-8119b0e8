@@ -1103,7 +1103,8 @@ def _resolve_bridge_scope(ctx: PipelineContext) -> tuple[str, str]:
 
     assistant_scope = getattr(ctx, "assistant_scope", None)
     scope_corpus: str | None = None
-    if assistant_scope is not None:
+    # Only an explicitly authorized assistant scope applies; a missing flag is not consent.
+    if assistant_scope is not None and getattr(ctx, "assistant_authorized", False) is True:
         raw_sc = getattr(assistant_scope, "corpus_id", None)
         if isinstance(raw_sc, str) and raw_sc.strip():
             scope_corpus = raw_sc.strip()
