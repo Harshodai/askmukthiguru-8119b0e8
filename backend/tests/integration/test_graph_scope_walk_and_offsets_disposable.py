@@ -120,6 +120,8 @@ def test_teaching_unit_offsets_equal_canonical_span(graph):
             corpus_version="c",
             rights_status="licensed",
             schema_version="tu_graph_v1",
+            tenant_id="a",
+            corpus_id="one",
             **params,
         ).consume()
         n = s.run("MATCH (n:TUTeachingUnit {span_id:'tu1'}) RETURN n").single()["n"]
