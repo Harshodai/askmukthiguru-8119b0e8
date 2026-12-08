@@ -17,6 +17,8 @@ export type DeleteTable =
   | 'push_devices'
   | 'chat_sessions'
   | 'chat_queries'
+  // Per-user LLM usage metering; user_id is text with no FK, so nothing else erases it.
+  | 'token_usage'
   | 'user_retention_cards'
   | 'user_streaks'
   | 'retention_events'
@@ -330,6 +332,7 @@ export async function deleteMyAccount(
       'push_devices',
       'chat_sessions',
       'chat_queries',
+      'token_usage',
       'user_retention_cards',
       'user_streaks',
       'retention_events',
