@@ -114,3 +114,11 @@ Prior checkpoint evidence that references `e5057fe6636c0c5d4dcf692bf3791540c6874
 4. Run the exact-candidate canonical delivery/withdrawal race and full cross-store privacy erasure drill.
 5. Generate a fresh governed-retrieval collection fingerprint, complete approved human review packets, and run the relevant CI/disposable reliability gates.
 6. Only after those results are reviewed should an authorized user request a commit and, separately, any push or release action.
+
+## Current implementation amendment — 2026-12-08
+
+The report above records the pre-implementation state. Since the audit-report commit, the Edge export has been updated locally to conditionally integrate the existing owner-authenticated Second Brain export at `/api/brain/export`. It now reports `vault_export_status`, `vault_export_complete`, and `second_brain_vault`, forwards only the caller authorization and optional request-scoped unlock header, rejects redirects/unsafe endpoint schemes, times out, and withholds payloads containing server or wrapped key material. The prior unconditional vault omission is therefore addressed in code, subject to deployment configuration and hosted verification.
+
+The focused Deno privacy contract suite now passes 14/14, including complete vault inclusion, locked-vault fail-closed behavior, and key-material non-leakage. `git diff --check` also passes. The database snapshot blocker is not closed: the export still uses independent PostgREST reads and truthfully retains `snapshot_consistent: false` and `export_complete: false`. No hosted Edge invocation, security-definer snapshot RPC, immutable export job, or cross-store erasure drill was performed. The privacy lane remains `PARTIAL` and PR #133 is not release-ready.
+
+Current worktree intent is unchanged: do not stage `backend/tests/integration/test_graph_scope_walk_and_offsets_disposable.py`. The privacy implementation, updated handoff, updated status report, and plan are separate working-tree changes awaiting explicit authorization for a separate implementation commit.

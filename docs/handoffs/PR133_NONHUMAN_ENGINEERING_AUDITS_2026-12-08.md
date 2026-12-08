@@ -188,3 +188,11 @@ The following are fresh, bounded, non-hosted audits for the three remaining non-
 ```
 
 **Combined disposition:** all three remaining lanes were audited without duplicating the five completed groups. The fresh local evidence is strong for the inspected contracts and focused tests, but the three lanes remain `PARTIAL`; this append does not close PR rows, authorize release, certify privacy/legal compliance, or establish hosted/production readiness.
+
+## 26.6 — Privacy export implementation follow-up (2026-12-08)
+
+The missing-vault portion of the privacy blocker has been addressed locally without weakening the encryption boundary. `supabase/functions/export-my-data/handler.ts` now optionally calls the existing owner-authenticated `/api/brain/export` endpoint through `SECOND_BRAIN_EXPORT_URL` (or an injected test dependency), forwards only the caller authorization and optional request-scoped unlock header, rejects redirects and unsafe endpoint schemes, times out, and fails closed if the returned JSON contains `wrapped_dek`, `dek_wrapped`, or `kek`. The response exposes `vault_export_status`, `vault_export_complete`, and `second_brain_vault`; locked, unavailable, and unconfigured vaults return no readable vault content. The previous unconditional omission entry for the vault was removed because the section is now conditionally integrated.
+
+Fixture-backed coverage was added for complete vault inclusion, locked-vault handling, and key-material non-leakage. The focused Edge privacy suite passed 14/14 tests, and `git diff --check` passed. This is local contract evidence only; no hosted Edge invocation or backend deployment was performed.
+
+The snapshot blocker remains open and honestly represented. The export still performs independent PostgREST reads and therefore retains `snapshot_consistent: false`, `export_complete: false`, and the non-snapshot limitation text. No transaction claim was invented. Closing that blocker requires a real security-definer snapshot RPC or immutable owner-scoped export job, followed by disposable and hosted transaction/race evidence. The privacy lane remains `PARTIAL`, and the pre-existing graph-scope test modification remains unstaged.

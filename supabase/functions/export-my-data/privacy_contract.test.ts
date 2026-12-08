@@ -26,6 +26,7 @@ interface Fixture {
   countOverride?: Record<string, number | null>; // null = no count returned
   onRange?: (table: string, tables: Record<string, Row[]>) => void;
   userGoneAfterCalls?: number; // getUser() stops resolving after N calls
+  vaultResponse?: { status: number; body: unknown };
 }
 
 function makeFake(fx: Fixture) {
@@ -89,12 +90,16 @@ function makeFake(fx: Fixture) {
   };
   return {
     createClient: (() => client) as unknown as typeof createClient,
+    fetch: (() => Promise.resolve(new Response(JSON.stringify(fx.vaultResponse?.body ?? {}), {
+      status: fx.vaultResponse?.status ?? 404,
+      headers: { "Content-Type": "application/json" },
+    }))) as unknown as typeof fetch,
     filters,
     getUserCalls: () => getUserCalls,
   };
 }
 
-function call(fake: ReturnType<typeof makeFake>, init: RequestInit = {}) {
+function call(fake: ReturnType<typeof makeFake>, init: RequestInit = {}, vault = false) {
   return exportMyData(
     new Request("https://edge.test/export-my-data", {
       method: "POST",
@@ -106,12 +111,48 @@ function call(fake: ReturnType<typeof makeFake>, init: RequestInit = {}) {
       serviceRoleKey: "svc",
       supabaseUrl: "https://supabase.test",
       supabaseAnonKey: "anon",
+      ...(vault ? { vaultExportUrl: "https://backend.test/api/brain/export", fetch: fake.fetch } : {}),
     },
   );
 }
 
 const base = (): Record<string, Row[]> => ({
   profiles: [{ id: "u1", full_name: "One" }],
+});
+
+Deno.test("vault export: owner-unlocked backend payload is included without key material", async () => {
+  const fake = makeFake({
+    userId: "u1",
+    tables: base(),
+    vaultResponse: {
+      status: 200,
+      body: { nodes: [{ id: "n1", text: "private teaching" }], edges: [], export_complete: true },
+    },
+  });
+  const p = await (await call(fake, {}, true)).json();
+  assertEq(p.vault_export_status, "included", "vault status");
+  assertEq(p.vault_export_complete, true, "vault completeness");
+  assertEq(p.second_brain_vault.nodes[0].text, "private teaching", "vault node included");
+  assert(!JSON.stringify(p).includes("wrapped_dek"), "wrapped key material excluded");
+});
+
+Deno.test("vault export: locked backend is explicit and fails closed", async () => {
+  const fake = makeFake({ userId: "u1", tables: base(), vaultResponse: { status: 403, body: { error: "vault_locked" } } });
+  const p = await (await call(fake, {}, true)).json();
+  assertEq(p.vault_export_status, "locked", "locked vault status");
+  assertEq(p.second_brain_vault, null, "locked vault has no readable data");
+  assertEq(p.vault_export_complete, false, "locked vault is incomplete");
+});
+
+Deno.test("vault export: forbidden key fields invalidate the response", async () => {
+  const fake = makeFake({
+    userId: "u1",
+    tables: base(),
+    vaultResponse: { status: 200, body: { nodes: [], wrapped_dek: "must-not-escape" } },
+  });
+  const p = await (await call(fake, {}, true)).json();
+  assertEq(p.vault_export_status, "unavailable", "unsafe vault status");
+  assertEq(p.second_brain_vault, null, "unsafe vault is withheld");
 });
 
 Deno.test("outbox export: only the owner's message and answer are projected", async () => {

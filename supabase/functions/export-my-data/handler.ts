@@ -11,7 +11,6 @@ const NOT_EXPORTED_SECTIONS = [
   { section: "chat_response_internal_scoring", reason: "Only caller-linked response text, citations, and timestamps are exported; internal evaluator scores, flags, confidence, and reasoning are excluded." },
   { section: "memory_outbox_other_payload_fields", reason: "Only message and answer text are included; other queue payload fields and worker state are excluded." },
   { section: "pending_extractions_other_payload_fields", reason: "Only message and answer text and their conversation reference are included; other extraction payload fields and worker state are excluded." },
-  { section: "second_brain_vault", reason: "Encrypted personal vault nodes and relationships are not included in this export." },
   { section: "whatsapp_link_challenges", reason: "Contains short-lived account-link tokens and raw contact details." },
 ];
 
@@ -82,10 +81,70 @@ async function readServiceScopedExportPages<T>(
 
 export interface ExportMyDataDeps {
   createClient?: typeof createClient;
+  fetch?: typeof fetch;
   serviceRoleKey?: string;
   supabaseUrl?: string;
   supabaseAnonKey?: string;
+  vaultExportUrl?: string;
   resolveAllowOrigin?: (req: Request) => string;
+}
+
+type VaultExportResult =
+  | { status: "included"; data: Record<string, unknown> }
+  | { status: "locked" | "unavailable" | "not_configured"; data: null };
+
+function safeVaultExportUrl(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:") return url.toString();
+    if (url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost")) {
+      return url.toString();
+    }
+  } catch {
+    // Invalid configuration is handled as unavailable, never as a direct fetch.
+  }
+  return null;
+}
+
+async function readOwnerVaultExport(
+  req: Request,
+  deps: ExportMyDataDeps | undefined,
+): Promise<VaultExportResult> {
+  const configured = typeof deps?.vaultExportUrl === "string"
+    ? deps.vaultExportUrl
+    : readOptionalEnv("SECOND_BRAIN_EXPORT_URL");
+  if (!configured) return { status: "not_configured", data: null };
+  const endpoint = safeVaultExportUrl(configured);
+  const authorization = req.headers.get("Authorization");
+  if (!endpoint || !authorization) return { status: "unavailable", data: null };
+  const fetchImpl = typeof deps?.fetch === "function" ? deps.fetch : fetch;
+  try {
+    const response = await fetchImpl(endpoint, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+      headers: {
+        Authorization: authorization,
+        ...(req.headers.get("X-Brain-Unlock")
+          ? { "X-Brain-Unlock": req.headers.get("X-Brain-Unlock") as string }
+          : {}),
+      },
+    });
+    if (response.status === 403) return { status: "locked", data: null };
+    if (!response.ok) return { status: "unavailable", data: null };
+    const data: unknown = await response.json();
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return { status: "unavailable", data: null };
+    }
+    const serialized = JSON.stringify(data);
+    if (serialized.includes("wrapped_dek") || serialized.includes("dek_wrapped") || serialized.includes('"kek"')) {
+      console.error("[export-my-data] Vault export contained forbidden key material");
+      return { status: "unavailable", data: null };
+    }
+    return { status: "included", data: data as Record<string, unknown> };
+  } catch {
+    return { status: "unavailable", data: null };
+  }
 }
 
 function resolveCorsOrigin(
@@ -132,7 +191,7 @@ export async function exportMyData(
         : undefined,
     ),
     "Access-Control-Allow-Headers":
-      "authorization, x-client-info, apikey, content-type",
+      "authorization, x-client-info, apikey, content-type, x-brain-unlock",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Cache-Control": "private, no-store",
   };
@@ -474,6 +533,7 @@ export async function exportMyData(
     }
 
     const uniqueOmitted = Array.from(new Set(omittedServiceRoleSections)).sort();
+    const vaultExport = await readOwnerVaultExport(req, safeDeps);
 
     // Per-section completeness. complete=null means the database gave no
     // trustworthy exact count (not "complete"); complete=false means the
@@ -496,6 +556,9 @@ export async function exportMyData(
       section_counts_match: sectionCountsMatch,
       export_complete: false,
       completeness_limitation: "Queried section counts are not a snapshot; other personal-data stores are not included or fully reconciled.",
+      vault_export_status: vaultExport.status,
+      vault_export_complete: vaultExport.status === "included" && vaultExport.data.export_complete === true,
+      second_brain_vault: vaultExport.data,
       // Settings export is the account-wide data-access request: it returns the
       // user's rows from every tenant (owner-side decision 2026-12-05, Claude lead:
       // narrowing to the JWT tenant would silently omit data the user holds
