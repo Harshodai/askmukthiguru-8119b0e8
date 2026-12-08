@@ -322,6 +322,58 @@ SECRET_PATTERNS = [
 ]
 
 
+# Historical dotenv files reviewed by shape (no values printed). See
+# docs/security/HISTORICAL_DOTENV_REVIEW.md. Any other dotenv file in history still fails.
+# Historical dotenv files reviewed 2026-12-08 (docs/security/HISTORICAL_DOTENV_REVIEW.md).
+# The exemption is bound to the exact commits reviewed: any later commit touching one of these
+# files is not in its set, so the file is checked again instead of passing silently.
+REVIEWED_HISTORICAL_DOTENV: dict[str, tuple[str, frozenset[str]]] = {
+    "backend/.env.optimized": (
+        "only secret-named key OPENROUTER_API_KEY, empty in every commit (no secret)",
+        frozenset(
+            {
+                "186dd10e876c5b67d06062461edd38b061af13b4",
+                "fd99874e25e84a8d58ddd174546df7c8e7989f74",
+                "ba4fec7fe1238c18bc7d9be069280c7cffb19da6",
+                "9ea1842056a8b9139a63812e56aeb4531d66baf5",
+                "d53aba3f4e088899dadf50b16851532241ce637d",
+                "dda95efc15591da3df0cbf7ebfa85d786bcdba3e",
+                "e20f4f01ce2cf9e8bcf401706a2c8cfab05021eb",
+            }
+        ),
+    ),
+    "backend/.env.prod": (
+        "secret-named keys empty or template placeholders (<...>); SUPABASE_JWT_AUDIENCE is a non-credential audience string",
+        frozenset(
+            {
+                "186dd10e876c5b67d06062461edd38b061af13b4",
+                "d96a0ad8dff8460fe90a09a12f7ffc9b96ca12e9",
+                "245498e6dd163a3917066de4d3a92458c218d5c0",
+                "03641d7c64780738ae04df32e6b299a97c692674",
+                "1b785871198ec07e3746cde042420e6ea773fe8f",
+            }
+        ),
+    ),
+    "backend/.env.test": (
+        "real-shaped SARVAM_API_KEY, owner-confirmed rotated 2026-12-08; other versions empty",
+        frozenset(
+            {
+                "eaebc5c9dcbaa17fe65661bcfefeef77799ab26f",
+                "be0e93d928799233d2050a4dfd939416f58a063e",
+                "d46049a41abe54f2158b4805f4a371b57bea9000",
+                "43e735140686cbf51049664042f59b0f501cc120",
+                "cb7fd7bdc0c59d86a0f9bc879a0c00a9b75a2ae2",
+                "ce53e45784d92e2cfaf3cd50f9000b5ea7e4ec46",
+                "572620ba6167e927e1d8f662e5b342a06ef383cc",
+                "d87d5b78c863c369dac8611fa746a6fa85b437be",
+                "fafeae0d4eb2edd36a1ff37e0746250fcab420e1",
+                "fd4cb0c71cf33d04c8626c94bcf34a04d8c6e4cd",
+            }
+        ),
+    ),
+}
+
+
 def check_secrets():
     print("\n03 Secrets & API Keys")
 
@@ -383,7 +435,19 @@ def check_secrets():
                     return True
         return False
 
-    leaked = [path for path in candidates if _has_private_key(path)]
+    def _reviewed(path: str) -> bool:
+        entry = REVIEWED_HISTORICAL_DOTENV.get(path)
+        if entry is None:
+            return False
+        seen = subprocess.run(
+            ["git", "log", "--all", "--full-history", "--format=%H", "--", path],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+        return set(seen) <= entry[1]
+
+    leaked = [path for path in candidates if not _reviewed(path) and _has_private_key(path)]
     if result.returncode != 0 or leaked:
         record(
             "Secrets",
