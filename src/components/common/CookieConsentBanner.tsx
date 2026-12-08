@@ -188,16 +188,17 @@ export const CookieConsentBanner = () => {
               )}
               <div className="flex gap-2 pt-0.5">
                 <Button size="sm" variant="outline" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4" onClick={() => decide('rejected')}>
-                  Reject all
+                  {t('common.cookieRejectAll', 'Reject all')}
                 </Button>
                 <Button size="sm" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4 bg-ojas hover:bg-ojas-dark !text-primary-foreground" onClick={() => decide('accepted')}>
-                  Accept all
+                  {t('common.cookieAcceptAll', 'Accept all')}
                 </Button>
               </div>
               {!settings && (
                 <Button
                   variant="ghost"
                   size="sm"
+                  className="min-h-[44px]"
                   onClick={() => {
                     setAnalytics(currentChoice === 'accepted');
                     setSettings(true);

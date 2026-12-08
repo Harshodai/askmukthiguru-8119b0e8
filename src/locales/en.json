@@ -128,7 +128,9 @@
     "cookieGpcActive": "Browser Global Privacy Control is active, so optional analytics stay off.",
     "cookieNoticeBody": "Strictly necessary storage and hosting security cookies keep the app working. Optional analytics stay off unless you choose Accept, and stay off under Global Privacy Control.",
     "cookieNoticeTitle": "Cookie & storage choices",
-    "cookieSettings": "Cookie settings"
+    "cookieSettings": "Cookie settings",
+    "cookieRejectAll": "Reject all",
+    "cookieAcceptAll": "Accept all"
   },
   "crisisDialog": {
     "heading": "Crisis Support Resources",

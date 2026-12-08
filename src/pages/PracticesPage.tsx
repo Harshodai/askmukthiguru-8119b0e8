@@ -178,7 +178,7 @@ const PracticesPage = () => {
                   type="button"
                   onClick={() => setDurationFilter(filter.id)}
                   className={cn(
-                    "px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors min-h-[36px]",
+                    "px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors min-h-11",
                     active
                       ? "bg-ojas text-primary-foreground font-semibold shadow-sm"
                       : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"

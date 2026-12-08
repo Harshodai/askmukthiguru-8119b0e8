@@ -212,7 +212,7 @@ export const DailyTeachingCard = () => {
           type="button"
           onClick={handleCheckin}
           disabled={checking || checkedIn}
-          className="inline-flex items-center gap-1.5 rounded-full bg-ojas px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-ojas-light disabled:cursor-default disabled:bg-ojas/40"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-ojas px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-ojas-light disabled:cursor-default disabled:bg-ojas/40"
         >
           {checkedIn ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />}
           {checkedIn ? t('ritual.doneToday', 'Checked in for today') : t('ritual.checkIn', 'Done for today')}
@@ -235,7 +235,7 @@ export const DailyTeachingCard = () => {
               onChange={(event) => changeReminderTime(event.target.value)}
               disabled={!reminderEnabled}
               aria-label={t('ritual.reminderTime', 'Reminder time')}
-              className="h-7 rounded-md border border-border/50 bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
+              className="h-11 rounded-md border border-border/50 bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
             />
           </label>
           <button
@@ -244,7 +244,7 @@ export const DailyTeachingCard = () => {
             aria-checked={reminderEnabled}
             aria-label={t('ritual.reminderToggle', 'Toggle daily reminder')}
             onClick={toggleReminder}
-            className={`relative h-5 w-9 rounded-full transition-colors ${reminderEnabled ? 'bg-ojas' : 'bg-muted'}`}
+            className={`relative h-5 w-9 rounded-full transition-colors before:absolute before:-inset-3 before:content-[''] ${reminderEnabled ? 'bg-ojas' : 'bg-muted'}`}
           >
             <span
               className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${reminderEnabled ? 'left-4' : 'left-0.5'}`}
