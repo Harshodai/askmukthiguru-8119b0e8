@@ -1974,7 +1974,11 @@ def test_harness_does_not_stitch_succeeding_span_after_decision(monkeypatch):
     mock_ctx_store = Mock()
     s1 = make_test_span(
         n=0,
-        text="Inner peace begins with deep understanding. For what is a beautiful state? What is this transformed consciousness we are talking about?",
+        text=(
+            "Inner peace begins with deep understanding of your own mind, and when awareness "
+            "deepens in daily life, stillness begins to flower naturally within you. "
+            "What is this transformed consciousness we are talking about?"
+        ),
         video_id="vid_test_1",
         guru_id="krishnaji",
     )
