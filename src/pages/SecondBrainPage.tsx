@@ -44,6 +44,7 @@ export default function SecondBrainPage() {
   const [items, setItems] = useState<BrainItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
   const [newKind, setNewKind] = useState<BrainItem["kind"]>("reflection");
   const [newText, setNewText] = useState("");
   const [adding, setAdding] = useState(false);
@@ -63,6 +64,11 @@ export default function SecondBrainPage() {
     } catch (err) {
       if (err instanceof SecondBrainApiError && err.status === 403) {
         setUnlocked(false); // Mode-B, wrong or missing passphrase
+        if (unlock) {
+          // A wrong passphrase must not leave its derived key behind for later writes.
+          setBrainUnlockKey(undefined);
+          setUnlockError(t('brain.unlockWrong', "That passphrase didn't unlock your reflections."));
+        }
       } else {
         const message = err instanceof Error ? err.message : String(err);
         setLoadError(message);
@@ -106,6 +112,7 @@ export default function SecondBrainPage() {
 
   const handleUnlock = async () => {
     if (!passphrase.trim()) return;
+    setUnlockError(null);
     const derived = await deriveBrainUnlock(passphrase);
     setBrainUnlockKey(derived);
     await loadItems(derived);
@@ -260,6 +267,9 @@ export default function SecondBrainPage() {
                 {t('brain.unlockButton', "Unlock")}
               </Button>
             </div>
+            {unlockError && (
+              <p role="alert" className="text-sm text-destructive mt-2">{unlockError}</p>
+            )}
           </Card>
         )}
 
@@ -275,10 +285,9 @@ export default function SecondBrainPage() {
             <div className="space-y-3">
               <div>
                 <h2 className="font-semibold text-foreground">{t('brain.unavailable')}</h2>
-                <p className="text-sm text-muted-foreground mt-1">{t('brain.errors.requestFailed', { status: '—' })}</p>
+                {loadError && <p className="text-sm text-muted-foreground mt-1">{loadError}</p>}
                 <p className="text-sm text-muted-foreground mt-2">
-                  My Reflections is an encrypted vault, separate from Profile Memory. If the vault is unavailable,
-                  your Profile Memory may still be accessible.
+                  {t('brain.vaultSeparateNote', 'My Reflections is an encrypted vault, separate from Profile Memory. If the vault is unavailable, your Profile Memory may still be accessible.')}
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -304,7 +313,7 @@ export default function SecondBrainPage() {
                 >
                   {KIND_OPTIONS.map((k) => (
                     <option key={k} value={k}>
-                      {k}
+                      {t(`brain.kinds.${k}`, k)}
                     </option>
                   ))}
                 </select>
@@ -363,7 +372,7 @@ export default function SecondBrainPage() {
                 <Card key={item.id} className="p-4 flex items-start justify-between gap-3">
                   <div className="flex-1 min-w-0">
                     <Badge variant="secondary" className="mb-1 capitalize">
-                      {item.kind}
+                      {t(`brain.kinds.${item.kind}`, item.kind)}
                     </Badge>
                     <p className="text-sm text-foreground break-words">{item.text}</p>
                     <p className="text-xs text-muted-foreground mt-1">

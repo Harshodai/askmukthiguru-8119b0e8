@@ -1921,6 +1921,15 @@
     "privateModeIntro": "Private Mode is on — enter your passphrase to unlock your reflections for this session. It's never sent anywhere except this one request, and never stored.",
     "passphrasePlaceholder": "Your passphrase",
     "unlockButton": "Unlock",
+    "unlockWrong": "That passphrase didn't unlock your reflections.",
+    "vaultSeparateNote": "My Reflections is an encrypted vault, separate from Profile Memory. If the vault is unavailable, your Profile Memory may still be accessible.",
+    "kinds": {
+      "reflection": "Reflection",
+      "entity": "Entity",
+      "preference": "Preference",
+      "relationship": "Relationship",
+      "journal": "Journal"
+    },
     "addPlaceholder": "Something worth remembering — a reflection, a goal, a preference...",
     "addButton": "Add",
     "emptyState": "Nothing here yet — your reflections will appear as you use the app, or you can add one above.",
