@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { usePageMeta } from '@/hooks/usePageMeta';
 import { Sprout, Search, Home } from 'lucide-react';
-import { getSupportEmail } from '@/lib/domain';
 
 const NotFound = () => {
   const { t } = useTranslation();
@@ -63,10 +62,11 @@ const NotFound = () => {
           <Link to="/guides/ai-spiritual-companion" className="text-ojas hover:underline">
             {t('notFound.guides', 'guides')}
           </Link>
-          {' '}{t('notFound.orContact', 'or contact')}{' '}
-          <a href={`mailto:${getSupportEmail()}`} className="text-ojas hover:underline">
-            {getSupportEmail()}
-          </a>
+          {' '}{t('notFound.orContact', 'or read our')}{' '}
+          <Link to="/privacy" className="text-ojas hover:underline">
+            {t('notFound.privacyPolicy', 'privacy policy')}
+          </Link>
+          .
         </p>
       </main>
     </div>
