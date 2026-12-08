@@ -196,3 +196,9 @@ The missing-vault portion of the privacy blocker has been addressed locally with
 Fixture-backed coverage was added for complete vault inclusion, locked-vault handling, and key-material non-leakage. The focused Edge privacy suite passed 14/14 tests, and `git diff --check` passed. This is local contract evidence only; no hosted Edge invocation or backend deployment was performed.
 
 The snapshot blocker remains open and honestly represented. The export still performs independent PostgREST reads and therefore retains `snapshot_consistent: false`, `export_complete: false`, and the non-snapshot limitation text. No transaction claim was invented. Closing that blocker requires a real security-definer snapshot RPC or immutable owner-scoped export job, followed by disposable and hosted transaction/race evidence. The privacy lane remains `PARTIAL`, and the pre-existing graph-scope test modification remains unstaged.
+
+## 26.7 — Current-head disposable verification update (2026-12-08)
+
+Fresh current-head local evidence supersedes the older counts for the tested areas: privacy/erasure/evaluation/reliability/withdrawal tests passed 256 with 1 skip; the canonical/evidence matrix passed 168 with 4 skips. Disposable PostgreSQL account-erasure race passed, disposable multi-store erasure/restore replay passed, and the disposable Redis/Qdrant/PostgREST/Memgraph outage matrix passed 5/5. Ruff and virtualenv compileall passed on inspected paths.
+
+These results close only the corresponding local/disposable evidence gaps. They do not close the database snapshot blocker, because the Edge handler still performs independent reads; they do not create hosted Supabase proof, exact-candidate Qdrant fingerprint evidence, human-review decisions, production SLO evidence, or privacy/legal sign-off. The lanes remain `PARTIAL`.
