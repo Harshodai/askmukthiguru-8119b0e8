@@ -1810,7 +1810,7 @@ class TestCommittedWritePostCommitFailures:
 
 
 class TestSeekerDashboardAndDreamingEndpoints:
-    """Tests for GET /memory/dashboard, GET /memory/core, and POST /memory/dream."""
+    """Tests for GET /memory/dashboard, GET /memory/dashboard/core, and POST /memory/dream."""
 
     def test_get_seeker_dashboard_success(self):
         from fastapi import FastAPI
@@ -1882,16 +1882,15 @@ class TestSeekerDashboardAndDreamingEndpoints:
         app.dependency_overrides[get_container] = _container
 
         client = TestClient(app)
-        resp = client.get("/memory/core")
+        resp = client.get("/memory/dashboard/core")
         assert resp.status_code == 200
         data = resp.json()
         assert data["id"] == "test-user-001"
         assert "content" in data
         assert len(data["fingerprint"]) == 64
 
-        resp2 = client.get("/memory/dashboard/core")
-        assert resp2.status_code == 200
-        assert resp2.json()["fingerprint"] == data["fingerprint"]
+        # /memory/core is owned by app.api.memory; canonical_memory must not shadow it.
+        assert client.get("/memory/core").status_code == 404
 
     def test_post_memory_dream_dry_run(self):
         from fastapi import FastAPI

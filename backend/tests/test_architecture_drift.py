@@ -183,6 +183,31 @@ def test_all_critical_routes_exist_on_live_app():
         assert (method, path) in registered_endpoints, f"Missing critical endpoint: {method} {path}"
 
 
+def test_no_duplicate_routes_on_live_app():
+    """Verify no HTTP (method, path) is registered twice across included routers."""
+    from collections import defaultdict
+
+    from app.main import app
+
+    seen: dict[tuple[str, str], list[str]] = defaultdict(list)
+
+    def _walk(routes, prefix: str = "") -> None:
+        for route in routes:
+            if hasattr(route, "original_router"):
+                _walk(route.original_router.routes, prefix + route.include_context.prefix)
+            elif hasattr(route, "methods"):
+                for method in route.methods:
+                    if method not in ("HEAD", "OPTIONS"):
+                        endpoint = getattr(route, "endpoint", None)
+                        mod = getattr(endpoint, "__module__", "?")
+                        name = getattr(endpoint, "__name__", "?")
+                        seen[(method, prefix + route.path)].append(f"{mod}.{name}")
+
+    _walk(app.routes)
+    duplicates = {k: v for k, v in seen.items() if len(v) > 1}
+    assert not duplicates, f"Duplicate routes detected: {duplicates}"
+
+
 def test_drift_cli_exit_code_zero_on_compliance(capsys):
     """Verify CLI returns 0 on compliance."""
     with patch("sys.argv", ["check_architecture_drift.py", "--quiet"]):

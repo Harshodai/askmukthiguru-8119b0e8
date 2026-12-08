@@ -210,7 +210,7 @@ class SeekerDashboardResponse(BaseModel):
 
 
 class SeekerCoreResponse(BaseModel):
-    """Response model for GET /memory/core compatibility endpoint."""
+    """Response model for GET /memory/dashboard/core context endpoint."""
 
     id: str
     content: str
@@ -1369,18 +1369,17 @@ async def get_seeker_dashboard(
 
 
 # ---------------------------------------------------------------------------
-# GET /memory/core — compatibility context endpoint
+# GET /memory/dashboard/core — seeker core context endpoint
 # ---------------------------------------------------------------------------
 
 
-@router.get("/memory/core", response_model=SeekerCoreResponse)
 @router.get("/memory/dashboard/core", response_model=SeekerCoreResponse)
 async def get_seeker_core_memory(
     user: dict = Depends(get_current_user_from_supabase),
     _tenant: None = Depends(set_tenant_from_request),
     container: ServiceContainer = Depends(get_container_async),
 ) -> SeekerCoreResponse:
-    """Compatibility endpoint returning seeker core context string and fingerprint."""
+    """Endpoint returning seeker core context string and fingerprint."""
     user_id = user["id"]
     db = await _get_supabase(container)
 
