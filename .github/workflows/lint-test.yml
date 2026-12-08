@@ -96,6 +96,10 @@ jobs:
   backend-lint-test:
     name: Backend Lint & Test
     runs-on: ubuntu-latest
+    # The suite takes about 13 minutes on main. Without a limit, a hung test ran
+    # until GitHub's 6-hour cap cancelled the job, and cancelled jobs keep no log
+    # (PR #133, 2026-12-07/08), so the hang could not even be named.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: backend
@@ -122,7 +126,7 @@ jobs:
           # code change. Versions match what pyproject's dev dependency group
           # installs locally (verified 2026-09-16), so a local `ruff check .`
           # and this step agree.
-          pip install ruff==0.15.13 bandit==1.9.4 mypy==2.1.0 pytest-cov==7.1.0
+          pip install ruff==0.15.13 bandit==1.9.4 mypy==2.1.0 pytest-cov==7.1.0 pytest-timeout==2.4.0
 
       - name: Run Ruff linter
         run: ruff check . --output-format=github
@@ -168,7 +172,8 @@ jobs:
           status=0
           for ((offset=0; offset<${#files[@]}; offset+=50)); do
             echo "::group::Backend test batch $((offset/50+1))"
-            pytest "${files[@]:offset:50}" -q --tb=short -o faulthandler_timeout=300 --durations=10 \
+            # --timeout fails one hung test (named in the log) instead of stalling the job.
+            pytest "${files[@]:offset:50}" -q --tb=short -o faulthandler_timeout=300 --timeout=300 --durations=10 \
               --cov=app --cov=rag --cov=domain --cov=services --cov=routers \
               --cov=ingest --cov=schemas --cov=tasks --cov-report= --cov-fail-under=0 --cov-append || status=1
             echo '::endgroup::'
