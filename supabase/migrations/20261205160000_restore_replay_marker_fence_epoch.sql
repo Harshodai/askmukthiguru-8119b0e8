@@ -1,3 +1,10 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TRIGGER IF EXISTS restore_replay_check_marker_fence ON public.restore_replay_markers;
+--   DROP FUNCTION IF EXISTS public.restore_replay_check_marker_fence();
+--   Recreate restore_fence_reset_replay_markers trigger with the WHEN (OLD.state = 'clear' AND
+--   NEW.state = 'fenced') clause from 20261205140000.
+--   Irreversible part: the trailing DELETE emptied restore_replay_markers; forward-fix only.
+
 -- Reject a replay result whose erasure started under an earlier fence.
 BEGIN;
 

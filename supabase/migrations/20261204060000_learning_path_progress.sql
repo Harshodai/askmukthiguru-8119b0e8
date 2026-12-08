@@ -1,3 +1,10 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TRIGGER IF EXISTS learning_path_progress_requires_current_consent ON public.learning_path_progress;
+--   DROP FUNCTION IF EXISTS public.enforce_learning_path_progress_consent();
+--   DROP TABLE IF EXISTS public.learning_path_progress;   -- also drops its indexes and identity sequence
+--   Keep memory_consent_receipts_identity_scope_uq: it is a harmless unique index other FKs may use.
+--   Personal progress events are lost: export first.
+
 -- Personal learning progress is append-only, tenant-scoped and bound to the
 -- exact active memory-consent receipt used when each event was recorded.
 CREATE UNIQUE INDEX IF NOT EXISTS memory_consent_receipts_identity_scope_uq

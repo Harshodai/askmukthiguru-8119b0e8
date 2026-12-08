@@ -1,3 +1,8 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   Re-run CREATE OR REPLACE FUNCTION public.match_user_memories(vector(1024), integer, double precision)
+--   from its previous definition, 20261021000200_tenant_scope_legacy_memory.sql (the last file before
+--   this one that defines it); signature and grants are unchanged by this file.
+
 -- Fence the browser-callable SECURITY DEFINER memory search as well as direct
 -- table reads. API middleware alone cannot protect an authenticated RPC call.
 -- Keep the public signature and existing EXECUTE grants intact.

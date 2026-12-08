@@ -1,3 +1,7 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   Inverse is the existing block just below: DROP TABLE IF EXISTS public.governance_audit_ledger;
+--   Export the rows first: they are the only record of alias swaps and takedowns (irreversible loss).
+
 -- REVERT (manual, human-reviewed; see docs/runbooks/MIGRATION_ROLLBACK.md):
 --   DROP TABLE IF EXISTS public.governance_audit_ledger;
 --   (Export the rows first: they are the only record of alias swaps and takedowns.)

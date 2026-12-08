@@ -1,3 +1,7 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TABLE IF EXISTS public.facilitator_followups;   -- drops its index; facilitator-authored
+--   follow-up text is lost: export first.
+
 -- Facilitator follow-ups for a retreat/program plan (closure row X2).
 -- Facilitator-side only: an action, an optional due date and open/done, attached to one session of
 -- a program. No learner identity, message or delivery channel is stored (those need consent and an

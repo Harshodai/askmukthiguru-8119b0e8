@@ -1,3 +1,9 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP FUNCTION IF EXISTS public.export_own_account_roles();
+--   REVOKE SELECT ON public.profiles, public.canonical_memories FROM authenticated;
+--   Check first that no earlier migration or RLS-backed client path granted that SELECT; revoking it
+--   would break owner reads.
+
 -- The account export uses the caller's authenticated role. These tables
 -- already have SELECT policies tied to auth.uid(). Supply missing read grants
 -- without granting anonymous access or changing any write privileges.

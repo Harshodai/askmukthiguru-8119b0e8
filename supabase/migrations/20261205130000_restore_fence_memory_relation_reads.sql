@@ -1,3 +1,8 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP POLICY IF EXISTS restore_fence_<t>_read ON public.<t>; for t in guru_memories,
+--   canonical_memories, user_streaks, guru_core_memory, guru_session_summaries, chat_sessions,
+--   memory_consent_receipts.
+
 -- Apply the restore fence to other authenticated, owner-scoped memory relations.
 -- These tables already have RLS and authenticated SELECT policies. The
 -- RESTRICTIVE policy composes with their owner/tenant rules, preserving their

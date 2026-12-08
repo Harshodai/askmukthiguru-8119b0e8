@@ -1,3 +1,7 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   The full, ordered inverse is the manual REVERT block just below (replaced functions must be
+--   restored from their earlier migrations, added columns lose tenant/rights metadata).
+
 -- REVERT (manual, human-reviewed, never run automatically; see docs/runbooks/MIGRATION_ROLLBACK.md).
 -- Why a comment block: the repo's migration-revert-check requires one per changed migration,
 -- and rollback must be a reviewed decision, not an automatic down-migration.

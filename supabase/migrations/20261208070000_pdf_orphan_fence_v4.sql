@@ -1,3 +1,8 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   The inverse is the REVERT block just below (re-run version-3 bodies from
+--   20261207120000_pdf_orphan_deletion_fence.sql). Irreversible parts: the deleted_seq backfill, and
+--   permanent watermark rows that replace deleted rows; forward-fix only.
+
 -- REVERT (manual, human-reviewed; see docs/runbooks/MIGRATION_ROLLBACK.md): re-run the function
 --   bodies from 20261207120000_pdf_orphan_deletion_fence.sql (SECURITY INVOKER, version 3), restore
 --   the original state CHECK ('claimed','deleted'), DROP NOT NULL on deleted_seq, and re-grant

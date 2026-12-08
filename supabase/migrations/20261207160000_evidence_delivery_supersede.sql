@@ -1,3 +1,10 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP FUNCTION IF EXISTS public.supersede_evidence_delivery(bigint, bigint, text, text);
+--   Restore claim_evidence_delivery(text, integer) from 20261126130000_evidence_governance.sql.
+--   DROP TABLE IF EXISTS public.evidence_delivery_supersessions;   -- audit rows lost: export first
+--   Then UPDATE any status='superseded' outbox rows to 'dead_letter' BEFORE restoring the narrower
+--   corpus_sync_outbox_status_check (without 'superseded'), or the ADD CONSTRAINT fails.
+
 -- Operator-driven recovery for a dead-lettered canonical evidence delivery.
 --
 -- Why: claim_evidence_delivery blocks every later event for the same (target, source) behind

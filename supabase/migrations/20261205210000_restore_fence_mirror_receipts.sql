@@ -1,3 +1,11 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TRIGGER IF EXISTS restore_fence_guard_receipt_deletion ON public.memory_deletion_receipts;
+--   DROP TRIGGER IF EXISTS restore_fence_enqueue_mirror ON public.memory_deletion_receipts;
+--   DROP FUNCTION IF EXISTS public.restore_fence_guard_receipt_deletion();
+--   DROP FUNCTION IF EXISTS public.restore_fence_enqueue_mirror();
+--   DROP TABLE IF EXISTS public.restore_fence_mirror_receipts;   -- loses pending-mirror retry state
+--   Only after confirming every receipt is mirrored; otherwise erasure receipts can be lost.
+
 -- A receipt and its retry state are committed atomically. Existing receipts
 -- predate this control and still require the preserved-ledger restore procedure.
 BEGIN;

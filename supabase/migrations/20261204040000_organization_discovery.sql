@@ -1,3 +1,6 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP FUNCTION IF EXISTS public.list_user_organizations(uuid);
+
 -- Identity is supplied only by the authenticated API through its service role.
 CREATE FUNCTION public.list_user_organizations(p_user_id uuid)
 RETURNS TABLE (organizations jsonb)

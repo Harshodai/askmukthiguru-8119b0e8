@@ -1,3 +1,8 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TABLE IF EXISTS public.learning_path_reviews;   -- before revisions (FK)
+--   DROP TABLE IF EXISTS public.learning_path_revisions;
+--   Append-only review history is lost: export both tables first.
+
 -- Drafts and review decisions are append-only and accessible only to the API's
 -- service role. Tenant and reviewer identities are supplied by authenticated API.
 CREATE TABLE public.learning_path_revisions (

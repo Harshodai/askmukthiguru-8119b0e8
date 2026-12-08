@@ -1,3 +1,10 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP FUNCTION IF EXISTS public.resolve_organization_access(uuid, uuid);
+--   DROP TABLE IF EXISTS public.organization_memberships;
+--   DROP TABLE IF EXISTS public.organizations;   -- fails while later tables (research_collections,
+--   facilitator_followups, ...) reference it: drop those first (their own REVERT blocks).
+--   Organization and membership rows are lost.
+
 -- Additive foundation only: no existing tenant or personal data is reassigned.
 CREATE TABLE public.organizations (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

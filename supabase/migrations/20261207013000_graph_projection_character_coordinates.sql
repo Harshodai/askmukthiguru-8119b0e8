@@ -1,3 +1,7 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   Re-run CREATE OR REPLACE FUNCTION public.read_evidence_graph_projection(bigint, uuid) from
+--   20261126131000_evidence_graph_reviews.sql. No data or schema objects were added.
+
 -- Expose only stored character coordinates to the leased, governed graph writer.
 CREATE OR REPLACE FUNCTION public.read_evidence_graph_projection(p_id bigint,p_token uuid)
 RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$

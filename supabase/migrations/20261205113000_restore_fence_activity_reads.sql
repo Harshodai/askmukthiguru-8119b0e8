@@ -1,3 +1,8 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP POLICY IF EXISTS restore_fence_activity_read ON public.notes;
+--   DROP POLICY IF EXISTS restore_fence_activity_read ON public.meditation_sessions;
+--   DROP POLICY IF EXISTS restore_fence_activity_read ON public.user_course_progress;
+
 -- The browser reads these owner-scoped activity tables directly through PostgREST.
 BEGIN;
 

@@ -1,3 +1,10 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TRIGGER IF EXISTS canonical_evidence_capture_pdf_locator ON public.canonical_evidence;
+--   DROP FUNCTION IF EXISTS public.capture_pdf_page_locator();
+--   ALTER TABLE public.canonical_evidence DROP COLUMN IF EXISTS pdf_page_text_sha256,
+--     DROP COLUMN IF EXISTS pdf_extraction_provenance;   (also drops the three CHECKs; loses locators)
+--   Restore resolve_active_evidence(text[],text,text) from 20261126130000_evidence_governance.sql.
+
 -- Keep PDF page extraction coordinates attached to canonical evidence without
 -- treating extraction metadata as a rights or speaker approval.
 ALTER TABLE public.canonical_evidence

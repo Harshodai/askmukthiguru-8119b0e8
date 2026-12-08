@@ -1,3 +1,9 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TABLE IF EXISTS public.research_collection_items;   -- before collections (FK)
+--   DROP TABLE IF EXISTS public.research_collections;
+--   Keep editorial_projects_id_tenant_uq (other composite FKs, e.g. facilitator_followups, need it).
+--   Saved collections are lost: export first.
+
 -- Saved research collections (Lane 5). Collections group dossiers (by editorial project) or
 -- evidence IDs under ONE tenant. Only IDs are stored, never teaching text, so a withdrawn source
 -- drops out of every view on the next read instead of lingering in a copy.

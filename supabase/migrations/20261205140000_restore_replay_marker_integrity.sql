@@ -1,3 +1,9 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TRIGGER IF EXISTS restore_fence_reset_replay_markers ON public.restore_serving_fence;
+--   DROP FUNCTION IF EXISTS public.restore_fence_reset_replay_markers();
+--   Re-add the weaker restore_marker_verified CHECK from 20261204100000 (drop the IS TRUE one first).
+--   Irreversible part: the leading DELETE removed non-verified replay markers; forward-fix only.
+
 -- A verified replay belongs to one restore. Restoring an older snapshot can
 -- restore markers too, so a new clear-to-fenced transition discards them.
 BEGIN;

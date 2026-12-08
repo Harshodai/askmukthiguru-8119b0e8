@@ -1,3 +1,13 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TRIGGER IF EXISTS restore_fence_guard_clear ON public.restore_serving_fence;
+--   DROP TRIGGER IF EXISTS restore_fence_bump_ledger_mark ON public.memory_deletion_receipts;
+--   DROP FUNCTION IF EXISTS public.restore_fence_guard_clear();
+--   DROP FUNCTION IF EXISTS public.restore_fence_bump_ledger_mark();
+--   DROP TABLE IF EXISTS public.restore_replay_markers;
+--   DROP TABLE IF EXISTS public.restore_serving_fence;
+--   Unsafe: later 20261205* migrations and the API depend on the fence; dropping it removes the DPDP
+--   Art. 17 restore guard. Forward-fix only on a live database; drop later fence objects first.
+
 -- Restore serving fence (DPDP Art. 17, plan section 26.5.6).
 --
 -- WHY: after a backup restore, personal data may include rows of seekers who

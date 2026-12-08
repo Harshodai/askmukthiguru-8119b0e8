@@ -1,3 +1,10 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP POLICY IF EXISTS restore_fence_profiles_read ON public.profiles;  (same for user_profiles,
+--   conversations, chat_messages, message_citations: policy restore_fence_<table>_read)
+--   DROP FUNCTION IF EXISTS public.personal_data_serving_allowed();  -- only after every later
+--   policy and match_user_memories no longer call it.
+--   RLS ENABLE statements are idempotent safety and are not undone.
+
 -- Prevent a restored database from exposing personal rows before erasure replay.
 -- §26.5.6: API dependencies protect backend routes, but authenticated clients
 -- can query these tables directly through PostgREST. A RESTRICTIVE SELECT policy

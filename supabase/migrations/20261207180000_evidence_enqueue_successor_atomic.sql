@@ -1,3 +1,7 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   The inverse is the REVERT block just below (drop the function, then the links table). The links
+--   table is the idempotency record: export it before dropping.
+
 -- REVERT (manual, human-reviewed, never run automatically; see docs/runbooks/MIGRATION_ROLLBACK.md).
 --   DROP FUNCTION IF EXISTS public.enqueue_evidence_delivery_successor(bigint, text);
 --   DROP TABLE IF EXISTS public.evidence_delivery_successor_links;

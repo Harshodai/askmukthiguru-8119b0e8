@@ -1,3 +1,8 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   DROP TRIGGER IF EXISTS restore_fence_guard_inventory ON public.restore_serving_fence;
+--   DROP FUNCTION IF EXISTS public.restore_fence_guard_inventory();
+--   ALTER TABLE public.restore_serving_fence DROP COLUMN IF EXISTS receipt_inventory_sha256;
+
 -- Verify the independently supplied receipt IDs against the actual replay window.
 BEGIN;
 

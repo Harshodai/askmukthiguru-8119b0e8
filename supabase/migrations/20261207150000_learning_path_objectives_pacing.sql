@@ -1,3 +1,8 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   ALTER TABLE public.learning_path_revisions DROP COLUMN IF EXISTS objectives,
+--     DROP COLUMN IF EXISTS session_minutes, DROP COLUMN IF EXISTS sessions_per_week;
+--   Reviewer-authored objectives and pacing are lost.
+
 -- Row 26.7.2: reviewer-authored objectives and pacing. Nullable so revisions approved before
 -- this migration stay valid; the API refuses NEW approvals without them. Bounds are mirrored
 -- in services/learning_paths.py. Append-only table: columns are written at insert only.
