@@ -773,7 +773,11 @@ async def create_annotation(
             if resp_rows and isinstance(resp_rows[0], dict):
                 resolved_response_id = resp_rows[0].get("id")
         except (RuntimeError, ValueError, TypeError, OSError) as exc:
-            logger.warning("Failed to resolve response_id for query %s: %s", body.query_id, exc)
+            logger.warning(
+                "Failed to resolve response_id for query %s: %s",
+                sanitize_log_input(body.query_id),
+                sanitize_log_input(exc),
+            )
 
     payload: dict[str, Any] = {
         "response_id": resolved_response_id,
@@ -2418,7 +2422,11 @@ async def decide_governed_okf_review(
     except HTTPException:
         raise
     except (RuntimeError, ValueError, TypeError, OSError) as exc:
-        logger.error("Failed to decide governed OKF review %s: %s", review_id, exc)
+        logger.error(
+            "Failed to decide governed OKF review %s: %s",
+            sanitize_log_input(review_id),
+            sanitize_log_input(exc),
+        )
         raise HTTPException(status_code=500, detail="Failed to update governed OKF review") from exc
 
 

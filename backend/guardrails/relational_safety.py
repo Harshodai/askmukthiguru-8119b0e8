@@ -94,7 +94,9 @@ _DIVINE_AND_TEACHER_TARGETS = re.compile(
 
 _DEVOTIONAL_SURRENDER_CONTEXTS = re.compile(
     r"\b("
-    r"surrender\s+(?:everything|my\s+ego|all|completely)?\s*(?:to|unto)?|"
+    # Lookahead instead of \s+ before the optional group: the old \s+ / \s* overlap was
+    # polynomial-ReDoS on long whitespace runs (CodeQL py/polynomial-redos).
+    r"surrender(?=\s)(?:\s+(?:everything|my\s+ego|all|completely))?\s*(?:to|unto)?|"
     r"(?:only\s+)?refuge(?:\s+in|\s+unto)?|sharanagati|prapatti|"
     r"sang\s+that|devotion\s+to|bhakti\s+(?:for|towards|to)|"
     r"prayer\s+to|worship\s+of|sacred\s+relationship\s+with|"

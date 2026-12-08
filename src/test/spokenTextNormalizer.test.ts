@@ -162,3 +162,11 @@ describe('spokenTextNormalizer', () => {
     });
   });
 });
+
+describe('normalizeForSpeech tag stripping', () => {
+  it('removes script-like tags and keeps the spoken text', () => {
+    const out = normalizeForSpeech('<script>alert(1)</script>Hello');
+    expect(out).not.toMatch(/<|>/);
+    expect(out).toContain('Hello');
+  });
+});

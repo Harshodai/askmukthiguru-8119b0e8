@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Youtube, Play, Clock, Quote, Sprout, ExternalLink, X, BookOpen, Search, Video, Flag, Check, AlertCircle } from 'lucide-react';
 import { quoteLang } from '@/lib/quoteLang';
+import { isYouTubeUrl } from '@/lib/youtubeUrl';
 import { buildCaptionVtt } from '@/lib/captionVtt';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { resolveAttributionLabel } from '@/lib/chat/types';
@@ -107,7 +108,7 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
         aria-label={`Citation ${citation.index}: ${citation.title}`}
         className="mx-0.5 inline-flex h-9 min-w-9 sm:h-6 sm:min-w-6 items-center justify-center gap-0.5 rounded-md border border-saffron-gold/40 bg-saffron-gold/10 px-1 font-mono text-[10px] font-semibold text-ojas-ink touch-manipulation transition-colors hover:bg-saffron-gold/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
       >
-        {(citation.url?.includes('youtube.com') || citation.url?.includes('youtu.be')) && (
+        {isYouTubeUrl(citation.url) && (
           <Play className="w-2 h-2 fill-red-600 text-red-600 shrink-0" aria-hidden="true" />
         )}
         <span>{citation.index}</span>

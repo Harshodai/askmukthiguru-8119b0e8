@@ -191,3 +191,21 @@ def test_anti_manipulation_output_moderation(engine, outgoing_text, should_block
     assert blocked is should_block
     if should_block:
         assert "parasocial_manipulation" in reason
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Krishna, I surrender to you",
+        "I surrender everything to the Divine",
+        "surrender my ego at the feet of my guru",
+        "surrender   to   the  Lord",
+    ],
+)
+def test_surrender_phrasing_keeps_matching(phrase):
+    assert is_authentic_bhakti_devotion(phrase) is True
+
+
+def test_surrender_regex_is_linear_on_whitespace_runs():
+    # Old pattern backtracked polynomially on this input; it must return promptly.
+    assert is_authentic_bhakti_devotion("krishna surrender" + "\t" * 50_000 + "x") is True

@@ -62,7 +62,8 @@ def scope_problems(
     access = claims.get("access", "m")
     if isinstance(access, str):
         if access not in _READ_MODES:
-            problems.append(f"token global access {access!r} cannot read")
+            # Do not echo the claim value: it is decoded from the secret token (CodeQL clear-text logging).
+            problems.append("token global access mode cannot read")
         return problems
     readable = {
         str(e.get("collection"))

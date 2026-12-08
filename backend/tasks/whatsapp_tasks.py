@@ -21,6 +21,7 @@ import urllib.parse
 from typing import Any
 
 from app.config import settings
+from app.sanitization import pseudonymize_identity, sanitize_log_input
 from celery_config import celery_app
 from services.whatsapp_service import (
     CRISIS_HELPLINE_COPY,
@@ -90,13 +91,13 @@ def _send_meta_outbound(phone_number_id: str, to_number: str, message_text: str)
 
     clean_id = str(phone_number_id or getattr(settings, "meta_phone_number_id", "")).strip()
     if not clean_id.isdigit() or not _PHONE_NUMBER_ID_RE.match(clean_id):
-        logger.error("Invalid phone_number_id rejected: %s", clean_id)
+        logger.error("Invalid phone_number_id rejected: %s", pseudonymize_identity(clean_id))
         return False
 
     url = f"https://{META_GRAPH_HOST}/{META_GRAPH_VERSION}/{int(clean_id)}/messages"
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or parsed.netloc != META_GRAPH_HOST:
-        logger.error("SSRF guard blocked request to %s", url)
+        logger.error("SSRF guard blocked request to %s", sanitize_log_input(url))
         return False
 
     target_phone = clean_phone(to_number)
@@ -119,7 +120,7 @@ def _send_meta_outbound(phone_number_id: str, to_number: str, message_text: str)
             msg_id = (data.get("messages") or [{}])[0].get("id", "unknown")
             logger.info(
                 "Outbound WhatsApp accepted by Meta API (id=%s) for %s",
-                msg_id,
+                sanitize_log_input(msg_id),
                 mask_phone(target_phone),
             )
             return True
@@ -127,7 +128,9 @@ def _send_meta_outbound(phone_number_id: str, to_number: str, message_text: str)
         return False
     except Exception as exc:
         logger.exception(
-            "Failed sending outbound WhatsApp to %s: %s", mask_phone(target_phone), exc
+            "Failed sending outbound WhatsApp to %s: %s",
+            mask_phone(target_phone),
+            sanitize_log_input(exc),
         )
         return False
 
@@ -143,7 +146,7 @@ def _send_meta_interactive(phone_number_id: str, payload: dict[str, Any]) -> boo
 
     clean_id = str(phone_number_id or getattr(settings, "meta_phone_number_id", "")).strip()
     if not clean_id.isdigit() or not _PHONE_NUMBER_ID_RE.match(clean_id):
-        logger.error("Invalid phone_number_id rejected: %s", clean_id)
+        logger.error("Invalid phone_number_id rejected: %s", pseudonymize_identity(clean_id))
         return False
 
     url = f"https://{META_GRAPH_HOST}/{META_GRAPH_VERSION}/{int(clean_id)}/messages"
@@ -160,7 +163,7 @@ def _send_meta_interactive(phone_number_id: str, payload: dict[str, Any]) -> boo
         logger.error("Meta API interactive error %d", resp.status_code)
         return False
     except Exception as exc:
-        logger.exception("Failed sending interactive WhatsApp: %s", exc)
+        logger.exception("Failed sending interactive WhatsApp: %s", sanitize_log_input(exc))
         return False
 
 
@@ -188,7 +191,9 @@ def _send_twilio_outbound(to_number: str, message_text: str) -> bool:
         )
         return resp.status_code in (200, 201)
     except Exception as exc:
-        logger.exception("Failed Twilio outbound to %s: %s", mask_phone(to_number), exc)
+        logger.exception(
+            "Failed Twilio outbound to %s: %s", mask_phone(to_number), sanitize_log_input(exc)
+        )
         return False
 
 
