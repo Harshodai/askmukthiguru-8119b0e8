@@ -129,7 +129,7 @@ def _send_meta_outbound(phone_number_id: str, to_number: str, message_text: str)
     except Exception as exc:
         logger.exception(
             "Failed sending outbound WhatsApp to %s: %s",
-            mask_phone(target_phone),
+            sanitize_log_input(mask_phone(target_phone)),
             sanitize_log_input(exc),
         )
         return False

@@ -249,7 +249,7 @@ async def meta_webhook_receiver(
                     logger.info(
                         "Non-text WhatsApp message (%s) from %s",
                         sanitize_log_input(msg_type),
-                        mask_phone(from_number),
+                        sanitize_log_input(mask_phone(from_number)),
                     )
                     continue
 
@@ -430,7 +430,7 @@ async def meta_webhook_receiver(
                     except Exception as exc:
                         logger.warning(
                             "Error checking account link for %s: %s",
-                            mask_phone(clean_from),
+                            sanitize_log_input(mask_phone(clean_from)),
                             sanitize_log_input(exc),
                         )
 

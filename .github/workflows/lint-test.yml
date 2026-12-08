@@ -100,7 +100,7 @@ jobs:
     # The suite takes about 13 minutes on main. Without a limit, a hung test ran
     # until GitHub's 6-hour cap cancelled the job, and cancelled jobs keep no log
     # (PR #133, 2026-12-07/08), so the hang could not even be named. 180, not 60: the suite runs
-    # as 25 fresh 50-file pytest processes (memory bound), each re-importing the app with
+    # as 9 fresh 150-file pytest processes (memory bound; 50-file batches spent most time re-importing), each re-importing the app with
     # coverage, and the step must finish under its own per-batch limit before this cap or the
     # log is lost again.
     timeout-minutes: 180
@@ -174,8 +174,8 @@ jobs:
           test -n "$inventory"
           mapfile -t files <<< "$inventory"
           status=0
-          for ((offset=0; offset<${#files[@]}; offset+=50)); do
-            echo "::group::Backend test batch $((offset/50+1))"
+          for ((offset=0; offset<${#files[@]}; offset+=150)); do
+            echo "::group::Backend test batch $((offset/150+1))"
             batch_start=$SECONDS
             # --timeout fails one hung test (named in the log) instead of stalling the job.
             # `timeout -s ABRT` bounds the whole batch too: a hang outside a test (collection,
@@ -183,16 +183,16 @@ jobs:
             # pytest's faulthandler print every thread's stack, and the step then FAILS instead
             # of being cancelled at the job limit, which keeps no log (2026-12-08).
             rc=0
-            timeout -s ABRT -k 30 600 pytest "${files[@]:offset:50}" -q --tb=short -o faulthandler_timeout=300 --timeout=300 --durations=10 \
+            timeout -s ABRT -k 30 900 pytest "${files[@]:offset:150}" -q --tb=short -o faulthandler_timeout=300 --timeout=300 --durations=10 \
               --cov=app --cov=rag --cov=domain --cov=services --cov=routers \
               --cov=ingest --cov=schemas --cov=tasks --cov-report= --cov-fail-under=0 --cov-append || rc=$?
             if [ "$rc" -ne 0 ]; then
               status=1
               if [ "$rc" -ge 124 ]; then
-                echo "::error::Backend test batch $((offset/50+1)) exceeded 600 s (rc=$rc): ${files[*]:offset:50}"
+                echo "::error::Backend test batch $((offset/150+1)) exceeded 900 s (rc=$rc): ${files[*]:offset:150}"
               fi
             fi
-            echo "Backend test batch $((offset/50+1)) took $((SECONDS-batch_start)) s (rc=$rc)"
+            echo "Backend test batch $((offset/150+1)) took $((SECONDS-batch_start)) s (rc=$rc)"
             echo '::endgroup::'
           done
           coverage report || status=1
