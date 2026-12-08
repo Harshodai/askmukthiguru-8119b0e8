@@ -308,6 +308,22 @@ def _clip_length_problem(
     return None
 
 
+# A clip whose question sentences dominate is a seeker's question, not a teaching: the
+# eval of 2026-12-08 served a 23-word clip that was one question plus a 12-word tail.
+_QUESTION_SENTENCE_RE = re.compile(r"[^.!?]*\?")
+_MIN_DECLARATIVE_WORDS = 15  # ponytail: fixed floor; raise only with a measured clip set
+
+
+def _question_fragment_problem(text: str) -> Optional[str]:
+    """``question_fragment`` when the non-question words of a clip are too few to teach."""
+    if "?" not in text:
+        return None
+    declarative = _QUESTION_SENTENCE_RE.sub(" ", text)
+    if len(declarative.split()) < _MIN_DECLARATIVE_WORDS:
+        return "question_fragment"
+    return None
+
+
 def _standalone_problem(
     text: str,
     *,
@@ -341,6 +357,8 @@ def _standalone_problem(
         return "graphic_violence_discourse"
     if _DANGLING_QUESTION_TAIL_RE.search(stripped):
         return "dangling_question_tail"
+    if _question_fragment_problem(text):
+        return "question_fragment"
     if _DANGLING_AFFIRMATION_TAIL_RE.search(stripped):
         return "dangling_affirmation_tail"
     if not semantically_verified:
