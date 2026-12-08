@@ -552,7 +552,29 @@ async def _translate_glue_only(
     return "".join(segment for _protected, segment in segments)
 
 
+# The compassion copy is the assistant's own voice, not a teacher's. It is shown in a
+# plain-text block with no other label, so it carries its own.
+_PLATFORM_VOICE_LABEL = "From AskMukthiGuru (not a teacher's words):"
+_MARKDOWN_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+
+
+def _labelled_platform_framing(text: str) -> str:
+    """Label the reviewed platform copy and strip markdown the plain-text UI shows raw.
+
+    The Serene Mind templates are shared with the graph's distress lane, which renders
+    markdown; the notice block and abstain body here are whitespace-pre-wrap text, so
+    the ``**bold**`` markers are removed at this boundary.
+    """
+    plain = _MARKDOWN_BOLD_RE.sub(r"\1", text).strip()
+    return f"{_PLATFORM_VOICE_LABEL}\n{plain}" if plain else ""
+
+
 def _distress_compassion_framing(ctx: PipelineContext) -> str:
+    """Labelled, plain-text compassion copy for a distress turn (see ``_raw_distress_template``)."""
+    return _labelled_platform_framing(_raw_distress_template(ctx))
+
+
+def _raw_distress_template(ctx: PipelineContext) -> str:
     """The compassion copy a MODERATE-distress turn keeps.
 
     Owner decision 2026-10-19 (``first_person_distress_serve_clip_enabled``):
@@ -2295,18 +2317,19 @@ class FirstPersonBridgeStage(Stage):
             if safety_notices:
                 # Notices carry no quotes: each block is pure glue.
                 # One round trip, not one serial 5 s fail-open call per notice.
-                safety_notices = list(
-                    await asyncio.gather(
-                        *(
-                            _translate_glue_only(
-                                notice,
-                                [],
-                                container,
-                                str(getattr(ctx, "preferred_lang", "") or ""),
-                            )
-                            for notice in safety_notices
-                        )
+                # The compassion framing is reviewed static copy and is never translated.
+                async def _localise_notice(notice: str) -> str:
+                    if notice == compassion_framing_text:
+                        return notice
+                    return await _translate_glue_only(
+                        notice,
+                        [],
+                        container,
+                        str(getattr(ctx, "preferred_lang", "") or ""),
                     )
+
+                safety_notices = list(
+                    await asyncio.gather(*(_localise_notice(n) for n in safety_notices))
                 )
 
         record_routing_decision(
@@ -2588,16 +2611,11 @@ class FirstPersonBridgeStage(Stage):
         # under the same bounded budget, fail-open to English.
         static = _STATIC_ABSTAIN.get(str(getattr(ctx, "preferred_lang", "") or "").lower())
         if compassion:
-            # The native-script "no verified verbatim teaching" copy does not apply
-            # here (a clip was searched for and this is the compassion fallback), so
-            # only the translation branch runs.
-            if getattr(ctx, "is_indic", False):
-                answer = await _translate_glue_only(
-                    answer,
-                    [],
-                    ctx.container,
-                    str(getattr(ctx, "preferred_lang", "") or ""),
-                )
+            # The reviewed compassion copy stays in its English, labelled form. It is
+            # never LLM-translated: that produced unreviewed Hindi prose in the assistant's
+            # first person next to a teacher's clip (faculty review, 2026-12-08). No
+            # clinician-reviewed Indic copy exists for it yet.
+            pass
         elif (
             getattr(ctx, "is_indic", False)
             and static

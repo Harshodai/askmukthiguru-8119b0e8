@@ -20,6 +20,7 @@ import { Message } from '@/lib/chatStorage';
 import type { TeachingPreview, GroundingState, TeachingAttribution, EditorialSetMetadata } from '@/lib/chat/types';
 import { resolveAttributionLabel, isPersonalizedCitation } from '@/lib/chat/types';
 import { isAutoTranscript } from '@/lib/transcriptStatus';
+import { withYoutubeStart } from '@/lib/youtubeUrl';
 import { selectGuruTeachingCitation } from '@/lib/firstPersonCitationMapper';
 import { groupEditorialTeachingCitations, type EditorialTeachingCitationGroup } from '@/lib/chat/teachingPreview';
 import {
@@ -460,15 +461,17 @@ export const GuruTeachingCard = ({
   });
   const showVerified = verified && !related && !personalized;
   const startSeconds = citation.playbackStartSeconds ?? citation.timestampSeconds;
-  const clockLabel = formatClipClock(startSeconds ?? 0);
+  // No real start => no clock label. Never fabricate 0:00.
+  const clockLabel = startSeconds != null ? formatClipClock(startSeconds) : null;
   // Playback window only when the payload pins an explicit clip start (a
   // normalized fallback to the answer timestamp is not a clip range).
   const playbackLabel = citation.playbackStartSeconds != null
     ? `(from ${formatClipClock(citation.playbackStartSeconds)})`
     : null;
-  const playbackUrl = citation.playbackUrl ?? citation.url;
+  // Open the clip at its start: the YouTube link carries t=<start>s (no t= when the start is unknown).
+  const playbackUrl = withYoutubeStart(citation.playbackUrl ?? citation.url, startSeconds);
   const domain = getDomain(citation.url);
-  const playName = `Play clip: ${attribution ?? domain} at ${clockLabel}`;
+  const playName = `Play clip: ${attribution ?? domain}${clockLabel ? ` at ${clockLabel}` : ''}`;
 
   const openPlayback = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (!onPlay) return;
@@ -587,7 +590,7 @@ export const GuruTeachingCard = ({
         {attribution && (
           <span className="font-medium text-ojas-ink dark:text-ojas">{attribution}</span>
         )}
-        <span className="tabular-nums">{clockLabel}</span>
+        {clockLabel && <span className="tabular-nums">{clockLabel}</span>}
         {playbackLabel && <span className="tabular-nums">{playbackLabel}</span>}
         {isAutoTranscript(citation.transcriptStatus) && (
           <span className="rounded-full bg-muted/70 px-2 py-0.5 text-[10px] font-medium">
@@ -886,6 +889,8 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
     const { citations, visibleCitations } = resolveDisplayCitations(message);
     const groundingState = message.groundingState ?? 'abstained';
     const isSafetyRedirect = groundingState === 'safety_redirect';
+    // Off-domain declines arrive as blocked safety_redirect from the backend; they are not a safety route.
+    const isOffTopicDecline = isSafetyRedirect && /^off-topic:/i.test(message.blockReason ?? '');
     // First served clip with a real YouTube id and start second; null hides the button.
     const personalizeRef = onPersonalizeTeaching && isGuru && !isStreaming
       ? visibleCitations.map((c) => buildPersonalizeRef(c)).find((r) => r !== null) ?? null
@@ -2027,7 +2032,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                 repeating "no grounded teaching" here stacks the same fact twice,
                 so the row is skipped unless it carries a confidence score or a
                 distinct state (safety/system/unverified). */}
-            {FEATURE_FLAGS.responseProvenance && isGuru && !isStreaming && !message.error && !message.isWelcome && citations.length === 0 && (message.content || typeof message.confidenceScore === 'number' || hasUnverifiedAttribution) && (groundingState !== 'abstained' || typeof message.confidenceScore === 'number' || hasUnverifiedAttribution) && (
+            {FEATURE_FLAGS.responseProvenance && isGuru && !isStreaming && !message.error && !message.isWelcome && citations.length === 0 && !isOffTopicDecline && (message.content || typeof message.confidenceScore === 'number' || hasUnverifiedAttribution) && (groundingState !== 'abstained' || typeof message.confidenceScore === 'number' || hasUnverifiedAttribution) && (
               <div
                 data-testid="response-provenance"
                 role="status"

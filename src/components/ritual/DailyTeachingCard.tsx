@@ -41,6 +41,10 @@ const DEFAULT_REMINDER_TIME = '08:00';
 /** setTimeout max (2^31-1 ms) — anything larger silently fires immediately. */
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
+/** Exported for tests. A verbatim teacher quote needs a source URL and label. */
+export const isShowableTeaching = (teaching: RitualTeaching): boolean =>
+  teaching.kind !== 'verbatim_quote' || (Boolean(teaching.url) && Boolean(teaching.source_label));
+
 const supportsNotifications = () => typeof window !== 'undefined' && 'Notification' in window;
 
 export const DailyTeachingCard = () => {
@@ -148,7 +152,10 @@ export const DailyTeachingCard = () => {
     return () => window.clearTimeout(timerId);
   }, [reminderEnabled, reminderTime, reminderFires, today, t]);
 
-  if (!today) return null;
+  // Attribution rule: a teacher quote without a source link or timestamp is not
+  // shown (no unverifiable words under a teacher's name). Practice prompts are
+  // not teacher quotes and always have their own practice link.
+  if (!today || !isShowableTeaching(today.teaching)) return null;
 
   const { teaching, streak, checked_in_today: checkedIn } = today;
   const isQuote = teaching.kind === 'verbatim_quote';

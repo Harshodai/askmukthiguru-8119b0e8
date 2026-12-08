@@ -11,3 +11,17 @@ export function isYouTubeUrl(value: string | null | undefined): boolean {
     return false; // not a parseable URL, so it cannot point at YouTube
   }
 }
+
+/** Adds `t=<whole seconds>s` (floored) to a YouTube watch URL so the link opens at the
+ *  clip start. Absent or non-finite start => URL unchanged (never a fabricated `t=0s`).
+ *  Non-YouTube URLs are returned as-is. */
+export function withYoutubeStart(url: string, startSeconds: number | null | undefined): string {
+  if (!isYouTubeUrl(url) || startSeconds == null || !Number.isFinite(startSeconds)) return url;
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set('t', `${Math.max(0, Math.floor(startSeconds))}s`);
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}

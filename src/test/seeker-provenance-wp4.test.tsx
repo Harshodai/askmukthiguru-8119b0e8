@@ -119,9 +119,9 @@ describe('(c) chat citation cards show transcript status', () => {
     hover(container);
   };
 
-  it('defaults to Auto-transcript when no status field is present', () => {
+  it('defaults to the auto-generated label when no status field is present', () => {
     open({});
-    expect(screen.getByTestId('auto-transcript-note')).toHaveTextContent(/auto-transcript/i);
+    expect(screen.getByTestId('auto-transcript-note')).toHaveTextContent(/auto-generated transcript, not reviewed/i);
   });
 
   it('shows Auto-transcript for auto-transcript status', () => {

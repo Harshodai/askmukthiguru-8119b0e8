@@ -407,6 +407,9 @@ const App = () => {
               {/* Compatibility entry points: keep shared public links from becoming hard 404s. */}
               <Route path="/guides" element={<Navigate to="/guides/ai-spiritual-companion" replace />} />
               <Route path="/support" element={<Navigate to="/profile?tab=settings" replace />} />
+              {/* Footer About and nav Wisdom are landing-page anchors; direct loads redirect to them. */}
+              <Route path="/about" element={<Navigate to="/#gurus" replace />} />
+              <Route path="/wisdom" element={<Navigate to="/#wisdom" replace />} />
               {/* Quarantined until an owner-approved, source-backed content register exists. */}
               <Route path="/guides/spirit-guides" element={<Navigate to="/guides/ai-spiritual-companion" replace />} />
               <Route path="/guides/ai-spiritual-companion" element={<Suspense fallback={<BrandedSpinner />}><AiSpiritualCompanionPage /></Suspense>} />
