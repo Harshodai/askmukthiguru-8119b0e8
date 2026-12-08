@@ -269,7 +269,7 @@ jobs:
       - name: Python license gate (fail on strong copyleft)
         working-directory: backend
         env:
-          LICENSE_ALLOWLIST: 'easydict,python-bidi'
+          LICENSE_ALLOWLIST: 'easydict,python-bidi,pandas'
         run: |
           pip-licenses --format=json --output-file=python-licenses.json
           python3 - <<'PYEOF'

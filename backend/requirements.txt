@@ -188,4 +188,3 @@ flashrank>=0.2.10
 jellyfish>=1.2.1      # MIT
 rapidfuzz>=3.14.5     # MIT
 wordfreq>=3.1.1       # Apache-2.0
-
