@@ -168,7 +168,7 @@ export class SentenceAccumulator {
     let searchStart = 0;
     while (searchStart < this.buffer.length) {
       const remainingBuffer = this.buffer.slice(searchStart);
-      
+
       // 1. Primary check: Sentence terminators (. ! ? । \n)
       const match = remainingBuffer.match(/([.!?।\n])(\s+|$)/);
       if (match && match.index !== undefined) {
