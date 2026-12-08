@@ -24,7 +24,7 @@ Next step: cancel the `d2727fe8b` run, then rerun pytest with `--timeout` (pytes
 
 ## 2. Production changes made this session (all owner-approved in chat)
 
-Supabase prod `ozmjeuqbholoxypfxixb`, applied via MCP. All 31 migrations added on this branch are now in prod (checked with `list_migrations` on 2026-12-08). Nine were applied in this session:
+Supabase prod `ozmjeuqbholoxypfxixb`, applied via MCP. All 32 migrations added on this branch are now in prod (checked with `list_migrations` on 2026-12-08). Ten were applied in this session:
 
 | Repo file | Prod version | When |
 | --- | --- | --- |
@@ -37,9 +37,10 @@ Supabase prod `ozmjeuqbholoxypfxixb`, applied via MCP. All 31 migrations added o
 | `20261207182000_facilitator_followups_org_cascade` | `20261208011308` | 12-08 |
 | `20261208070000_pdf_orphan_fence_v4` | `20261208024107` | 12-08 |
 | `20261208080000_governance_audit_ledger` | `20261208024110` | 12-08 |
+| `20261208090000_drop_remaining_user_archives` | `20261208062646` | 12-08 (owner: "drop both archives and apply to prod"; 4 rows permanently deleted, 0 `*archive_2026*` tables left) |
 
 Risks:
-- **Version drift.** The nine prod versions differ from the repo file timestamps. A later `supabase db push` / `migration up` compares by version, sees the repo timestamps as unapplied and tries to run them again. Before any CLI push, repair the history (`supabase migration repair`) or apply nothing via CLI. Do not edit applied migration files (Astra finding 5: `20261207120000` was edited in place once; reverted, change moved to `20261208070000`).
+- **Version drift.** The ten prod versions differ from the repo file timestamps. A later `supabase db push` / `migration up` compares by version, sees the repo timestamps as unapplied and tries to run them again. Before any CLI push, repair the history (`supabase migration repair`) or apply nothing via CLI. Do not edit applied migration files (Astra finding 5: `20261207120000` was edited in place once; reverted, change moved to `20261208070000`).
 - **Schema ahead of code.** Prod schema matches this branch; Railway runs `main`. Checked: `main` code does not reference `pdf_orphan_deletions`, `pdf_source_objects` or `governance_audit_ledger`, so the v4 grant changes (service_role SELECT-only, writes only through SECURITY DEFINER RPCs) do not break `main`. `claim_evidence_delivery` was checked against its prior body before replacement on 12-07.
 - Post-apply reads (12-08): `pdf_orphan_fence_version()` = 4; six PDF RPCs SECURITY DEFINER, EXECUTE for `postgres`/`service_role` only; `pdf_fence_seq` has no `service_role` access; state CHECK includes `available`; `deleted_seq` NOT NULL; `governance_audit_ledger` RLS on, `service_role` SELECT/INSERT only, **0 rows**.
 

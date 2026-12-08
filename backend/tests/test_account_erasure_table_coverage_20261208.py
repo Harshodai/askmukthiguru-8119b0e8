@@ -7,9 +7,9 @@ every live ``public`` table with a ``user_id`` column, and requires one of:
   1. the Edge handler deletes it (``DeleteTable`` union or a ``.from('<table>')...delete()``), or
   2. ``user_id`` references ``auth.users`` with ``ON DELETE CASCADE``, or
   3. an entry in ``EXEMPT`` below with the reason.
-Static check over repo files. Cross-checked against the production schema on 2026-12-08: it sees
-every prod user_id table except ``user_brain_keys_archive_20261119``, which was created by hand
-outside migrations (owner decision pending: "retain until owner decision; do not drop").
+Static check over repo files. Cross-checked against the production schema on 2026-12-08: it saw
+every prod user_id table except ``user_brain_keys_archive_20261119`` (created by hand outside
+migrations); that table and the dedup archive were dropped by 20261208090000.
 """
 
 from __future__ import annotations
@@ -26,10 +26,6 @@ EXEMPT = {
     "restore_fence_mirror_receipts": (
         "deleted by trigger restore_fence_guard_receipt_deletion together with its parent "
         "memory_deletion_receipts row, which the handler deletes"
-    ),
-    "guru_core_memory_dedup_archive_20261119": (
-        "PENDING OWNER DECISION (2026-12-08): 2 rows, 1 user in prod; drop in a new migration "
-        "or add to the handler. Not covered by account deletion until then"
     ),
 }
 
@@ -127,6 +123,6 @@ def test_scanner_sees_known_cases():
     assert live.get("study_notebooks") is True  # inline ON DELETE CASCADE
     assert live.get("token_usage") is False  # text user_id, no FK
     assert "guru_memories_tenant_backfill_archive_20261119" not in live  # dropped 20261119135236
-    assert live.get("guru_core_memory_dedup_archive_20261119") is False  # LIKE copy, no FK
+    assert "guru_core_memory_dedup_archive_20261119" not in live  # dropped 20261208090000
     handled = _handler_tables()
     assert {"conversations", "token_usage", "guru_memories"} <= handled
