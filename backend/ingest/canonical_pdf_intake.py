@@ -140,7 +140,13 @@ async def receive_pdf(
     """
     if not storage_dir:
         raise RuntimeError("CANONICAL_PDF_STORAGE_DIR is not configured")
-    incoming = Path(storage_dir) / _check_tenant(tenant_id) / ".incoming"
+    # Containment check on top of _check_tenant (CodeQL py/path-injection): the incoming
+    # directory must resolve inside the configured storage root.
+    root = os.path.realpath(storage_dir)
+    incoming_path = os.path.realpath(os.path.join(root, _check_tenant(tenant_id), ".incoming"))
+    if not incoming_path.startswith(root + os.sep):
+        raise PDFIntakeError("A valid tenant identity is required")
+    incoming = Path(incoming_path)
     incoming.mkdir(parents=True, exist_ok=True)
     tmp = incoming / f"{uuid.uuid4().hex}.part"
     digest, size, head = hashlib.sha256(), 0, b""

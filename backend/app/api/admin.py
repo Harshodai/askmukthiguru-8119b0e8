@@ -7,6 +7,7 @@ Unit 13 — moved from `routers/admin.py` into `app.api`.
 import asyncio
 import inspect
 import logging
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NoReturn, Optional, cast
@@ -2146,7 +2147,13 @@ async def revoke_okf_entry(
 
     filename = _safe_staging_filename(review_id)
     excluded = frozenset({"staging", "_scripts"})
-    direct_candidate = OKF_DIR / filename
+    # Containment check on top of _safe_staging_filename (CodeQL py/path-injection): the
+    # resolved path must stay inside OKF_DIR.
+    okf_root = os.path.realpath(OKF_DIR)
+    direct_path = os.path.realpath(os.path.join(okf_root, filename))
+    if not direct_path.startswith(okf_root + os.sep):
+        raise HTTPException(status_code=400, detail="Invalid review id")
+    direct_candidate = Path(direct_path)
     if direct_candidate.is_file() and filename not in (RESERVED_FILENAMES | NON_CONCEPT_FILENAMES):
         matched_entry: Optional[Path] = direct_candidate
     else:
