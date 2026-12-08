@@ -198,11 +198,7 @@ def upload_client(tmp_path, monkeypatch, decisions_dir):
         graph_db=None,
     )
     monkeypatch.setattr(ingest_api, "_video_storage_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(
-        ingest_api.subprocess,
-        "run",
-        lambda *a, **k: __import__("types").SimpleNamespace(returncode=1),
-    )
+    # (the route no longer shells out to ffmpeg: decoding happens in the media sandbox)
 
     app = FastAPI()
     app.include_router(ingest_api.router, prefix="/api")
@@ -213,7 +209,7 @@ def upload_client(tmp_path, monkeypatch, decisions_dir):
     return TestClient(app, raise_server_exceptions=False), jobs
 
 
-def test_upload_failure_is_reported_and_never_queues_a_placeholder_chunk(
+def test_upload_refusal_never_runs_pipeline_or_queues_a_placeholder_chunk(
     upload_client, monkeypatch
 ):
     import ingest.video_pipeline as vp
@@ -224,7 +220,7 @@ def test_upload_failure_is_reported_and_never_queues_a_placeholder_chunk(
             pass
 
         async def ingest_video(self, _path, **_kwargs):
-            raise RuntimeError("whisper out of memory")
+            raise AssertionError("pipeline must not run")
 
     queued: list = []
     monkeypatch.setattr(vp, "VideoPipeline", _Boom)
@@ -238,11 +234,10 @@ def test_upload_failure_is_reported_and_never_queues_a_placeholder_chunk(
         files={"file": ("talk.mp4", b"not really a video", "video/mp4")},
         data={"title": "Talk", "speaker": "Sri Krishnaji"},
     )
-    assert resp.status_code == 502
-    assert "RuntimeError" in resp.json()["detail"]
-    assert "out of memory" not in resp.text  # internal message is not echoed
+    assert resp.status_code == 503
+    assert "secure media processing" in resp.json()["detail"]
     assert queued == []
-    assert any(u.get("status") == "failed" for u in jobs.updates)
+    assert jobs.updates == []
 
 
 def test_video_id_pattern_ignores_longer_tokens(decisions_dir):
@@ -254,9 +249,7 @@ def test_video_id_pattern_ignores_longer_tokens(decisions_dir):
     assert VIDEO_ID_IN_SOURCE.search(f"https://x.org/?nv={VID}") is None
 
 
-def test_upload_success_stamps_points_and_returns_media_url(upload_client, monkeypatch):
-    from types import SimpleNamespace
-
+def test_upload_refusal_does_not_stamp_metadata_or_return_media_url(upload_client, monkeypatch):
     import ingest.video_pipeline as vp
 
     stamped_calls = []
@@ -272,7 +265,7 @@ def test_upload_success_stamps_points_and_returns_media_url(upload_client, monke
 
         async def ingest_video(self, _path, **kwargs):
             ingest_targets.append(kwargs["collection_name"])
-            return SimpleNamespace(chunks_ingested=2, point_ids=["point-1", "point-2"])
+            raise AssertionError("pipeline must not run")
 
     monkeypatch.setattr(vp, "VideoPipeline", _SuccessPipeline)
     from app.dependencies import get_container_async
@@ -287,24 +280,12 @@ def test_upload_success_stamps_points_and_returns_media_url(upload_client, monke
         files={"file": ("masterclass.mp4", content, "video/mp4")},
         data={"title": "Masterclass on Suffering", "speaker": "Sri Krishnaji", "tags": "ego,peace"},
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 503
     data = resp.json()
-    assert data["status"] == "success"
-    assert data["chunks_indexed"] == 2
-    assert "video_id" in data
-    assert data["media_url"] == f"/api/media/videos/{data['video_id']}"
-
-    assert len(stamped_calls) == 1
-    coll_name, payload, points = stamped_calls[0]
-    assert coll_name == "spiritual_wisdom_contextual"
-    assert ingest_targets == [coll_name]
-    assert "domain_rights_status" not in payload
-    assert points == ["point-1", "point-2"]
-    assert payload["source_type"] == "direct_video"
-    assert payload["media_url"] == f"/api/media/videos/{data['video_id']}"
-    assert payload["title"] == "Masterclass on Suffering"
-    assert payload["speaker"] == "Sri Krishnaji"
-    assert set(payload["tags"]) == {"ego", "peace"}
+    assert "secure media processing" in data["detail"]
+    assert "media_url" not in data
+    assert stamped_calls == []
+    assert ingest_targets == []
 
 
 @pytest.mark.parametrize(
@@ -320,10 +301,13 @@ def test_upload_success_stamps_points_and_returns_media_url(upload_client, monke
     ],
 )
 def test_upload_rejects_protected_or_unconfigured_targets(upload_client, monkeypatch, target):
+    from services.first_person_serving_contract import is_protected_upload_target
+
     client, _ = upload_client
     monkeypatch.setattr(ingest_api.settings, "first_person_context_collection", "private-alias")
     monkeypatch.setattr(ingest_api.settings, "canonical_evidence_collection", "evidence-alias")
     monkeypatch.setattr(ingest_api.settings, "qdrant_collection", target)
+    assert not target.strip() or is_protected_upload_target(target.strip())
     response = client.post(
         "/api/ingest/upload-video",
         files={"file": ("test.mp4", b"test", "video/mp4")},

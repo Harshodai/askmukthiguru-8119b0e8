@@ -437,6 +437,10 @@ async def test_agentic_graph_traversal_reuses_injected_ollama_service(monkeypatc
     mock_ollama_instance = AsyncMock()
     mock_ollama_instance._generate_fast.return_value = '{"action": "DONE", "reasoning": "done"}'
     monkeypatch.setattr(_services, "_ollama", mock_ollama_instance)
+    # A gateway wired by an earlier test in the same process wins over _ollama (and in CI
+    # it made a real OpenRouter call that failed 401). Pin "no gateway" so this test
+    # checks the documented fallback path only, with no network.
+    monkeypatch.setattr(_services, "_llm_gateway", None)
 
     decision = await agt._ask_llm_to_decide(
         question="Compare karma and samsara",

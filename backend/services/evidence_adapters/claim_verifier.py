@@ -29,7 +29,7 @@ def _teacher_aliases() -> dict[str, set[str]]:
         aliases[g.id] = {g.id, label, label.replace(" ", "_"), label.replace(" ", "-"), stem}
     primary, shared_ids = shared_attribution()
     if primary:
-        labels = [label.lower() for i in shared_ids if (label := label_for(i))]
+        labels = [lbl.lower() for i in shared_ids if (lbl := label_for(i))]
         aliases[primary] = {
             primary,
             " & ".join(labels),

@@ -1,6 +1,8 @@
 name: Security Audit
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -20,6 +22,7 @@ jobs:
   security-audit:
     name: Pre-Launch Security Checklist
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v6

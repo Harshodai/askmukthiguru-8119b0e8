@@ -41,6 +41,7 @@ except ImportError:
     UTC = UTC
 from typing import Any, Optional
 
+from app.sanitization import sanitize_log_input
 from services.canonical_memory.consolidator import (
     SNAPSHOT_TABLE,
     _decode_snapshot_memories,
@@ -247,7 +248,10 @@ class MemoryDreamer:
             # 1. Fetch active memories
             memories = await self._fetch_active_memories(user_id)
             if not memories:
-                logger.info("No active memories found for user %s during dreaming.", user_id)
+                logger.info(
+                    "No active memories found for user %s during dreaming.",
+                    sanitize_log_input(user_id),
+                )
                 report.active_remaining = 0
                 return report
 
@@ -268,7 +272,7 @@ class MemoryDreamer:
                 if not snapshot_id:
                     logger.error(
                         "Dreaming aborted for user %s: pre-dreaming snapshot could not be confirmed.",
-                        user_id,
+                        sanitize_log_input(user_id),
                     )
                     report.error = "snapshot_creation_failed"
                     report.active_remaining = len(memories)
@@ -388,7 +392,7 @@ class MemoryDreamer:
 
             logger.info(
                 "Dreaming complete for user %s: %d evicted, %d superseded, %d expired from decay, %d remaining.",
-                user_id,
+                sanitize_log_input(user_id),
                 report.evicted_count,
                 report.superseded_count,
                 report.decayed_count,
@@ -396,7 +400,12 @@ class MemoryDreamer:
             )
 
         except Exception as e:
-            logger.error("Dreaming failed for user %s: %s", user_id, e, exc_info=True)
+            logger.error(
+                "Dreaming failed for user %s: %s",
+                sanitize_log_input(user_id),
+                sanitize_log_input(e),
+                exc_info=True,
+            )
             report.error = str(e)
 
         return report
@@ -424,7 +433,7 @@ class MemoryDreamer:
                 )
             user_ids = sorted(list({row["user_id"] for row in valid_rows if row.get("user_id")}))
         except Exception as e:
-            logger.error("Failed to query active users for dreaming: %s", e)
+            logger.error("Failed to query active users for dreaming: %s", sanitize_log_input(e))
             return []
 
         reports = []
@@ -439,7 +448,11 @@ class MemoryDreamer:
             tenant_id = self._get_tenant_id()
             snapshot = await self._fetch_snapshot(snapshot_id, user_id=user_id)
             if not snapshot:
-                logger.warning("Snapshot %s not found for user %s", snapshot_id, user_id)
+                logger.warning(
+                    "Snapshot %s not found for user %s",
+                    sanitize_log_input(snapshot_id),
+                    sanitize_log_input(user_id),
+                )
                 return False
 
             memories_json = snapshot.get("memories_json", [])
@@ -477,11 +490,20 @@ class MemoryDreamer:
                         self._db.table("canonical_memories").insert(mem_copy).execute
                     )
 
-            logger.info("Rollback completed for user %s from snapshot %s", user_id, snapshot_id)
+            logger.info(
+                "Rollback completed for user %s from snapshot %s",
+                sanitize_log_input(user_id),
+                sanitize_log_input(snapshot_id),
+            )
             return True
 
         except Exception as e:
-            logger.error("Rollback failed for user %s: %s", user_id, e, exc_info=True)
+            logger.error(
+                "Rollback failed for user %s: %s",
+                sanitize_log_input(user_id),
+                sanitize_log_input(e),
+                exc_info=True,
+            )
             return False
 
     # ------------------------------------------------------------------
@@ -503,7 +525,11 @@ class MemoryDreamer:
                 return res.data[0].get("id")
             return None
         except Exception as e:
-            logger.warning("Failed to create snapshot for user %s: %s", user_id, e)
+            logger.warning(
+                "Failed to create snapshot for user %s: %s",
+                sanitize_log_input(user_id),
+                sanitize_log_input(e),
+            )
             return None
 
     async def _fetch_snapshot(self, snapshot_id: str, user_id: str) -> Optional[dict]:
@@ -782,7 +808,11 @@ class MemoryDreamer:
             )
             return True
         except Exception as e:
-            logger.warning("Failed to update decay score for %s: %s", mem.get("id"), e)
+            logger.warning(
+                "Failed to update decay score for %s: %s",
+                sanitize_log_input(mem.get("id")),
+                sanitize_log_input(e),
+            )
             return False
 
     # ------------------------------------------------------------------
@@ -869,8 +899,8 @@ class MemoryDreamer:
         except Exception as e:
             logger.error(
                 "Failed to persist SeekerCoreDashboard for user %s: %s",
-                dashboard.user_id,
-                e,
+                sanitize_log_input(dashboard.user_id),
+                sanitize_log_input(e),
             )
             return False
 
@@ -892,7 +922,7 @@ class MemoryDreamer:
         if not isinstance(rows, list):
             logger.warning(
                 "Dreamer received malformed active-memory payload for user %s; refusing it",
-                user_id,
+                sanitize_log_input(user_id),
             )
             return []
         valid_rows = [row for row in rows if isinstance(row, dict)]
@@ -901,7 +931,7 @@ class MemoryDreamer:
             logger.warning(
                 "Dreamer rejected %d malformed active-memory row(s) for user %s",
                 rejected,
-                user_id,
+                sanitize_log_input(user_id),
             )
         return valid_rows
 
@@ -939,7 +969,11 @@ class MemoryDreamer:
             )
             return True
         except Exception as e:
-            logger.error("Failed to update status for memory %s: %s", mem.get("id"), e)
+            logger.error(
+                "Failed to update status for memory %s: %s",
+                sanitize_log_input(mem.get("id")),
+                sanitize_log_input(e),
+            )
             return False
 
     async def _write_audit_event(
@@ -975,7 +1009,11 @@ class MemoryDreamer:
             )
             return event_id
         except Exception as e:
-            logger.warning("Failed to write audit event for memory %s: %s", memory_id, e)
+            logger.warning(
+                "Failed to write audit event for memory %s: %s",
+                sanitize_log_input(memory_id),
+                sanitize_log_input(e),
+            )
             return None
 
 

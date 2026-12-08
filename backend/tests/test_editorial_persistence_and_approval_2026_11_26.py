@@ -152,6 +152,37 @@ def test_supabase_round_trip_and_audit_rows() -> None:
     assert audit[1]["actor_id"] == "alice"
 
 
+def test_supabase_project_revision_and_publication_reload_in_fresh_service() -> None:
+    """A process restart must reload the published revision and its review trail."""
+    client = FakeClient()
+    first_process = _svc(SupabaseEditorialStore(client))
+    project = first_process.create_project(title="Title", topic="S", author_id="alice")
+    script = _good_script(first_process)
+    first_process.attach_script(project.project_id, script, actor_id="alice")
+    first_process.approve_project(
+        project.project_id, reviewer_id="bob", expected_script_id=script.script_id
+    )
+    published = first_process.publish_project(project.project_id, publisher_id="bob")
+
+    # A fresh adapter and service instance cannot observe process-local state.
+    restarted_process = _svc(SupabaseEditorialStore(client))
+    restored = restarted_process.get_project(project.project_id)
+
+    assert restored is not None
+    assert restored.status == "published"
+    assert restored.author_id == "alice"
+    assert restored.approved_by == "bob"
+    assert restored.approved_script_id == script.script_id
+    assert restored.script is not None and restored.script.script_id == script.script_id
+    assert [entry["event"] for entry in restored.audit_log] == [
+        "project_created",
+        "script_attached",
+        "human_approved",
+        "published",
+    ]
+    assert restored.updated_at == published.updated_at
+
+
 def test_adapter_error_is_raised_not_swallowed() -> None:
     svc = _svc(SupabaseEditorialStore(FakeClient(fail=True)))
     with pytest.raises(EditorialStoreError):

@@ -52,12 +52,28 @@ const INSPECT_ERROR_TEXT: Record<number, string> = {
   404: 'This source is not available.',
   429: 'Too many requests. Please try again shortly.',
 };
+const INSPECT_UNAVAILABLE = 'Unable to retrieve this source right now. Please try again.';
 
 interface LinkSearchModalProps {
   isOpen: boolean;
   onClose: () => void;
   citation: Citation | null;
   onPlayVideo?: (citation: Citation) => void;
+}
+
+/** Return focus to the persistent citation control after the inspector is
+ * replaced by the video dialog. The inspector's own Play Video button is
+ * removed during that transition, so it cannot serve as the return target. */
+export function focusCitationInspectorTrigger(
+  messageRoot: ParentNode,
+  index: number,
+  title?: string | null,
+): HTMLButtonElement | null {
+  const label = `Inspect passage ${index}: ${title}`;
+  const trigger = Array.from(messageRoot.querySelectorAll<HTMLButtonElement>('button[aria-label]'))
+    .find((button) => button.getAttribute('aria-label') === label);
+  trigger?.focus({ preventScroll: true });
+  return trigger ?? null;
 }
 
 function formatSeconds(sec: number): string {
@@ -83,6 +99,8 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
   const [webQuery, setWebQuery] = useState('');
   const [webResults, setWebResults] = useState<Array<{ title: string; text: string; source_url: string }>>([]);
   const [webSearching, setWebSearching] = useState(false);
+  const [webError, setWebError] = useState<string | null>(null);
+  const [webSearched, setWebSearched] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -108,10 +126,11 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
             setSourceData(data);
           }
         } else if (isMounted) {
-          setInspectError(INSPECT_ERROR_TEXT[res.status] ?? null);
+          setInspectError(INSPECT_ERROR_TEXT[res.status] ?? INSPECT_UNAVAILABLE);
         }
       } catch (err) {
         console.error('Failed to inspect source', err);
+        if (isMounted) setInspectError(INSPECT_UNAVAILABLE);
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -129,6 +148,9 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
     if (e) e.preventDefault();
     if (!webQuery.trim()) return;
     setWebSearching(true);
+    setWebError(null);
+    setWebResults([]);
+    setWebSearched(false);
     try {
       const res = await fetch(`${BACKEND_URL}/api/search/web-discourse`, {
         method: 'POST',
@@ -138,9 +160,15 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
       if (res.ok) {
         const data = await res.json();
         setWebResults(data.results || []);
+        setWebSearched(true);
+      } else {
+        setWebError(res.status === 503
+          ? 'Related teachings search is temporarily unavailable. Please try again later.'
+          : 'Unable to search related teachings right now. Please try again.');
       }
     } catch (err) {
       console.error('Web search error', err);
+      setWebError('Unable to search related teachings right now. Please try again.');
     } finally {
       setWebSearching(false);
     }
@@ -390,6 +418,10 @@ export const LinkSearchModal: React.FC<LinkSearchModalProps> = ({
                   </button>
                 </form>
 
+                {webError && <p role="alert" className="text-sm text-white/80">{webError}</p>}
+                {webSearched && webResults.length === 0 && (
+                  <p role="status" className="text-sm text-white/70">No related teachings found.</p>
+                )}
                 {webResults.length > 0 && (
                   <div className="space-y-3 mt-4">
                     {webResults.map((r, idx) => (

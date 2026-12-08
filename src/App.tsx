@@ -42,6 +42,7 @@ const LaunchPage = lazyWithRetry(() => import("./pages/LaunchPage"));
 const LaunchKitPage = lazyWithRetry(() => import("./pages/LaunchKitPage"));
 const TTSVerificationPage = lazyWithRetry(() => import("./pages/TTSVerificationPage"));
 const AiSpiritualCompanionPage = lazyWithRetry(() => import("./pages/guides/AiSpiritualCompanionPage"));
+const LearningPaths = lazyWithRetry(() => import("./pages/LearningPaths"));
 const BeautifulStateMeditationPage = lazyWithRetry(() => import("./pages/guides/BeautifulStateMeditationPage"));
 const SereneMindPracticePage = lazyWithRetry(() => import("./pages/guides/SereneMindPracticePage"));
 const SelfCentricThinkingPage = lazyWithRetry(() => import("./pages/guides/SelfCentricThinkingPage"));
@@ -399,6 +400,7 @@ const App = () => {
               <Route path="/launch-kit" element={<Suspense fallback={<BrandedSpinner />}><LaunchKitPage /></Suspense>} />
               <Route path="/chat" element={<Suspense fallback={<BrandedSpinner />}><ChatPage /></Suspense>} />
               <Route path="/profile" element={<Suspense fallback={<BrandedSpinner />}><ProfilePage /></Suspense>} />
+              <Route path="/learning-paths" element={<Suspense fallback={<BrandedSpinner />}><LearningPaths /></Suspense>} />
               <Route path="/practices" element={<Suspense fallback={<BrandedSpinner />}><PracticesPage /></Suspense>} />
               <Route path="/practices/:slug" element={<Suspense fallback={<BrandedSpinner />}><PracticeDetailPage /></Suspense>} />
               <Route path="/link-whatsapp" element={<Suspense fallback={<BrandedSpinner />}><LinkWhatsAppPage /></Suspense>} />

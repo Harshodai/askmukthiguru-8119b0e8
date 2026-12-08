@@ -81,6 +81,7 @@ def _make_event_row(
     row = {
         "id": event_id,
         "user_id": user_id,
+        "tenant_id": "oneness",
         "memory_id": memory_id,
         "event_type": "CREATED",
         "actor": "user",
@@ -116,23 +117,46 @@ class _FakeQuery:
         self._rows = rows
         self._count = count
         self._single = False
+        self._filters: list[tuple[str, Any]] = []
+        self._range: tuple[int, int] | None = None
+        self._limit: int | None = None
+        self._columns = "*"
+        self._exact_count = False
+        self._ordering: list[tuple[str, bool]] = []
+        self._greater_than: list[tuple[str, Any]] = []
+
+    def gt(self, column, value):
+        # PostgREST keyset operator; production export paging has no offset fallback.
+        self._greater_than.append((str(column), value))
+        return self
 
     def eq(self, *args, **kwargs):
+        if len(args) >= 2:
+            self._filters.append((str(args[0]), args[1]))
         return self
 
     def neq(self, *args, **kwargs):
         return self
 
     def select(self, *args, **kwargs):
+        self._columns = args[0] if args else "*"
+        self._exact_count = kwargs.get("count") == "exact"
         return self
 
     def order(self, *args, **kwargs):
+        self._ordering.append((str(args[0]), bool(kwargs.get("desc", False))))
         return self
 
     def range(self, *args, **kwargs):
+        self._range = (int(args[0]), int(args[1]))
         return self
 
     def limit(self, *args, **kwargs):
+        self._limit = int(args[0])
+        return self
+
+    def in_(self, column, values):
+        self._filters.append((str(column), set(values)))
         return self
 
     def is_(self, *args, **kwargs):
@@ -143,9 +167,34 @@ class _FakeQuery:
         return self
 
     def execute(self):
+        rows = list(self._rows)
+        for column, expected in self._filters:
+            if isinstance(expected, set):
+                rows = [row for row in rows if row.get(column) in expected]
+            else:
+                rows = [row for row in rows if row.get(column) == expected]
+        for column, value in self._greater_than:
+            rows = [row for row in rows if row.get(column) is not None and row[column] > value]
+        count = len(rows)
+        for column, descending in reversed(self._ordering):
+            rows.sort(
+                key=lambda row: (row.get(column) is None, row.get(column)), reverse=descending
+            )
+        if self._limit is not None:
+            rows = rows[: self._limit]
+        if self._range is not None:
+            start, end = self._range
+            rows = rows[start : end + 1]
+        rows = rows[:1000]  # Simulate PostgREST's server-side row cap.
+        if self._columns != "*":
+            columns = [key.strip() for key in self._columns.split(",")]
+            rows = [{key: row[key] for key in columns if key in row} for row in rows]
         if self._single:
-            return _FakeResult(self._rows[0] if self._rows else None, self._count)
-        return _FakeResult(self._rows, self._count)
+            return _FakeResult(rows[0] if rows else None, count)
+        result = _FakeResult(rows, count)
+        if not self._exact_count:
+            result.count = None
+        return result
 
 
 class _FakeMutation:
@@ -184,7 +233,7 @@ class _FakeTable:
         self._last_delete_filter: Any = None
 
     def select(self, *args, **kwargs):
-        return _FakeQuery(self._rows, self._count)
+        return _FakeQuery(self._rows, self._count).select(*args, **kwargs)
 
     def insert(self, row: dict):
         self._last_insert = row
@@ -212,15 +261,53 @@ class _FakeTable:
 class _FakeSupabase:
     """Minimal Supabase client mock."""
 
-    def __init__(self, memories: list[dict] | None = None, events: list[dict] | None = None):
+    def __init__(
+        self,
+        memories: list[dict] | None = None,
+        events: list[dict] | None = None,
+        learning_progress: list[dict] | None = None,
+        profiles: list[dict] | None = None,
+        receipts: list[dict] | None = None,
+        signals: list[dict] | None = None,
+    ):
+        self._signals = signals or []
         self._memories = memories or []
         self._events = events or []
+        self._learning_progress = learning_progress or []
+        self._profiles = profiles or []
+        self._receipts = receipts or []
+        self._deletion_receipts: list[dict] = []
+        self._accounts = [{"id": "test-user-001"}]
+        self._restore_fence = [
+            {
+                "singleton": True,
+                "state": "clear",
+                "updated_at": datetime.now(UTC).isoformat(),
+                "fenced_at": None,
+                "cleared_at": None,
+                "snapshot_watermark": None,
+            }
+        ]
 
     def table(self, name: str):
         if name == "canonical_memories":
             return _FakeTable(self._memories, count=len(self._memories))
         if name == "canonical_memory_events":
             return _FakeTable(self._events)
+        if name == "learning_path_progress":
+            return _FakeTable(self._learning_progress)
+        if name == "user_profiles":
+            return _FakeTable(self._profiles)
+        if name == "memory_consent_receipts":
+            return _FakeTable(self._receipts)
+        if name == "memory_deletion_receipts":
+            return _FakeTable(self._deletion_receipts)
+        if name == "restore_serving_fence":
+            return _FakeTable(self._restore_fence)
+        if name == "seeker_comprehension_signals":
+            return _FakeTable(self._signals)
+        if name == "profiles":
+            return _FakeTable(self._accounts)
         return _FakeTable()
 
 
@@ -432,7 +519,7 @@ class TestListEndpoint:
         assert resp.status_code == 200
         body = resp.json()
         assert len(body["memories"]) == 2
-        assert body["memories"][0]["id"] == _MEM_ID
+        assert body["memories"][0]["id"] == _MEM_ID_2
 
     @pytest.mark.anyio
     async def test_list_filters_by_type(self):
@@ -943,6 +1030,7 @@ class TestConsentEndpoint:
         assert resp.json()["status"] == "revoked"
         assert resp.json()["pending_outbox_rows_deleted"] == 5
         assert resp.json()["pending_extractions_deleted"] == 0
+        assert resp.json()["learning_path_progress_deleted"] == 0
 
     @pytest.mark.anyio
     async def test_consent_no_outbox(self):
@@ -990,10 +1078,35 @@ class TestExportEndpoint:
 
         rows = [_make_memory_row()]
         events = [_make_event_row()]
+        profile = {
+            "user_id": "test-user-001",
+            "tenant_id": "oneness",
+            "preferred_language": "en",
+            "spiritual_level": "seeker",
+            "topics_of_interest": ["stillness"],
+            "last_distress_assessment": {},
+            "total_conversations": 3,
+            "total_meditations_completed": 2,
+            "favorite_teachings": ["source-1"],
+            "codemix_preference": False,
+            "created_at": 1.0,
+            "updated_at": 2.0,
+        }
+        progress = [
+            {
+                "user_id": "test-user-001",
+                "tenant_id": "oneness",
+                "revision_id": "33333333-3333-4333-8333-333333333333",
+                "evidence_id": "evidence-001",
+                "event_type": "completed",
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+        ]
         container = _FakeContainer(
-            supabase=_FakeSupabase(memories=rows, events=events),
+            supabase=_FakeSupabase(memories=rows, events=events, profiles=[profile]),
             memory_outbox=_GrantedConsentOutbox(),
         )
+        container.supabase_client._learning_progress = progress
 
         async def _auth():
             return _make_user()
@@ -1010,9 +1123,23 @@ class TestExportEndpoint:
         body = resp.json()
         assert body["user_id"] == "test-user-001"
         assert body["total_memories"] == 1
+        assert body["snapshot_consistent"] is False
         assert len(body["memories"]) == 1
         assert body["memories"][0]["statement"] == "User prefers concise answers"
         assert len(body["audit_events"]) == 1
+        assert body["user_profile"]["preferred_language"] == "en"
+        assert body["audit_events_truncated"] is False
+        assert body["learning_path_progress"] == [
+            {
+                key: progress[0][key]
+                for key in ("revision_id", "evidence_id", "event_type", "created_at")
+            }
+        ]
+        assert body["learning_path_progress_total_count"] == 1
+        assert body["learning_path_progress_complete"] is True
+        assert body["comprehension_signals_total_count"] == 0
+        assert body["comprehension_signals_complete"] is True
+        assert "last_distress_assessment" not in body["user_profile"]
 
     @pytest.mark.anyio
     async def test_export_empty(self):
@@ -1040,6 +1167,519 @@ class TestExportEndpoint:
         resp = client.get("/memory/export")
         assert resp.status_code == 200
         assert resp.json()["total_memories"] == 0
+        assert resp.json()["user_profile"] is None
+        assert resp.json()["audit_events_truncated"] is False
+        assert resp.json()["learning_path_progress"] == []
+
+    @pytest.mark.anyio
+    async def test_export_account_profile_is_visible_in_named_tenant(self):
+        """The profile is account-owned; tenant data sections remain tenant-scoped."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+
+        profiles = [
+            {
+                "user_id": "test-user-001",
+                "tenant_id": "oneness",
+                "preferred_language": "hi",
+                "spiritual_level": "seeker",
+            },
+            {
+                "user_id": "other-user",
+                "tenant_id": "tenant-a",
+                "preferred_language": "ta",
+                "spiritual_level": "beginner",
+            },
+        ]
+        app = FastAPI()
+        app.include_router(router)
+        container = _FakeContainer(
+            supabase=_FakeSupabase(profiles=profiles),
+            memory_outbox=_GrantedConsentOutbox(),
+        )
+
+        async def _auth():
+            return {**_make_user(), "tenant_id": "tenant-a"}
+
+        async def _container():
+            return container
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+
+        body = TestClient(app).get("/memory/export").json()
+        assert body["user_profile"] == {
+            "user_id": "test-user-001",
+            "tenant_id": "oneness",
+            "preferred_language": "hi",
+            "spiritual_level": "seeker",
+        }
+
+    @pytest.mark.anyio
+    async def test_export_rechecks_restore_fence_before_delivery(self, monkeypatch):
+        """Rows already read are withheld when the fence closes mid-export."""
+        from fastapi import FastAPI, HTTPException
+        from fastapi.testclient import TestClient
+
+        import services.personalization.restore_fence as restore_fence
+        from app.api.canonical_memory import (
+            get_container,
+            get_current_user_from_supabase,
+            router,
+        )
+
+        app = FastAPI()
+        app.include_router(router)
+        container = _FakeContainer(
+            supabase=_FakeSupabase(memories=[_make_memory_row()]),
+            memory_outbox=_GrantedConsentOutbox(),
+        )
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        async def _closed_after_read(_request, _container):
+            raise HTTPException(status_code=503, detail="Restore replay pending")
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+        monkeypatch.setattr(restore_fence, "require_restore_replay_complete", _closed_after_read)
+
+        response = TestClient(app, raise_server_exceptions=False).get("/memory/export")
+        assert response.status_code == 503
+
+    @pytest.mark.anyio
+    async def test_export_aborts_if_restore_fence_closes_and_reopens(self, monkeypatch):
+        """A clear fence at both ends is insufficient if its generation changed."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        import services.personalization.restore_fence as restore_fence
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+
+        app = FastAPI()
+        app.include_router(router)
+        container = _FakeContainer(supabase=_FakeSupabase(), memory_outbox=_GrantedConsentOutbox())
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        clear_before = {
+            "state": "clear",
+            "updated_at": "2026-12-05T00:00:00+00:00",
+            "fenced_at": None,
+            "cleared_at": "2026-12-05T00:00:00+00:00",
+            "snapshot_watermark": None,
+        }
+        clear_after_replay = {
+            **clear_before,
+            "updated_at": "2026-12-05T00:00:02+00:00",
+            "fenced_at": "2026-12-05T00:00:01+00:00",
+            "cleared_at": "2026-12-05T00:00:02+00:00",
+        }
+        calls = iter((clear_before, clear_after_replay))
+        monkeypatch.setattr(restore_fence, "read_fence", lambda _db: next(calls))
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+
+        response = TestClient(app, raise_server_exceptions=False).get("/memory/export")
+        assert response.status_code == 503
+
+    @pytest.mark.anyio
+    async def test_foreign_erasure_ledger_advance_does_not_abort_export(self, monkeypatch):
+        """Receipt-trigger bookkeeping is not itself a restore-fence transition."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        import services.personalization.restore_fence as restore_fence
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+
+        app = FastAPI()
+        app.include_router(router)
+        container = _FakeContainer(supabase=_FakeSupabase(), memory_outbox=_GrantedConsentOutbox())
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        clear_before = {
+            "state": "clear",
+            "updated_at": "2026-12-05T00:00:00+00:00",
+            "fenced_at": None,
+            "cleared_at": "2026-12-05T00:00:00+00:00",
+            "snapshot_watermark": None,
+            "reason": None,
+            "ledger_last_receipt_at": None,
+        }
+        foreign_receipt_added = {
+            **clear_before,
+            "updated_at": "2026-12-05T00:00:02+00:00",
+            "ledger_last_receipt_at": "2026-12-05T00:00:02+00:00",
+        }
+        calls = iter((clear_before, foreign_receipt_added, foreign_receipt_added))
+        monkeypatch.setattr(restore_fence, "read_fence", lambda _db: next(calls))
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+
+        response = TestClient(app, raise_server_exceptions=False).get("/memory/export")
+        assert response.status_code == 200, response.text
+
+    @pytest.mark.anyio
+    async def test_export_aborts_when_account_cleanup_removes_profile_and_receipt(
+        self, monkeypatch
+    ):
+        """The Auth deletion path may remove the ledger; account identity is rechecked too."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+        from services.learning_path_store import ExportReadResult, LearningPathStore
+
+        app = FastAPI()
+        app.include_router(router)
+        database = _FakeSupabase()
+        container = _FakeContainer(supabase=database, memory_outbox=_GrantedConsentOutbox())
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        def remove_identity_during_export(_store, _tenant, _user_id):
+            database._accounts.clear()
+            database._deletion_receipts.clear()
+            return ExportReadResult([], 0, True)
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+        monkeypatch.setattr(
+            LearningPathStore, "export_progress_result", remove_identity_during_export
+        )
+
+        response = TestClient(app, raise_server_exceptions=False).get("/memory/export")
+        assert response.status_code == 503
+
+    @pytest.mark.anyio
+    async def test_export_paginates_progress_and_reports_audit_cap(self):
+        """Progress crosses its 500-row page; the bounded audit cap is explicit."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+
+        progress = [
+            {
+                "event_sequence": index,
+                "user_id": "test-user-001",
+                "tenant_id": "oneness",
+                "revision_id": f"revision-{index}",
+                "evidence_id": f"evidence-{index}",
+                "event_type": "completed",
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+            for index in range(501)
+        ]
+        progress.reverse()
+        progress.extend(
+            [
+                {**progress[0], "tenant_id": "other-tenant", "evidence_id": "wrong-tenant"},
+                {**progress[0], "user_id": "other-user", "evidence_id": "wrong-user"},
+            ]
+        )
+        events = [_make_event_row(event_id=f"event-{index}") for index in range(1001)]
+        memories = [_make_memory_row(memory_id=f"memory-{index}") for index in range(1001)]
+        receipts = [
+            {"id": f"receipt-{index}", "user_id": "test-user-001", "tenant_id": "oneness"}
+            for index in range(1001)
+        ]
+        # 501 signals cross the 500-row page through the route (keyset on id).
+        signals = [
+            {
+                "id": f"signal-{index:04d}",
+                "user_id": "test-user-001",
+                "tenant_id": "oneness",
+                "concept_name": "c",
+            }
+            for index in range(501)
+        ]
+        signals.append({**signals[0], "id": "signal-9999", "user_id": "other-user"})
+
+        app = FastAPI()
+        app.include_router(router)
+        container = _FakeContainer(
+            supabase=_FakeSupabase(
+                memories=memories,
+                events=events,
+                learning_progress=progress,
+                receipts=receipts,
+                signals=signals,
+            ),
+            memory_outbox=_GrantedConsentOutbox(),
+        )
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+
+        response = TestClient(app).get("/memory/export")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert len(body["learning_path_progress"]) == 501
+        assert body["learning_path_progress_total_count"] == 501
+        assert body["learning_path_progress_complete"] is True
+        assert [row["evidence_id"] for row in body["learning_path_progress"]] == [
+            f"evidence-{index}" for index in range(501)
+        ]
+        assert all(
+            set(row) == {"revision_id", "evidence_id", "event_type", "created_at"}
+            for row in body["learning_path_progress"]
+        )
+        assert len(body["comprehension_signals"]) == 501
+        assert body["comprehension_signals_total_count"] == 501
+        assert body["comprehension_signals_complete"] is True
+        # Past the old 1000-row cap: every row is paged in and reported complete.
+        assert len(body["memories"]) == 1001
+        assert body["memories_total_count"] == 1001
+        assert body["memories_truncated"] is False
+        assert len(body["consent_receipts"]) == 1001
+        assert body["consent_receipts_total_count"] == 1001
+        assert body["consent_receipts_truncated"] is False
+        assert len(body["audit_events"]) == 1001
+        assert body["audit_events_total_count"] == 1001
+        assert body["audit_events_truncated"] is False
+        assert body["section_counts_match"] is True
+        assert body["export_complete"] is False
+        assert "next_cursor" not in body
+
+    @pytest.mark.anyio
+    async def test_export_hard_cap_reports_incomplete(self, monkeypatch):
+        """Hitting the per-section row cap is disclosed, never reported as complete."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        import app.api.canonical_memory as module
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+
+        monkeypatch.setattr(module, "_EXPORT_SECTION_ROW_CAP", 600)
+        memories = [_make_memory_row(memory_id=f"memory-{index:04d}") for index in range(700)]
+        app = FastAPI()
+        app.include_router(router)
+        container = _FakeContainer(
+            supabase=_FakeSupabase(memories=memories), memory_outbox=_GrantedConsentOutbox()
+        )
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+        body = TestClient(app).get("/memory/export").json()
+        assert len(body["memories"]) == 600
+        assert body["memories_total_count"] == 700
+        assert body["memories_truncated"] is True
+        assert body["export_complete"] is False
+        assert body["section_counts_match"] is False
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("receipt", "aborts"),
+        [
+            ({"user_id": "test-user-001", "tenant_id": "*"}, True),
+            ({"user_id": "test-user-001", "tenant_id": "oneness"}, True),
+            ({"user_id": "other-user", "tenant_id": "oneness"}, False),
+            ({"user_id": "other-user", "tenant_id": "*"}, False),
+            ({"user_id": "test-user-001", "tenant_id": "other-tenant"}, False),
+        ],
+    )
+    async def test_export_aborts_only_for_own_user_and_tenant_erasure(
+        self, monkeypatch, receipt, aborts
+    ):
+        """A forget for this user+tenant (or whole account) during export aborts it; others don't."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+        from services.learning_path_store import ExportReadResult, LearningPathStore
+
+        app = FastAPI()
+        app.include_router(router)
+        database = _FakeSupabase()
+        container = _FakeContainer(supabase=database, memory_outbox=_GrantedConsentOutbox())
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        def erase_during_export(_store, _tenant, _user_id):
+            database._deletion_receipts.append(
+                {
+                    "id": "receipt-new",
+                    "status": "completed",
+                    "deleted_at": datetime.now(UTC).isoformat(),
+                    **receipt,
+                }
+            )
+            return ExportReadResult([], 0, True)
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+        monkeypatch.setattr(LearningPathStore, "export_progress_result", erase_during_export)
+
+        response = TestClient(app, raise_server_exceptions=False).get("/memory/export")
+        assert response.status_code == (503 if aborts else 200), response.text
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("count", [None, -1, 0, "1", False])
+    @pytest.mark.parametrize(
+        ("table_name", "section"),
+        [
+            ("canonical_memory_events", "audit_events"),
+            ("memory_consent_receipts", "consent_receipts"),
+        ],
+    )
+    async def test_export_unknown_count_is_not_reported_complete(self, count, table_name, section):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+
+        class UncertainCountQuery(_FakeQuery):
+            def execute(self):
+                result = super().execute()
+                result.count = count
+                return result
+
+        class UncertainCountTable(_FakeTable):
+            def select(self, *args, **kwargs):
+                return UncertainCountQuery(self._rows).select(*args, **kwargs)
+
+        class UncertainCountDB(_FakeSupabase):
+            def table(self, name):
+                if name == table_name:
+                    rows = self._events if name == "canonical_memory_events" else self._receipts
+                    return UncertainCountTable(rows)
+                return super().table(name)
+
+        app = FastAPI()
+        app.include_router(router)
+        container = _FakeContainer(
+            supabase=UncertainCountDB(
+                events=[_make_event_row()],
+                receipts=[{"id": "r1", "user_id": "test-user-001", "tenant_id": "oneness"}],
+            ),
+            memory_outbox=_GrantedConsentOutbox(),
+        )
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+        response = TestClient(app).get("/memory/export")
+
+        assert response.status_code == 200
+        assert response.json()[f"{section}_total_count"] is None
+        assert response.json()[f"{section}_truncated"] is None
+
+    @pytest.mark.anyio
+    async def test_export_receipt_query_is_scoped_ordered_counted_and_projected(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.canonical_memory import get_container, get_current_user_from_supabase, router
+
+        queries = []
+
+        class TrackingQuery(_FakeQuery):
+            def execute(self):
+                queries.append(self)
+                return super().execute()
+
+        class TrackingTable(_FakeTable):
+            def select(self, *args, **kwargs):
+                return TrackingQuery(self._rows).select(*args, **kwargs)
+
+        class TrackingDB(_FakeSupabase):
+            def table(self, name):
+                if name == "memory_consent_receipts":
+                    return TrackingTable(self._receipts)
+                return super().table(name)
+
+        receipts = [
+            {
+                "id": "b",
+                "user_id": "test-user-001",
+                "tenant_id": "oneness",
+                "created_at": "1",
+                "event_sequence": 3,
+                "private_internal": "hidden",
+            },
+            {
+                "id": "a",
+                "user_id": "test-user-001",
+                "tenant_id": "oneness",
+                "created_at": "9",
+                "event_sequence": 2,
+            },
+            {"id": "wrong-user", "user_id": "someone-else", "tenant_id": "oneness"},
+            {"id": "wrong-tenant", "user_id": "test-user-001", "tenant_id": "other"},
+        ]
+        app = FastAPI()
+        app.include_router(router)
+        container = _FakeContainer(supabase=TrackingDB(receipts=receipts))
+
+        async def _auth():
+            return _make_user()
+
+        async def _container():
+            return container
+
+        app.dependency_overrides[get_current_user_from_supabase] = _auth
+        app.dependency_overrides[get_container] = _container
+        response = TestClient(app).get("/memory/export")
+
+        assert response.status_code == 200
+        # count, one page, final count: all scoped to this user and tenant.
+        assert len(queries) == 3
+        assert all(
+            q._filters == [("user_id", "test-user-001"), ("tenant_id", "oneness")] for q in queries
+        )
+        assert [q._exact_count for q in queries] == [True, False, True]
+        page = queries[1]
+        assert page._ordering == [("id", False)]
+        assert page._limit == 500
+        assert page._columns == (
+            "id,user_id,tenant_id,consent_version,granted,created_at,revoked_at,event_sequence"
+        )
+        body = response.json()
+        assert [row["id"] for row in body["consent_receipts"]] == ["b", "a"]
+        assert all("private_internal" not in row for row in body["consent_receipts"])
+        assert body["consent_receipts_total_count"] == 2
+        assert body["consent_receipts_truncated"] is False
 
 
 class TestCrossUserIsolation:

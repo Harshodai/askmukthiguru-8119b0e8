@@ -22,6 +22,7 @@ jobs:
   frontend-lint-test:
     name: Frontend Lint & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: .
@@ -96,6 +97,13 @@ jobs:
   backend-lint-test:
     name: Backend Lint & Test
     runs-on: ubuntu-latest
+    # The suite takes about 13 minutes on main. Without a limit, a hung test ran
+    # until GitHub's 6-hour cap cancelled the job, and cancelled jobs keep no log
+    # (PR #133, 2026-12-07/08), so the hang could not even be named. 180, not 60: the suite runs
+    # as 9 fresh 150-file pytest processes (memory bound; 50-file batches spent most time re-importing), each re-importing the app with
+    # coverage, and the step must finish under its own per-batch limit before this cap or the
+    # log is lost again.
+    timeout-minutes: 180
     defaults:
       run:
         working-directory: backend
@@ -122,7 +130,7 @@ jobs:
           # code change. Versions match what pyproject's dev dependency group
           # installs locally (verified 2026-09-16), so a local `ruff check .`
           # and this step agree.
-          pip install ruff==0.15.13 bandit==1.9.4 mypy==2.1.0 pytest-cov==7.1.0
+          pip install ruff==0.15.13 bandit==1.9.4 mypy==2.1.0 pytest-cov==7.1.0 pytest-timeout==2.4.0
 
       - name: Run Ruff linter
         run: ruff check . --output-format=github
@@ -157,14 +165,38 @@ jobs:
         run: python3 scripts/security/check_benchmark_backdoor.py
 
       - name: Run pytest (coverage floor + mypy ratchet run as part of the suite)
-        # Coverage floor (pyproject [tool.coverage.report] fail_under) and the
-        # mypy error-count ratchet (tests/test_type_check_baseline.py) are
-        # both plain pytest tests/config, not separate steps — one command
-        # gives the same verdict here and in `make quality` locally.
-        run: >
-          pytest tests/ -v --tb=short -o faulthandler_timeout=300 --durations=25
-          --cov=app --cov=rag --cov=domain --cov=services --cov=routers
-          --cov=ingest --cov=schemas --cov=tasks --cov-report=term
+        # Fresh pytest processes bound suite-wide memory growth. Append
+        # coverage across batches and enforce the existing floor on the aggregate.
+        shell: bash
+        run: |
+          coverage erase
+          inventory=$(find tests \( -name repos -o -name .git -o -name .venv -o -name __pycache__ \) -prune -o -name 'test_*.py' -type f -print | LC_ALL=C sort)
+          test -n "$inventory"
+          mapfile -t files <<< "$inventory"
+          status=0
+          for ((offset=0; offset<${#files[@]}; offset+=150)); do
+            echo "::group::Backend test batch $((offset/150+1))"
+            batch_start=$SECONDS
+            # --timeout fails one hung test (named in the log) instead of stalling the job.
+            # `timeout -s ABRT` bounds the whole batch too: a hang outside a test (collection,
+            # session fixture, interpreter exit) is not caught by --timeout. SIGABRT makes
+            # pytest's faulthandler print every thread's stack, and the step then FAILS instead
+            # of being cancelled at the job limit, which keeps no log (2026-12-08).
+            rc=0
+            timeout -s ABRT -k 30 900 pytest "${files[@]:offset:150}" -q --tb=short -o faulthandler_timeout=300 --timeout=300 --durations=10 \
+              --cov=app --cov=rag --cov=domain --cov=services --cov=routers \
+              --cov=ingest --cov=schemas --cov=tasks --cov-report= --cov-fail-under=0 --cov-append || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              status=1
+              if [ "$rc" -ge 124 ]; then
+                echo "::error::Backend test batch $((offset/150+1)) exceeded 900 s (rc=$rc): ${files[*]:offset:150}"
+              fi
+            fi
+            echo "Backend test batch $((offset/150+1)) took $((SECONDS-batch_start)) s (rc=$rc)"
+            echo '::endgroup::'
+          done
+          coverage report || status=1
+          exit "$status"
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
           JWT_SECRET: dummy-jwt-secret-key-for-ci-runs
@@ -219,6 +251,7 @@ jobs:
   release-invariants:
     name: release-invariants
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
@@ -249,6 +282,7 @@ jobs:
   pre-commit-check:
     name: Validate Pre-commit Hooks
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v6
@@ -274,6 +308,9 @@ jobs:
 
       - name: Install pre-commit
         run: pip install pre-commit
+
+      - name: Every workflow job sets timeout-minutes
+        run: pip install pyyaml && python3 scripts/guards/lesson_guards.py workflow-timeouts
 
       - name: INV-6 — no PII dumps in working tree (CRIT-6)
         # Belt-and-suspenders alongside the pre-commit local hook: even if a
@@ -318,3 +355,17 @@ jobs:
           fi
           printf 'Validating %d changed file(s)\n' "${#files[@]}"
           pre-commit run --files "${files[@]}" --show-diff-on-failure
+
+  # SLO alert rules evaluated by the real Prometheus engine (the pytest next to the
+  # rules is a static check only). Image pinned to the version backend/docker-compose.yml runs.
+  promtool-slo-rules:
+    name: promtool test SLO rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: promtool test rules
+        run: >
+          docker run --rm -v "$PWD/infrastructure/prometheus:/w" -w /w
+          --entrypoint promtool prom/prometheus:v2.51.0
+          test rules slo-alerts.test.yml

@@ -491,8 +491,16 @@ class QdrantIndexer:
                     chunks=[text],
                     tags=payload.get("tags") or [],
                 )
-                payload.setdefault("teacher_id", resolved_tid)
-                payload.setdefault("teacher_ids", resolved_tids)
+                from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID
+
+                # Unmatched sources get the explicit "unattributed" sentinel (never a real
+                # teacher, never empty) so scoped retrieval and serving gates exclude them;
+                # identity is never inferred (ADR multi-guru G15). Assign rather than
+                # setdefault: an existing empty value must not survive.
+                if not payload.get("teacher_id"):
+                    payload["teacher_id"] = resolved_tid or UNATTRIBUTED_TEACHER_ID
+                if not payload.get("teacher_ids"):
+                    payload["teacher_ids"] = resolved_tids
             # DE-1.2: Deterministic parent_id and parent_id_scheme for new writes
             source_url = payload.get("source_url") or ""
             parent_index = payload.get("parent_index", payload.get("chunk_index", i))
@@ -648,8 +656,11 @@ class QdrantIndexer:
                 else:
                     raise RuntimeError("telemetry DB client unavailable")
             except Exception as db_err:
-                # X40: rejections must be recorded. Persistence stays best-effort
-                # (a ledger outage must not block ingest) but is never silent.
+                # X40: a rejection that cannot be audited must not vanish. This used
+                # to log + count and carry on (best-effort), so a ledger outage silently
+                # lost audit rows; it now raises like pipeline.py / quality_gate.py.
+                # The rejected chunks were already filtered out above, so raising stops
+                # the job without ever accepting a rejected item.
                 logger.error(
                     "Failed to persist %d corpus_gate_rejections row(s): %s",
                     len(rows_to_insert),
@@ -659,6 +670,11 @@ class QdrantIndexer:
                     CORPUS_GATE_REJECTIONS_PERSIST_FAILED_TOTAL.inc(len(rows_to_insert))
                 except Exception:
                     pass
+                from ingest.quality_gate import RejectionLedgerPersistenceError
+
+                raise RejectionLedgerPersistenceError(
+                    "chokepoint rejected chunks but could not persist their rejection ledger rows"
+                ) from db_err
 
     def check_source_exists(self, source_url: str) -> bool:
         """Check if any points with this source_url already exist (dedup check)."""

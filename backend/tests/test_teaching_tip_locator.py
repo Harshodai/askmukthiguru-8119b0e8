@@ -55,15 +55,47 @@ def test_harvested_tip_without_locator_has_no_credit():
     assert pool and all(tip["teacher"] == "" for tip in pool)
 
 
-def test_harvested_tip_with_locator_keeps_credit():
+def test_harvested_tip_with_locator_keeps_credit(monkeypatch):
+    async def _allow_citations(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(t, "source_is_authoritatively_licensed", lambda **_k: True)
+    monkeypatch.setattr(t, "citations_current", _allow_citations)
     row = {
         "content": "Suffering is a call to awaken. It is not a punishment.",
-        "metadata": {"video_id": "dQw4w9WgXcQ", "start_ms": 4200, "teacher": "Sri Krishnaji"},
+        "metadata": {
+            "video_id": "dQw4w9WgXcQ",
+            "start_ms": 4200,
+            "teacher": "Sri Krishnaji",
+            "speaker_verified": True,
+            "domain_rights_status": "licensed",
+        },
     }
     qdrant = SimpleNamespace(scroll_content=lambda topic, limit=25: [row])
     pool = t._harvest_tip_pool(qdrant)
     assert pool[0]["teacher"] == "Sri Krishnaji"
     assert pool[0]["video_id"] == "dQw4w9WgXcQ" and pool[0]["start_ms"] == 4200
+
+
+def test_harvested_tip_with_locator_strips_credit_when_unverified(monkeypatch):
+    async def _allow_citations(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(t, "source_is_authoritatively_licensed", lambda **_k: True)
+    monkeypatch.setattr(t, "citations_current", _allow_citations)
+    row = {
+        "content": "Suffering is a call to awaken. It is not a punishment.",
+        "metadata": {
+            "video_id": "dQw4w9WgXcQ",
+            "start_ms": 4200,
+            "teacher": "Sri Krishnaji",
+            "speaker_verified": False,
+            "domain_rights_status": "licensed",
+        },
+    }
+    qdrant = SimpleNamespace(scroll_content=lambda topic, limit=25: [row])
+    pool = t._harvest_tip_pool(qdrant)
+    assert pool and all(tip["teacher"] == "" for tip in pool)
 
 
 def test_cached_payload_is_re_checked(monkeypatch):

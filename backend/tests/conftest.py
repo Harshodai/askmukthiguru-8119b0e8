@@ -424,6 +424,14 @@ def _reset_rate_limiters():
 
     OpenRouterService.reset_shared_rate_limiter()
 
+    # app/api/kg.py keeps module-level TTLRateLimiters keyed by user id; every
+    # TestClient call from "admin-1" anywhere in the process counts against the
+    # same 30/min bucket, so a late /kg/subgraph assertion sees 429 in full runs.
+    import app.api.kg as _kg
+
+    for _name in ("_KG_SUBGRAPH_RATE_LIMITER", "_KG_PERSONAL_RATE_LIMITER"):
+        getattr(_kg, _name)._store.clear()
+
     # HealthMonitor (services/health_monitor.py) is a process-wide singleton
     # doing phi-accrual failure detection per dependency. A circuit breaker's
     # can_execute() consults it (settings.phi_accrual_enabled defaults True)
@@ -486,6 +494,29 @@ def _clear_dependency_overrides():
         TenantContext.reset()
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _restore_fence_open_for_route_tests(monkeypatch):
+    """Open the restore serving fence for the ~70 route tests that mock the container.
+
+    Why: the fence dependency fails closed when it cannot read Postgres, and these
+    tests have no fence table. Patching the module function (not an app override)
+    also covers tests that build their own FastAPI app around a router. The
+    fence's real behaviour is proven in tests/test_restore_serving_fence_20261204.py,
+    which restores the real function.
+    """
+    from services.personalization import restore_fence
+
+    monkeypatch.setattr(restore_fence, "is_serving_allowed", lambda _client: True)
+    # The external ledger mirror talks to Redis; unit tests must never reach a
+    # developer's real Redis (a test run once leaked into local Qdrant). The
+    # ledger functions are exercised with an explicit fake in the fence tests.
+    monkeypatch.setattr(restore_fence, "record_ledger_high_water", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        restore_fence, "auto_fence_if_ledger_behind", lambda *_a, **_k: "no_external_ledger"
+    )
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -723,3 +754,24 @@ def _clear_quote_weaver_scaffold_cache():
     except Exception:  # pragma: no cover - import guard for partial environments
         pass
     yield
+
+
+@pytest.fixture
+def restore_auth_service_module():
+    """Undo ``importlib.reload(services.auth_service)`` done inside a test.
+
+    Why: reload re-executes the module body in the SAME module object, so
+    ``get_current_user_from_supabase`` / ``require_aal2`` become NEW function objects while
+    route modules imported earlier (``require_admin`` in first_person_local_review, the graph
+    routes, ...) keep Depends() chains pointing at the OLD ones. Any later test that sets
+    ``app.dependency_overrides[auth_service.get_current_user_from_supabase]`` then overrides a
+    key nothing depends on and the real dependency answers 401/403. Restoring the original
+    namespace after each reloading test keeps the function identities stable for the rest of
+    the single-process run.
+    """
+    import services.auth_service as auth_module
+
+    snapshot = dict(vars(auth_module))
+    yield
+    vars(auth_module).clear()
+    vars(auth_module).update(snapshot)

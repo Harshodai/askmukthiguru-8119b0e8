@@ -52,6 +52,10 @@ _container_lock = threading.Lock()
 # Startup state — set by background_init after heavy services are ready
 startup_complete: bool = False
 startup_error: str | None = None
+# Why: the restore-mirror sweeper is best-effort, so its start failure must not
+# crash boot, but it must not be log-only either: /api/health reports it as
+# degraded (M3 review). None = started OK (or not yet attempted).
+restore_mirror_sweeper_error: str | None = None
 
 
 def get_container() -> ServiceContainer:

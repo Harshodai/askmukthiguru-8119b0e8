@@ -4,7 +4,6 @@ Unit tests for OKF Vector Matcher, QuoteWeaverService, and QuoteWeaverAssertionG
 
 import hashlib
 import json
-import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -97,24 +96,40 @@ def sample_okf_entry():
 # ─── 1. match_okf_entries Tests ──────────────────────────────────────────────
 
 
-def test_match_okf_entries_speed_under_1ms(compiled_data):
-    """(Task 1) Uses numpy dot product for sub-millisecond search."""
+def test_match_okf_entries_is_one_vectorised_dot(compiled_data, monkeypatch):
+    """(Task 1) Search is one numpy matrix-vector product, not a per-entry Python loop.
+
+    why: this used to assert an average wall-clock latency (2 ms, relaxed to 10 ms on
+    GitHub Actions). Timing is host-load dependent, so it needed a CI special case. The
+    property it protected is the shape of the work: a single ``np.dot`` over the whole
+    2-D embedding matrix. That is asserted directly by counting calls to ``np.dot``, which
+    is identical on every host and fails if a per-entry loop is reintroduced.
+    """
+    import numpy as np
+
+    import services.memory.okf_store as okf_store
+
     sample_vec = compiled_data[0]["embedding"]
     assert len(sample_vec) == 1024
 
-    # Warm-up call
+    # Warm-up call: loads and caches the compiled matrix.
     match_okf_entries(sample_vec, top_k=3)
 
-    latencies = []
-    for _ in range(10):
-        t0 = time.perf_counter()
-        results = match_okf_entries(sample_vec, top_k=3)
-        t1 = time.perf_counter()
-        latencies.append((t1 - t0) * 1000.0)
+    dot_shapes = []
+    real_dot = np.dot
 
-    avg_latency = sum(latencies) / len(latencies)
-    # Average search time should easily be under 2ms (typically <0.3ms)
-    assert avg_latency < 2.0
+    def _spy_dot(a, b, *args, **kwargs):
+        dot_shapes.append((np.shape(a), np.shape(b)))
+        return real_dot(a, b, *args, **kwargs)
+
+    monkeypatch.setattr(okf_store.np, "dot", _spy_dot)
+
+    results = match_okf_entries(sample_vec, top_k=3)
+
+    assert len(dot_shapes) == 1, f"expected one vectorised dot, got {len(dot_shapes)}"
+    (matrix_shape, vector_shape) = dot_shapes[0]
+    assert len(matrix_shape) == 2 and matrix_shape[0] > 1, matrix_shape
+    assert vector_shape == (matrix_shape[1],), (matrix_shape, vector_shape)
     assert len(results) > 0
 
 
@@ -383,6 +398,10 @@ def test_first_person_pipeline_okf_and_weaver_wiring(sample_clip, compiled_data,
     # 6-word toy clip: the content quality gate (default ON since 2026-10-07)
     # rejects clips under 25 words by design; this test is about OKF/weaver wiring.
     monkeypatch.setattr(settings, "first_person_content_quality_gate_enabled", False)
+    # This unit test exercises OKF and weaving with a mock store, not graph services.
+    monkeypatch.setattr(settings, "first_person_graph_expansion_enabled", False)
+    monkeypatch.setattr(settings, "first_person_teaching_unit_graph_enabled", False)
+    monkeypatch.setattr(settings, "first_person_memgraph_sizing_enabled", False)
     mock_store = MagicMock()
     mock_store.collection = "first_person_v1"
 

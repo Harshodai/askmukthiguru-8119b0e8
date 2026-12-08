@@ -9,20 +9,112 @@ import logging
 import os
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from ingest.cleaner import clean_transcript
 from services.embedding_service import EmbeddingService
 from services.guru_registry import canonical_guru_id
 from services.qdrant_service import QdrantService
-from services.teacher_attribution import resolve_teacher_attribution
+from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID, resolve_teacher_attribution
 
 logger = logging.getLogger(__name__)
 
-try:
-    import ffmpeg
-except ImportError:
-    ffmpeg = None  # type: ignore
+
+class UnsafeMediaProcessingUnavailable(RuntimeError):
+    """Media processing has no enforced filesystem and network isolation."""
+
+
+class MediaProcessingRejected(RuntimeError):
+    """Terminal: the media sandbox refused, timed out, or was unavailable.
+
+    Deliberately a RuntimeError and NOT an OSError/TimeoutError, so the Celery tasks'
+    ``RETRYABLE_INGEST_ERRORS`` never auto-retry it (no retry storm against a sandbox that
+    just said no). ``reason`` is the recorded, typed cause; ``http_status`` is what the
+    upload route answers (422 = the media is bad, 503 = the sandbox is not usable).
+    """
+
+    def __init__(self, reason: str, http_status: int = 422) -> None:
+        super().__init__(reason)
+        self.reason, self.http_status = reason, http_status
+
+
+# Hard caps handed to the sandbox (it clamps to the same ceilings): 4 h of audio, 16 kHz mono
+# PCM16 is 32 kB/s, so 4 h is ~460 MB; 512 MB leaves header slack.
+MEDIA_MAX_DURATION_S = 4 * 3600
+MEDIA_MAX_WAV_BYTES = 512 * 1024 * 1024
+
+
+def require_isolated_media_processing() -> None:
+    """Refuse unless the isolated media sandbox is explicitly enabled.
+
+    The flag is read here, at the single call site every decode/probe passes through, so
+    flag-off behaviour is exactly the old unconditional refusal.
+    """
+    from app.config import settings
+
+    if not settings.media_sandbox_enabled:
+        raise UnsafeMediaProcessingUnavailable("Secure media processing is unavailable")
+
+
+def _guarded_sandbox_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run one sandbox client call, mapping every sandbox failure to a terminal typed error."""
+    from services.media_sandbox_client import (
+        MediaOutputInvalid,
+        MediaRejected,
+        MediaSandboxError,
+        MediaSandboxTimeout,
+        MediaSandboxUnavailable,
+    )
+
+    try:
+        return fn(*args, **kwargs)
+    except MediaRejected as exc:
+        raise MediaProcessingRejected(f"media_rejected:{exc.code}", 422) from exc
+    except MediaOutputInvalid as exc:
+        raise MediaProcessingRejected("sandbox_output_invalid", 422) from exc
+    except MediaSandboxTimeout as exc:
+        raise MediaProcessingRejected("sandbox_timeout", 503) from exc
+    except MediaSandboxUnavailable as exc:
+        raise MediaProcessingRejected("sandbox_unavailable", 503) from exc
+    except MediaSandboxError as exc:  # any future subclass is still terminal, never a fallback
+        raise MediaProcessingRejected(f"sandbox_error:{type(exc).__name__}", 503) from exc
+
+
+def run_in_sandbox_sync(op: str, *args: Any, **kwargs: Any) -> Any:
+    """Synchronous variant of ``run_in_sandbox``; NEVER falls back to in-process ffmpeg."""
+    require_isolated_media_processing()
+    from services.media_sandbox_client import MediaSandboxUnavailable, client_from_env
+
+    try:
+        client = client_from_env()
+    except MediaSandboxUnavailable as exc:
+        logger.warning("media sandbox rejected %s: sandbox_unavailable", op)
+        raise MediaProcessingRejected("sandbox_unavailable", 503) from exc
+    try:
+        return _guarded_sandbox_call(getattr(client, op), *args, **kwargs)
+    except MediaProcessingRejected as exc:
+        logger.warning("media sandbox rejected %s: %s", op, exc.reason)
+        raise
+
+
+async def run_in_sandbox(op: str, *args: Any, **kwargs: Any) -> Any:
+    """Run ``MediaSandboxClient.<op>`` off the event loop; NEVER falls back to in-process ffmpeg."""
+    require_isolated_media_processing()
+    from services.media_sandbox_client import MediaSandboxUnavailable, client_from_env
+
+    def _call() -> Any:
+        try:
+            client = client_from_env()
+        except MediaSandboxUnavailable as exc:
+            raise MediaProcessingRejected("sandbox_unavailable", 503) from exc
+        return _guarded_sandbox_call(getattr(client, op), *args, **kwargs)
+
+    try:
+        return await asyncio.to_thread(_call)
+    except MediaProcessingRejected as exc:
+        logger.warning("media sandbox rejected %s: %s", op, exc.reason)
+        raise
 
 
 @dataclass
@@ -88,10 +180,21 @@ class VideoPipeline:
                 tmpdir = stack.enter_context(tempfile.TemporaryDirectory())
                 resolved_audio = os.path.join(tmpdir, "audio.wav")
                 duration = await self._extract_audio(file_path, resolved_audio)
+                if not os.path.exists(resolved_audio) or os.path.getsize(resolved_audio) == 0:
+                    raise RuntimeError(f"Audio extraction produced empty file for {file_path}")
 
             # 2. Transcribe with Whisper (text + real segment timings when available)
             transcript, segments = await self._transcribe_with_segments(resolved_audio, video_id)
             if not transcript or len(transcript.strip()) < 50:
+                # X40 / row 26.4.5: a size-based drop is a gate rejection, so it goes to
+                # the shared ledger (raises if the ledger is down; see record_gate_rejections).
+                from ingest.quality_gate import arecord_gate_rejections
+
+                await arecord_gate_rejections(
+                    file_path,
+                    "video_pipeline",
+                    [(None, "transcript_too_short", (transcript or "")[:200])],
+                )
                 return VideoIngestResult(
                     0, duration, (transcript or "")[:200], "transcript_too_short"
                 )
@@ -102,6 +205,13 @@ class VideoPipeline:
             # 4. Chunk text
             chunks, chunker_version = self._chunk_text_with_version(cleaned)
             if not chunks:
+                from ingest.quality_gate import arecord_gate_rejections
+
+                await arecord_gate_rejections(
+                    file_path,
+                    "video_pipeline",
+                    [(None, "no_chunks", cleaned[:200])],
+                )
                 return VideoIngestResult(0, duration, cleaned[:200], "no_chunks")
 
             # 5. Per-chunk timing from the ASR segments. Unknown timing stays None:
@@ -124,8 +234,28 @@ class VideoPipeline:
                 graph_namespace=graph_namespace,
             )
 
-        if written == 0:
+        if (
+            not isinstance(written, int)
+            or isinstance(written, bool)
+            or written <= 0
+            or not point_ids
+        ):
             return VideoIngestResult(0, duration, cleaned[:200], "chunks_rejected")
+
+        if written < len(chunks):
+            logger.warning(
+                "video_pipeline: partial Qdrant upsert for %s (%d/%d chunks written)",
+                file_path,
+                written,
+                len(chunks),
+            )
+            return VideoIngestResult(
+                chunks_ingested=written,
+                duration_seconds=duration,
+                transcript_preview=cleaned[:500],
+                status="partial",
+                point_ids=point_ids,
+            )
 
         return VideoIngestResult(
             chunks_ingested=written,
@@ -136,84 +266,22 @@ class VideoPipeline:
         )
 
     async def _probe_duration(self, video_path: str) -> float:
-        """Duration in seconds via ffprobe; 0.0 when unknown."""
-        import subprocess
-
-        try:
-            result = subprocess.run(
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    video_path,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            return float(result.stdout.strip()) if result.returncode == 0 else 0.0
-        except Exception:
-            return 0.0
+        """Duration in seconds, probed inside the media sandbox (never in-process)."""
+        require_isolated_media_processing()
+        info = await run_in_sandbox("probe", Path(video_path), max_duration_s=MEDIA_MAX_DURATION_S)
+        return float(info["duration_s"])
 
     async def _extract_audio(self, video_path: str, output_path: str) -> float:
-        """Extract audio from video using ffmpeg. Returns estimated duration."""
-        import subprocess
-
-        try:
-            if ffmpeg is not None:
-                # ponytail: use ffmpeg-python when available for cleaner syntax
-                (
-                    ffmpeg.input(video_path)
-                    .output(output_path, ac=1, ar=16000)
-                    .overwrite_output()
-                    .run(quiet=True)
-                )
-            else:
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-i",
-                        video_path,
-                        "-vn",
-                        "-acodec",
-                        "pcm_s16le",
-                        "-ac",
-                        "1",
-                        "-ar",
-                        "16000",
-                        "-y",
-                        output_path,
-                    ],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
-        except Exception:
-            logger.error("ffmpeg audio extraction failed for %s", video_path)
-            raise
-
-        # Estimate duration via ffprobe
-        try:
-            result = subprocess.run(
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    video_path,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            return float(result.stdout.strip()) if result.returncode == 0 else 0.0
-        except Exception:
-            return 0.0
+        """Extract 16 kHz mono WAV inside the media sandbox. Returns the WAV duration."""
+        require_isolated_media_processing()
+        res = await run_in_sandbox(
+            "extract_wav",
+            Path(video_path),
+            Path(output_path),
+            max_duration_s=MEDIA_MAX_DURATION_S,
+            max_out_bytes=MEDIA_MAX_WAV_BYTES,
+        )
+        return float(res.duration_s)
 
     async def _transcribe(self, audio_path: str, video_id: str = "") -> str:
         """Transcribe audio using local Whisper.
@@ -247,16 +315,19 @@ class VideoPipeline:
         def _run_whisper(path: str) -> str:
             try:
                 result = self._whisper.transcribe(path)
-                if isinstance(result, dict):
-                    return result.get("text", "")
-                return str(result)
+                if result is None:
+                    raise RuntimeError("Whisper transcription returned None")
+                text = str(result.get("text") or "") if isinstance(result, dict) else str(result)
+                if not text.strip():
+                    raise RuntimeError("Whisper transcription returned empty result")
+                return text
             except Exception:
                 # Fallback: try faster-whisper style
                 try:
                     raw = self._whisper.model.transcribe(path)
-                    if isinstance(raw, dict) and "text" in raw:
-                        return raw["text"]
-                    if isinstance(raw, str):
+                    if isinstance(raw, dict) and raw.get("text"):
+                        return str(raw["text"])
+                    if isinstance(raw, str) and raw.strip():
                         return raw
                 except Exception as _e:
                     logger.debug("[video ingest] suppressed non-critical error: %s", _e)
@@ -365,8 +436,10 @@ class VideoPipeline:
 
         def _run() -> tuple[str, list[dict[str, Any]]]:
             raw = self._whisper.transcribe(audio_path)
+            if raw is None:
+                raise RuntimeError("Whisper transcription returned None")
             if isinstance(raw, dict):
-                return str(raw.get("text", "")), list(raw.get("segments") or [])
+                return str(raw.get("text") or ""), list(raw.get("segments") or [])
             return str(raw), []
 
         loop = asyncio.get_running_loop()
@@ -452,6 +525,12 @@ class VideoPipeline:
 
         _keep, _rejected = select_clean(chunks)
         if _rejected:
+            # X40 / row 26.4.5: persist before dropping so no rejection is audit-less.
+            from ingest.quality_gate import arecord_gate_rejections
+
+            await arecord_gate_rejections(
+                source, "video_pipeline", [(i, art, prev) for i, art, prev in _rejected]
+            )
             logger.warning(
                 "video_pipeline: rejected %d/%d chunks from %s failing the "
                 "quality gate. First: %r in %r",
@@ -518,7 +597,7 @@ class VideoPipeline:
         # Rights are resolved once per file, from the curated register, and fail
         # closed to "unverified". A caller must never overwrite this with a
         # hardcoded "licensed" (X40: register -> stamp -> filter -> enforce).
-        rights_status = resolve_source_rights_status(source)
+        rights_status = resolve_source_rights_status(source, video_id=video_id)
         teacher_tags, primary_teacher_id, attributed_teacher_ids = resolve_teacher_attribution(
             title=title or "",
             source_url=source or "",
@@ -527,6 +606,11 @@ class VideoPipeline:
         )
         from services.guru_registry import is_founder_or_shared
 
+        # An unmatched source resolves to no teacher (G15). Mark it pending with
+        # the non-guru sentinel instead of inferring identity; speaker_verified
+        # stays False below, so serving excludes it until a human attributes it.
+        if not primary_teacher_id:
+            teacher_tags = [*teacher_tags, "attribution:pending"]
         canon_gid = canonical_guru_id(primary_teacher_id or speaker or "")
         is_founder = is_founder_or_shared(canon_gid)
         determined_role = "guru" if is_founder else ("teacher" if canon_gid else "unknown")
@@ -542,8 +626,8 @@ class VideoPipeline:
                 "source_url": source,
                 "title": title or "",
                 "speaker": speaker or "Unknown",
-                "guru_id": canon_gid or primary_teacher_id or "unknown",
-                "teacher_id": canon_gid or primary_teacher_id or "unknown",
+                "guru_id": canon_gid or primary_teacher_id or UNATTRIBUTED_TEACHER_ID,
+                "teacher_id": canon_gid or primary_teacher_id or UNATTRIBUTED_TEACHER_ID,
                 "teacher_ids": attributed_teacher_ids or ([canon_gid] if canon_gid else []),
                 "speaker_role": determined_role,
                 "topic": "Spiritual",
@@ -556,6 +640,8 @@ class VideoPipeline:
                 "modality": "video",
                 "rights_status": rights_status,
                 "domain_rights_status": rights_status,
+                "speaker_verified": False,
+                "speaker_verification_status": "pending_voice_check",
                 "content_hash": content_hash,
                 "point_id": point_id,
                 "video_id": video_id,
@@ -575,7 +661,22 @@ class VideoPipeline:
                 "provenance_kind": "speech_turn_clip",
             }
             if chunk_voice and i < len(chunk_voice) and chunk_voice[i]:
-                metadata.update(chunk_voice[i])
+                voice_fields = dict(chunk_voice[i])
+                if voice_fields.get("speaker_verified") is True:
+                    from domain.speaker_provenance import (
+                        pending_voice_fields,
+                        speaker_write_violations,
+                    )
+
+                    if speaker_write_violations(voice_fields):
+                        logger.error(
+                            "video_pipeline: invalid speaker_verified record for %s chunk %d — "
+                            "demoting to pending_voice_check",
+                            video_id or source,
+                            i,
+                        )
+                        voice_fields = pending_voice_fields()
+                metadata.update(voice_fields)
                 if metadata.get("speaker_verified") is True:
                     voice_verified += 1
             metadatas.append(metadata)
@@ -603,7 +704,44 @@ class VideoPipeline:
             sparse_vectors=sparse_vectors,
             replace_source_url=source,
         )
-        logger.info("Upserted %d video chunks to %s via QdrantIndexer", written, target_collection)
+        written_count = written if isinstance(written, int) and not isinstance(written, bool) else 0
+        if written_count <= 0:
+            logger.warning(
+                "video_pipeline: Qdrant upsert wrote %r/%d chunks to %s — skipping Memgraph write",
+                written,
+                len(texts),
+                target_collection,
+            )
+            return 0, []
+
+        written_indices = list(range(len(texts)))
+        if written_count < len(texts):
+            logger.warning(
+                "video_pipeline: partial Qdrant upsert wrote %d/%d chunks to %s",
+                written_count,
+                len(texts),
+                target_collection,
+            )
+            from services.text_quality_filter import collapse_repeats
+
+            keep_unique, _ = collapse_repeats(
+                texts,
+                [m.get("source_url") or "__missing_source__" for m in metadatas],
+                metadatas=metadatas,
+            )
+            if len(keep_unique) == written_count:
+                written_indices = keep_unique
+            else:
+                written_indices = list(range(min(written_count, len(texts))))
+
+        written_metadatas = [metadatas[idx] for idx in written_indices]
+        written_point_ids = [point_ids[idx] for idx in written_indices]
+        logger.info(
+            "Upserted %d/%d video chunks to %s via QdrantIndexer",
+            written_count,
+            len(texts),
+            target_collection,
+        )
 
         # Best-effort Memgraph dual-write for relational ontology
         try:
@@ -628,22 +766,25 @@ class VideoPipeline:
                         source_url=str(source),
                         ingest_namespace=graph_namespace or "default",
                     )
-                    for meta in metadatas:
+                    for meta in written_metadatas:
                         session.run(
-                            "CREATE (tu:TeachingUnit {point_id: $point_id, text: $text, chunk_index: $chunk_index, rights: $rights, ingest_namespace: $ingest_namespace}) "
+                            "CREATE (tu:TeachingUnit {point_id: $point_id, text: $text, chunk_index: $chunk_index, rights: $rights, domain_rights_status: $rights, speaker_verified: $speaker_verified, ingest_namespace: $ingest_namespace}) "
                             "WITH tu MATCH (v:Video {video_id: $video_id}) "
                             "MERGE (v)-[:HAS_TEACHING_UNIT]->(tu)",
                             point_id=meta.get("point_id"),
                             text=meta.get("text", "")[:250],
                             chunk_index=meta.get("chunk_index", 0),
                             rights=meta.get("rights_status"),
+                            speaker_verified=bool(meta.get("speaker_verified") is True),
                             video_id=graph_video_id,
                             ingest_namespace=graph_namespace or "default",
                         )
                 logger.info(
-                    "Indexed %d TeachingUnits in Memgraph for video %s", len(metadatas), video_id
+                    "Indexed %d TeachingUnits in Memgraph for video %s",
+                    len(written_metadatas),
+                    video_id,
                 )
         except Exception as mg_exc:
             logger.debug("Memgraph video indexing non-fatal exception: %s", mg_exc)
 
-        return written, point_ids[:written] if written else []
+        return written_count, written_point_ids

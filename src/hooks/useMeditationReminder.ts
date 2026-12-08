@@ -1,8 +1,49 @@
 import { useEffect, useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { useProfile } from '@/hooks/useProfile';
 import { useToast } from '@/hooks/use-toast';
 
 const REMINDER_FIRED_KEY = 'askmukthiguru_reminder_last_fired';
+
+export type NotificationPermissionResult = NotificationPermission | 'unsupported';
+
+export const hasNotificationSupport = (): boolean =>
+  typeof window !== 'undefined' &&
+  'Notification' in window &&
+  typeof Notification !== 'undefined';
+
+export const getNotificationPermission = (): NotificationPermissionResult => {
+  if (!hasNotificationSupport()) return 'unsupported';
+  try {
+    return Notification.permission;
+  } catch {
+    return 'unsupported';
+  }
+};
+
+const navigateToPracticesWithoutReload = (): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    if (Capacitor.isNativePlatform()) {
+      if (window.location.hash !== '#/practices') {
+        window.location.hash = '#/practices';
+      }
+      return;
+    }
+    if (window.location.pathname !== '/practices') {
+      window.history.pushState(null, '', '/practices');
+      const popEvent =
+        typeof PopStateEvent === 'function'
+          ? new PopStateEvent('popstate')
+          : new Event('popstate');
+      window.dispatchEvent(popEvent);
+    }
+  } catch {
+    if (window.location.pathname !== '/practices') {
+      window.location.assign('/practices');
+    }
+  }
+};
 
 const todayKey = (): string => {
   const d = new Date();
@@ -37,7 +78,10 @@ export const useMeditationReminder = () => {
 
   useEffect(() => {
     if (!profile.meditationReminders) {
-      if (intervalRef.current) window.clearInterval(intervalRef.current);
+      if (intervalRef.current) {
+        window.clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
       return;
     }
 
@@ -55,9 +99,9 @@ export const useMeditationReminder = () => {
         description: 'Your daily meditation is calling. A few breaths can change the day.',
       });
 
-      // Browser notification (if permission granted)
+      // Browser notification (if supported and permission granted)
       if (
-        typeof Notification !== 'undefined' &&
+        hasNotificationSupport() &&
         Notification.permission === 'granted'
       ) {
         try {
@@ -77,7 +121,7 @@ export const useMeditationReminder = () => {
           const n = new Notification('AskMukthiGuru — meditation reminder', options);
           n.onclick = () => {
             window.focus();
-            window.location.href = '/practices';
+            navigateToPracticesWithoutReload();
             n.close();
           };
         } catch {
@@ -90,21 +134,24 @@ export const useMeditationReminder = () => {
     tick();
     intervalRef.current = window.setInterval(tick, 30_000);
     return () => {
-      if (intervalRef.current) window.clearInterval(intervalRef.current);
+      if (intervalRef.current) {
+        window.clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
     };
   }, [profile.meditationReminders, profile.reminderTimeMinutes, toast]);
 };
 
 /**
  * Request the OS-level Notification permission.
- * Resolves to the current permission state.
+ * Resolves to the current permission state or `'unsupported'`.
  */
-export const requestNotificationPermission = async (): Promise<NotificationPermission> => {
-  if (typeof Notification === 'undefined') return 'denied';
-  if (Notification.permission === 'granted' || Notification.permission === 'denied') {
-    return Notification.permission;
-  }
+export const requestNotificationPermission = async (): Promise<NotificationPermissionResult> => {
+  if (!hasNotificationSupport()) return 'unsupported';
   try {
+    if (Notification.permission === 'granted' || Notification.permission === 'denied') {
+      return Notification.permission;
+    }
     return await Notification.requestPermission();
   } catch {
     return 'denied';
@@ -122,7 +169,7 @@ export const fireTestReminder = async (
     description: 'This is how your daily meditation reminder will appear.',
   });
   if (
-    typeof Notification !== 'undefined' &&
+    hasNotificationSupport() &&
     Notification.permission === 'granted'
   ) {
     try {

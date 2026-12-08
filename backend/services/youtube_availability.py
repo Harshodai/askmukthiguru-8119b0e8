@@ -19,7 +19,9 @@ Key Characteristics:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 import threading
 from typing import Optional
 
@@ -115,6 +117,8 @@ class YouTubeAvailabilityService:
             return True
 
         video_id = video_id.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", video_id):
+            return False
 
         # Check Tier 1
         cached = self._check_memory_cache(video_id)
@@ -129,8 +133,47 @@ class YouTubeAvailabilityService:
 
         # Query keyless oEmbed
         url = OEMBED_URL_TEMPLATE.format(video_id=video_id)
+        egress_role = (settings.egress_role or "").strip()
+        gateway_url = (settings.egress_gateway_url or "").strip()
+        if egress_role or gateway_url:
+            from services.egress_attestation import EgressAttestationError, require_gateway_url
+            from services.egress_gateway_client import (
+                EgressGatewayError,
+                EgressGatewayUnavailable,
+                fetch,
+            )
+
+            try:
+                if egress_role:
+                    gateway_url = require_gateway_url()
+                gw_resp = fetch(
+                    url,
+                    gateway_url=gateway_url,
+                    max_bytes=256 * 1024,
+                    accept=["application/json"],
+                    timeout=max(self.timeout_seconds, 2.0),
+                )
+                status_code = gw_resp.status
+            except (EgressAttestationError, EgressGatewayUnavailable):
+                logger.warning(
+                    "[YouTubeAvailability] Fail-closed for video %s: egress attestation/gateway unavailable",
+                    video_id,
+                )
+                return False
+            except EgressGatewayError:
+                return False
+            if status_code == 200:
+                available = True
+            elif status_code in (404, 401, 403, 400):
+                available = False
+            else:
+                return True
+            self._set_memory_cache(video_id, available)
+            self._set_redis_cache(video_id, available)
+            return available
+
         try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
+            with httpx.Client(timeout=self.timeout_seconds, follow_redirects=False) as client:
                 resp = client.get(url)
                 if resp.status_code == 200:
                     available = True
@@ -164,6 +207,8 @@ class YouTubeAvailabilityService:
             return True
 
         video_id = video_id.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", video_id):
+            return False
 
         # Check Tier 1
         cached = self._check_memory_cache(video_id)
@@ -178,8 +223,49 @@ class YouTubeAvailabilityService:
 
         # Query keyless oEmbed
         url = OEMBED_URL_TEMPLATE.format(video_id=video_id)
+        egress_role = (settings.egress_role or "").strip()
+        gateway_url = (settings.egress_gateway_url or "").strip()
+        if egress_role or gateway_url:
+            from services.egress_attestation import EgressAttestationError, require_gateway_url
+            from services.egress_gateway_client import (
+                EgressGatewayError,
+                EgressGatewayUnavailable,
+                afetch,
+            )
+
+            try:
+                if egress_role:
+                    gateway_url = await asyncio.to_thread(require_gateway_url)
+                gw_resp = await afetch(
+                    url,
+                    gateway_url=gateway_url,
+                    max_bytes=256 * 1024,
+                    accept=["application/json"],
+                    timeout=max(self.timeout_seconds, 2.0),
+                )
+                status_code = gw_resp.status
+            except (EgressAttestationError, EgressGatewayUnavailable):
+                logger.warning(
+                    "[YouTubeAvailability] Fail-closed async for video %s: egress attestation/gateway unavailable",
+                    video_id,
+                )
+                return False
+            except EgressGatewayError:
+                return False
+            if status_code == 200:
+                available = True
+            elif status_code in (404, 401, 403, 400):
+                available = False
+            else:
+                return True
+            self._set_memory_cache(video_id, available)
+            self._set_redis_cache(video_id, available)
+            return available
+
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds, follow_redirects=False
+            ) as client:
                 resp = await client.get(url)
                 if resp.status_code == 200:
                     available = True

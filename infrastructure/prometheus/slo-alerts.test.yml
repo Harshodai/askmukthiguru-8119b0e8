@@ -1,0 +1,63 @@
+rule_files:
+  - alerting-rules.yml
+evaluation_interval: 1m
+tests:
+  - name: slow tier pages independently of healthy traffic
+    interval: 1m
+    input_series:
+      - series: 'slo_latency_seconds_count{tier="fast"}'
+        values: '0+1000x80'
+      - series: 'slo_latency_violations_total{tier="fast"}'
+        values: '0+0x80'
+      - series: 'slo_latency_seconds_count{tier="hindi"}'
+        values: '0+100x80'
+      - series: 'slo_latency_violations_total{tier="hindi"}'
+        values: '0+6x80'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ChatLatencySLOPage
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: ChatLatencySLOPage
+        exp_alerts:
+          - exp_labels:
+              tier: hindi
+              severity: page
+              team: oncall
+            exp_annotations:
+              summary: 'Chat per-tier latency budget burning (page)'
+              description: 'Tier hindi violating its SLO on >5% of requests across 1h and 5m windows.'
+              runbook: 'docs/runbooks/ALERTING.md#chatlatencyslopage'
+  - name: below threshold does not page
+    interval: 1m
+    input_series:
+      - series: 'slo_latency_seconds_count{tier="hindi"}'
+        values: '0+100x80'
+      - series: 'slo_latency_violations_total{tier="hindi"}'
+        values: '0+4x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: ChatLatencySLOPage
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: ChatLatencySLOHigh
+        exp_alerts:
+          - exp_labels:
+              tier: hindi
+              severity: warn
+              team: oncall
+            exp_annotations:
+              summary: 'Chat per-tier latency slow burn (warn)'
+              description: 'Tier hindi violating its SLO on >1% of requests across 6h and 30m windows.'
+              runbook: 'docs/runbooks/ALERTING.md#chatlatencyslohigh'
+  - name: brief spike does not satisfy long window
+    interval: 1m
+    input_series:
+      - series: 'slo_latency_seconds_count{tier="hindi"}'
+        values: '0+100x80'
+      - series: 'slo_latency_violations_total{tier="hindi"}'
+        values: '0+0x70 10+10x9'
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: ChatLatencySLOPage
+        exp_alerts: []

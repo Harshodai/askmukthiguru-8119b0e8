@@ -80,13 +80,25 @@ os.environ["PATH"] = f"{VENV_BIN}:/opt/homebrew/bin:/usr/local/bin:{os.environ['
 log_format = "%(asctime)s [%(levelname)s] [%(threadName)s] %(name)s: %(message)s"
 log_file = os.path.join(BASE_DIR, "scripts/ingestion_status_async.log")
 
+_log_handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+try:
+    _log_handlers.append(logging.FileHandler(log_file, mode="a", encoding="utf-8"))
+except OSError:
+    try:
+        _log_handlers.append(
+            logging.FileHandler(
+                os.path.join(tempfile.gettempdir(), "ingestion_status_async.log"),
+                mode="a",
+                encoding="utf-8",
+            )
+        )
+    except OSError:
+        pass
+
 logging.basicConfig(
     level=logging.INFO,
     format=log_format,
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler(log_file, mode="a", encoding="utf-8"),
-    ],
+    handlers=_log_handlers,
 )
 logger = logging.getLogger("bulk_ingest_async")
 
@@ -206,6 +218,10 @@ _progress: ProgressTracker | None = None
 
 
 # ── Error Categorization ─────────────────────────────────────
+class IngestionRejected(ValueError):
+    """Deterministic policy/quality rejection; retrying cannot change the outcome."""
+
+
 def classify_error(error: Exception) -> str:
     """
     Classify error as: 'permanent' | 'transient' | 'partial'
@@ -554,43 +570,18 @@ CORE_VIDEO_IDS = [
 
 
 def get_video_ids_from_playlist(playlist_url: str) -> list[str]:
-    """Resolve playlist URL to video IDs via yt-dlp Python API."""
+    """Resolve playlist URL to video IDs via youtube_loader (egress-gated)."""
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
+    from ingest.youtube_loader import get_playlist_video_urls
+
     try:
-        import yt_dlp
-
-        possible_paths = [
-            os.path.join(os.getcwd(), "cookies.txt"),
-            os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                "cookies.txt",
-            ),
-            "/Users/harshodaikolluru/Public/askmukthiguru-8119b0e8/cookies.txt",
-        ]
-        cookie_path = None
-        for path in possible_paths:
-            if os.path.exists(path):
-                cookie_path = path
-                break
-
-        ydl_opts = {
-            "quiet": True,
-            "extract_flat": True,
-            "no_warnings": True,
-        }
-        if cookie_path:
-            ydl_opts["cookiefile"] = cookie_path
-            logger.info(f"Using cookies from: {cookie_path}")
-        else:
-            ydl_opts["cookiesfrombrowser"] = ("chrome",)
-            logger.info("Using Chrome cookies-from-browser fallback")
-
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            result = ydl.extract_info(playlist_url, download=False)
-            if result and "entries" in result:
-                ids = [e.get("id") for e in result["entries"] if e and e.get("id")]
-                logger.info(f"Playlist resolved: {len(ids)} videos")
-                return ids
-        return []
+        videos = get_playlist_video_urls(playlist_url)
+        ids = [str(v["video_id"]) for v in videos if isinstance(v, dict) and v.get("video_id")]
+        logger.info(f"Playlist resolved: {len(ids)} videos")
+        return ids
+    except WebFetchEgressUnavailable:
+        raise
     except Exception as e:
         logger.error(f"Playlist expansion failed: {e}")
         return []
@@ -772,10 +763,22 @@ async def process_video_worker(
                     t.strip() for t in getattr(args, "tags", "general").split(",") if t.strip()
                 ]
                 logger.info(f"[Tags] {tags_list}")
-                res = await pipeline.ingest_url(url, max_accuracy=True, tags=tags_list)
+                tenant_id = getattr(args, "tenant_id", None)
+                tenant_kw = {"tenant_id": tenant_id} if tenant_id else {}
+                res = await pipeline.ingest_url(url, max_accuracy=True, tags=tags_list, **tenant_kw)
 
-                if res.get("status") == "error":
-                    raise ValueError(res.get("message", "Ingestion pipeline returned error status"))
+                # §26.4.5: only a fully successful result may mark the video processed.
+                # "partial"/"rejected"/"failed"/unknown previously fell through and the
+                # video was checkpointed as done; raising routes them into the retry/DLQ path.
+                # Why: "rejected" is deterministic; retrying it 3x burned sleeps and tripped
+                # the circuit breaker, halting healthy work. It goes straight to the DLQ.
+                if res.get("status") == "rejected":
+                    raise IngestionRejected(res.get("message") or "Ingestion rejected")
+                if res.get("status") not in ("success", "ok", "indexed"):
+                    raise ValueError(
+                        res.get("message")
+                        or f"Ingestion pipeline returned non-success status: {res.get('status')!r}"
+                    )
 
                 chunks = res.get("chunks_indexed", 0)
                 title = res.get("title") or res.get("metadata", {}).get("title") or "Unknown"
@@ -882,6 +885,36 @@ async def process_video_worker(
                     logger.info(f"✅ {vid} ({title}) done in {total_latency:.1f}s")
                 break  # Success
 
+            except IngestionRejected as e:
+                # Permanent DLQ entry, no retry, and no circuit-breaker failure (a rejection
+                # is a property of the video, not a sign the pipeline is unhealthy).
+                latency = time.time() - start_video_time
+                state["metrics"][vid] = {
+                    "latency": latency,
+                    "status": "failed",
+                    "qdrant_status": "failed",
+                    "lightrag_status": "skipped",
+                    "error": str(e),
+                    "error_category": "permanent",
+                }
+                state["dead_letter_queue"] = [
+                    d for d in state.get("dead_letter_queue", []) if d.get("video_id") != vid
+                ]
+                state["dead_letter_queue"].append(
+                    {
+                        "video_id": vid,
+                        "error_category": "permanent",
+                        "error_message": str(e),
+                        "attempt_count": attempt,
+                        "last_attempt_ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "will_retry": False,
+                    }
+                )
+                save_state_fn()
+                if _progress:
+                    _progress.record(latency, success=False)
+                logger.error(f"❌ {vid} rejected (permanent, not retried): {e}")
+                break
             except Exception as e:
                 latency = time.time() - start_video_time
                 logger.warning(f"⚠️ Attempt {attempt}/{max_attempts} failed for {vid}: {e}")
@@ -1000,7 +1033,35 @@ def parse_args():
         default="general",
         help="Comma-separated knowledge tags for ingested content (default: general)",
     )
+    parser.add_argument(
+        "--tenant-id",
+        type=str,
+        default=None,
+        help="Explicit tenant_id for governed ingestion (or set INGEST_TENANT_ID)",
+    )
     return parser.parse_args()
+
+
+def resolve_bulk_tenant_id(tenant_id: str | None = None) -> str | None:
+    """Require explicit tenant_id when governed ingestion is enabled (OPEN-ENG-05)."""
+    from app.config import settings
+
+    candidate = (
+        tenant_id
+        if isinstance(tenant_id, str)
+        else (os.environ.get("INGEST_TENANT_ID") or os.environ.get("TENANT_ID") or "")
+    )
+    resolved = candidate.strip() if isinstance(candidate, str) else ""
+    governed = bool(
+        getattr(settings, "canonical_evidence_document_intake_enabled", False)
+        or getattr(settings, "canonical_evidence_timed_caption_intake_enabled", False)
+        or os.environ.get("REQUIRE_TENANT_ID", "").strip().lower() in {"1", "true", "yes"}
+    )
+    if governed and not resolved:
+        raise ValueError(
+            "Explicit tenant_id (--tenant-id or INGEST_TENANT_ID) is required for governed bulk ingestion"
+        )
+    return resolved or None
 
 
 def _parse_tags(raw: str) -> list[str]:
@@ -1012,6 +1073,11 @@ def _parse_tags(raw: str) -> list[str]:
 async def main():
     global _shutdown_requested, _progress
     args = parse_args()
+    try:
+        args.tenant_id = resolve_bulk_tenant_id(getattr(args, "tenant_id", None))
+    except ValueError as exc:
+        logger.error(str(exc))
+        sys.exit(2)
     _parse_tags(args.tags)
 
     # ── Signal Handlers for graceful shutdown ───────────────
@@ -1531,6 +1597,11 @@ async def main():
         logger.info(f"📝 Summary written → {SUMMARY_FILE}")
     except Exception as e:
         logger.warning(f"Could not write summary file: {e}")
+
+    # §26.4.5: never exit 0 when a video failed. 1 = nothing succeeded, 3 = mixed
+    # (same codes as backend/scripts/ingestion/bulk_ingest_video.py). State is saved, re-run resumes.
+    if failed_vids:
+        sys.exit(3 if success_vids else 1)
 
 
 if __name__ == "__main__":

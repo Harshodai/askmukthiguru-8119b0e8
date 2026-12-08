@@ -40,7 +40,7 @@ Truth anchors: this section and `docs/architecture/first-person-path-to-prod.md`
 - Voice: the teachers' words appear only as verbatim sourced spans (correct speaker, `persona_discriminator.py`); the assistant speaks in its own labelled voice, never in a teacher's first person.
 - Secrets stay in env vars; only `backend/.env.example` is checked in. Never commit `backend/.env`, `.env.local`, `.env.optimized`.
 - npm is canonical; do not touch `bun.lockb`.
-- Clean root: no ad-hoc scripts, `.db`, media or loose markdown at repo root. Audits -> `audits/`; plans/handoffs/notes -> `docs/`; deploy scripts -> `scripts/deploy/`; ops scripts -> `scripts/ops/`; evals -> `evals/`; k8s -> `infrastructure/k8s/`. Never create paths with leading spaces.
+- Clean root: no ad-hoc scripts, `.db`, media or loose markdown at repo root. Audits -> `audits/`; plans/handoffs/notes -> `docs/`; deploy scripts -> `scripts/deploy/`; ops scripts -> `scripts/ops/`; evals -> `evals/`; k8s -> `infrastructure/k8s/`. Never create paths with leading spaces. Enforced by `lesson_guards.py root-layout` (allowlist `scripts/guards/root_allowlist.txt`).
 - Guards over prose: `scripts/guards/lesson_guards.py` (pre-commit + CI), `make verify-stack-fresh` before any live/Docker verification, Stop hook. Don't bypass; fix the guard and add a test. A rule repeated twice gets a guard.
 - Ops scripts present in both `scripts/ops/` and `backend/scripts/ops/` must be byte-identical (`backend/tests/test_repo_layout.py`); put in-image implementations in `backend/scripts/ops/` and copy. OKF extractor copies likewise (`test_okf_pipeline_integrity.py`).
 

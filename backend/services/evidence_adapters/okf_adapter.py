@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from domain.evidence_contract import EvidenceCandidate, content_sha256, make_source_id
-from services.guru_registry import shared_scope_slug
+from services.guru_registry import canonical_guru_id, shared_attribution, shared_scope_slug
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +19,16 @@ _GENERIC_OKF_TAGS = frozenset({"oneness", "teaching", "teachings", "spiritual", 
 class OKFEvidenceAdapter:
     """Reads curated OKF entries while quarantining unverified entries from serving."""
 
-    def __init__(self, compiled_entries: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        compiled_entries: list[dict[str, Any]] | None = None,
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+    ) -> None:
         self._entries = compiled_entries
+        self._tenant_id = tenant_id.strip().lower() if tenant_id and tenant_id.strip() else None
+        self._corpus_id = corpus_id.strip() if corpus_id and corpus_id.strip() else None
 
     def _load_entries(
         self, *, include_unverified: bool = False, raise_on_error: bool = False
@@ -55,6 +63,8 @@ class OKFEvidenceAdapter:
         *,
         query_dense: list[float],
         teacher_id: str | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
         limit: int = 5,
         min_similarity: float = 0.40,
         include_unverified: bool = False,
@@ -71,22 +81,61 @@ class OKFEvidenceAdapter:
         if q_norm <= 0.0:
             return []
 
-        tid_filter = teacher_id.strip().lower() if teacher_id else None
-        if tid_filter in {"", "both", "all"}:
-            tid_filter = None
+        from app.config import settings
+
+        default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+        req_tenant = (
+            (tenant_id.strip().lower() if tenant_id and tenant_id.strip() else None)
+            or self._tenant_id
+            or default_tenant
+        )
+        req_corpus = (
+            corpus_id.strip() if corpus_id and corpus_id.strip() else None
+        ) or self._corpus_id
+
+        tid_raw = teacher_id.strip().lower() if teacher_id else None
+        primary_shared, shared_ids = shared_attribution()
+        legacy_shared_teachers = set(shared_ids) | ({primary_shared} if primary_shared else set())
+        shared_slug = shared_scope_slug()
+        req_canon = canonical_guru_id(tid_raw) if tid_raw else None
 
         scored: list[tuple[float, dict[str, Any]]] = []
         for entry in entries:
             emb = entry.get("embedding")
             if not emb or len(emb) != len(query_dense):
                 continue
-            entry_teacher = str(entry.get("teacher") or "both").lower()
-            if (
-                tid_filter
-                and entry_teacher not in {"both", shared_scope_slug()}
-                and tid_filter not in entry_teacher
-            ):
+
+            entry_tenant = str(entry.get("tenant_id") or default_tenant).strip().lower()
+            if entry_tenant != req_tenant:
                 continue
+            if req_corpus is not None:
+                entry_corpus = str(entry.get("corpus_id") or settings.default_corpus_id).strip()
+                if entry_corpus != req_corpus:
+                    continue
+
+            entry_teacher_raw = str(entry.get("teacher") or "").strip().lower()
+            entry_canon = canonical_guru_id(entry_teacher_raw) or entry_teacher_raw
+
+            if tid_raw:
+                if tid_raw in {"both", "all", ""}:
+                    if req_tenant != default_tenant:
+                        continue
+                    if entry_teacher_raw not in {"both", shared_slug} and (
+                        not entry_canon or entry_canon not in legacy_shared_teachers
+                    ):
+                        continue
+                else:
+                    eff_req = req_canon or tid_raw
+                    if entry_teacher_raw in {"both", shared_slug}:
+                        if not (
+                            entry_tenant == default_tenant
+                            and req_tenant == default_tenant
+                            and eff_req in legacy_shared_teachers
+                        ):
+                            continue
+                    elif not entry_canon or eff_req != entry_canon:
+                        continue
+
             e_vec = np.asarray(emb, dtype=np.float32)
             e_norm = float(np.linalg.norm(e_vec))
             if e_norm <= 0.0:

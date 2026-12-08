@@ -297,7 +297,15 @@ class Citation(BaseModel):
     url: str = Field(..., description="Absolute HTTP(S) source URL")
     title: Optional[str] = Field(None, description="Real source title, when known")
     evidence_id: Optional[str] = Field(None, description="Canonical passage identifier")
+    source_id: Optional[str] = Field(
+        None, description="Canonical source identifier the source_version belongs to"
+    )
     source_version: Optional[str] = Field(None, description="Revision of the cited source")
+    related: Optional[bool] = Field(
+        None, description="True when the clip is related context, not an answer"
+    )
+    is_answer: Optional[bool] = Field(None, description="False for related-only clips")
+    label: Optional[str] = Field(None, description="User-facing support label for the clip")
     teacher_id: Optional[str] = Field(None, description="Verified teacher identifier, when known")
     chapter: Optional[str] = Field(None, description="Chapter containing the cited passage")
     page_number: Optional[int] = Field(None, description="Page containing the cited passage")
@@ -344,6 +352,10 @@ class Citation(BaseModel):
     asr_artifacts: Optional[list[str]] = Field(
         None,
         description="First-person clips only: words the ASR decoder restarted on.",
+    )
+    epistemic_category: Optional[str] = Field(
+        None,
+        description="Canonical EpistemicCategory tag for this cited passage.",
     )
 
 
@@ -482,6 +494,14 @@ class ChatResponse(BaseModel):
     route_metadata: Optional[dict[str, Any]] = Field(
         default=None,
         description="Diagnostic routing and abstain metadata for non-production harnesses and eval callers",
+    )
+    epistemic_category: Optional[str] = Field(
+        default=None,
+        description="First-class EpistemicCategory classifying how this answer relates to source evidence",
+    )
+    comprehension_recovery: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Structured multi-turn comprehension recovery metadata when confusion-turn recovery activates",
     )
 
 

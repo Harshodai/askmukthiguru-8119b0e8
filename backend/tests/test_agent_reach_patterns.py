@@ -56,28 +56,30 @@ def test_is_safe_public_url_security(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_web_scraper_jina_fallback():
-    """Verify web_scraper uses Jina Reader or falls back to BeautifulSoup."""
+async def test_web_scraper_jina_fallback(monkeypatch):
+    """Verify web_scraper uses Jina Reader or falls back to BeautifulSoup via gateway."""
+    from services.egress_gateway_client import FetchResult
+
+    # Both sources are fakes in this test; production fetch remains isolated behind the gateway.
+    monkeypatch.setattr(
+        "ingestion.web_ingest_pipeline._require_isolated_egress",
+        lambda: "http://egress-gateway:3128",
+    )
 
     def mock_is_safe(url):
         return True
 
-    # Case 1: Jina fails -> BeautifulSoup fallback
+    # Case 1: Jina fails -> BeautifulSoup fallback via egress_gateway_client.afetch
     with patch("ingest.web_scraper.fetch_web_article_jina", new=AsyncMock(return_value=None)):
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-
-        async def fake_aiter_bytes(chunk_size=8192):
-            yield b"<html><body><p>Spiritual wisdom article text</p></body></html>"
-
-        mock_response.aiter_bytes = fake_aiter_bytes
-
-        mock_client = MagicMock()
-        mock_client.stream.return_value.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_client.stream.return_value.__aexit__ = AsyncMock(return_value=None)
-
-        with patch("ingest.web_scraper.get_client", new=AsyncMock(return_value=mock_client)):
+        fake_res = FetchResult(
+            final_url="https://example.com/wisdom",
+            status=200,
+            content=b"<html><body><p>Spiritual wisdom article text</p></body></html>",
+            content_type="text/html",
+            sha256="0" * 64,
+            chain=[],
+        )
+        with patch("services.egress_gateway_client.afetch", new=AsyncMock(return_value=fake_res)):
             result = await scrape_and_clean_web_article("https://example.com/wisdom", mock_is_safe)
             assert "Spiritual wisdom article text" in result
 
@@ -118,9 +120,32 @@ def test_compress_and_chunk_audio(tmp_path):
     assert all(c.exists() for c in chunks)
 
 
-def test_parse_rss_feed():
-    """Verify RSS feed parsing using feedparser."""
+def test_parse_rss_feed(monkeypatch):
+    """Verify RSS feed parsing fetches XML via egress gateway and passes bytes to feedparser."""
     import sys
+
+    from services.egress_gateway_client import FetchResult
+
+    # feedparser and gateway fetch are fakes here; production RSS fetch stays gated
+    # (refusal is covered by test_search_rss_egress_containment_20261205.py).
+    monkeypatch.setattr(
+        "ingestion.web_ingest_pipeline._require_isolated_egress",
+        lambda: "http://egress-gateway:3128",
+    )
+    rss_xml = (
+        b"<rss><channel><item><title>Discourse 1: Finding Peace</title></item></channel></rss>"
+    )
+    fetch_mock = MagicMock(
+        return_value=FetchResult(
+            final_url="https://example.com/rss.xml",
+            status=200,
+            content=rss_xml,
+            content_type="application/rss+xml",
+            sha256="0" * 64,
+            chain=[],
+        )
+    )
+    monkeypatch.setattr("services.egress_gateway_client.fetch", fetch_mock)
 
     mock_feedparser = MagicMock()
     mock_item = MagicMock()
@@ -138,6 +163,8 @@ def test_parse_rss_feed():
         assert len(entries) == 1
         assert entries[0]["title"] == "Discourse 1: Finding Peace"
         assert entries[0]["link"] == "https://example.com/episode1"
+        fetch_mock.assert_called_once()
+        mock_feedparser.parse.assert_called_once_with(rss_xml)
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,71 @@
+# Add an isolated real consumer worker and deterministic synthetic embeddings to
+# the standard disposable website-ingestion stack.
+services:
+  web-ingest-worker:
+    environment: &web-projection-env
+      CANONICAL_EVIDENCE_MEMGRAPH_PROJECTION_ENABLED: "true"
+      CANONICAL_EVIDENCE_OKF_PROJECTION_ENABLED: "true"
+      CANONICAL_EVIDENCE_COLLECTION: governed_evidence_web_ingest_projection
+      DEFAULT_CORPUS_ID: web-ingest-projection-fixture
+      DEFAULT_TENANT_ID: web-ingest-projection-fixture
+      MEMGRAPH_URI: bolt://memgraph:7687
+      WEB_INGEST_PROJECTION_FIXTURE: "1"
+
+  web-ingest-projection-worker:
+    image: backend-backend:latest
+    entrypoint: [python, -m, tests.integration.celery_web_ingest_projection_worker]
+    working_dir: /workspace/backend
+    environment:
+      <<: *web-projection-env
+      CELERY_BROKER_URL: redis://redis-test:6379/5
+      REDIS_URL: redis://redis-test:6379/15
+      SUPABASE_URL: http://web-ingest-gateway:8000
+      SUPABASE_KEY: disposable-web-ingest-fixture-key
+      OPENROUTER_API_KEY: disposable-provider-never-used
+      QDRANT_URL: http://qdrant:6333
+      MEMGRAPH_URI: bolt://memgraph:7687
+      CANONICAL_EVIDENCE_COLLECTION: governed_evidence_web_ingest_projection
+      DEFAULT_CORPUS_ID: web-ingest-projection-fixture
+      DEFAULT_TENANT_ID: web-ingest-projection-fixture
+      WEB_INGEST_PROJECTION_FIXTURE: "1"
+      IS_PRODUCTION: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      redis-test:
+        condition: service_healthy
+      web-ingest-gateway:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      memgraph:
+        condition: service_started
+
+  tests:
+    environment:
+      CELERY_BROKER_URL: redis://redis-test:6379/5
+      REDIS_URL: redis://redis-test:6379/15
+      SUPABASE_URL: http://web-ingest-gateway:8000
+      SUPABASE_KEY: disposable-web-ingest-fixture-key
+      OPENROUTER_API_KEY: disposable-provider-never-used
+      QDRANT_URL: http://qdrant:6333
+      MEMGRAPH_URI: bolt://memgraph:7687
+      CANONICAL_EVIDENCE_COLLECTION: governed_evidence_web_ingest_projection
+      CANONICAL_EVIDENCE_DOCUMENT_INTAKE_ENABLED: "true"
+      CANONICAL_EVIDENCE_MEMGRAPH_PROJECTION_ENABLED: "true"
+      CANONICAL_EVIDENCE_OKF_PROJECTION_ENABLED: "true"
+      DEFAULT_CORPUS_ID: web-ingest-projection-fixture
+      DEFAULT_TENANT_ID: web-ingest-projection-fixture
+      # Same Redis keys the real URL worker's page fixture reads (compose.web-ingest-broker.yml);
+      # the test flips the page version / failure through them, so they must match exactly.
+      WEB_INGEST_FIXTURE_VERSION_KEY: web-ingest-fixture:version
+      WEB_INGEST_FIXTURE_FAIL_NEXT_KEY: web-ingest-fixture:fail-next
+      WEB_INGEST_FIXTURE_ATTEMPT_KEY: web-ingest-fixture:fetch-attempts
+      WEB_INGEST_PROJECTION_FIXTURE: "1"
+      IS_PRODUCTION: "false"
+      PYTHONDONTWRITEBYTECODE: "1"

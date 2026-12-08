@@ -63,6 +63,14 @@ class YouTubeIngestionService:
         Returns result dict from whichever tier succeeds, or
         all_strategies_exhausted dict when all fail.
         """
+        # This orchestration helper owns remote acquisition, including its
+        # fixed-origin managed-provider fallback. Refuse before any tier so a
+        # typed egress denial cannot be swallowed and converted into another
+        # outbound request by the fallback chain.
+        from ingestion.web_ingest_pipeline import _require_isolated_egress
+
+        _require_isolated_egress()
+
         tier1 = self._try_tier1(video_id, max_accuracy)
         if tier1 is not None:
             return tier1
@@ -78,6 +86,8 @@ class YouTubeIngestionService:
         return self.all_strategies_exhausted(video_id)
 
     def _try_tier1(self, video_id: str, max_accuracy: bool) -> Optional[dict]:
+        from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
         try:
             result = fetch_transcript_hybrid(video_id, max_accuracy=max_accuracy)
             if result and not result.get("error"):
@@ -87,22 +97,30 @@ class YouTubeIngestionService:
                     result.get("method"),
                 )
                 return result
+        except WebFetchEgressUnavailable:
+            raise
         except Exception as e:
             logger.warning("[%s] Tier 1 (hybrid) failed: %s", video_id, e)
         return None
 
     def _try_tier2(self, video_id: str, language: str) -> Optional[dict]:
+        from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
         try:
             result = fetch_transcript_supadata(video_id, language)
             if result:
                 logger.info("[%s] Tier 2 (Supadata) succeeded", video_id)
                 return result
+        except WebFetchEgressUnavailable:
+            raise
         except Exception as e:
             logger.warning("[%s] Tier 2 (Supadata) failed: %s", video_id, e)
         return None
 
     async def _try_audio_transcribe_fallback(self, video_id: str) -> Optional[dict]:
-        """Tier 3/4: Download audio, downsample with ffmpeg, transcribe & polish via LLM."""
+        """Tier 3/4: Download audio, downsample in sandbox, transcribe & polish via LLM."""
+        from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
         try:
             from ingest.audio_transcriber import (
                 compress_audio_to_mono,
@@ -131,6 +149,8 @@ class YouTubeIngestionService:
                         "video_id": video_id,
                     }
             return None
+        except WebFetchEgressUnavailable:
+            raise
         except Exception as e:
             logger.warning("[%s] Audio transcribe fallback error: %s", video_id, e)
         return None

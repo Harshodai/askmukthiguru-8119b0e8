@@ -112,6 +112,10 @@ class CollectionContract:
     # DATA-16 / T3-05: optional approved corpus version. When declared, must match
     # corpus_version to guarantee approved version == served version.
     approved_corpus_version: str = ""
+    # ADR G8 / G12: legacy collections are scoped to one tenant/corpus and frozen P&K-only.
+    tenant_id: str = "oneness"
+    corpus_id: str = ""
+    frozen_legacy_pnk_only: bool = True
 
     @property
     def is_legacy(self) -> bool:
@@ -296,6 +300,21 @@ def load_contract(path: str | Path) -> dict[str, CollectionContract]:
             raise FirstPersonServingContractError(
                 f"contract entry for {name!r} has a non-string approved_corpus_version"
             )
+        c_tenant = entry.get("tenant_id", "oneness")
+        if not isinstance(c_tenant, str) or not c_tenant.strip():
+            raise FirstPersonServingContractError(
+                f"contract entry for {name!r} has an invalid tenant_id {c_tenant!r}"
+            )
+        c_corpus = entry.get("corpus_id", "")
+        if not isinstance(c_corpus, str):
+            raise FirstPersonServingContractError(
+                f"contract entry for {name!r} has a non-string corpus_id"
+            )
+        c_frozen = entry.get("frozen_legacy_pnk_only", True)
+        if not isinstance(c_frozen, bool):
+            raise FirstPersonServingContractError(
+                f"contract entry for {name!r} has a non-boolean frozen_legacy_pnk_only"
+            )
         out[str(name)] = CollectionContract(
             name=str(name),
             schema=schema,
@@ -308,6 +327,9 @@ def load_contract(path: str | Path) -> dict[str, CollectionContract]:
             embedding_dimension=enc_dim,
             collection_digest=col_digest.strip(),
             approved_corpus_version=appr_corpus.strip(),
+            tenant_id=c_tenant.strip(),
+            corpus_id=c_corpus.strip(),
+            frozen_legacy_pnk_only=c_frozen,
         )
     return out
 
@@ -579,6 +601,14 @@ def validate_serving_contract(
             f"the legacy and context first-person stores both point at {legacy_name!r}; "
             "one collection cannot satisfy two payload schemas"
         )
+    if (
+        context_entry is not None
+        and context_name == V13_SHADOW_COLLECTION
+        and not context_entry.collection_digest
+    ):
+        errors.append(
+            f"context collection {V13_SHADOW_COLLECTION!r} must declare a collection_digest (ADR G8)"
+        )
 
     active_name = str(active_collection or "").strip()
     if active_name:
@@ -773,6 +803,37 @@ PRODUCTION_POSTURE: dict[str, str] = {
     "FIRST_PERSON_CONTEXT_TERMINAL_ENABLED": "true",
     "FIRST_PERSON_ANSWERABILITY_CHECK_ENABLED": "true",
 }
+
+
+def assert_legacy_collection_scope_and_freeze(
+    entry: CollectionContract,
+    *,
+    tenant_id: str,
+    corpus_id: str | None = None,
+    guru_id: str | None = None,
+) -> None:
+    """Enforce tenant/corpus binding and frozen P&K-only invariant on a legacy contract (ADR G8)."""
+    from services.guru_registry import canonical_guru_id, shared_attribution
+
+    clean_tenant = (tenant_id or "").strip().lower()
+    if not clean_tenant or clean_tenant != entry.tenant_id.strip().lower():
+        raise FirstPersonServingContractError(
+            f"Collection {entry.name!r} is scoped to tenant {entry.tenant_id!r}, "
+            f"cannot serve tenant {tenant_id!r}"
+        )
+    if corpus_id is not None and entry.corpus_id and corpus_id.strip() != entry.corpus_id.strip():
+        raise FirstPersonServingContractError(
+            f"Collection {entry.name!r} is scoped to corpus {entry.corpus_id!r}, "
+            f"cannot serve corpus {corpus_id!r}"
+        )
+    if guru_id and entry.frozen_legacy_pnk_only:
+        primary, shared_ids = shared_attribution()
+        allowed = set(shared_ids) | ({primary} if primary else set())
+        canon = canonical_guru_id(guru_id)
+        if canon is None or canon not in allowed:
+            raise FirstPersonServingContractError(
+                f"Frozen P&K collection {entry.name!r} refuses non-P&K guru_id {guru_id!r}"
+            )
 
 
 def _check_declared_posture(

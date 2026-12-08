@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,6 +79,18 @@ NON_CONCEPT_FILENAMES = frozenset(
 # graceful means *excluded from the answer path*, not silently injected.
 DOCTRINE_TYPES = frozenset({"teaching", "practice", "glossary", "qa", "reflection"})
 
+_OFFSET_FIELDS = ("start_ms", "end_ms", "word_start", "word_end", "char_start", "char_end")
+
+
+def _optional_offset(value: Any) -> Optional[int]:
+    """Return a non-negative integer offset when explicitly present, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    ival = int(value)
+    return ival if ival >= 0 else None
+
 
 @dataclass(frozen=True)
 class OKFEntry:
@@ -126,7 +139,39 @@ class OKFEntry:
 
     @property
     def teacher(self) -> str:
-        return self.meta.get("teacher", "both")
+        return self.meta.get("teacher", "")
+
+    @property
+    def tenant_id(self) -> str:
+        return str(self.meta.get("tenant_id") or settings.default_tenant_id).strip().lower()
+
+    @property
+    def corpus_id(self) -> str:
+        return str(self.meta.get("corpus_id") or settings.default_corpus_id).strip()
+
+    @property
+    def start_ms(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("start_ms"))
+
+    @property
+    def end_ms(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("end_ms"))
+
+    @property
+    def word_start(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("word_start"))
+
+    @property
+    def word_end(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("word_end"))
+
+    @property
+    def char_start(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("char_start"))
+
+    @property
+    def char_end(self) -> Optional[int]:
+        return _optional_offset(self.meta.get("char_end"))
 
     @property
     def updated(self) -> str:
@@ -287,6 +332,9 @@ class OKFStore:
         teacher: Optional[str] = None,
         preferred_type: Optional[str] = None,
         manifest: Optional[SourceAssetManifest] = None,
+        *,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """In-memory vector matching against compiled.json using numpy dot product (<1ms)."""
         return match_okf_entries(
@@ -297,6 +345,8 @@ class OKFStore:
             preferred_type=preferred_type,
             compiled_path=self.dir / "compiled.json",
             manifest=manifest if manifest is not None else self.manifest,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
         )
 
     def match_verbatim_clusters(
@@ -322,6 +372,18 @@ _COMPILED_INDEX_CACHE: dict[str, Any] = {
 }
 
 
+def invalidate_compiled_index_cache() -> None:
+    """Forget the process-local compiled index after its on-disk artifact changes."""
+    _COMPILED_INDEX_CACHE.update(
+        {
+            "mtime": None,
+            "path": None,
+            "entries": [],
+            "matrix": None,
+        }
+    )
+
+
 def _extract_summary(entry: dict[str, Any]) -> str:
     """Extract or derive a concise summary from an OKF entry dict."""
     if entry.get("summary"):
@@ -339,11 +401,26 @@ def _extract_summary(entry: dict[str, Any]) -> str:
     return str(entry.get("description", "")).strip()
 
 
+def _registered_teacher_name_alternation() -> str:
+    """Build regex alternation of registered teacher names/labels from guru_registry (ADR G3)."""
+    from services.guru_registry import get_gurus
+
+    fragments: list[str] = []
+    for guru in get_gurus():
+        if guru.label:
+            fragments.append(re.escape(guru.label))
+        if guru.id:
+            fragments.append(re.escape(guru.id))
+    return "|".join(dict.fromkeys(fragments)) or r"speaker|teacher|guru"
+
+
+_TEACHER_NAME_RE_ALT = _registered_teacher_name_alternation()
+
 _TRAILING_ATTR_RE = re.compile(
     r"(?:"
     r"\s*\(\s*\"[^\"]*\"\s*\)\s*(?:[—–-][^.\n]*)?[.\s]*$"
-    r"|\s*\((?:[^)]*?(?:speaker|channel|says|implies|source|preetha|krishna|ekam|o&o|academy|guru|knowledge\s+graph)[^)]*)\)\s*(?:[—–-][^.\n]*)?[.\s]*$"
-    r"|\s*[—–-]\s*(?:(?:Sri\s+)?(?:Preethaji|Krishnaji)|Ekam\s*/\s*O&O\s*Academy|Unknown\s+(?:Channel|Speaker)|Speaker\s+Unknown)[^.\n]*[.\s]*$"
+    rf"|\s*\((?:[^)]*?(?:speaker|channel|says|implies|source|{_TEACHER_NAME_RE_ALT}|academy|guru|knowledge\s+graph)[^)]*)\)\s*(?:[—–-][^.\n]*)?[.\s]*$"
+    rf"|\s*[—–-]\s*(?:{_TEACHER_NAME_RE_ALT}|Ekam\s*/\s*O&O\s*Academy|Unknown\s+(?:Channel|Speaker)|Speaker\s+Unknown)[^.\n]*[.\s]*$"
     r")",
     re.IGNORECASE,
 )
@@ -352,8 +429,8 @@ _LEADING_BOILERPLATE_RE = re.compile(
     r"^(?:"
     r"(?:Teaching\s+Point\s+\d+|Key\s+Teaching)(?:\*\*)?:\s*"
     r"|(?:\*\*)?%\s+of\s+[^:*]+(?:\*\*)?:\s*"
-    r"|(?:\*\*)?(?:(?:Sri\s+)?(?:Sri\s+)?(?:Preethaji|Krishnaji)|(?:The\s+)?(?:speaker|teacher|guru|Guruji)|Ekam\s*/\s*O&O\s*Academy)"
-    r"(?:\s+(?:and|&)\s+(?:(?:Sri\s+)?(?:Sri\s+)?(?:Preethaji|Krishnaji)|(?:The\s+)?(?:speaker|teacher|guru)))?"
+    rf"|(?:\*\*)?(?:(?:{_TEACHER_NAME_RE_ALT})|(?:The\s+)?(?:speaker|teacher|guru|Guruji)|Ekam\s*/\s*O&O\s*Academy)"
+    rf"(?:\s+(?:and|&)\s+(?:(?:{_TEACHER_NAME_RE_ALT})|(?:The\s+)?(?:speaker|teacher|guru)))?"
     r"(?:\*\*)?"
     r"\s*(?:"
     r"says|say|emphasizes|emphasize|encourages|encourage|suggests|suggest|explains|explain"
@@ -513,21 +590,59 @@ def _extract_related_concepts(entry: dict[str, Any]) -> list[str]:
     return []
 
 
-def _matches_teacher(entry_teacher: str, requested_teacher: Optional[str]) -> bool:
-    """Check if entry's teacher matches requested teacher filter."""
+def _matches_teacher(
+    entry_teacher: str,
+    requested_teacher: Optional[str],
+    *,
+    entry_tenant: Optional[str] = None,
+    requested_tenant: Optional[str] = None,
+    entry_corpus: Optional[str] = None,
+    requested_corpus: Optional[str] = None,
+) -> bool:
+    """Check if entry's tenant/corpus/teacher strictly matches the request (ADR G9)."""
+    default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    e_tenant = (entry_tenant or default_tenant).strip().lower()
+    r_tenant = (requested_tenant or default_tenant).strip().lower()
+    if e_tenant != r_tenant:
+        return False
+    if requested_corpus:
+        e_corpus = (entry_corpus or settings.default_corpus_id).strip()
+        if e_corpus != requested_corpus.strip():
+            return False
+
     if not requested_teacher:
         return True
-    req = requested_teacher.strip().lower()
-    if req in ("both", "all", ""):
-        return True
-    entry_t = (entry_teacher or "both").strip().lower()
-    if entry_t == "both":
-        return True
-    if "preetha" in req and "preetha" in entry_t:
-        return True
-    if "krishna" in req and "krishna" in entry_t:
-        return True
-    return req == entry_t
+
+    from services.guru_registry import canonical_guru_id, shared_attribution, shared_scope_slug
+
+    req_raw = requested_teacher.strip().lower()
+    entry_raw = (entry_teacher or "").strip().lower()
+    primary_shared, shared_ids = shared_attribution()
+    legacy_shared_teachers = set(shared_ids) | ({primary_shared} if primary_shared else set())
+    shared_slug = shared_scope_slug()
+
+    if req_raw in ("both", "all", ""):
+        if r_tenant != default_tenant:
+            return False
+        if not entry_raw:
+            return False
+        if entry_raw in {"both", shared_slug}:
+            return True
+        entry_canon = canonical_guru_id(entry_raw)
+        return entry_canon in legacy_shared_teachers if entry_canon else False
+
+    req_canon = canonical_guru_id(req_raw) or req_raw
+    entry_canon = canonical_guru_id(entry_raw) or entry_raw
+
+    if entry_raw in {"both", shared_slug}:
+        return (
+            e_tenant == default_tenant
+            and r_tenant == default_tenant
+            and req_canon in legacy_shared_teachers
+        )
+    if not entry_canon:
+        return False
+    return req_canon == entry_canon
 
 
 def _filter_entries_by_manifest(
@@ -611,10 +726,10 @@ def _load_compiled_matrix(
 
         valid_entries = []
         emb_list = []
-        for e in raw_entries:
-            emb = e.get("embedding")
+        for entry in raw_entries:
+            emb = entry.get("embedding")
             if emb and len(emb) == 1024:
-                valid_entries.append(e)
+                valid_entries.append(entry)
                 emb_list.append(emb)
 
         if not emb_list:
@@ -673,6 +788,9 @@ def match_okf_entries(
     preferred_type: Optional[str] = None,
     compiled_path: Optional[Path] = None,
     manifest: Optional[SourceAssetManifest] = None,
+    *,
+    tenant_id: Optional[str] = None,
+    corpus_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """In-memory vector matching against compiled.json using numpy dot product (<1ms).
 
@@ -719,8 +837,15 @@ def match_okf_entries(
         sim = float(base_sim)
         e_type = str(e.get("type", "")).strip().lower()
 
-        # Teacher filter
-        if teacher and not _matches_teacher(e.get("teacher", ""), teacher):
+        # Tenant, corpus, and teacher partition filter (ADR G9)
+        if not _matches_teacher(
+            str(e.get("teacher") or ""),
+            teacher,
+            entry_tenant=e.get("tenant_id"),
+            requested_tenant=tenant_id,
+            entry_corpus=e.get("corpus_id"),
+            requested_corpus=corpus_id,
+        ):
             continue
 
         # Manifest governance gate
@@ -775,21 +900,24 @@ def match_okf_entries(
 
     results: list[dict[str, Any]] = []
     for score, _base_sim, e in candidates[:top_k]:
-        results.append(
-            {
-                "title": e.get("title", ""),
-                "type": e.get("type", "teaching"),
-                "teacher": e.get("teacher", "both"),
-                "source": e.get("source", "") or e.get("resource", ""),
-                "summary": _extract_summary(e),
-                "key_teachings": _extract_key_teachings(e),
-                "score": round(float(score), 4),
-                "tags": e.get("tags", []),
-                "related_concepts": _extract_related_concepts(e),
-                "body": e.get("body", ""),
-                "description": e.get("description", ""),
-            }
-        )
+        item: dict[str, Any] = {
+            "title": e.get("title", ""),
+            "type": e.get("type", "teaching"),
+            "teacher": e.get("teacher", "both"),
+            "source": e.get("source", "") or e.get("resource", ""),
+            "summary": _extract_summary(e),
+            "key_teachings": _extract_key_teachings(e),
+            "score": round(float(score), 4),
+            "tags": e.get("tags", []),
+            "related_concepts": _extract_related_concepts(e),
+            "body": e.get("body", ""),
+            "description": e.get("description", ""),
+        }
+        for key in _OFFSET_FIELDS:
+            offset_val = _optional_offset(e.get(key))
+            if offset_val is not None:
+                item[key] = offset_val
+        results.append(item)
 
     return results
 

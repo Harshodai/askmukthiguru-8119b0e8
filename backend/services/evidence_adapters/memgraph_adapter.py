@@ -6,7 +6,6 @@ import logging
 from typing import Any
 
 from domain.evidence_contract import EvidenceCandidate
-from services.guru_registry import neutral_voice_id
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +13,7 @@ logger = logging.getLogger(__name__)
 _PATH_GOVERNANCE = """
 ALL(n IN nodes(path) WHERE
     n.tenant_id = $tenant_id
+    AND ($corpus_id IS NULL OR n.corpus_id = $corpus_id)
     AND n.rights_status = 'licensed'
     AND n.review_status = 'approved'
     AND n.release_status = 'active'
@@ -22,6 +22,7 @@ ALL(n IN nodes(path) WHERE
     AND trim(n.source_hash) <> '')
 AND ALL(r IN relationships(path) WHERE
     r.tenant_id = $tenant_id
+    AND ($corpus_id IS NULL OR r.corpus_id = $corpus_id)
     AND r.rights_status = 'licensed'
     AND r.review_status = 'approved'
     AND r.release_status = 'active'
@@ -58,7 +59,8 @@ LIMIT $limit
 
 _POINTER_SCOPE = """
 AND trim(u.evidence_id) <> ''
-AND ($teacher_id IS NULL OR toLower(u.guru_id) IN [$teacher_id, $neutral_teacher_id])
+AND ($teacher_id IS NULL OR toLower(u.guru_id) = $teacher_id)
+AND ($teacher_ids IS NULL OR toLower(u.guru_id) IN $teacher_ids)
 """
 
 _CONCEPT_TRAVERSAL_CYPHER = f"""
@@ -108,13 +110,31 @@ LIMIT $limit
 
 
 class MemgraphEvidenceAdapter:
-    """Find discovery pointers whose paths are governed in the caller's tenant."""
+    """Find discovery pointers whose paths are governed in the caller's tenant and corpus."""
 
-    def __init__(self, driver: Any, *, tenant_id: str) -> None:
+    def __init__(
+        self,
+        driver: Any,
+        *,
+        tenant_id: str,
+        corpus_id: str | None = None,
+    ) -> None:
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise ValueError("Memgraph discovery requires an explicit tenant ID")
+        if corpus_id is not None and (not isinstance(corpus_id, str) or not corpus_id.strip()):
+            raise ValueError("Memgraph discovery requires a non-empty corpus ID when provided")
+        if corpus_id is None:
+            from app.config import settings
+
+            if (
+                getattr(settings, "multitenancy_guard_mode", "log") or "log"
+            ).strip().lower() == "enforce":
+                raise ValueError(
+                    "Memgraph discovery requires an explicit corpus ID when multitenancy_guard_mode=enforce"
+                )
         self._driver = driver
         self._tenant_id = tenant_id.strip()
+        self._corpus_id = corpus_id.strip() if corpus_id else None
 
     def discover_by_concepts(
         self,
@@ -122,6 +142,7 @@ class MemgraphEvidenceAdapter:
         *,
         limit: int = 12,
         teacher_id: str | None = None,
+        teacher_ids: list[str] | None = None,
         raise_on_error: bool = False,
     ) -> list[EvidenceCandidate]:
         return self._discover(
@@ -130,6 +151,7 @@ class MemgraphEvidenceAdapter:
             seed_limit=8,
             limit=limit,
             teacher_id=teacher_id,
+            teacher_ids=teacher_ids,
             raise_on_error=raise_on_error,
         )
 
@@ -139,6 +161,7 @@ class MemgraphEvidenceAdapter:
         *,
         limit: int = 12,
         teacher_id: str | None = None,
+        teacher_ids: list[str] | None = None,
         raise_on_error: bool = False,
     ) -> list[EvidenceCandidate]:
         return self._discover(
@@ -147,6 +170,7 @@ class MemgraphEvidenceAdapter:
             seed_limit=12,
             limit=limit,
             teacher_id=teacher_id,
+            teacher_ids=teacher_ids,
             raise_on_error=raise_on_error,
         )
 
@@ -170,17 +194,36 @@ class MemgraphEvidenceAdapter:
         seed_limit: int,
         limit: int,
         teacher_id: str | None,
+        teacher_ids: list[str] | None = None,
         raise_on_error: bool = False,
     ) -> list[EvidenceCandidate]:
-        teacher = teacher_id.strip().lower() if teacher_id else None
+        eff_teacher: str | None = None
+        eff_teachers: list[str] | None = None
+        if teacher_ids is not None:
+            clean_tids = [
+                t.strip().lower()
+                for t in teacher_ids
+                if isinstance(t, str) and t.strip() and t.strip().lower() not in {"both", "all"}
+            ]
+            if not clean_tids:
+                raise ValueError("teacher_ids must contain at least one explicit teacher ID")
+            eff_teachers = clean_tids
+        elif teacher_id is not None:
+            raw_t = teacher_id.strip().lower()
+            if raw_t in {"both", "all"}:
+                raise ValueError(
+                    "Wildcard teacher_id ('both'/'all') is forbidden in governed Memgraph "
+                    "discovery; pass explicit teacher_id or teacher_ids"
+                )
+            eff_teacher = raw_t or None
         rows = self._read(
             query,
             seeds,
             seed_limit=seed_limit,
             limit=limit,
             raise_on_error=raise_on_error,
-            teacher_id=None if teacher in {"", "both", "all"} else teacher,
-            neutral_teacher_id=neutral_voice_id(),
+            teacher_id=eff_teacher,
+            teacher_ids=eff_teachers,
         )
         return [
             EvidenceCandidate(
@@ -221,7 +264,12 @@ class MemgraphEvidenceAdapter:
                 return [
                     dict(row)
                     for row in session.run(
-                        query, seeds=clean_seeds, tenant_id=self._tenant_id, limit=limit, **params
+                        query,
+                        seeds=clean_seeds,
+                        tenant_id=self._tenant_id,
+                        corpus_id=self._corpus_id,
+                        limit=limit,
+                        **params,
                     )
                 ]
         except Exception as exc:

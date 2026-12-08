@@ -16,6 +16,7 @@ import {
   Youtube,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { isYouTubeUrl } from "@/lib/youtubeUrl";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
@@ -300,7 +301,7 @@ export function NotesPanel() {
                           <span>{t('notes.fromChat', 'From Guru Chat')}</span>
                         </Badge>
                       )}
-                      {(n.body.includes('youtube.com') || n.body.includes('youtu.be')) && (
+                      {n.body.split(/\s+/).some(isYouTubeUrl) && (
                         <Badge variant="outline" className="text-xs inline-flex items-center gap-1 border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400">
                           <Youtube className="w-3 h-3 text-red-500" />
                           <span>YouTube Discourse</span>

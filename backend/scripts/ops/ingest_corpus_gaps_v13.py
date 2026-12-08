@@ -295,6 +295,19 @@ def generate_deterministic_id(video_id: str, start_ms: int, end_ms: int, text: s
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, seed))
 
 
+def _source_duration_ms(c: dict[str, Any]) -> int | None:
+    """Return genuine source recording duration in ms when present, else None.
+
+    Never fall back to ``end_ms - start_ms`` (that is the clip slice width,
+    not the source media duration; see row 26.4.7).
+    """
+    for key in ("source_duration_ms", "audio_file_duration_ms"):
+        raw = c.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            return raw
+    return None
+
+
 def build_clip_payload(c: dict[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "video_id": c["video_id"],
@@ -306,7 +319,7 @@ def build_clip_payload(c: dict[str, Any]) -> dict[str, Any]:
         "answer_role": "primary",
         "start_ms": c["start_ms"],
         "end_ms": c["end_ms"],
-        "duration_ms": c["end_ms"] - c["start_ms"],
+        "duration_ms": _source_duration_ms(c),
         "text": c["text"],
         "source_url": f"https://www.youtube.com/watch?v={c['video_id']}",
         "topic": c["topic"],
@@ -376,7 +389,8 @@ def main() -> None:
             batch_points = [
                 PointStruct(id=rec.id, vector=rec.vector, payload=rec.payload) for rec in records
             ]
-            client.upsert(collection_name=TARGET_COLLECTION, points=batch_points, wait=True)
+            # v13 shadow builder write (owner-approved 2026-11-21).
+            client.upsert(TARGET_COLLECTION, batch_points, wait=True)  # fp-write-ok  # fp-write-ok
             replicated += len(batch_points)
             if replicated % 500 == 0 or next_offset is None:
                 logger.info(f"  Replicated {replicated}/{v12_count} points...")
@@ -424,7 +438,8 @@ def main() -> None:
         )
 
     logger.info(f"Upserting {len(new_points)} new points into {TARGET_COLLECTION}...")
-    client.upsert(collection_name=TARGET_COLLECTION, points=new_points, wait=True)
+    # v13 shadow builder write (owner-approved 2026-11-21).
+    client.upsert(collection_name=TARGET_COLLECTION, points=new_points, wait=True)  # fp-write-ok
 
     # 4. Invariant verification
     final_v12 = client.count(SOURCE_COLLECTION).count

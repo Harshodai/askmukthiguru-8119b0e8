@@ -34,7 +34,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
@@ -72,7 +72,11 @@ from services.crisis_helplines import format_helplines_block
 from services.first_person_context_selector import select_span_ids
 from services.first_person_evidence_policy import first_person_evidence_policy
 from services.first_person_facet_planner import get_default_planner
-from services.first_person_graph_expansion import expand_query_concepts, expand_teaching_units
+from services.first_person_graph_expansion import (
+    expand_query_concepts,
+    expand_teaching_units,
+    record_graph_degraded,
+)
 from services.first_person_legacy import LegacyStoreServingMixin
 from services.first_person_rights import source_is_authoritatively_licensed
 from services.first_person_serving_contract import legacy_slot_aliases_context
@@ -170,7 +174,7 @@ CITATION_PLAYBACK_PAD_S = 0.25
 _BOTH_RE = re.compile(r"\b(?:both|either|each|all\s+(?:the\s+)?(?:gurus|teachers))\b", re.I)
 
 
-def requested_teacher(query: str) -> Optional[str]:
+def requested_teacher(query: str) -> str | None:
     """The one guru the seeker named (registry id), else None.
 
     L-FP-SPEAKER-REQUEST-1: naming exactly one guru scopes retrieval to that guru and
@@ -227,7 +231,7 @@ def answer_matches_verbatim_citations(answer_text: Any, citations: Any) -> bool:
     return expected is not None and isinstance(answer_text, str) and answer_text == expected
 
 
-def load_calibration_profile(path: str, collection: str) -> Optional[dict[str, Any]]:
+def load_calibration_profile(path: str, collection: str) -> dict[str, Any] | None:
     """Load and validate a fitted calibration profile JSON.
 
     Returns None (logging a warning) unless the file exists, parses, carries
@@ -350,7 +354,7 @@ def load_calibration_profile(path: str, collection: str) -> Optional[dict[str, A
     return data
 
 
-def _cosine_similarity(a: Optional[list[float]], b: Optional[list[float]]) -> float:
+def _cosine_similarity(a: list[float] | None, b: list[float] | None) -> float:
     if not a or not b:
         return 0.0
     va = np.asarray(a, dtype=float)
@@ -435,7 +439,7 @@ _TRY2_STOP_WORDS: frozenset[str] = frozenset(
 
 def _passes_integrity_gate(
     clip: dict[str, Any],
-    boundary_guard_enabled: Optional[bool] = None,
+    boundary_guard_enabled: bool | None = None,
     check_availability: bool = True,
 ) -> bool:
     """True when ``_integrity_failure_reason`` finds nothing wrong (see there)."""
@@ -451,9 +455,9 @@ def _passes_integrity_gate(
 
 def _integrity_failure_reason(
     clip: dict[str, Any],
-    boundary_guard_enabled: Optional[bool] = None,
+    boundary_guard_enabled: bool | None = None,
     check_availability: bool = True,
-) -> Optional[str]:
+) -> str | None:
     """Serve-time gate: hash match, allowlisted speaker, no extraction artifact,
     no spiritual/miracle promises (H4), YouTube video availability (FI-16),
     and no dangling trailing conjunction.
@@ -626,12 +630,12 @@ from services.live_event_text import (
 _PARABLE_CHARACTER_RE = re.compile(r"\b(?:Yasme|Yesme|Yasmi|Nomi)\b")
 
 
-def _clip_length_problem(text: str) -> Optional[str]:
+def _clip_length_problem(text: str) -> str | None:
     """Compatibility wrapper so callers patching pipeline.settings keep working."""
     return _shared_clip_length_problem(text, settings_override=settings)
 
 
-def _standalone_problem(text: str) -> Optional[str]:
+def _standalone_problem(text: str) -> str | None:
     """Compatibility wrapper over the canonical shared standalone policy."""
     return _shared_standalone_problem(text, settings_override=settings)
 
@@ -685,7 +689,7 @@ _BLOCKLIST_NEG_CACHE: dict[str, float] = {}
 _BLOCKLIST_NEG_TTL_S = 60.0
 
 
-def _quality_allowlist() -> Optional[frozenset[str]]:
+def _quality_allowlist() -> frozenset[str] | None:
     """Approved clip ids from ``first_person_quality_allowlist_path``, or None when the feature is off.
 
     Fail closed: a configured path that is missing or unreadable returns an EMPTY set (nothing is served)
@@ -713,7 +717,7 @@ def _quality_allowlist() -> Optional[frozenset[str]]:
         return frozenset()
 
 
-def _quality_blocklist() -> Optional[frozenset[str]]:
+def _quality_blocklist() -> frozenset[str] | None:
     """Quarantined clip ids from ``first_person_quality_blocklist_path``, or None.
 
     Returns None both when the feature is off (no path configured) and when a
@@ -824,7 +828,7 @@ _ARTIFACT_PROMISE_RE = re.compile(
 )
 
 
-def _artifact_problem(text: str) -> Optional[str]:
+def _artifact_problem(text: str) -> str | None:
     """Bounded reason code for an ASR/event/promise artifact in ``text``, else None.
 
     Applies even to practice clips (the soul-sync exemption must not hide event address).
@@ -841,7 +845,7 @@ def _artifact_problem(text: str) -> Optional[str]:
     return None
 
 
-def _passes_content_quality_gate(clip: dict[str, Any], gate_enabled: Optional[bool] = None) -> bool:
+def _passes_content_quality_gate(clip: dict[str, Any], gate_enabled: bool | None = None) -> bool:
     """Content quality gate: filters clips that are technically valid but contextually
     worthless — live-event instructions, thin rhetorical openers, discourse acknowledgments.
 
@@ -990,7 +994,7 @@ def _passes_content_quality_gate(clip: dict[str, Any], gate_enabled: Optional[bo
 _HUMAN_REVIEWED_CAPTIONS = frozenset({"manual_caption", "human_reviewed", "reviewed"})
 
 
-def transcript_label(verbatim_text: str, caption_status: Optional[str]) -> dict[str, Any]:
+def transcript_label(verbatim_text: str, caption_status: str | None) -> dict[str, Any]:
     """Transcript provenance label for a served clip (WP6 / H8, 2026-10-07).
 
     ``transcript_status`` is ``"auto_transcript"`` unless the stored caption
@@ -1144,8 +1148,8 @@ _SCORER_RETRY_ELAPSED_FRACTION = 0.5
 
 
 def _context_sparse_query(
-    query_sparse_vector: Optional[dict[str, Any]],
-) -> Optional[dict[str, Any]]:
+    query_sparse_vector: dict[str, Any] | None,
+) -> dict[str, Any] | None:
     """Sparse payload for fp-context retrieval, or ``None`` when the flag is off.
 
     Sparse RRF fusion is ON by default since 2026-11-10 (WS2): the live fp-context collection
@@ -1203,7 +1207,7 @@ _RELEVANCE_JSON_SCHEMA: dict[str, Any] = {
 }
 
 
-def _exact_n_scorer_contract(n: int, use_json: bool) -> tuple[str, Optional[dict[str, Any]]]:
+def _exact_n_scorer_contract(n: int, use_json: bool) -> tuple[str, dict[str, Any] | None]:
     """(system prompt, response_format) that ask for exactly ``n`` scores.
 
     Flag ``first_person_relevance_exact_n_enabled``. The default prompts' fixed
@@ -1268,7 +1272,7 @@ _OPENING_MIN_SCORE = 3
 _DIRECT_ANSWER_MIN_SCORE = 3
 
 
-def _resolve_served_directness(is_direct: bool, relevance_score: Optional[int]) -> bool:
+def _resolve_served_directness(is_direct: bool, relevance_score: int | None) -> bool:
     """Downgrade a served answer to related when the scorer placed it in the 2 band.
 
     ``is_direct`` is the calibration/decision verdict computed by the caller. This only ever
@@ -1289,7 +1293,7 @@ def _resolve_served_directness(is_direct: bool, relevance_score: Optional[int]) 
 
 def _original_query_confidence(
     *,
-    original_query_dense: Optional[Sequence[float]],
+    original_query_dense: Sequence[float] | None,
     span_ids: Sequence[str],
     dense_by_span: Mapping[str, Sequence[float]],
     fallback: float,
@@ -1313,7 +1317,7 @@ def _original_query_confidence(
     of (raw-query cosine, HyDE retrieval score) is returned so a strong HyDE alignment
     is not discarded by a low raw-query cosine. Lesson: ``L-VENTING-CONFIDENCE-HONORS-HYDE-1``.
     """
-    best: Optional[float] = None
+    best: float | None = None
     if original_query_dense and dense_by_span:
         for span_id in span_ids:
             vec = dense_by_span.get(span_id)
@@ -1347,9 +1351,9 @@ def _estimate_fp_tokens(*texts: Any) -> int:
 def _relevance_select_jev(
     query: str,
     clips: list[dict[str, Any]],
-    request_loop: Optional[Any] = None,
-    token_sink: Optional[list[int]] = None,
-) -> Optional[int]:
+    request_loop: Any | None = None,
+    token_sink: list[int] | None = None,
+) -> int | None:
     """Sync bridge over ``_relevance_select_jev_async`` for offline callers (T7-02)."""
     try:
         return run_llm_coroutine(
@@ -1365,9 +1369,9 @@ def _relevance_select_jev(
 async def _relevance_select_jev_async(
     query: str,
     clips: list[dict[str, Any]],
-    request_loop: Optional[Any] = None,
-    token_sink: Optional[list[int]] = None,
-) -> Optional[int]:
+    request_loop: Any | None = None,
+    token_sink: list[int] | None = None,
+) -> int | None:
     """Select the best candidate clip using TypeSafe Jev discrete decision model.
 
     Returns the integer index of the selected clip, None if Jev decided NONE (no clip
@@ -1422,14 +1426,31 @@ async def _relevance_select_jev_async(
         },
     }
 
-    async def _call_jev() -> Optional[int]:
+    async def _call_jev() -> int | None:
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
             "HTTP-Referer": settings.openrouter_http_referer,
             "X-Title": settings.openrouter_x_title,
         }
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
+        client_kwargs: dict[str, Any] = {}
+        egress_role = (settings.egress_role or "").strip()
+        gateway_url = (settings.egress_gateway_url or "").strip()
+        if egress_role or gateway_url:
+            from services.egress_attestation import EgressAttestationError, require_gateway_url
+            from services.egress_gateway_client import EgressGatewayUnavailable, httpx_proxy_kwargs
+
+            try:
+                if egress_role:
+                    gateway_url = await asyncio.to_thread(require_gateway_url)
+                client_kwargs.update(httpx_proxy_kwargs(gateway_url, job_id="fp_jev"))
+            except (EgressAttestationError, EgressGatewayUnavailable) as exc:
+                logger.info("Jev clip selection blocked by egress gate: %s", type(exc).__name__)
+                return _RELEVANCE_INDETERMINATE
+
+        async with httpx.AsyncClient(
+            timeout=timeout_s, follow_redirects=False, **client_kwargs
+        ) as client:
             resp = await client.post(
                 endpoint_url,
                 json=payload,
@@ -1526,12 +1547,12 @@ def _relevance_select(
     query: str,
     clips: list[dict[str, Any]],
     llm_service: Any,
-    request_loop: Optional[Any] = None,
-    token_sink: Optional[list[int]] = None,
-    scores_out: Optional[list[int]] = None,
-    judge_meta_out: Optional[dict[str, Any]] = None,
+    request_loop: Any | None = None,
+    token_sink: list[int] | None = None,
+    scores_out: list[int] | None = None,
+    judge_meta_out: dict[str, Any] | None = None,
     is_distress: bool = False,
-) -> Optional[int]:
+) -> int | None:
     """Sync bridge over ``_relevance_select_async`` for offline callers (T7-02)."""
     try:
         return run_llm_coroutine(
@@ -1557,12 +1578,12 @@ async def _relevance_select_async(
     query: str,
     clips: list[dict[str, Any]],
     llm_service: Any,
-    request_loop: Optional[Any] = None,
-    token_sink: Optional[list[int]] = None,
-    scores_out: Optional[list[int]] = None,
-    judge_meta_out: Optional[dict[str, Any]] = None,
+    request_loop: Any | None = None,
+    token_sink: list[int] | None = None,
+    scores_out: list[int] | None = None,
+    judge_meta_out: dict[str, Any] | None = None,
     is_distress: bool = False,
-) -> Optional[int]:
+) -> int | None:
     """Scorer entry point. The optional Jev picker only reorders candidates (its pick is
     scored first); the min-score scorer still decides and its real scores are kept.
 
@@ -1621,11 +1642,11 @@ def _relevance_select_scored(
     query: str,
     clips: list[dict[str, Any]],
     llm_service: Any,
-    request_loop: Optional[Any] = None,
-    token_sink: Optional[list[int]] = None,
-    scores_out: Optional[list[int]] = None,
+    request_loop: Any | None = None,
+    token_sink: list[int] | None = None,
+    scores_out: list[int] | None = None,
     is_distress: bool = False,
-) -> Optional[int]:
+) -> int | None:
     """Sync bridge over ``_relevance_select_scored_async`` for offline callers (T7-02)."""
     try:
         return run_llm_coroutine(
@@ -1650,11 +1671,11 @@ async def _relevance_select_scored_async(
     query: str,
     clips: list[dict[str, Any]],
     llm_service: Any,
-    request_loop: Optional[Any] = None,
-    token_sink: Optional[list[int]] = None,
-    scores_out: Optional[list[int]] = None,
+    request_loop: Any | None = None,
+    token_sink: list[int] | None = None,
+    scores_out: list[int] | None = None,
     is_distress: bool = False,
-) -> Optional[int]:
+) -> int | None:
     """Index of the best clip whose relevance score >= first_person_relevance_min_score.
 
     ``scores_out``, when given, receives the validated per-clip scores (used to pick an optional
@@ -1907,7 +1928,7 @@ def _llm_rerank_clips(
     clips: list[dict[str, Any]],
     llm_service: Any,
     timeout_s: float = 2.5,
-    token_sink: Optional[list[int]] = None,
+    token_sink: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Use LLM to rerank clips by relevance. Returns clips in reranked order.
 
@@ -1939,7 +1960,7 @@ def _llm_rerank_clips(
     try:
         import inspect
 
-        async def _call() -> Optional[str]:
+        async def _call() -> str | None:
             if hasattr(llm_service, "generate"):
                 res = llm_service.generate(
                     system_prompt=system_prompt,
@@ -2004,6 +2025,10 @@ def _llm_rerank_clips(
 # 12.0 s (was 6.0): matches FIRST_PERSON_RELEVANCE_TIMEOUT_S=12 so slow provider
 # responses on adversarial injection queries do not time out and log indeterminate.
 _ANSWERABILITY_TIMEOUT_S = 12.0
+# why: the canonical registry reads (resolve_active_candidates, _load_canonical_rows) have no
+# timeout of their own; a hung store must refuse the context, not hang the request. Same 3 s
+# literal chat_evidence.filter_current_verbatim_clips uses (it has no named constant to reuse).
+_CANONICAL_ADAPTER_TIMEOUT_S = 3.0
 # ponytail: U1 - at most _HARNESS_JUDGE_CONCURRENCY (elevated to 4 for single-wave evaluation, capped at 4) harness context judge calls in flight per request. Ceiling: the
 # OpenRouter client limiter is 60 RPM per model, and 4 concurrent calls complete in ~1.1s in one single wave.
 _HARNESS_JUDGE_CONCURRENCY = 4
@@ -2019,7 +2044,7 @@ _ANSWERABILITY_UNSET = object()
 # bound keeps a burst from churning unbounded threads. Lazily built — import
 # time must not spawn threads.
 _ANS_EXECUTOR_LOCK = threading.Lock()
-_ANS_EXECUTOR: Optional[Any] = None
+_ANS_EXECUTOR: Any | None = None
 _ANS_EXECUTOR_MAX_WORKERS = 4
 
 
@@ -2090,8 +2115,8 @@ _ANSWERABILITY_SYSTEM_PROMPT = (
 # _make_rerank_fn in app/api/first_person.py); processes without a request
 # loop (harness, validation script, CLI) lazily get one persistent daemon
 # loop here — created once, never closed, reused for every call.
-_GATE_LOOP: Optional[Any] = None
-_GATE_LOOP_THREAD: Optional[Any] = None
+_GATE_LOOP: Any | None = None
+_GATE_LOOP_THREAD: Any | None = None
 _GATE_LOOP_LOCK = threading.Lock()
 
 
@@ -2119,19 +2144,17 @@ def _persistent_gate_loop() -> Any:
         return _GATE_LOOP
 
 
-_REQUEST_LOOP: Optional[Any] = None
+_REQUEST_LOOP: Any | None = None
 
 
-def remember_request_loop(loop: Optional[Any]) -> None:
+def remember_request_loop(loop: Any | None) -> None:
     """Remember the serving event loop so every sync first-person LLM call (gate,
     rerank, quote weaver) schedules onto it instead of a throwaway loop."""
     global _REQUEST_LOOP
     _REQUEST_LOOP = loop
 
 
-def run_llm_coroutine(
-    coro_factory: Any, timeout_s: float, request_loop: Optional[Any] = None
-) -> Any:
+def run_llm_coroutine(coro_factory: Any, timeout_s: float, request_loop: Any | None = None) -> Any:
     """Run an async LLM call from sync (worker-thread) code on ONE stable loop.
 
     Never asyncio.run(): a per-call loop leaves the provider's shared clients
@@ -2151,7 +2174,7 @@ def run_llm_coroutine(
         raise
 
 
-def _stable_llm_loop(request_loop: Optional[Any] = None) -> Any:
+def _stable_llm_loop(request_loop: Any | None = None) -> Any:
     """The loop a sync caller may block on: the request loop, else the persistent one.
 
     T7-02: a loop that is not running (a stopped test loop, a finished request
@@ -2205,7 +2228,7 @@ _EXECUTE_TIMEOUT_S = _FACADE_TIMEOUT_S
 # harness hops are milliseconds, only the legacy tail holds a thread for its
 # provider calls. Raise it if the legacy store becomes the serving path again.
 _FP_IO_MAX_WORKERS = 32
-_FP_IO_EXECUTOR: Optional[Any] = None
+_FP_IO_EXECUTOR: Any | None = None
 _FP_IO_EXECUTOR_LOCK = threading.Lock()
 
 
@@ -2341,9 +2364,9 @@ _ANSWERABILITY_RETRY_SUFFIX = "\n\nReply with exactly one word: YES or NO. No ot
 async def _async_answerability_check(
     query: str,
     llm_service: Any,
-    token_sink: Optional[list[int]] = None,
+    token_sink: list[int] | None = None,
     deadline_s: float = _ANSWERABILITY_TIMEOUT_S,
-) -> Optional[bool]:
+) -> bool | None:
     """Async core of answerability gate.
 
     One retry (L-03) when the reply is unparseable (not on timeout/provider
@@ -2410,9 +2433,9 @@ async def _async_answerability_check(
 def _answerability_check(
     query: str,
     llm_service: Any,
-    request_loop: Optional[Any] = None,
-    token_sink: Optional[list[int]] = None,
-) -> Optional[bool]:
+    request_loop: Any | None = None,
+    token_sink: list[int] | None = None,
+) -> bool | None:
     """Phase 2 gate: can the recorded teachings answer THIS question?
 
     Classifies the question only (never answers it) through the same bounded
@@ -2442,9 +2465,9 @@ def _answerability_check(
 async def _answerability_check_async(
     query: str,
     llm_service: Any,
-    request_loop: Optional[Any] = None,
-    token_sink: Optional[list[int]] = None,
-) -> Optional[bool]:
+    request_loop: Any | None = None,
+    token_sink: list[int] | None = None,
+) -> bool | None:
     """Async core of ``_answerability_check`` (T7-02): same contract and budget.
 
     ``request_loop`` is accepted for signature parity with the sync helper and
@@ -2484,24 +2507,22 @@ class FirstPersonPipelineResult:
         is_direct_answer: bool,
         latency_ms: float,
         cached: bool = False,
-        error: Optional[str] = None,
-        answerability: Optional[
-            str
-        ] = None,  # Phase 2 gate verdict: 'yes' | 'no' | 'indeterminate'; None = gate did not run
-        abstain_reason: Optional[
-            str
-        ] = None,  # RP-C6: FIRST_PERSON_ABSTAIN_REASONS member; None = pre-reason legacy
-        audio_playback_clip: Optional[dict[str, Any]] = None,
-        audio_playback_clips: Optional[list[dict[str, Any]]] = None,
-        detected_concepts: Optional[list[str]] = None,
-        atma_vichara_inquiry: Optional[str] = None,
-        related_clips_heading: Optional[str] = None,
-        second_quote_note: Optional[str] = None,
-        practice_recommendation: Optional[dict[str, Any]] = None,
-        stage_timings: Optional[dict[str, float]] = None,
-        related_clips: Optional[list[dict[str, Any]]] = None,
+        error: str | None = None,
+        answerability: str
+        | None = None,  # Phase 2 gate verdict: 'yes' | 'no' | 'indeterminate'; None = gate did not run
+        abstain_reason: str
+        | None = None,  # RP-C6: FIRST_PERSON_ABSTAIN_REASONS member; None = pre-reason legacy
+        audio_playback_clip: dict[str, Any] | None = None,
+        audio_playback_clips: list[dict[str, Any]] | None = None,
+        detected_concepts: list[str] | None = None,
+        atma_vichara_inquiry: str | None = None,
+        related_clips_heading: str | None = None,
+        second_quote_note: str | None = None,
+        practice_recommendation: dict[str, Any] | None = None,
+        stage_timings: dict[str, float] | None = None,
+        related_clips: list[dict[str, Any]] | None = None,
         fp_served: bool = False,
-        editorial_set: Optional[dict[str, Any]] = None,
+        editorial_set: dict[str, Any] | None = None,
     ) -> None:
         self.answer_text = answer_text
         self.citations = citations
@@ -2610,7 +2631,7 @@ def _call_with_deadline(fn: Callable[[], Any], *, timeout_s: float) -> Any:
     return result.get("value")
 
 
-def _speaker_verification(source: Any) -> tuple[bool, Optional[str]]:
+def _speaker_verification(source: Any) -> tuple[bool, str | None]:
     """(speaker_verified, voice_verification_method) for a stored clip or span.
 
     A payload flag is a claim, not evidence. The corpus audit already treats
@@ -2654,6 +2675,11 @@ def _build_citation_dict(
     clip_url = f"https://www.youtube.com/watch?v={video_id}&t={start_sec}s"
     return {
         "point_id": clip.get("point_id"),
+        **{
+            key: clip[key]
+            for key in ("source_span_id", "source_id", "tenant_id", "corpus_id")
+            if isinstance(clip.get(key), str) and clip[key].strip()
+        },
         **(
             {"evidence_id": clip["evidence_id"], "source_version": clip.get("source_version")}
             if clip.get("evidence_id")
@@ -2755,7 +2781,7 @@ def _clip_topics(clip: dict[str, Any]) -> list[str]:
     return ordered[:4]
 
 
-def _build_related_clip(clip: dict[str, Any], score: float) -> Optional[dict[str, Any]]:
+def _build_related_clip(clip: dict[str, Any], score: float) -> dict[str, Any] | None:
     """One abstain "related" clip: served-path URL + attribution, marked not-an-answer.
 
     Attribution obeys ``resolve_attribution_label`` with the served path's
@@ -2775,6 +2801,22 @@ def _build_related_clip(clip: dict[str, Any], score: float) -> Optional[dict[str
     verified = cit.get("speaker_verified") is True
     entry: dict[str, Any] = {
         "point_id": cit.get("point_id"),
+        **{
+            key: cit[key]
+            for key in (
+                "evidence_id",
+                "source_version",
+                "source_id",
+                "tenant_id",
+                "corpus_id",
+                "teacher_id",
+                "start_ms",
+                "end_ms",
+                "source_url",
+                "verbatim_text",
+            )
+            if key in cit
+        },
         "video_id": cit.get("video_id"),
         "title": cit.get("title"),
         # Raw speaker only when voice-verified; otherwise the resolved label alone
@@ -2806,8 +2848,38 @@ def _build_related_clip(clip: dict[str, Any], score: float) -> Optional[dict[str
     return entry
 
 
+def _related_clip_canonical_ok(
+    entry: Mapping[str, Any],
+    *,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
+) -> bool:
+    if getattr(settings, "first_person_canonical_adapter_enabled", False) is not True:
+        return True
+    if any(
+        not isinstance(entry.get(k), str) or not entry[k].strip()
+        for k in ("evidence_id", "source_id", "tenant_id", "corpus_id")
+    ):
+        return False
+    from services.tenant_context import TenantContext  # noqa: PLC0415
+
+    eff_tenant = tenant_id or (TenantContext.get() if TenantContext.is_explicit() else None)
+    eff_corpus = corpus_id or (
+        TenantContext.get_corpus() if TenantContext.is_corpus_explicit() else None
+    )
+    if eff_tenant and entry["tenant_id"].strip().lower() != eff_tenant.strip().lower():
+        return False
+    if eff_corpus and entry["corpus_id"].strip() != eff_corpus.strip():
+        return False
+    return True
+
+
 def _related_clips_for(
-    clips: list[dict[str, Any]], scores: Optional[list[float]] = None
+    clips: list[dict[str, Any]],
+    scores: list[float] | None = None,
+    *,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Bounded related-clip list for an abstain, or [] when the flag is off.
 
@@ -2826,12 +2898,19 @@ def _related_clips_for(
             else float(clip.get("score") or 0.0)
         )
         entry = _build_related_clip(clip, score)
-        if entry is not None:
+        if entry is not None and _related_clip_canonical_ok(
+            entry, tenant_id=tenant_id, corpus_id=corpus_id
+        ):
             out.append(entry)
     return out
 
 
-def _harness_related_clips(scored: list[tuple[int, dict[str, Any]]]) -> list[dict[str, Any]]:
+def _harness_related_clips(
+    scored: list[tuple[int, dict[str, Any]]],
+    *,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
+) -> list[dict[str, Any]]:
     """Related-clip offer for the context-harness terminal abstain (flag-gated).
 
     ``scored`` holds (relevance score, clip dict) for contexts that passed every
@@ -2846,7 +2925,9 @@ def _harness_related_clips(scored: list[tuple[int, dict[str, Any]]]) -> list[dic
         if score < 2 or clip.get("point_id") in seen or len(out) >= _RELATED_CLIPS_CAP:
             continue
         entry = _build_related_clip(clip, float(score))
-        if entry is not None:
+        if entry is not None and _related_clip_canonical_ok(
+            entry, tenant_id=tenant_id, corpus_id=corpus_id
+        ):
             seen.add(clip.get("point_id"))
             out.append(entry)
     return out
@@ -2863,9 +2944,9 @@ _COMPOUND_SPLIT_RE = re.compile(
 
 def _decompose_query_facets(
     query: str,
-    llm_service: Optional[Any] = None,
+    llm_service: Any | None = None,
     timeout_s: float = 2.5,
-    token_sink: Optional[list[int]] = None,
+    token_sink: list[int] | None = None,
 ) -> list[str]:
     """Split a compound question into up to 3 distinct sub-questions (Task F1).
 
@@ -2893,7 +2974,7 @@ def _decompose_query_facets(
         try:
             import inspect
 
-            async def _call() -> Optional[str]:
+            async def _call() -> str | None:
                 if hasattr(llm_service, "generate"):
                     res = llm_service.generate(system_prompt=system_prompt, user_prompt=user_prompt)
                     if inspect.isawaitable(res):
@@ -2949,10 +3030,10 @@ class _RetrievalOutcome:
     a retrieval error); the caller returns it and ignores the other fields.
     """
 
-    result: Optional[FirstPersonPipelineResult] = None
+    result: FirstPersonPipelineResult | None = None
     raw_clips: list[dict[str, Any]] = field(default_factory=list)
     retrieval_ms: float = 0.0
-    answerability_future: Optional[Any] = None
+    answerability_future: Any | None = None
     early_verdict: Any = _ANSWERABILITY_UNSET
     speculative_enabled: bool = False
     max_clips: int = 0
@@ -2967,22 +3048,22 @@ class _ConfidenceOutcome:
     abstention); the caller returns it and ignores the other fields.
     """
 
-    result: Optional[FirstPersonPipelineResult] = None
+    result: FirstPersonPipelineResult | None = None
     verified_clips: list[dict[str, Any]] = field(default_factory=list)
     clip_scores: list[float] = field(default_factory=list)
-    second_clip: Optional[dict[str, Any]] = None
+    second_clip: dict[str, Any] | None = None
     second_score: float = 0.0
     scorer_ms: float = 0.0
-    top_clip: Optional[dict[str, Any]] = None
+    top_clip: dict[str, Any] | None = None
     confidence: float = 0.0
     is_direct: bool = False
-    answerability: Optional[str] = None
-    editorial_set: Optional[dict[str, Any]] = None
+    answerability: str | None = None
+    editorial_set: dict[str, Any] | None = None
 
 
 def _apply_memory_reranking(
     clips: list[dict[str, Any]],
-    memory_signals: Optional[dict[str, Any]],
+    memory_signals: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
     """T6-02 (MEM-002): Re-rank gated candidates based on memory signals.
 
@@ -3014,16 +3095,16 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
 
     def __init__(
         self,
-        store: Optional[FirstPersonStore] = None,
-        redis_client: Optional[Any] = None,
-        serene_mind_engine: Optional[SereneMindEngine] = None,
+        store: FirstPersonStore | None = None,
+        redis_client: Any | None = None,
+        serene_mind_engine: SereneMindEngine | None = None,
         calibration_profile: Any = _CALIBRATION_UNSET,
-        rerank_fn: Optional[Callable[[str, list[str]], list[float]]] = None,
-        weaver: Optional[QuoteWeaverService] = None,
-        llm_service: Optional[Any] = None,
-        llm_loop: Optional[Any] = None,
-        context_store: Optional[Any] = None,
-        context_harness: Optional[Any] = None,
+        rerank_fn: Callable[[str, list[str]], list[float]] | None = None,
+        weaver: QuoteWeaverService | None = None,
+        llm_service: Any | None = None,
+        llm_loop: Any | None = None,
+        context_store: Any | None = None,
+        context_harness: Any | None = None,
     ) -> None:
         self._store = store or FirstPersonStore()
         self._redis = redis_client
@@ -3064,7 +3145,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         self._llm_service = llm_service
         # B4 serving contract: computed lazily, cached per pipeline instance.
         self._serving_contract_error_cache: Any = _CONTRACT_UNSET
-        self._collection_contract_cache: Optional[dict[str, str]] = None
+        self._collection_contract_cache: dict[str, str] | None = None
         # Loop the answerability gate schedules onto (captured on the request
         # loop by app/api/first_person.py, same pattern as the rerank fn);
         # None = scripts/harness use the persistent gate loop.
@@ -3073,6 +3154,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             remember_request_loop(llm_loop)
         self._context_store = context_store
         self._context_harness = context_harness
+        self._qdrant_client: Any = getattr(self._store, "_client", None)
         if calibration_profile is not _CALIBRATION_UNSET:
             self._profile = calibration_profile
         else:
@@ -3098,20 +3180,98 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 self._store.collection,
             )
 
-    def _get_context_store(self) -> Optional[Any]:
+    def _resolve_request_scope(
+        self,
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+    ) -> tuple[str, str]:
+        """Resolve trusted ``(tenant_id, corpus_id)`` for one pipeline execution."""
+        from services.tenant_context import (  # noqa: PLC0415
+            TenantContext,
+            TenantScopeError,
+            resolve_corpus_scope,
+        )
+
+        ctx_tenant = TenantContext.get().strip().lower() if TenantContext.is_explicit() else None
+        ctx_corpus = (
+            TenantContext.get_corpus().strip() if TenantContext.is_corpus_explicit() else None
+        )
+        arg_tenant = (
+            tenant_id.strip().lower() if isinstance(tenant_id, str) and tenant_id.strip() else None
+        )
+        arg_corpus = corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+        if arg_tenant and ctx_tenant and arg_tenant != ctx_tenant:
+            raise TenantScopeError("Explicit tenant_id contradicts active TenantContext")
+        if arg_corpus and ctx_corpus and arg_corpus != ctx_corpus:
+            raise TenantScopeError("Explicit corpus_id contradicts active TenantContext")
+
+        eff_tenant = arg_tenant or ctx_tenant
+        eff_corpus = arg_corpus or ctx_corpus
+
         if self._context_store is not None:
+            store_tenant = getattr(self._context_store, "_tenant_id", None)
+            store_corpus = getattr(self._context_store, "_corpus_id", None)
+            clean_store_tenant = (
+                store_tenant.strip().lower()
+                if isinstance(store_tenant, str) and store_tenant.strip()
+                else None
+            )
+            clean_store_corpus = (
+                store_corpus.strip()
+                if isinstance(store_corpus, str) and store_corpus.strip()
+                else None
+            )
+            if eff_tenant and clean_store_tenant and eff_tenant != clean_store_tenant:
+                raise TenantScopeError("Requested tenant_id does not match context store scope")
+            if eff_corpus and clean_store_corpus and eff_corpus != clean_store_corpus:
+                raise TenantScopeError("Requested corpus_id does not match context store scope")
+            eff_tenant = eff_tenant or clean_store_tenant
+            eff_corpus = eff_corpus or clean_store_corpus
+
+        return resolve_corpus_scope(tenant_id=eff_tenant, corpus_id=eff_corpus)
+
+    def _get_context_store(
+        self, *, tenant_id: str | None = None, corpus_id: str | None = None
+    ) -> Any | None:
+        if self._context_store is not None:
+            store_tenant = getattr(self._context_store, "_tenant_id", None)
+            store_corpus = getattr(self._context_store, "_corpus_id", None)
+            if (
+                tenant_id
+                and isinstance(store_tenant, str)
+                and store_tenant.strip()
+                and store_tenant.strip().lower() != tenant_id.strip().lower()
+            ):
+                raise ValueError("Injected context store tenant_id does not match requested scope")
+            if (
+                corpus_id
+                and isinstance(store_corpus, str)
+                and store_corpus.strip()
+                and store_corpus.strip() != corpus_id.strip()
+            ):
+                raise ValueError("Injected context store corpus_id does not match requested scope")
             return self._context_store
         collection = str(getattr(settings, "first_person_context_collection", "") or "").strip()
         if collection:
             from services.first_person_context_store import FirstPersonContextStore
+            from services.tenant_context import resolve_corpus_scope  # noqa: PLC0415
 
-            client = getattr(self._store, "_client", None)
+            eff_tenant, eff_corpus = resolve_corpus_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+            client = self._qdrant_client or getattr(self._store, "_client", None)
             if client is None:
                 from services.qdrant.client import QdrantClientManager
 
                 client = QdrantClientManager().client
-            self._context_store = FirstPersonContextStore(client=client, collection=collection)
-            return self._context_store
+            self._qdrant_client = client
+            # Never assign to self._context_store: _pipeline is process-cached, so
+            # each request must construct its own tenant/corpus-scoped store view.
+            return FirstPersonContextStore(
+                client=client,
+                collection=collection,
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
+            )
         return None
 
     def _get_context_harness(self) -> Any:
@@ -3125,13 +3285,129 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         self._context_harness = FirstPersonContextHarness(policy_from_settings())
         return self._context_harness
 
+    @staticmethod
+    def _load_canonical_rows(evidence_ids: list[str]) -> dict[str, dict]:
+        """Persisted ``canonical_evidence`` rows by id (sync Supabase read)."""
+        from app.telemetry_db import _get_client  # noqa: PLC0415
+        from services.evidence_governance import (  # noqa: PLC0415
+            EvidenceGovernanceStore,
+            EvidenceGovernanceUnavailable,
+        )
+
+        client = _get_client()
+        if client is None:
+            raise EvidenceGovernanceUnavailable("Canonical evidence store is unavailable")
+        store = EvidenceGovernanceStore(client)
+        rows: dict[str, dict] = {}
+        for evidence_id in evidence_ids:
+            row = store.get_original(evidence_id)
+            if row is not None:
+                rows[evidence_id] = row
+        return rows
+
+    async def _canonical_adapt_spans(
+        self, spans: list[SourceSpan], *, scope: tuple[str, str] | None
+    ) -> list[SourceSpan]:
+        """Re-map served spans through the canonical adapter (OPEN-ENG-29, flag-gated).
+
+        Raises on ANY problem (no scope, no evidence_id, no registry row, no active
+        row, adapter refusal, or a retrieved span that differs from the registered
+        one); the caller rejects the whole context. Never infers, never defaults.
+        """
+        from services.evidence_governance import resolve_active_candidates  # noqa: PLC0415
+        from services.first_person_canonical_adapter import (  # noqa: PLC0415
+            CanonicalFirstPersonMappingError,
+            source_spans_from_active_records,
+        )
+
+        if scope is None:
+            raise CanonicalFirstPersonMappingError("tenant/corpus scope is unavailable")
+        ids = [s.evidence_id for s in spans]
+        if any(not isinstance(i, str) or not i for i in ids):
+            raise CanonicalFirstPersonMappingError("served span has no canonical evidence_id")
+        tenant_id, corpus_id = scope
+
+        async def _registry() -> tuple[Any, dict]:
+            act = await resolve_active_candidates(
+                ids, corpus_id=corpus_id, tenant_id=tenant_id, require_explicit_scope=True
+            )
+            return act, await _io_thread(self._load_canonical_rows, list(dict.fromkeys(ids)))
+
+        # TimeoutError propagates; the caller turns it into reject reason "canonical_adapter".
+        active, rows = await asyncio.wait_for(_registry(), timeout=_CANONICAL_ADAPTER_TIMEOUT_S)
+        missing = [i for i in ids if i not in rows]
+        if missing:
+            raise CanonicalFirstPersonMappingError("no registered canonical record for span")
+        adapted = source_spans_from_active_records(
+            [rows[i] for i in dict.fromkeys(ids)],
+            active,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
+        )
+        by_evidence = {a.evidence_id: a for a in adapted}
+        out: list[SourceSpan] = []
+        for original in spans:
+            mapped = by_evidence.get(original.evidence_id)
+            # The adapter output must be the very span retrieval returned; a
+            # registry/Qdrant drift is a refusal, not a silent swap of quote text.
+            if (
+                mapped is None
+                or mapped.source_span_id != original.source_span_id
+                or mapped.verbatim_text != original.verbatim_text
+                or (mapped.start_ms, mapped.end_ms) != (original.start_ms, original.end_ms)
+            ):
+                raise CanonicalFirstPersonMappingError(
+                    "registered span differs from the retrieved span"
+                )
+            out.append(mapped)
+        return out
+
+    @staticmethod
+    def _graph_scope(ctx_store: Any) -> tuple[str, str] | None:
+        """The (tenant, corpus) this request's context store is bound to, else None.
+
+        Why: graph expansion must be scoped to the same tenant/corpus the store
+        enforces on retrieval (ADR G8). Sources, in order: the store's explicit
+        scope, the explicit request TenantContext, and - only on a frozen legacy
+        P&K collection, where the freeze already guarantees the scope - the
+        documented default scope. Anything else is unknown: None, never a guess.
+        """
+        tenant = getattr(ctx_store, "_tenant_id", None)
+        corpus = getattr(ctx_store, "_corpus_id", None)
+        tenant = tenant.strip().lower() if isinstance(tenant, str) and tenant.strip() else None
+        corpus = corpus.strip() if isinstance(corpus, str) and corpus.strip() else None
+        if tenant is None:
+            from services.tenant_context import TenantContext  # noqa: PLC0415
+
+            if TenantContext.is_explicit():
+                tenant = (TenantContext.get() or "").strip().lower() or None
+        if corpus is None:
+            from services.tenant_context import TenantContext  # noqa: PLC0415
+
+            if TenantContext.is_corpus_explicit():
+                corpus = (TenantContext.get_corpus() or "").strip() or None
+        frozen_check = getattr(ctx_store, "_is_frozen_legacy_pnk_collection", None)
+        try:
+            frozen = bool(frozen_check()) if callable(frozen_check) else False
+        # unreadable contract => treat as not frozen (narrowed for the exception ratchet)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            frozen = False
+        if frozen:
+            from services.first_person_scope import default_scope  # noqa: PLC0415
+
+            d_tenant, d_corpus = default_scope()
+            tenant, corpus = tenant or d_tenant, corpus or d_corpus
+        if tenant and corpus:
+            return tenant, corpus
+        return None
+
     def _expand_context_candidates(
         self,
         contexts: list[ParentContext],
         *,
         ctx_store: Any,
         query_dense_vector: list[float],
-        query_sparse_vector: Optional[dict[str, Any]],
+        query_sparse_vector: dict[str, Any] | None,
         retrieval_query: str,
         teacher_id: str,
         max_clips: int,
@@ -3291,10 +3567,22 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 )
                 return okf_terms, []
 
+        graph_scope = self._graph_scope(ctx_store) if (graph_enabled or tu_graph_enabled) else None
+
         def _fetch_graph_contexts() -> tuple[list[str], list[ParentContext]]:
+            if graph_scope is None:
+                # Fail closed: no known tenant/corpus means no ontology walk at all
+                # (never the legacy unscoped walk).
+                logger.warning(
+                    "[FirstPersonPipeline] concept graph expansion skipped: request scope unavailable"
+                )
+                record_graph_degraded("expand_query", "unavailable", "missing_scope")
+                return [], []
             try:
                 concepts = expand_query_concepts(
                     retrieval_query,
+                    tenant_id=graph_scope[0],
+                    corpus_id=graph_scope[1],
                     max_neighbors=int(
                         getattr(settings, "first_person_graph_expansion_max_neighbors", 8)
                     ),
@@ -3303,10 +3591,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     ),
                 )
             except Exception as exc:
-                logger.debug(
-                    "[FirstPersonPipeline] expand_query_concepts failed: %s; no graph concepts",
-                    type(exc).__name__,
-                )
+                # Fail-open: serving continues without the graph; count it so it is visible.
+                record_graph_degraded("expand_query", "error", type(exc).__name__)
                 return [], []
             if not concepts:
                 return [], []
@@ -3321,10 +3607,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 )
                 return concepts, extra_contexts
             except Exception as exc:
-                logger.debug(
-                    "[FirstPersonPipeline] graph-expanded retrieval failed: %s; keeping primary contexts",
-                    type(exc).__name__,
-                )
+                # Fail-open: serving continues without the graph; count it so it is visible.
+                record_graph_degraded("graph_retrieval", "error", type(exc).__name__)
                 return concepts, []
 
         run_okf = bool(okf_enabled and query_dense_vector)
@@ -3414,10 +3698,20 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     if isinstance(sid, str) and sid:
                         seed_span_ids.append(sid)
 
-            if seed_span_ids:
+            if seed_span_ids and graph_scope is None:
+                # Fail closed: no known tenant/corpus means no TU expansion
+                # (expand_teaching_units would refuse an unscoped call anyway).
+                logger.warning(
+                    "[FirstPersonPipeline] TU graph expansion skipped: request scope unavailable"
+                )
+                record_graph_degraded("expand_teaching_units", "unavailable", "missing_scope")
+                seed_span_ids = []
+            if seed_span_ids and graph_scope is not None:
                 try:
                     tu_neighbors = expand_teaching_units(
                         seed_span_ids,
+                        tenant_id=graph_scope[0],
+                        corpus_id=graph_scope[1],
                         max_hops=1,
                         max_nodes=int(
                             getattr(settings, "first_person_graph_expansion_max_neighbors", 8)
@@ -3427,10 +3721,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                         ),
                     )
                 except Exception as exc:
-                    logger.debug(
-                        "[FirstPersonPipeline] expand_teaching_units failed: %s; no TU expansion",
-                        type(exc).__name__,
-                    )
+                    # Fail-open: serving continues without the graph; count it so it is visible.
+                    record_graph_degraded("expand_teaching_units", "error", type(exc).__name__)
                     tu_neighbors = []
 
                 if tu_neighbors:
@@ -3444,10 +3736,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                             span_ids=tu_neighbors,
                         )
                     except Exception as exc:
-                        logger.debug(
-                            "[FirstPersonPipeline] TU graph retrieval failed: %s",
-                            type(exc).__name__,
-                        )
+                        # Fail-open: serving continues without the graph; count it so it is visible.
+                        record_graph_degraded("tu_retrieval", "error", type(exc).__name__)
                         tu_contexts = []
 
                     tu_appended = _dedupe_bounded(tu_contexts)
@@ -3475,7 +3765,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
 
     @staticmethod
     def _seen_contexts_last(
-        contexts: list[Any], memory_signals: Optional[dict[str, Any]]
+        contexts: list[Any], memory_signals: dict[str, Any] | None
     ) -> list[Any]:
         """Unseen contexts first, seen ones after (flag ``first_person_context_seen_rerank_enabled``).
 
@@ -3580,7 +3870,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         max_clips: int,
         start_time: float,
         retrieval_ms: float,
-        answerability: Optional[str],
+        answerability: str | None,
     ) -> FirstPersonPipelineResult:
         """Select among parent results only after each has passed the live gates."""
         selection_started = time.monotonic()
@@ -3801,7 +4091,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         query: str,
         result: FirstPersonPipelineResult,
         *,
-        token_sink: Optional[list[int]] = None,
+        token_sink: list[int] | None = None,
         is_distress: bool = False,
     ) -> FirstPersonPipelineResult:
         """Evaluate final editorial joins without rewriting source text.
@@ -3897,7 +4187,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
     @staticmethod
     def _build_context_citation(
         span: SourceSpan,
-        cite_span: Optional[CitationSpan] = None,
+        cite_span: CitationSpan | None = None,
         confidence: float = 1.0,
     ) -> dict[str, Any]:
         from services.first_person_context_store import point_id_for_record
@@ -3940,6 +4230,13 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 if span.evidence_id
                 else {}
             ),
+            # ADR G8: a scoped span's scope travels with the citation so the delivery
+            # fence (chat_evidence) can refuse it outside that scope. Absent = legacy.
+            **{
+                key: getattr(span, key)
+                for key in ("source_id", "tenant_id", "corpus_id")
+                if getattr(span, key, None)
+            },
             "source_asset_id": span.source_asset_id,
             "parent_unit_id": span.parent_unit_id,
             "source_span_index": span.source_span_index,
@@ -4294,6 +4591,9 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 "boundary_guard": str(bool(self._boundary_guard_enabled)),
                 "content_gate": str(bool(self._content_quality_gate_enabled)),
                 "first_person_evidence_policy": _FIRST_PERSON_EVIDENCE_POLICY_VERSION,
+                "canonical_adapter": str(
+                    getattr(settings, "first_person_canonical_adapter_enabled", False) is True
+                ),
                 "editorial_set_enabled": str(_editorial_set_enabled()),
                 "facet_planner_version": FACET_PLANNER_VERSION,
                 "set_selector_version": SET_SELECTOR_VERSION,
@@ -4522,10 +4822,12 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
     def _get_exact_cache_key(
         self,
         query: str,
-        teacher_id: Optional[str] = None,
+        teacher_id: str | None = None,
         language: str = "en",
         allow_state: str | None = None,
         block_state: str | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> str:
         # ponytail: language-sensitive exact cache key (D2 audit fix)
         norm = unicodedata.normalize("NFKC", query).strip().lower()
@@ -4548,8 +4850,35 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         # for those inputs (a stale pre-policy entry simply misses; 24 h TTL
         # bounds it).
         policy = self._serving_policy_fingerprint(allow_state, block_state)
+        from services.tenant_context import TenantContext  # noqa: PLC0415
+
+        default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+        default_corpus = (settings.default_corpus_id or "askmukthiguru").strip()
+        eff_tenant = (
+            tenant_id.strip().lower()
+            if isinstance(tenant_id, str) and tenant_id.strip()
+            else (
+                TenantContext.get().strip().lower()
+                if TenantContext.is_explicit()
+                else default_tenant
+            )
+        )
+        eff_corpus = (
+            corpus_id.strip()
+            if isinstance(corpus_id, str) and corpus_id.strip()
+            else (
+                TenantContext.get_corpus().strip()
+                if TenantContext.is_corpus_explicit()
+                else default_corpus
+            )
+        )
+        scope_suffix = (
+            f":{eff_tenant}:{eff_corpus}"
+            if (eff_tenant != default_tenant or eff_corpus != default_corpus)
+            else ""
+        )
         h = hashlib.sha256(
-            f"{norm}:{t_id}:{lang}:{self._store.collection}:{fitted_at}:{rerank}{ans}:{policy}".encode()
+            f"{norm}:{t_id}:{lang}:{self._store.collection}:{fitted_at}:{rerank}{ans}:{policy}{scope_suffix}".encode()
         ).hexdigest()
         return f"cache:first_person_exact:{lang}:{h}"
 
@@ -4560,7 +4889,9 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         point_ids: list[str],
         *,
         fp_context: bool = False,
-        expected_evidence: Optional[list[dict[str, Any]]] = None,
+        expected_evidence: list[dict[str, Any]] | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> bool:
         """Revalidate cited points against the current backing payload on every cache hit.
 
@@ -4579,7 +4910,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             # no points to validate.
             return True
         if fp_context:
-            context_store = self._get_context_store()
+            context_store = self._get_context_store(tenant_id=tenant_id, corpus_id=corpus_id)
             if context_store is None:
                 return False
             return bool(
@@ -4593,13 +4924,17 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
     def check_exact_cache(
         self,
         query: str,
-        teacher_id: Optional[str] = None,
+        teacher_id: str | None = None,
         language: str = "en",
         allow_state: str | None = None,
         block_state: str | None = None,
         retrieval_query: str = "",
-    ) -> Optional[dict[str, Any]]:
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """Query Redis for an exact cached answer. Bypasses semantic cache."""
+        if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+            return None
         # Hybrid responses may contain LLM-authored framing and therefore have
         # no exact-cache reconstruction contract. Keep the entire mode live,
         # including legacy and compound responses.
@@ -4611,7 +4946,13 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         if not self._redis:
             return None
         key = self._get_exact_cache_key(
-            query, teacher_id, language=language, allow_state=allow_state, block_state=block_state
+            query,
+            teacher_id,
+            language=language,
+            allow_state=allow_state,
+            block_state=block_state,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
         )
         try:
             val = self._redis.get(key)
@@ -4740,7 +5081,9 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     return None
                 if is_context_evidence:
                     expected_evidence = [cit for cit in citations if isinstance(cit, dict)]
-                    context_store = self._get_context_store()
+                    context_store = self._get_context_store(
+                        tenant_id=tenant_id, corpus_id=corpus_id
+                    )
                     if not context_ids or context_store is None:
                         return None
                     try:
@@ -4893,12 +5236,16 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         self,
         query: str,
         data: dict[str, Any],
-        teacher_id: Optional[str] = None,
+        teacher_id: str | None = None,
         language: str = "en",
         allow_state: str | None = None,
         block_state: str | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> None:
         """Store validated answer into Redis exact cache."""
+        if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+            return
         # Hybrid answers are not byte-for-byte reconstructible: this applies to
         # both legacy quote-plus-attribution results and compound responses, not
         # only fp-context bodies.
@@ -4910,7 +5257,13 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         if not self._redis:
             return
         key = self._get_exact_cache_key(
-            query, teacher_id, language=language, allow_state=allow_state, block_state=block_state
+            query,
+            teacher_id,
+            language=language,
+            allow_state=allow_state,
+            block_state=block_state,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
         )
         try:
             if not isinstance(data, dict) or not isinstance(data.get("citations"), list):
@@ -4968,13 +5321,13 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
 
     async def _comparative_narrow(
         self,
-        ctx_results: list[Optional[FirstPersonPipelineResult]],
+        ctx_results: list[FirstPersonPipelineResult | None],
         lowest_indeterminate_idx: int,
         question: str,
         fp_llm_tokens: list[int],
         start_time: float,
         contexts: list[Any],
-    ) -> Optional[FirstPersonPipelineResult]:
+    ) -> FirstPersonPipelineResult | None:
         """Candidate A: one comparative call over every context that passed all gates.
 
         Keeps only the chosen result in ``ctx_results`` (in place). Returns an abstain
@@ -5071,7 +5424,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
 
     def _crisis_preemption(
         self, safety_texts: list[str], start_time: float
-    ) -> Optional[FirstPersonPipelineResult]:
+    ) -> FirstPersonPipelineResult | None:
         """Step 1: crisis pre-check (fails closed to a safety redirect).
 
         Same pre-emption rule as the chat DistressStage: ``assess_distress() >=
@@ -5119,7 +5472,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
 
     def _topic_rail_block(
         self, safety_texts: list[str], start_time: float
-    ) -> Optional[FirstPersonPipelineResult]:
+    ) -> FirstPersonPipelineResult | None:
         """Step 1b: topic rail (same regex list as chat, no LLM).
 
         A teacher's clip served in reply to a political or abusive question
@@ -5142,7 +5495,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             abstain_reason="topic_blocked",
         )
 
-    def _serving_contract_refusal(self, start_time: float) -> Optional[FirstPersonPipelineResult]:
+    def _serving_contract_refusal(self, start_time: float) -> FirstPersonPipelineResult | None:
         """Step 1c: serving-contract gate (B4).
 
         The legacy clip store and the fp-context store must not share a
@@ -5185,6 +5538,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         cache_bypass = (
             cache_bypass
             or _editorial_set_enabled()
+            or getattr(settings, "first_person_canonical_adapter_enabled", False) is True
             or bool(getattr(settings, "latency_benchmark_cache_disabled", False))
         )
         return cache_bypass, self._allowlist_state(), self._blocklist_state()
@@ -5193,14 +5547,16 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         self,
         *,
         query: str,
-        teacher_id: Optional[str],
+        teacher_id: str | None,
         language: str,
         retrieval_query: str,
         cache_bypass: bool,
         request_allow_state: str,
         request_block_state: str,
         start_time: float,
-    ) -> Optional[FirstPersonPipelineResult]:
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+    ) -> FirstPersonPipelineResult | None:
         """Step 2: serve an exact-cache entry, or None to continue the pipeline."""
         cached_data = (
             None
@@ -5212,6 +5568,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 allow_state=request_allow_state,
                 block_state=request_block_state,
                 retrieval_query=retrieval_query,
+                tenant_id=tenant_id,
+                corpus_id=corpus_id,
             )
         )
         if not cached_data:
@@ -5255,11 +5613,13 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         *,
         query: str,
         result: FirstPersonPipelineResult,
-        teacher_id: Optional[str],
+        teacher_id: str | None,
         language: str,
         cache_bypass: bool,
         request_allow_state: str,
         request_block_state: str,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> None:
         """Write the served answer to the exact cache (skipped on a bypassed request)."""
         if cache_bypass:
@@ -5271,15 +5631,17 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             language=language,
             allow_state=request_allow_state,
             block_state=request_block_state,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
         )
 
     def _compound_delegation(
         self,
         *,
         query: str,
-        query_dense_vector: Optional[list[float]],
-        query_sparse_vector: Optional[dict[str, Any]],
-        teacher_id: Optional[str],
+        query_dense_vector: list[float] | None,
+        query_sparse_vector: dict[str, Any] | None,
+        teacher_id: str | None,
         max_clips: int,
         start_time: float,
         cache_bypass: bool,
@@ -5288,13 +5650,15 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         fp_llm_tokens: list[int],
         language: str,
         retrieval_query: str,
-    ) -> Optional[FirstPersonPipelineResult]:
+    ) -> FirstPersonPipelineResult | None:
         """Step 2b: delegate a compound question to the per-facet pipeline.
 
         Compound decomposition searches only the legacy store, so it is off while
-        the context harness is terminal (v10-only): otherwise a compound question
-        would be served from the legacy collection past the terminal flag.
+        the context harness is terminal (v10-only) or canonical adapter mode is on:
+        otherwise a compound question would bypass canonical governance.
         """
+        if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+            return None
         terminal_active = (
             bool(getattr(settings, "first_person_context_harness_enabled", False))
             and getattr(settings, "first_person_context_terminal_enabled", False) is True
@@ -5325,8 +5689,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         *,
         query: str,
         query_dense_vector: list[float],
-        query_sparse_vector: Optional[dict[str, Any]],
-        teacher_id: Optional[str],
+        query_sparse_vector: dict[str, Any] | None,
+        teacher_id: str | None,
         max_clips: int,
         retrieval_query: str,
         language: str,
@@ -5336,13 +5700,15 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         fp_llm_tokens: list[int],
         _ans_box: dict[str, Any],
         start_time: float,
-        confidence_query_dense: Optional[list[float]] = None,
+        confidence_query_dense: list[float] | None = None,
         is_distress: bool = False,
-        max_context_spans: Optional[int] = None,
-        memory_signals: Optional[dict[str, Any]] = None,
-        answerability_prefetch: Optional[Any] = None,
-        embed_query_fn: Optional[Callable[..., Any]] = None,
-    ) -> Optional[FirstPersonPipelineResult]:
+        max_context_spans: int | None = None,
+        memory_signals: dict[str, Any] | None = None,
+        answerability_prefetch: Any | None = None,
+        embed_query_fn: Callable[..., Any] | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+    ) -> FirstPersonPipelineResult | None:
         """Step 2c: serve the question from the fp-context harness, else return None.
 
         The context harness is configuration-gated: it runs only when the owner flag
@@ -5357,7 +5723,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         """
 
         def _answerability_withheld_result(
-            verdict: Optional[bool],
+            verdict: bool | None,
             *,
             retrieval_ms: float = 0.0,
             integrity_ms: float = 0.0,
@@ -5499,10 +5865,14 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 if editorial_set_enabled
                 else (candidate_pool or max_clips)
             )
-        ctx_store = self._get_context_store() if harness_enabled else None
+        ctx_store = (
+            self._get_context_store(tenant_id=tenant_id, corpus_id=corpus_id)
+            if harness_enabled
+            else None
+        )
         # Set when context retrieval raised, so a terminal abstain can say it was
         # an outage and not an empty result.
-        _ctx_retrieval_error: Optional[str] = None
+        _ctx_retrieval_error: str | None = None
         if ctx_store is not None and query_dense_vector:
             t_ctx_start = time.monotonic()
             contexts: list[ParentContext] = []
@@ -5786,10 +6156,10 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 async def _prepare_ctx_candidate(
                     ctx: Any,
                     selected_span_range: tuple[int, int] | None = None,
-                ) -> tuple[Optional[dict[str, Any]], list[int]]:
+                ) -> tuple[dict[str, Any] | None, list[int]]:
                     """Run deterministic + store gates before invoking any LLM scorer."""
                     _local_tokens: list[int] = []
-                    validated_predecessor: Optional[ValidatedCrossParentEdge] = None
+                    validated_predecessor: ValidatedCrossParentEdge | None = None
                     from services.first_person_context_harness import _span_starts_with_antecedent
 
                     ordered_ids = tuple(
@@ -5892,6 +6262,23 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                         )
                         fp_reject("no_spans")
                         return None, _local_tokens
+
+                    if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+                        # OPEN-ENG-29 (flag, default OFF): served spans must carry the
+                        # registry's canonical source_id. Runs BEFORE the integrity /
+                        # allowlist / rights gates below, which still run on the mapped
+                        # spans, so the adapter can only tighten, never relax.
+                        try:
+                            served_spans = await self._canonical_adapt_spans(
+                                served_spans, scope=self._graph_scope(ctx_store)
+                            )
+                        except Exception as exc:  # noqa: BLE001 - every failure refuses the context
+                            logger.warning(
+                                "[FirstPersonPipeline] Canonical adapter refused context: %s",
+                                type(exc).__name__,
+                            )
+                            fp_reject("canonical_adapter")
+                            return None, _local_tokens
 
                     # The harness decision is final. Any antecedent or completion
                     # recovery must have happened before decide via the validated
@@ -6022,7 +6409,12 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     if not _span_failed_gate and citations:
                         from services.chat_evidence import citations_current
 
-                        if not await citations_current(citations, verbatim=True):
+                        if not await citations_current(
+                            citations,
+                            verbatim=True,
+                            tenant_id=tenant_id,
+                            corpus_id=corpus_id,
+                        ):
                             fp_reject("canonical_evidence")
                             _failed_gates.append("canonical_evidence")
                             _span_failed_gate = True
@@ -6172,7 +6564,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
 
                 async def _eval_ctx_worker(
                     prep: dict[str, Any],
-                ) -> tuple[Optional[FirstPersonPipelineResult], list[int]]:
+                ) -> tuple[FirstPersonPipelineResult | None, list[int]]:
                     """Evaluate one deterministically screened context through LLM relevance + assembly."""
                     _local_tokens: list[int] = []
                     ctx = prep["ctx"]
@@ -6188,7 +6580,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
 
                     # Relevance gate: score (question, assembled answer) with the
                     # same scorer/min score as the legacy path.
-                    _h_rel_score: Optional[int] = None
+                    _h_rel_score: int | None = None
                     _h_judge_meta: dict[str, Any] = {}
                     if getattr(settings, "first_person_relevance_gate_enabled", True):
                         _h_scores: list[int] = []
@@ -6377,7 +6769,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
 
                 # --------------- parallel fan-out ----------------
                 if _harness_parallel and prepared_contexts:
-                    _ctx_results: list[Optional[FirstPersonPipelineResult]] = [None] * len(
+                    _ctx_results: list[FirstPersonPipelineResult | None] = [None] * len(
                         prepared_contexts
                     )
                     _indeterminate_tokens: list[int] = []
@@ -6463,7 +6855,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                         if _cmp_abstain is not None:
                             return _cmp_abstain
                     # Honour original ordering: first context that passed wins.
-                    _harness_res: Optional[FirstPersonPipelineResult] = next(
+                    _harness_res: FirstPersonPipelineResult | None = next(
                         (r for r in _ctx_results if r is not None), None
                     )
                     if editorial_set_enabled:
@@ -6522,6 +6914,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                                 language=language,
                                 allow_state=request_allow_state,
                                 block_state=request_block_state,
+                                tenant_id=tenant_id,
+                                corpus_id=corpus_id,
                             )
                         self._log_and_count(
                             _harness_res.status,
@@ -6613,6 +7007,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                                     language=language,
                                     allow_state=request_allow_state,
                                     block_state=request_block_state,
+                                    tenant_id=tenant_id,
+                                    corpus_id=corpus_id,
                                 )
                             self._log_and_count(
                                 _seq_res.status,
@@ -6657,6 +7053,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                                     language=language,
                                     allow_state=request_allow_state,
                                     block_state=request_block_state,
+                                    tenant_id=tenant_id,
+                                    corpus_id=corpus_id,
                                 )
                             self._log_and_count(
                                 _seq_fallback.status,
@@ -6733,7 +7131,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
 
                             try2_dense = query_dense_vector
                             try2_sparse = _context_sparse_query(query_sparse_vector)
-                            try2_concept_filter: Optional[list[str]] = try2_concepts
+                            try2_concept_filter: list[str] | None = try2_concepts
                             if embed_query_fn is not None:
                                 try:
                                     exp_enc = await embed_query_fn(" ".join(expanded_anchors))
@@ -6841,7 +7239,7 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                                         *(_bounded_try2_ctx(p) for p in try2_prepared),
                                         return_exceptions=True,
                                     )
-                                    _try2_results: list[Optional[FirstPersonPipelineResult]] = [
+                                    _try2_results: list[FirstPersonPipelineResult | None] = [
                                         None
                                     ] * len(try2_prepared)
                                     for idx, _outcome in enumerate(_try2_outcomes):
@@ -6877,6 +7275,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                                                 language=language,
                                                 allow_state=request_allow_state,
                                                 block_state=request_block_state,
+                                                tenant_id=tenant_id,
+                                                corpus_id=corpus_id,
                                             )
                                         self._log_and_count(
                                             _try2_winner.status,
@@ -6907,6 +7307,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                                                         language=language,
                                                         allow_state=request_allow_state,
                                                         block_state=request_block_state,
+                                                        tenant_id=tenant_id,
+                                                        corpus_id=corpus_id,
                                                     )
                                                 self._log_and_count(
                                                     _seq_res.status,
@@ -6968,7 +7370,9 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                 abstain_reason="no_verified_clips",
                 error=_ctx_retrieval_error,
                 stage_timings={"total_ms": round(latency, 2)},
-                related_clips=_harness_related_clips(_h_related),
+                related_clips=_harness_related_clips(
+                    _h_related, tenant_id=tenant_id, corpus_id=corpus_id
+                ),
             )
 
         return None
@@ -6977,18 +7381,20 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         self,
         query: str,
         query_dense_vector: list[float],
-        query_sparse_vector: Optional[dict[str, Any]] = None,
-        teacher_id: Optional[str] = None,
+        query_sparse_vector: dict[str, Any] | None = None,
+        teacher_id: str | None = None,
         max_clips: int = 3,
-        retrieval_query: Optional[str] = None,
+        retrieval_query: str | None = None,
         language: str = "en",
         cache_bypass: bool = False,
-        memory_signals: Optional[dict[str, Any]] = None,
-        confidence_query_dense: Optional[list[float]] = None,
+        memory_signals: dict[str, Any] | None = None,
+        confidence_query_dense: list[float] | None = None,
         is_distress: bool = False,
-        max_context_spans: Optional[int] = None,
-        answerability_prefetch: Optional[Any] = None,
-        embed_query_fn: Optional[Callable[..., Any]] = None,
+        max_context_spans: int | None = None,
+        answerability_prefetch: Any | None = None,
+        embed_query_fn: Callable[..., Any] | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> FirstPersonPipelineResult:
         """Sync entry point for offline callers, scripts and tests (T7-02).
 
@@ -7010,6 +7416,8 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             confidence_query_dense=confidence_query_dense,
             is_distress=is_distress,
             max_context_spans=max_context_spans,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
         )
         try:
             target = _stable_llm_loop(self._llm_loop)
@@ -7030,18 +7438,20 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         self,
         query: str,
         query_dense_vector: list[float],
-        query_sparse_vector: Optional[dict[str, Any]] = None,
-        teacher_id: Optional[str] = None,
+        query_sparse_vector: dict[str, Any] | None = None,
+        teacher_id: str | None = None,
         max_clips: int = 3,
-        retrieval_query: Optional[str] = None,
+        retrieval_query: str | None = None,
         language: str = "en",
         cache_bypass: bool = False,
-        memory_signals: Optional[dict[str, Any]] = None,
-        confidence_query_dense: Optional[list[float]] = None,
+        memory_signals: dict[str, Any] | None = None,
+        confidence_query_dense: list[float] | None = None,
         is_distress: bool = False,
-        max_context_spans: Optional[int] = None,
-        answerability_prefetch: Optional[Any] = None,
-        embed_query_fn: Optional[Callable[..., Any]] = None,
+        max_context_spans: int | None = None,
+        answerability_prefetch: Any | None = None,
+        embed_query_fn: Callable[..., Any] | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> FirstPersonPipelineResult:
         """
         Execute the end-to-end first-person verbatim serving pipeline.
@@ -7136,114 +7546,151 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
         if topic_result is not None:
             return topic_result
 
-        # Steps 1c-2b read files, Redis and (for compound questions) the legacy
-        # store with sync clients, so they run on a worker thread.
-        contract_result = await _io_thread(self._serving_contract_refusal, start_time)
-        if contract_result is not None:
-            return contract_result
+        from services.tenant_context import TenantContext, TenantScopeError  # noqa: PLC0415
 
-        # Step 2: exact-cache lookup.
-        if is_distress:
-            # Distress calls must not read from or pollute the shared exact cache
-            cache_bypass = True
-        elif memory_signals and (
-            memory_signals.get("seen_video_ids")
-            or memory_signals.get("seen_clip_ids")
-            or memory_signals.get("deprioritize_evidence_ids")
-        ):
-            # T6-02: Requests with returning-seeker memory signals bypass shared exact cache
-            cache_bypass = True
+        try:
+            eff_tenant, eff_corpus = self._resolve_request_scope(
+                tenant_id=tenant_id, corpus_id=corpus_id
+            )
+        except TenantScopeError as exc:
+            logger.warning("[FirstPersonPipeline] Tenant/corpus scope refused: %s", exc)
+            latency = (time.monotonic() - start_time) * 1000.0
+            self._log_and_count("abstained", latency, 0.0, 0, 0, "serving_contract_violation", 0)
+            return FirstPersonPipelineResult(
+                answer_text="No verified first-person discourse found for this question.",
+                citations=[],
+                status="abstained",
+                is_direct_answer=False,
+                latency_ms=latency,
+                abstain_reason="serving_contract_violation",
+                error="tenant_scope_error",
+            )
 
-        cache_bypass, request_allow_state, request_block_state = await _io_thread(
-            self._cache_scope, cache_bypass=cache_bypass
-        )
-        cached_result = await _io_thread(
-            self._cached_replay,
-            query=query,
-            teacher_id=teacher_id,
-            language=language,
-            retrieval_query=retrieval_query,
-            cache_bypass=cache_bypass,
-            request_allow_state=request_allow_state,
-            request_block_state=request_block_state,
-            start_time=start_time,
-        )
-        if cached_result is not None:
-            return cached_result
+        with TenantContext.scope(eff_tenant, corpus_id=eff_corpus):
+            # Steps 1c-2b read files, Redis and (for compound questions) the legacy
+            # store with sync clients, so they run on a worker thread.
+            contract_result = await _io_thread(self._serving_contract_refusal, start_time)
+            if contract_result is not None:
+                return contract_result
 
-        # Step 2b: compound question decomposition.
-        compound_result = await _io_thread(
-            self._compound_delegation,
-            query=query,
-            query_dense_vector=query_dense_vector,
-            query_sparse_vector=query_sparse_vector,
-            teacher_id=teacher_id,
-            max_clips=max_clips,
-            start_time=start_time,
-            cache_bypass=cache_bypass,
-            request_allow_state=request_allow_state,
-            request_block_state=request_block_state,
-            fp_llm_tokens=fp_llm_tokens,
-            language=language,
-            retrieval_query=retrieval_query,
-        )
-        if compound_result is not None:
-            return compound_result
+            # Step 2: exact-cache lookup.
+            if is_distress:
+                # Distress calls must not read from or pollute the shared exact cache
+                cache_bypass = True
+            elif memory_signals and (
+                memory_signals.get("seen_video_ids")
+                or memory_signals.get("seen_clip_ids")
+                or memory_signals.get("deprioritize_evidence_ids")
+            ):
+                # T6-02: Requests with returning-seeker memory signals bypass shared exact cache
+                cache_bypass = True
 
-        # The answerability gate has one request-local tri-state decision.  An
-        # explicit sentinel is required because ``None`` is the real
-        # indeterminate verdict and an unset/future result must not be promoted
-        # to YES by a later path.
-        _ans_box: dict[str, Any] = {"verdict": _ANSWERABILITY_UNSET}
+            cache_bypass, request_allow_state, request_block_state = await _io_thread(
+                self._cache_scope, cache_bypass=cache_bypass
+            )
+            cached_result = await _io_thread(
+                self._cached_replay,
+                query=query,
+                teacher_id=teacher_id,
+                language=language,
+                retrieval_query=retrieval_query,
+                cache_bypass=cache_bypass,
+                request_allow_state=request_allow_state,
+                request_block_state=request_block_state,
+                start_time=start_time,
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
+            )
+            if cached_result is not None:
+                return cached_result
 
-        # Step 2c: first-person context harness (fp-context-v1), else no result.
-        # The harness may serve deterministically, abstain, or decline; a None
-        # return falls through to the legacy store below.
-        harness_result = await self._serve_from_context_harness(
-            query=query,
-            query_dense_vector=query_dense_vector,
-            query_sparse_vector=query_sparse_vector,
-            teacher_id=teacher_id,
-            max_clips=max_clips,
-            retrieval_query=retrieval_query,
-            language=language,
-            cache_bypass=cache_bypass,
-            request_allow_state=request_allow_state,
-            request_block_state=request_block_state,
-            fp_llm_tokens=fp_llm_tokens,
-            _ans_box=_ans_box,
-            start_time=start_time,
-            confidence_query_dense=confidence_query_dense,
-            is_distress=is_distress,
-            max_context_spans=max_context_spans,
-            memory_signals=memory_signals,
-            answerability_prefetch=answerability_prefetch,
-            embed_query_fn=embed_query_fn,
-        )
-        if harness_result is not None:
-            return harness_result
+            # Step 2b: compound question decomposition.
+            compound_result = None
+            if getattr(settings, "first_person_canonical_adapter_enabled", False) is not True:
+                compound_result = await _io_thread(
+                    self._compound_delegation,
+                    query=query,
+                    query_dense_vector=query_dense_vector,
+                    query_sparse_vector=query_sparse_vector,
+                    teacher_id=teacher_id,
+                    max_clips=max_clips,
+                    start_time=start_time,
+                    cache_bypass=cache_bypass,
+                    request_allow_state=request_allow_state,
+                    request_block_state=request_block_state,
+                    fp_llm_tokens=fp_llm_tokens,
+                    language=language,
+                    retrieval_query=retrieval_query,
+                )
+            if compound_result is not None:
+                return compound_result
 
-        # ponytail: the legacy-store tail stays sync on a worker thread; its gate,
-        # rerank and scorer bridges schedule back onto this loop (which is free,
-        # awaiting the thread). Converting it is follow-up work: it is not
-        # reached in v10-only mode (invariant 25).
-        return await _io_thread(
-            self._serve_from_legacy_store,
-            query=query,
-            query_dense_vector=query_dense_vector,
-            query_sparse_vector=query_sparse_vector,
-            teacher_id=teacher_id,
-            max_clips=max_clips,
-            retrieval_query=retrieval_query,
-            language=language,
-            cache_bypass=cache_bypass,
-            request_allow_state=request_allow_state,
-            request_block_state=request_block_state,
-            fp_llm_tokens=fp_llm_tokens,
-            _ans_box=_ans_box,
-            start_time=start_time,
-            memory_signals=memory_signals,
-        )
+            # The answerability gate has one request-local tri-state decision.  An
+            # explicit sentinel is required because ``None`` is the real
+            # indeterminate verdict and an unset/future result must not be promoted
+            # to YES by a later path.
+            _ans_box: dict[str, Any] = {"verdict": _ANSWERABILITY_UNSET}
+
+            # Step 2c: first-person context harness (fp-context-v1), else no result.
+            # The harness may serve deterministically, abstain, or decline; a None
+            # return falls through to the legacy store below.
+            harness_result = await self._serve_from_context_harness(
+                query=query,
+                query_dense_vector=query_dense_vector,
+                query_sparse_vector=query_sparse_vector,
+                teacher_id=teacher_id,
+                max_clips=max_clips,
+                retrieval_query=retrieval_query,
+                language=language,
+                cache_bypass=cache_bypass,
+                request_allow_state=request_allow_state,
+                request_block_state=request_block_state,
+                fp_llm_tokens=fp_llm_tokens,
+                _ans_box=_ans_box,
+                start_time=start_time,
+                confidence_query_dense=confidence_query_dense,
+                is_distress=is_distress,
+                max_context_spans=max_context_spans,
+                memory_signals=memory_signals,
+                answerability_prefetch=answerability_prefetch,
+                embed_query_fn=embed_query_fn,
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
+            )
+            if harness_result is not None:
+                return harness_result
+
+            if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+                return FirstPersonPipelineResult(
+                    answer_text="No verified first-person discourse found for this question.",
+                    citations=[],
+                    status="abstained",
+                    is_direct_answer=False,
+                    latency_ms=(time.monotonic() - start_time) * 1000.0,
+                    abstain_reason="canonical_adapter",
+                )
+
+            # ponytail: the legacy-store tail stays sync on a worker thread; its gate,
+            # rerank and scorer bridges schedule back onto this loop (which is free,
+            # awaiting the thread). Converting it is follow-up work: it is not
+            # reached in v10-only mode (invariant 25).
+            return await _io_thread(
+                self._serve_from_legacy_store,
+                query=query,
+                query_dense_vector=query_dense_vector,
+                query_sparse_vector=query_sparse_vector,
+                teacher_id=teacher_id,
+                max_clips=max_clips,
+                retrieval_query=retrieval_query,
+                language=language,
+                cache_bypass=cache_bypass,
+                request_allow_state=request_allow_state,
+                request_block_state=request_block_state,
+                fp_llm_tokens=fp_llm_tokens,
+                _ans_box=_ans_box,
+                start_time=start_time,
+                memory_signals=memory_signals,
+            )
 
 
 async def serve_first_person(pipeline: Any, **kwargs: Any) -> Any:
@@ -7266,6 +7713,21 @@ async def serve_first_person(pipeline: Any, **kwargs: Any) -> Any:
         # A task on this loop cannot be awaited from the sync path's loop.
         kwargs.pop("answerability_prefetch", None)
         kwargs.pop("embed_query_fn", None)
+        if not isinstance(pipeline, FirstPersonPipeline):
+            exec_fn = getattr(pipeline, "execute", None)
+            if callable(exec_fn):
+                try:
+                    sig = inspect.signature(exec_fn)
+                    accepts_kw = any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                    )
+                    if not accepts_kw:
+                        if "tenant_id" not in sig.parameters:
+                            kwargs.pop("tenant_id", None)
+                        if "corpus_id" not in sig.parameters:
+                            kwargs.pop("corpus_id", None)
+                except (TypeError, ValueError):
+                    pass
         return await asyncio.to_thread(pipeline.execute, **kwargs)
     finally:
         # Unused (cache hit, crisis, contract refusal, no contexts): stop it.
@@ -7275,7 +7737,7 @@ async def serve_first_person(pipeline: Any, **kwargs: Any) -> Any:
 
 def start_answerability_prefetch(
     pipeline: Any, question: str
-) -> Optional[tuple[str, asyncio.Future[Optional[bool]], list[int]]]:
+) -> tuple[str, asyncio.Future[bool | None], list[int]] | None:
     """Start the question-only answerability gate now, or return None.
 
     Flag ``first_person_answerability_prefetch_enabled`` (and the gate itself must be
@@ -7308,8 +7770,8 @@ def start_answerability_prefetch(
 
 
 def _take_answerability_prefetch(
-    prefetch: Optional[tuple[str, Any, list[int]]], question: str
-) -> Optional[tuple[Any, list[int]]]:
+    prefetch: tuple[str, Any, list[int]] | None, question: str
+) -> tuple[Any, list[int]] | None:
     """The prefetched (task, tokens) when it was started for exactly this question."""
     if prefetch is None:
         return None

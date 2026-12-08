@@ -294,6 +294,80 @@ async def test_context_harness_skips_withdrawn_parent_before_scoring(monkeypatch
     assert scorer_inputs == [t2]
 
 
+@pytest.mark.parametrize(
+    "rail_outcome", ["pass", "blocked", "unavailable", "withdrawn", "empty", "indeterminate"]
+)
+def test_first_person_route_projects_current_related_clip_without_internal_fields(
+    monkeypatch, rail_outcome
+):
+    monkeypatch.setattr(settings, "first_person_route_enabled", True)
+    monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    quote = "A related source excerpt."
+    from services.first_person_pipeline import _related_clips_for
+
+    monkeypatch.setattr(settings, "first_person_abstain_related_clips_enabled", True)
+    related = _related_clips_for(
+        [_clip_payload("ev-related-current", "vid-related-current", quote)]
+    )[0]
+    related["text_snippet"] = "divergent unverified snippet"
+    related["private_payload"] = "must not be exposed"
+    active = {"ev-related-current": _candidate("ev-related-current", "vid-related-current", quote)}
+    monkeypatch.setattr(
+        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_a, **_k: active)
+    )
+    screened = []
+
+    async def check_output(text):
+        screened.append(text)
+        if rail_outcome == "withdrawn":
+            active.clear()
+        if rail_outcome == "unavailable":
+            raise RuntimeError("rail unavailable")
+        if rail_outcome == "empty":
+            return {}
+        if rail_outcome == "indeterminate":
+            return {"blocked": None}
+        return {"blocked": rail_outcome == "blocked"}
+
+    container = SimpleNamespace(
+        embedding=SimpleNamespace(
+            encode_single_full_async=AsyncMock(return_value={"dense": [0.1] * 1024, "sparse": {}})
+        ),
+        guardrails=SimpleNamespace(check_output=check_output),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: container)
+    with patch("app.api.first_person._pipeline") as pipeline:
+        pipeline.return_value.execute.return_value = FirstPersonPipelineResult(
+            answer_text="No verified first-person discourse found for this question.",
+            citations=[],
+            related_clips=[related],
+            related_clips_heading="Related teaching",
+            status="abstained",
+            is_direct_answer=False,
+            latency_ms=12.0,
+        )
+        response = TestClient(app).post(
+            "/api/first-person/query",
+            json={"query": "What is awareness?"},
+            headers={"X-Session-Id": "anon:current-related"},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert screened == [quote]
+    assert "divergent unverified snippet" not in response.text
+    if rail_outcome != "pass":
+        assert body["related_clips"] == []
+        assert body["related_clips_heading"] is None
+        return
+    assert body["related_clips_heading"] == "Related teaching"
+    assert len(body["related_clips"]) == 1
+    assert body["related_clips"][0]["evidence_id"] == "ev-related-current"
+    assert body["related_clips"][0]["text_snippet"] == quote
+    assert "private_payload" not in body["related_clips"][0]
+    assert "must not be exposed" not in response.text
+
+
 def test_first_person_route_strips_withdrawn_related_clips(monkeypatch):
     """Abstained /api/first-person/query responses drop withdrawn related_clips."""
     monkeypatch.setattr(settings, "first_person_route_enabled", True)
@@ -338,6 +412,136 @@ def test_first_person_route_strips_withdrawn_related_clips(monkeypatch):
         assert resp.json().get("related_clips") in (None, [])
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("withdrawal_point", ["output_rail", "token_record"])
+def test_first_person_route_withholds_clip_withdrawn_during_output_rail(
+    monkeypatch, withdrawal_point
+):
+    monkeypatch.setattr(settings, "first_person_route_enabled", True)
+    monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    quote = "Witnessing awareness opens space between thoughts."
+    clip = _clip_payload("ev-rail", "vid-rail", quote)
+    active = {"ev-rail": _candidate("ev-rail", "vid-rail", quote)}
+    monkeypatch.setattr(
+        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_a, **_k: active)
+    )
+
+    async def check_output(_text):
+        if withdrawal_point == "output_rail":
+            active.clear()
+        return {"blocked": False}
+
+    def record(**_kwargs):
+        if withdrawal_point == "token_record":
+            active.clear()
+
+    tracker = SimpleNamespace(
+        is_user_over_budget=lambda _user: False, record=MagicMock(side_effect=record)
+    )
+    monkeypatch.setattr("app.api.first_person.get_cost_tracker", lambda: tracker)
+
+    container = SimpleNamespace(
+        embedding=SimpleNamespace(
+            encode_single_full_async=AsyncMock(return_value={"dense": [0.1] * 1024, "sparse": {}})
+        ),
+        guardrails=SimpleNamespace(check_output=check_output),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: container)
+    with patch("app.api.first_person._pipeline") as pipeline:
+
+        def execute(*_args, **_kwargs):
+            from services.cost_tracker import token_accumulator_var
+
+            token_accumulator_var.get().tokens_in = 1
+            return FirstPersonPipelineResult(
+                answer_text=quote,
+                citations=[clip],
+                status="success",
+                is_direct_answer=True,
+                latency_ms=12.0,
+            )
+
+        pipeline.return_value.execute = MagicMock(side_effect=execute)
+        response = TestClient(app).post(
+            "/api/first-person/query",
+            json={"query": "What is awareness?"},
+            headers={"X-Session-Id": "anon:parity-rail"},
+        )
+    assert response.status_code == 200
+    assert not active
+    tracker.record.assert_called_once()
+    assert response.json()["status"] == "abstained"
+    assert response.json()["citations"] == []
+    assert quote not in response.text
+
+
+@pytest.mark.parametrize("withdrawn_id", ["ev-primary", "ev-related"])
+def test_first_person_route_rechecks_primary_and_related_after_output_rail(
+    monkeypatch, withdrawn_id
+):
+    monkeypatch.setattr(settings, "first_person_route_enabled", True)
+    monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    quote = "Witnessing awareness opens space between thoughts."
+    related_text = "Notice a second moment of stillness."
+    primary = _clip_payload("ev-primary", "vid-primary", quote)
+    related = _clip_payload("ev-related", "vid-related", related_text)
+    active = {
+        "ev-primary": _candidate("ev-primary", "vid-primary", quote),
+        "ev-related": _candidate("ev-related", "vid-related", related_text),
+    }
+    monkeypatch.setattr(
+        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_a, **_k: active)
+    )
+
+    async def check_output(_text):
+        active.pop(withdrawn_id)
+        return {"blocked": False}
+
+    container = SimpleNamespace(
+        embedding=SimpleNamespace(
+            encode_single_full_async=AsyncMock(return_value={"dense": [0.1] * 1024, "sparse": {}})
+        ),
+        guardrails=SimpleNamespace(check_output=check_output),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_container_async, lambda: container)
+    with patch("app.api.first_person._pipeline") as pipeline:
+        pipeline.return_value.execute.return_value = FirstPersonPipelineResult(
+            answer_text=quote,
+            citations=[primary],
+            related_clips=[related],
+            related_clips_heading="Related teaching",
+            audio_playback_clip=primary,
+            audio_playback_clips=[primary],
+            practice_recommendation={"title": "Practice"},
+            status="success",
+            is_direct_answer=True,
+            latency_ms=12.0,
+        )
+        response = TestClient(app).post(
+            "/api/first-person/query",
+            json={"query": "What is awareness?"},
+            headers={"X-Session-Id": f"anon:parity-{withdrawn_id}"},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body.get("related_clips") in (None, [])
+    assert body["related_clips_heading"] is None
+    assert related_text not in response.text
+    if withdrawn_id == "ev-related":
+        assert body["status"] == "success"
+        assert body["answer_text"] == quote
+        assert body["citations"][0]["evidence_id"] == "ev-primary"
+    else:
+        assert body["status"] == "abstained"
+        assert body["citations"] == []
+        assert body["audio_playback_clip"] is None
+        assert body["audio_playback_clips"] == []
+        assert body["practice_recommendation"] is None
+        assert body["editorial_set"] is None
+        assert quote not in response.text
 
 
 @pytest.mark.asyncio
@@ -465,3 +669,51 @@ async def test_citations_current_allows_pre_cutover_shadow_spans_until_governed_
     )
     governed_clip = {**shadow_clip, "evidence_id": "ev-123", "source_version": "1"}
     assert await chat_evidence.citations_current([governed_clip], verbatim=True) is False
+
+
+def test_legacy_registry_outage_raises_for_honest_abstain(monkeypatch):
+    """Live outage matrix 2026-12-04: PostgREST down must not read as 'no clip'.
+
+    Real: the legacy serve-time gate and chat_evidence filter. Fixture: the
+    registry lookup raises EvidenceGovernanceUnavailable. The gate raises
+    CanonicalRegistryUnavailable, which _serve_from_legacy_store turns into an
+    abstain with reason canonical_evidence_unavailable (system_unavailable).
+    """
+    from app.answer_contract import abstain_cause
+    from services.evidence_governance import EvidenceGovernanceUnavailable
+
+    monkeypatch.setattr(settings, "canonical_chat_local_enabled", True)
+    monkeypatch.setattr(
+        "services.first_person_pipeline._passes_integrity_gate", lambda *a, **k: True
+    )
+    monkeypatch.setattr(
+        "services.first_person_pipeline._passes_content_quality_gate", lambda *a, **k: True
+    )
+    monkeypatch.setattr(
+        "services.qdrant.indexer.resolve_source_rights_status", lambda *a, **k: "licensed"
+    )
+    monkeypatch.setattr(
+        chat_evidence,
+        "resolve_active_candidates",
+        AsyncMock(side_effect=EvidenceGovernanceUnavailable("registry down")),
+    )
+    text = "Active licensed clip text that is long enough to clear quality gates cleanly."
+    pipeline = FirstPersonPipeline(store=MagicMock(spec=FirstPersonStore))
+    with TenantContext.scope("oneness"), pytest.raises(chat_evidence.CanonicalRegistryUnavailable):
+        pipeline._verify_candidates(
+            raw_clips=[_clip_payload("ev-active", "vid-a", text)],
+            teacher_id="preethaji",
+            query="stillness",
+            retrieval_query="stillness",
+        )
+    # The abstain reason the caller emits is classified as an outage.
+    assert (
+        abstain_cause("abstained", "canonical_evidence_unavailable", None) == "system_unavailable"
+    )
+    # Default callers keep the old fail-closed [] (no behaviour change for them).
+    assert (
+        chat_evidence.filter_current_verbatim_clips_sync(
+            [_clip_payload("ev-active", "vid-a", text)]
+        )
+        == []
+    )

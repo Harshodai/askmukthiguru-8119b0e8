@@ -386,4 +386,91 @@ describe('useSpeechRecognition MediaRecorder fallback & anonymous STT', () => {
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(result.current.isListening).toBe(true);
   });
+
+  it('stopListening cancels a pending media permission grant', async () => {
+    let grantPermission!: (stream: MediaStream) => void;
+    const getUserMedia = vi.fn(() => new Promise<MediaStream>((resolve) => { grantPermission = resolve; }));
+    const trackStop = vi.fn();
+    const recorderStart = vi.fn();
+    class PendingPermissionRecorder {
+      static isTypeSupported() { return true; }
+      state = 'inactive';
+      mimeType = 'audio/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start = recorderStart;
+      stop() { this.state = 'inactive'; }
+    }
+    Object.defineProperty(globalThis, 'MediaRecorder', {
+      configurable: true,
+      writable: true,
+      value: PendingPermissionRecorder,
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      writable: true,
+      value: { getUserMedia },
+    });
+
+    const { result } = renderHook(() => useSpeechRecognition({ useSarvam: true }));
+    await act(async () => {
+      result.current.startListening();
+      await Promise.resolve();
+    });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.stopListening());
+    await act(async () => {
+      grantPermission({ getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(recorderStart).not.toHaveBeenCalled();
+    expect(result.current.isListening).toBe(false);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('unmount cancels a pending media permission grant', async () => {
+    let grantPermission!: (stream: MediaStream) => void;
+    const getUserMedia = vi.fn(() => new Promise<MediaStream>((resolve) => { grantPermission = resolve; }));
+    const trackStop = vi.fn();
+    const recorderStart = vi.fn();
+    class PendingUnmountRecorder {
+      static isTypeSupported() { return true; }
+      state = 'inactive';
+      mimeType = 'audio/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start = recorderStart;
+      stop() { this.state = 'inactive'; }
+    }
+    Object.defineProperty(globalThis, 'MediaRecorder', {
+      configurable: true,
+      writable: true,
+      value: PendingUnmountRecorder,
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      writable: true,
+      value: { getUserMedia },
+    });
+
+    const { result, unmount } = renderHook(() => useSpeechRecognition({ useSarvam: true }));
+    await act(async () => {
+      result.current.startListening();
+      await Promise.resolve();
+    });
+    unmount();
+
+    await act(async () => {
+      grantPermission({ getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(recorderStart).not.toHaveBeenCalled();
+  });
 });

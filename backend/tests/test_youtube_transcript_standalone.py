@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
 from services.youtube_transcript.downloader import (
     classify_ytdlp_error,
     clean_vtt_to_text,
     download_transcript,
     extract_video_id,
+    list_subtitles,
     parse_list_subs_output,
     sanitize_filename,
 )
@@ -42,6 +44,34 @@ def test_extract_video_id_variants():
         extract_video_id("https://vimeo.com/123456789")
     with pytest.raises(InvalidURLError):
         extract_video_id("")
+
+
+def test_list_subtitles_refuses_before_custom_runner(monkeypatch):
+    def runner(_cmd):
+        pytest.fail("custom runner must not start")
+
+    monkeypatch.setattr(
+        "services.youtube_transcript.downloader.check_ytdlp_installed",
+        lambda: pytest.fail("yt-dlp preflight must not run"),
+    )
+
+    with pytest.raises(WebFetchEgressUnavailable):
+        list_subtitles("https://www.youtube.com/watch?v=dQw4w9WgXcQ", custom_runner=runner)
+
+
+def test_download_transcript_refuses_before_runner_or_output_creation(tmp_path):
+    request = TranscriptDownloadRequest(
+        url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        output_dir=str(tmp_path / "transcripts"),
+    )
+
+    def runner(_cmd):
+        pytest.fail("custom runner must not start")
+
+    with pytest.raises(WebFetchEgressUnavailable):
+        download_transcript(request, custom_runner=runner)
+
+    assert not (tmp_path / "transcripts").exists()
 
 
 def test_sanitize_filename():
@@ -143,7 +173,10 @@ Seeking what? Peace.
     ]
 
 
-def test_download_transcript_prefer_manual_success(tmp_path: Path):
+def test_download_transcript_prefer_manual_success(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "services.youtube_transcript.downloader._require_transcript_egress", lambda: None
+    )
     video_id = "dQw4w9WgXcQ"
     url = f"https://www.youtube.com/watch?v={video_id}"
 
@@ -183,7 +216,10 @@ en       English  vtt
     assert result.character_count > 0
 
 
-def test_download_transcript_fallback_to_auto(tmp_path: Path):
+def test_download_transcript_fallback_to_auto(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "services.youtube_transcript.downloader._require_transcript_egress", lambda: None
+    )
     video_id = "12345678901"
     url = f"https://www.youtube.com/watch?v={video_id}"
 
@@ -219,7 +255,10 @@ en       English  vtt
     assert "Practice awareness daily." in result.vtt_path.read_text()
 
 
-def test_download_transcript_whisper_requires_consent(tmp_path: Path):
+def test_download_transcript_whisper_requires_consent(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "services.youtube_transcript.downloader._require_transcript_egress", lambda: None
+    )
     video_id = "nocaptions1"
     url = f"https://www.youtube.com/watch?v={video_id}"
 
@@ -280,7 +319,10 @@ def test_download_transcript_whisper_requires_consent(tmp_path: Path):
     assert res.manifest_path.exists()
 
 
-def test_download_transcript_manifest_and_fail_closed_cleanup(tmp_path: Path):
+def test_download_transcript_manifest_and_fail_closed_cleanup(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "services.youtube_transcript.downloader._require_transcript_egress", lambda: None
+    )
     video_id = "testmanif11"
     url = f"https://www.youtube.com/watch?v={video_id}"
 

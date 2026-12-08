@@ -15,6 +15,7 @@ from qdrant_client.http.models import (
     PointStruct,
 )
 
+from domain.evidence_contract import make_source_id
 from domain.first_person_context import (
     BoundaryStatus,
     CompletenessStatus,
@@ -97,6 +98,10 @@ def span(n: int = 0, **overrides) -> SourceSpan:
         "caption_status": "auto",
         "provenance_kind": ProvenanceKind.SPEECH_TURN_SPAN,
         "source_url": "https://www.youtube.com/watch?v=vidW",
+        # ADR G8: this fixture collection is non-frozen, so spans carry canonical scope.
+        "tenant_id": "oneness",
+        "corpus_id": "askmukthiguru",
+        "source_id": make_source_id("https://www.youtube.com/watch?v=vidW"),
     }
     data.update(overrides)
     return SourceSpan(**data)
@@ -200,7 +205,12 @@ class FakeClient:
 
 def store_with(spans: list[SourceSpan], *, parent_spans: list[SourceSpan] | None = None):
     client = FakeClient()
-    adapter = FirstPersonContextStore(client=client, collection="fp_context_test")
+    adapter = FirstPersonContextStore(
+        client=client,
+        collection="fp_context_test",
+        tenant_id="oneness",
+        corpus_id="askmukthiguru",
+    )
     full = parent_spans or spans
     adapter.upsert(parent(full), full)
     return adapter, client
@@ -323,6 +333,9 @@ def test_retrieve_without_concept_ids_keeps_todays_filter(monkeypatch):
         ("record_type", RECORD_TYPE_CHILD),
         ("rights_cleared", True),
         ("domain_rights_status", "licensed"),
+        # ADR G8: every read is scoped to an explicit tenant/corpus.
+        ("tenant_id", "oneness"),
+        ("corpus_id", "askmukthiguru"),
         ("speaker_verified", True),
         ("guru_id", "krishnaji"),
     ]

@@ -33,6 +33,9 @@ from services.evidence_adapters.claim_verifier import ClaimVerificationService
 logger = logging.getLogger(__name__)
 
 ExplanationStrategy = Literal["simpler_language", "teacher_parable", "step_by_step", "contrastive"]
+DEFAULT_FEEDBACK_PROMPT = (
+    "Did this alternative perspective make the idea clearer, or would another example help?"
+)
 
 
 class ExplanationSegment(BaseModel):
@@ -124,12 +127,15 @@ class ComprehensionRecoveryService:
         user_query: str,
         prior_evidence_ids: list[str],
         prior_strategies: list[str] | None = None,
+        strategy_used: ExplanationStrategy | None = None,
         user_id: str | None = None,
         tenant_id: str = "oneness",
         consent_granted: bool = False,
         familiarity_level: str = "beginner",
     ) -> ComprehensionRecoveryResult:
-        strategy = self._pick_strategy(prior_strategies or [], familiarity_level=familiarity_level)
+        strategy = strategy_used or self._pick_strategy(
+            prior_strategies or [], familiarity_level=familiarity_level
+        )
 
         # Retrieve alternative verified explanations excluding prior evidence IDs
         candidates = self._retrieve_fn(concept or user_query, prior_evidence_ids)
@@ -217,9 +223,19 @@ class ComprehensionRecoveryService:
             segments=segments,
             evidence_used=chosen_evidence,
             verification=verification,
-            feedback_prompt="Did this alternative perspective make the idea clearer, or would another example help?",
+            feedback_prompt=DEFAULT_FEEDBACK_PROMPT,
             learning_signal_recorded=recorded,
         )
+
+    @classmethod
+    def select_strategy(
+        cls,
+        prior_strategies: list[str] | None = None,
+        *,
+        familiarity_level: str = "beginner",
+    ) -> ExplanationStrategy:
+        """Select the next pedagogical strategy without repeating prior ones."""
+        return cls._pick_strategy(list(prior_strategies or []), familiarity_level=familiarity_level)
 
     @staticmethod
     def _pick_strategy(

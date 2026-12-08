@@ -219,3 +219,50 @@ def test_fp_write_guard_flags_new_writers_and_allows_ops_build_and_tests():
         )
         == []
     )
+
+
+def test_fp_write_guard_ignores_route_decorators_but_not_writes():
+    # An HTTP DELETE route in a file that names a first_person collection is not a write.
+    code = 'COL = "first_person_v10"\n@router.delete("/admin/x/{item_id}")\nasync def f(): ...\n'
+    assert g.fp_write_problems("backend/app/api/x.py", code) == []
+    # The same file with a real delete call is still flagged.
+    assert g.fp_write_problems(
+        "backend/app/api/x.py", code + "client.delete(collection_name=COL)\n"
+    )
+
+
+def test_root_layout_blocks_new_root_files_and_dirs():
+    """Clean Root Policy: loose plans, scripts and new top-level dirs fail; allowlisted pass."""
+    assert g.root_layout_problem("PLAN_2026-12-07.md")
+    assert g.root_layout_problem("one_off_fix.py")
+    assert g.root_layout_problem("scratch/notes.md")
+    assert g.root_layout_problem("README.md") is None
+    assert g.root_layout_problem("backend/app/main.py") is None
+    assert g.root_layout_problem("docs/plans/anything.md") is None
+
+
+def test_root_allowlist_covers_every_tracked_path():
+    """The allowlist must match the tracked tree, or the guard fails on unchanged files."""
+    import subprocess
+
+    import pytest
+
+    if not (g.ROOT / ".git").exists():
+        pytest.skip("not a git checkout (e.g. backend image), nothing to list")
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=g.ROOT, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    assert tracked, "git ls-files returned nothing"
+    assert [p for p in tracked if g.root_layout_problem(p)] == []
+
+
+def test_workflow_job_without_timeout_is_caught(tmp_path):
+    (tmp_path / "a.yml").write_text(
+        "on: push\njobs:\n  ok:\n    runs-on: x\n    timeout-minutes: 5\n  bad:\n    runs-on: x\n"
+    )
+    problems = g.workflow_timeout_problems(tmp_path)
+    assert len(problems) == 1 and "`bad`" in problems[0]
+
+
+def test_repo_workflows_all_have_timeouts():
+    assert g.workflow_timeout_problems() == []

@@ -440,7 +440,12 @@ async def test_retrieve_teaching_documents_preserves_tagless_governed_evidence(m
             embedding=SimpleNamespace(
                 encode_single_full_async=AsyncMock(return_value={"dense": [1.0, 0.0], "sparse": {}})
             ),
-            qdrant_client=object(),
+            # Why: the Qdrant probe now catches only Qdrant/OS/Value errors (exception ratchet),
+            # so a bare object() raises AttributeError instead of being swallowed. A stub with an
+            # empty collection-info keeps the "no sparse/dense config" probe path this test used.
+            qdrant_client=SimpleNamespace(
+                get_collection=lambda _name: SimpleNamespace(config=None)
+            ),
             memgraph_driver=None,
         ),
     )

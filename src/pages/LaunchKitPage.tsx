@@ -3,6 +3,11 @@ import { Check, Copy, ExternalLink } from 'lucide-react';
 import { PublicShell } from '@/components/layout/PublicShell';
 import { Button } from '@/components/ui/button';
 import { usePageMeta } from '@/hooks/usePageMeta';
+import { TEACHERS_DISPLAY_NAME } from '@/lib/greetingConstants';
+
+// Teacher names come from the shared display constant, not literals: the T8-02
+// guru-literal guard ratchets runtime literals down (this page arrived with 4).
+const TEACHERS_PROSE = TEACHERS_DISPLAY_NAME.replace(' & ', ' and ');
 
 const LINK = 'https://askmukthiguru.lovable.app/launch';
 const tag = (source: string, medium = 'social') => `${LINK}?utm_source=${source}&utm_medium=${medium}`;
@@ -10,20 +15,20 @@ const tag = (source: string, medium = 'social') => `${LINK}?utm_source=${source}
 interface Item { title: string; note?: string; href?: string; fields: { label: string; text: string }[] }
 
 const ITEMS: Item[] = [
-  { title: 'WhatsApp — personal message', note: 'Send one by one with the person’s name, never as a broadcast.', fields: [{ label: 'Message', text: `Hi [Name] 🙏\n\nI've been building something small and wanted you to be one of the first to see it. It's called AskMukthiGuru, a quiet space to ask questions and reflect, using recorded teachings of Sri Preethaji and Sri Krishnaji. It also has a short 3-minute practice.\n\nIt's free and still early. I'd really value your honest feedback:\n${tag('whatsapp')}\n\nIf it helps you even a little, you can join the launch list there. And if something feels off, please tell me. That helps most.` }] },
-  { title: 'WhatsApp — group organizer request', note: 'Post in a group only after the organizer says yes.', fields: [{ label: 'Message', text: `Namaste [Name] 🙏\n\nI'm [Your name]. I've built a small independent website called AskMukthiGuru. It helps people reflect using recorded talks by Sri Preethaji and Sri Krishnaji, with links to the original source for each one.\n\nIt isn't an official Oneness or O&O Academy resource, and it isn't a replacement for programs, teachers or any kind of professional help.\n\nBefore sharing anything, I wanted to ask: would it be okay to post this link once in the group? If not, I completely understand. I'd also be grateful for any feedback you have:\n${tag('whatsapp')}` }] },
+  { title: 'WhatsApp — personal message', note: 'Send one by one with the person’s name, never as a broadcast.', fields: [{ label: 'Message', text: `Hi [Name] 🙏\n\nI've been building something small and wanted you to be one of the first to see it. It's called AskMukthiGuru, a quiet space to ask questions and reflect, using recorded teachings of ${TEACHERS_PROSE}. It also has a short 3-minute practice.\n\nIt's free and still early. I'd really value your honest feedback:\n${tag('whatsapp')}\n\nIf it helps you even a little, you can join the launch list there. And if something feels off, please tell me. That helps most.` }] },
+  { title: 'WhatsApp — group organizer request', note: 'Post in a group only after the organizer says yes.', fields: [{ label: 'Message', text: `Namaste [Name] 🙏\n\nI'm [Your name]. I've built a small independent website called AskMukthiGuru. It helps people reflect using recorded talks by ${TEACHERS_PROSE}, with links to the original source for each one.\n\nIt isn't an official Oneness or O&O Academy resource, and it isn't a replacement for programs, teachers or any kind of professional help.\n\nBefore sharing anything, I wanted to ask: would it be okay to post this link once in the group? If not, I completely understand. I'd also be grateful for any feedback you have:\n${tag('whatsapp')}` }] },
   { title: 'Product page', note: 'The page every message points to.', href: '/launch', fields: [{ label: 'Link', text: LINK }] },
   { title: 'Product Hunt listing', note: 'Needs a personal account. Save as draft; name ≤40, tagline ≤60, description ≤500 characters.', href: 'https://www.producthunt.com/posts/new', fields: [
     { label: 'Name', text: 'AskMukthiGuru' },
     { label: 'Tagline', text: 'Spiritual reflection, sourced teachings, guided practice' },
-    { label: 'Description', text: 'AskMukthiGuru brings spiritual reflection and guided practice into one place, inspired by Sri Preethaji and Sri Krishnaji. Ask a question and get recorded teaching excerpts with links to their source, or try a 3-minute Serene Mind practice. It never invents teacher quotes and says so when it has no answer. For reflection, not medical or emergency care.' },
+    { label: 'Description', text: `AskMukthiGuru brings spiritual reflection and guided practice into one place, inspired by ${TEACHERS_PROSE}. Ask a question and get recorded teaching excerpts with links to their source, or try a 3-minute Serene Mind practice. It never invents teacher quotes and says so when it has no answer. For reflection, not medical or emergency care.` },
     { label: 'Link', text: tag('producthunt', 'referral') },
     { label: 'Maker comment', text: "I'm building AskMukthiGuru to make room for reflection and practice without presenting an AI as a spiritual teacher. Every teaching shown is a recorded excerpt with its source. I'd love feedback on what helps you return to reflection, and what feels confusing." },
   ] },
   { title: "There's An AI For That listing", note: 'Check the real checkout price before paying anything.', href: 'https://theresanaiforthat.com/launch/', fields: [
     { label: 'Name', text: 'AskMukthiGuru' },
     { label: 'Short description', text: 'Spiritual reflection with sourced recorded teachings and guided practice.' },
-    { label: 'Description', text: 'AskMukthiGuru offers spiritual reflection and guided practices inspired by Sri Preethaji and Sri Krishnaji. Ask questions and receive recorded teaching excerpts with their source, explore inquiry guides, or take a 3-minute Serene Mind pause. It is not a spiritual teacher or medical care.' },
+    { label: 'Description', text: `AskMukthiGuru offers spiritual reflection and guided practices inspired by ${TEACHERS_PROSE}. Ask questions and receive recorded teaching excerpts with their source, explore inquiry guides, or take a 3-minute Serene Mind pause. It is not a spiritual teacher or medical care.` },
     { label: 'Link', text: tag('taaft', 'referral') },
   ] },
 ];

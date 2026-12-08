@@ -27,7 +27,13 @@ DETACH DELETE c
 _WITHHOLD_PROJECTION = """
 MATCH (p:GovernedEvidenceProjection {projection_key: $projection_key})
 SET p.release_status = null
+REMOVE p.start_char, p.end_char
 REMOVE p:TUTeachingUnit
+"""
+
+_READ_PROJECTION_STATE = """
+MATCH (p:GovernedEvidenceProjection {projection_key: $projection_key})
+RETURN p.delivery_id AS delivery_id, p.release_status AS release_status
 """
 
 _PROJECT_REVIEWED_ASSOCIATIONS = """
@@ -85,27 +91,77 @@ class GovernedMemgraphProjection:
             ).encode("utf-8")
         ).hexdigest()
         with self._driver.session() as session:
-            session.execute_write(self._reconcile, projection_key, delivery["id"], snapshot)
+            invalid_coordinates = session.execute_write(
+                self._reconcile, projection_key, delivery["id"], snapshot
+            )
+        if invalid_coordinates:
+            # The graph transaction has committed the withholding before the outbox is
+            # told to retry. Raising inside the transaction would restore stale edges.
+            raise ValueError("Invalid canonical character coordinates or withheld projection")
 
     @staticmethod
     def _reconcile(
         tx: Any, projection_key: str, delivery_id: int, snapshot: dict[str, Any]
-    ) -> None:
+    ) -> bool:
+        candidate = snapshot["candidate"]
+        concepts = snapshot["concepts"]
+        provenance = candidate.get("provenance") if isinstance(candidate, dict) else None
+        start = provenance.get("start_char") if isinstance(provenance, dict) else None
+        end = provenance.get("end_char") if isinstance(provenance, dict) else None
+        invalid_coordinates = (
+            candidate is not None
+            and bool(concepts)
+            and (
+                (start is None) != (end is None)
+                or (
+                    start is not None
+                    and (
+                        type(start) is not int
+                        or type(end) is not int
+                        or start < 0
+                        or end <= start
+                        or not isinstance(candidate.get("text"), str)
+                        or end - start != len(candidate["text"])
+                    )
+                )
+            )
+        )
         changed = tx.run(
             _CLAIM_PROJECTION, projection_key=projection_key, delivery_id=delivery_id
         ).single()
         if not changed:
-            return
+            # Known sharp edge: if the worker crashes after this transaction committed a
+            # withheld projection (malformed coordinates) but before the outbox recorded the
+            # failure, the retry carries the SAME ID and a now-valid snapshot. It is refused
+            # here on purpose, so it retries to dead letter. Recovery is the audited supersede
+            # path with a newer delivery (docs/runbooks/evidence-delivery-supersede.md).
+            # A failed delivery can be retried with a fresh snapshot and the same ID.
+            # Do not acknowledge a withheld projection or reopen it using an ID that
+            # cannot distinguish an old lease from its replacement.
+            if candidate is not None and concepts and not invalid_coordinates:
+                current = tx.run(_READ_PROJECTION_STATE, projection_key=projection_key).single()
+                if (
+                    current
+                    and current["delivery_id"] == delivery_id
+                    and current["release_status"] is None
+                ):
+                    return True
+            return invalid_coordinates
 
         tx.run(_DROP_REVIEWED_ASSOCIATIONS, projection_key=projection_key).consume()
-        candidate = snapshot["candidate"]
-        concepts = snapshot["concepts"]
-        if candidate is None or not concepts:
+        if candidate is None or not concepts or invalid_coordinates:
             tx.run(_WITHHOLD_PROJECTION, projection_key=projection_key).consume()
-            return
+            return invalid_coordinates
+
+        raw_corpus_id = snapshot.get("corpus_id") or (
+            provenance.get("corpus_id") if isinstance(provenance, dict) else None
+        )
+        if not isinstance(raw_corpus_id, str) or not raw_corpus_id.strip():
+            raise ValueError("Memgraph projection snapshot is missing corpus_id")
 
         source = {
             "tenant_id": snapshot["tenant_id"],
+            "corpus_id": raw_corpus_id.strip(),
             "release_id": snapshot["release_id"],
             "source_id": candidate["source_id"],
             "source_version": candidate["source_version"],
@@ -114,6 +170,8 @@ class GovernedMemgraphProjection:
             "review_status": "approved",
             "release_status": "active",
         }
+        # Null properties remove coordinates left by an older delivery.
+        source.update(start_char=start, end_char=end)
         tx.run(
             _PROJECT_REVIEWED_ASSOCIATIONS,
             projection_key=projection_key,
@@ -122,3 +180,4 @@ class GovernedMemgraphProjection:
             teacher_id=candidate["teacher_id"],
             concepts=concepts,
         ).consume()
+        return False

@@ -112,6 +112,7 @@ export const useSpeechRecognition = (
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const mediaStartGenerationRef = useRef(0);
 
   // Keep references updated to avoid closures issue
   const langRef = useRef(lang);
@@ -126,6 +127,12 @@ export const useSpeechRecognition = (
   useEffect(() => { onLanguageDetectedRef.current = onLanguageDetected; }, [onLanguageDetected]);
   useEffect(() => { useSarvamRef.current = useSarvam; }, [useSarvam]);
 
+  useEffect(() => () => {
+    // The recording-only branch of the support effect returns early, so keep
+    // pending permission requests cancellable on unmount in both transports.
+    mediaStartGenerationRef.current += 1;
+  }, []);
+
   const startMediaRecorderRecording = useCallback(async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices || !window.MediaRecorder) {
       const msg = 'Audio recording is not supported in this browser';
@@ -134,8 +141,13 @@ export const useSpeechRecognition = (
       return;
     }
 
+    const startGeneration = ++mediaStartGenerationRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (mediaStartGenerationRef.current !== startGeneration) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       chunksRef.current = [];
 
@@ -233,6 +245,7 @@ export const useSpeechRecognition = (
       mediaRecorder.start();
       setIsListening(true);
     } catch {
+      if (mediaStartGenerationRef.current !== startGeneration) return;
       const msg = 'Microphone permission denied or microphone not found.';
       setError(msg);
       onErrorRef.current?.(msg);
@@ -363,8 +376,11 @@ export const useSpeechRecognition = (
 
     return () => {
       // Clear the auto-restart flag first so an onend fired by abort() never
-      // restarts recognition during/after cleanup.
+      // restarts recognition during/after cleanup. Also invalidate a pending
+      // microphone permission request; getUserMedia may resolve after this
+      // hook has unmounted.
       isListeningRef.current = false;
+      mediaStartGenerationRef.current += 1;
       recognitionRef.current?.abort();
       recognitionRef.current = null;
     };
@@ -415,6 +431,12 @@ export const useSpeechRecognition = (
     if (useSarvamRef.current) {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
+      } else {
+        // getUserMedia can still be waiting on a permission prompt. Cancel
+        // that pending start so a late grant never opens the microphone.
+        mediaStartGenerationRef.current += 1;
+        setIsListening(false);
+        setIsTranscribing(false);
       }
     } else {
       isListeningRef.current = false;

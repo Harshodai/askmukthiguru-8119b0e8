@@ -470,6 +470,7 @@ async def test_ingest_playlist_aborts_per_video_on_safe_ingestion_abort(
     )
 
     result = await pipeline._ingest_playlist("https://youtube.com/playlist?list=PL123")
-    assert result["status"] == "success"
+    # §26.4.5: the only member failed, so the batch must not report success.
+    assert result["status"] == "error"
     assert result["videos_failed"] == 1
     assert result["chunks_indexed"] == 0

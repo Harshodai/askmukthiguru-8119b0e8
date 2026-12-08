@@ -63,7 +63,9 @@ from services.first_person_rights import source_is_authoritatively_licensed
 from services.seeker.consent import (
     SIGNAL_ERRORS,
     active_consent_receipt_id,
+    build_recovery_metadata,
     comprehension_diversity_signals,
+    prepare_comprehension_recovery_context,
     record_comprehension_signal,
 )
 from services.user_profile_service import _is_persistable_user_id
@@ -577,7 +579,12 @@ def _distress_compassion_framing(ctx: PipelineContext) -> str:
     return get_distress_response()
 
 
-def _eligible_citations(citations: object) -> list[dict]:
+def _eligible_citations(
+    citations: object,
+    *,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
+) -> list[dict]:
     """Sub-task 1 — eligibility exclusion: teacher voice is voice-verified only.
 
     Clips reach here exclusively from ``FirstPersonPipeline.execute()``
@@ -600,6 +607,23 @@ def _eligible_citations(citations: object) -> list[dict]:
     for citation in citations:
         if not isinstance(citation, dict):
             continue
+        if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+            from services.first_person_scope import canonical_citation_in_scope
+            from services.tenant_context import TenantContext
+
+            eff_t = tenant_id or (TenantContext.get() if TenantContext.is_explicit() else "")
+            eff_c = corpus_id or (
+                TenantContext.get_corpus() if TenantContext.is_corpus_explicit() else ""
+            )
+            if (
+                not eff_t
+                or not eff_c
+                or not canonical_citation_in_scope(citation, tenant_id=eff_t, corpus_id=eff_c)
+            ):
+                logger.info(
+                    "[FirstPersonBridge] Dropping citation lacking canonical adapter identity/scope."
+                )
+                continue
         if citation.get("is_verbatim") is not True:
             continue
         if citation.get("domain_rights_status") != "licensed":
@@ -929,6 +953,9 @@ async def _serve_question_parts(
     pipeline: Any,
     parts: list[str],
     whole_question: str,
+    *,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
     **serve_kwargs: Any,
 ) -> tuple[Any, str] | None:
     """Serve each part through the full gate chain in parallel; None when no part serves.
@@ -962,6 +989,8 @@ async def _serve_question_parts(
                 query_dense_vector=dense,
                 confidence_query_dense=dense,
                 query_sparse_vector=sparse,
+                tenant_id=tenant_id,
+                corpus_id=corpus_id,
                 **serve_kwargs,
             )
         except asyncio.CancelledError:
@@ -973,7 +1002,9 @@ async def _serve_question_parts(
         ok = (
             str(getattr(res, "status", "")) in ("success", "weak_match")
             and bool(cits)
-            and await citations_current(cits, verbatim=True)
+            and await citations_current(
+                cits, verbatim=True, tenant_id=tenant_id, corpus_id=corpus_id
+            )
         )
         return res if ok else None
 
@@ -1023,6 +1054,72 @@ def _fp_pipeline(container: Any) -> Any:
     )
 
 
+def _resolve_bridge_scope(ctx: PipelineContext) -> tuple[str, str]:
+    """Resolve trusted ``(tenant_id, corpus_id)`` from auth/assistant scope."""
+    from services.tenant_context import (
+        TenantContext,
+        TenantScopeError,
+        get_corpus_id_from_user,
+        get_tenant_id_from_user,
+        resolve_corpus_scope,
+    )
+
+    if getattr(ctx, "assistant_authorized", True) is False:
+        raise TenantScopeError("Assistant scope is unauthorized")
+
+    guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+    require_explicit = guard_mode == "enforce"
+    user = getattr(ctx, "user", None)
+    user_dict = user if isinstance(user, dict) else None
+
+    ctx_tenant = TenantContext.get().strip().lower() if TenantContext.is_explicit() else None
+    user_tenant: str | None = None
+    if user_dict is not None:
+        raw_ut = user_dict.get("tenant_id") or (
+            user_dict.get("app_metadata", {}).get("tenant_id")
+            if isinstance(user_dict.get("app_metadata"), dict)
+            else None
+        )
+        if isinstance(raw_ut, str) and raw_ut.strip():
+            user_tenant = raw_ut.strip().lower()
+    if ctx_tenant and user_tenant and ctx_tenant != user_tenant:
+        raise TenantScopeError("User tenant_id contradicts active TenantContext")
+    eff_tenant = ctx_tenant or user_tenant
+    if eff_tenant is None:
+        eff_tenant = get_tenant_id_from_user(user_dict, require_explicit=require_explicit)
+
+    ctx_corpus = TenantContext.get_corpus().strip() if TenantContext.is_corpus_explicit() else None
+    user_corpus: str | None = None
+    if user_dict is not None:
+        raw_uc = user_dict.get("corpus_id") or (
+            user_dict.get("app_metadata", {}).get("corpus_id")
+            if isinstance(user_dict.get("app_metadata"), dict)
+            else None
+        )
+        if isinstance(raw_uc, str) and raw_uc.strip():
+            user_corpus = raw_uc.strip()
+    if ctx_corpus and user_corpus and ctx_corpus != user_corpus:
+        raise TenantScopeError("User corpus_id contradicts active TenantContext")
+
+    assistant_scope = getattr(ctx, "assistant_scope", None)
+    scope_corpus: str | None = None
+    # Only an explicitly authorized assistant scope applies; a missing flag is not consent.
+    if assistant_scope is not None and getattr(ctx, "assistant_authorized", False) is True:
+        raw_sc = getattr(assistant_scope, "corpus_id", None)
+        if isinstance(raw_sc, str) and raw_sc.strip():
+            scope_corpus = raw_sc.strip()
+
+    eff_corpus = scope_corpus or ctx_corpus or user_corpus
+    if eff_corpus is None:
+        eff_corpus = get_corpus_id_from_user(user_dict, require_explicit=require_explicit)
+
+    return resolve_corpus_scope(
+        tenant_id=eff_tenant,
+        corpus_id=eff_corpus,
+        require_explicit=require_explicit,
+    )
+
+
 class FirstPersonBridgeStage(Stage):
     """Bridge a calibrated first-person direct answer into main chat.
 
@@ -1068,8 +1165,15 @@ class FirstPersonBridgeStage(Stage):
     async def run(self, ctx: PipelineContext) -> PipelineResult | None:
         if not self._enabled():
             return None
+        from services.tenant_context import TenantScopeError
+
         try:
             return await self._bridge(ctx)
+        except TenantScopeError:
+            logger.warning(
+                "[FirstPersonBridge] Missing or conflicting tenant/corpus scope; abstaining."
+            )
+            return await self._abstain(ctx, "abstained", reason="canonical_evidence_unavailable")
         except Exception:
             # Sub-task 8: never let bridge infrastructure (embedding, Redis,
             # Qdrant, translation) take the chat request down. With the
@@ -1089,6 +1193,8 @@ class FirstPersonBridgeStage(Stage):
         reason: str | None = None,
         answerability: str | None = None,
         error: str | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> PipelineResult | None:
         """Hand off to the generating graph, or (first-person-only) abstain statically.
 
@@ -1128,7 +1234,13 @@ class FirstPersonBridgeStage(Stage):
             status,
             boundaries,
             compassion=compassion,
-            related=await self._safe_related(ctx, related, compassion),
+            related=await self._safe_related(
+                ctx,
+                related,
+                compassion,
+                tenant_id=tenant_id,
+                corpus_id=corpus_id,
+            ),
             reason=reason,
             answerability=answerability,
             error=error,
@@ -1139,6 +1251,9 @@ class FirstPersonBridgeStage(Stage):
         ctx: PipelineContext,
         related: list[dict] | None,
         distress_compassion: bool,
+        *,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> list[dict] | None:
         """A25: output-rail-filter the abstain related clips before they are offered.
 
@@ -1153,6 +1268,15 @@ class FirstPersonBridgeStage(Stage):
         guardrails = getattr(getattr(ctx, "container", None), "guardrails", None)
         if guardrails is None:
             return None
+        eff_tenant = tenant_id
+        eff_corpus = corpus_id
+        if not eff_tenant or not eff_corpus:
+            from services.tenant_context import TenantScopeError
+
+            try:
+                eff_tenant, eff_corpus = _resolve_bridge_scope(ctx)
+            except TenantScopeError:
+                return None
         kept: list[dict] = []
         for clip in related:
             if not isinstance(clip, dict):
@@ -1164,13 +1288,31 @@ class FirstPersonBridgeStage(Stage):
             kept.append(clip)
         from services.chat_evidence import filter_current_verbatim_clips
 
-        filtered = await filter_current_verbatim_clips(kept)
+        filtered = await filter_current_verbatim_clips(
+            kept, tenant_id=eff_tenant, corpus_id=eff_corpus
+        )
         return filtered or None
 
     async def _bridge(self, ctx: PipelineContext) -> PipelineResult | None:
         query = str(getattr(ctx, "user_msg", "") or "").strip()
         if not query:
             return None
+        from services.tenant_context import TenantContext
+
+        eff_tenant, eff_corpus = _resolve_bridge_scope(ctx)
+        with TenantContext.scope(eff_tenant, corpus_id=eff_corpus):
+            return await self._bridge_scoped(
+                ctx, query=query, eff_tenant=eff_tenant, eff_corpus=eff_corpus
+            )
+
+    async def _bridge_scoped(
+        self,
+        ctx: PipelineContext,
+        *,
+        query: str,
+        eff_tenant: str,
+        eff_corpus: str,
+    ) -> PipelineResult | None:
         # A grieving or distressed seeker (DistressStage: MODERATE and up)
         # needs the compassionate path, not a clip picked by topic match --
         # live 2026-10-05, "my mother died" was served a clip about the
@@ -1537,7 +1679,7 @@ class FirstPersonBridgeStage(Stage):
                         )
                         or ""
                     )
-                    _tid = str(getattr(ctx, "tenant_id", "") or "default")
+                    _tid = str(eff_tenant or getattr(ctx, "tenant_id", "") or "default")
                     _rcli = getattr(container, "redis_client", None)
                     if _uid:
                         _, _server_videos = get_seen_clips(
@@ -1565,9 +1707,34 @@ class FirstPersonBridgeStage(Stage):
                     else [],
                 }
 
+        recovery_ctx = await prepare_comprehension_recovery_context(ctx, container)
+        if recovery_ctx.get("active"):
+            excluded_ids = list(recovery_ctx.get("excluded_prior_evidence_ids") or [])
+            if excluded_ids:
+                existing_deprioritize = list(
+                    (memory_signals or {}).get("deprioritize_evidence_ids") or []
+                )
+                existing_exclude = list((memory_signals or {}).get("exclude_evidence_ids") or [])
+                memory_signals = {
+                    **(memory_signals or {}),
+                    "deprioritize_evidence_ids": list(
+                        dict.fromkeys([*existing_deprioritize, *excluded_ids])
+                    ),
+                    "exclude_evidence_ids": list(dict.fromkeys([*existing_exclude, *excluded_ids])),
+                }
+            ctx.cache_bypass = True
+
         feedback_ids = await comprehension_diversity_signals(ctx, container)
         if feedback_ids:
-            memory_signals = {**(memory_signals or {}), "deprioritize_evidence_ids": feedback_ids}
+            existing_deprioritize = list(
+                (memory_signals or {}).get("deprioritize_evidence_ids") or []
+            )
+            memory_signals = {
+                **(memory_signals or {}),
+                "deprioritize_evidence_ids": list(
+                    dict.fromkeys([*existing_deprioritize, *feedback_ids])
+                ),
+            }
             ctx.cache_bypass = True
 
         pipeline = _fp_pipeline(container)
@@ -1603,6 +1770,8 @@ class FirstPersonBridgeStage(Stage):
                 pipeline,
                 parts,
                 retrieval_query,
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
                 teacher_id="both",
                 max_clips=3,
                 language=user_lang,
@@ -1664,6 +1833,8 @@ class FirstPersonBridgeStage(Stage):
                 embed_query_fn=getattr(
                     getattr(ctx.container, "embedding", None), "encode_single_full_async", None
                 ),
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
                 **({"max_context_spans": max_context_spans} if max_context_spans else {}),
                 **(
                     {"answerability_prefetch": answerability_prefetch}
@@ -1735,7 +1906,13 @@ class FirstPersonBridgeStage(Stage):
                     status,
                     boundaries,
                     compassion=distress_compassion,
-                    related=await self._safe_related(ctx, related, distress_compassion),
+                    related=await self._safe_related(
+                        ctx,
+                        related,
+                        distress_compassion,
+                        tenant_id=eff_tenant,
+                        corpus_id=eff_corpus,
+                    ),
                     reason=getattr(result, "abstain_reason", None),
                     answerability=getattr(result, "answerability", None),
                     error=getattr(result, "error", None),
@@ -1769,7 +1946,13 @@ class FirstPersonBridgeStage(Stage):
                         status,
                         boundaries,
                         compassion=distress_compassion or _mild_compassion,
-                        related=await self._safe_related(ctx, related, distress_compassion),
+                        related=await self._safe_related(
+                            ctx,
+                            related,
+                            distress_compassion,
+                            tenant_id=eff_tenant,
+                            corpus_id=eff_corpus,
+                        ),
                         # NEW-ANS-2: keep why the pipeline abstained.
                         reason=getattr(result, "abstain_reason", None),
                         answerability=getattr(result, "answerability", None),
@@ -1780,12 +1963,19 @@ class FirstPersonBridgeStage(Stage):
             # only if Mode 2 Grounded Synthesis is enabled.
             if getattr(settings, "first_person_grounded_synthesis_enabled", False):
                 raw_citations = getattr(result, "citations", None)
-                eligible_cits = _eligible_citations(raw_citations)
+                eligible_cits = _eligible_citations(
+                    raw_citations, tenant_id=eff_tenant, corpus_id=eff_corpus
+                )
                 from services.chat_evidence import citations_current
 
                 if (
                     eligible_cits
-                    and await citations_current(eligible_cits, verbatim=True)
+                    and await citations_current(
+                        eligible_cits,
+                        verbatim=True,
+                        tenant_id=eff_tenant,
+                        corpus_id=eff_corpus,
+                    )
                     and hasattr(ctx, "state")
                     and isinstance(ctx.state, dict)
                 ):
@@ -1801,7 +1991,7 @@ class FirstPersonBridgeStage(Stage):
             is_direct = False
 
         raw_citations = getattr(result, "citations", None)
-        citations = _eligible_citations(raw_citations)
+        citations = _eligible_citations(raw_citations, tenant_id=eff_tenant, corpus_id=eff_corpus)
         answer = str(getattr(result, "answer_text", "") or "").strip()
         if (
             not isinstance(raw_citations, list)
@@ -1817,11 +2007,15 @@ class FirstPersonBridgeStage(Stage):
                 compassion=distress_compassion,
                 related=related,
                 error=getattr(result, "error", None),
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
             )
 
         from services.chat_evidence import citations_current
 
-        if not await citations_current(citations, verbatim=True):
+        if not await citations_current(
+            citations, verbatim=True, tenant_id=eff_tenant, corpus_id=eff_corpus
+        ):
             return await self._abstain(
                 ctx,
                 status,
@@ -2154,7 +2348,9 @@ class FirstPersonBridgeStage(Stage):
             verification["editorial_set"] = editorial_set
         # Final withdrawal guard after output validation, content/persona checks, and Indic
         # translation so a concurrent revocation cannot leak through or pollute memory/seen state.
-        if not await citations_current(citations, verbatim=True):
+        if not await citations_current(
+            citations, verbatim=True, tenant_id=eff_tenant, corpus_id=eff_corpus
+        ):
             return await self._abstain(
                 ctx,
                 status,
@@ -2174,7 +2370,9 @@ class FirstPersonBridgeStage(Stage):
         if _signals_consented:
             # Observational only (flag + consent gated inside); the answer is unchanged.
             try:
-                await record_comprehension_signal(ctx, container, citations)
+                await record_comprehension_signal(
+                    ctx, container, citations, recovery_context=recovery_ctx
+                )
             except SIGNAL_ERRORS as _cs_exc:
                 logger.debug(
                     "[FirstPersonBridge] comprehension signal skipped: %s", type(_cs_exc).__name__
@@ -2195,7 +2393,7 @@ class FirstPersonBridgeStage(Stage):
                     )
                     or ""
                 )
-                _tid = str(getattr(ctx, "tenant_id", "") or "default")
+                _tid = str(eff_tenant or getattr(ctx, "tenant_id", "") or "default")
                 _rcli = getattr(container, "redis_client", None)
                 if _uid:
                     for cit in citations:
@@ -2221,6 +2419,11 @@ class FirstPersonBridgeStage(Stage):
                     "[FirstPersonBridge] Server seen clips recording failed: %s",
                     type(_rec_exc).__name__,
                 )
+        recovery_metadata = build_recovery_metadata(
+            recovery_ctx,
+            citations=citations,
+            detected_concepts=getattr(result, "detected_concepts", None),
+        )
         return PipelineResult(
             final_answer=answer,
             intent="QUERY",
@@ -2284,6 +2487,11 @@ class FirstPersonBridgeStage(Stage):
                 # Owner decision 2026-10-19: this clip was served under the MODERATE
                 # distress compassion framing (additive, opt-in flag).
                 "distress_compassion_framing": distress_compassion,
+                **(
+                    {"comprehension_recovery": recovery_metadata}
+                    if recovery_metadata is not None
+                    else {}
+                ),
             },
         )
 

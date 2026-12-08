@@ -9,7 +9,9 @@ type Receipt = {
 };
 
 function fakeClient(data: Receipt[] | null, error: unknown = null) {
-  const calls: Array<[string, unknown?]> = [];
+  // Why: the order() call records three entries (method, column, ascending); a
+  // 2-tuple type rejected that under deno's type-check (TS2345/TS2493).
+  const calls: Array<[string, unknown?, unknown?]> = [];
   const result = {
     data,
     error,

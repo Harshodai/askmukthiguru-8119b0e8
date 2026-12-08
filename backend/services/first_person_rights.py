@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 _NON_VIDEO_SOURCE_TYPES = frozenset(
     {"book", "audio", "podcast", "website", "course_event", "document"}
@@ -48,5 +51,16 @@ def source_is_authoritatively_licensed(
         lookup_url = normalized_url or normalized_source_id
         lookup_id = normalized_video_id or normalized_source_id or None
         return resolve_source_rights_status(lookup_url, lookup_id) == "licensed"
-    except Exception:
+    except Exception as exc:
+        # Why: still fail closed (nothing is served), but a resolver OUTAGE must be
+        # countable apart from "not licensed". Today's resolver reads a static file;
+        # if it ever becomes database-backed, an outage would otherwise look like
+        # ordinary no_evidence. Type only in the log: the message may carry URLs/DSNs.
+        logger.warning("Rights resolver unavailable (%s); failing closed", type(exc).__name__)
+        try:
+            from app.metrics import CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL
+
+            CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL.labels(site="rights_resolver").inc()
+        except Exception:  # noqa: BLE001 - telemetry must never change the fail-closed result
+            logger.debug("rights-resolver outage counter unavailable")
         return False

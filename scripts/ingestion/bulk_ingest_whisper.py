@@ -26,6 +26,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 # ── Force unbuffered stdout for real-time logging ───────────
@@ -60,13 +61,25 @@ os.environ["PATH"] = f"{VENV_BIN}:/opt/homebrew/bin:/usr/local/bin:{os.environ['
 log_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 log_file = os.path.join(BASE_DIR, "scripts/ingestion_status.log")
 
+_log_handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+try:
+    _log_handlers.append(logging.FileHandler(log_file, mode="a", encoding="utf-8"))
+except OSError:
+    try:
+        _log_handlers.append(
+            logging.FileHandler(
+                os.path.join(tempfile.gettempdir(), "ingestion_status.log"),
+                mode="a",
+                encoding="utf-8",
+            )
+        )
+    except OSError:
+        pass
+
 logging.basicConfig(
     level=logging.INFO,
     format=log_format,
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler(log_file, mode="a", encoding="utf-8"),
-    ],
+    handlers=_log_handlers,
 )
 logger = logging.getLogger("bulk_ingest")
 
@@ -78,6 +91,10 @@ STATE_FILE = os.path.join(BASE_DIR, "scripts/ingestion_state.json")
 LIGHTRAG_CHUNK_SIZE = int(os.environ.get("RAG_CHUNK_SIZE", 2000))
 LIGHTRAG_CHUNK_OVERLAP = int(os.environ.get("RAG_CHUNK_OVERLAP", 200))
 LIGHTRAG_SLEEP_BETWEEN = 3.0  # seconds between chunks (thermal throttling)
+
+
+class IngestionRejected(ValueError):
+    """Deterministic policy/quality rejection; retrying cannot change the outcome."""
 
 
 def chunk_text(
@@ -429,45 +446,18 @@ INTER_VIDEO_DELAY = 5
 
 
 def get_video_ids_from_playlist(playlist_url: str) -> list[str]:
-    """Resolve playlist URL to video IDs via yt-dlp Python API (not CLI)."""
+    """Resolve playlist URL to video IDs via youtube_loader (egress-gated)."""
+    from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+
+    from ingest.youtube_loader import get_playlist_video_urls
+
     try:
-        import os
-
-        import yt_dlp
-
-        possible_paths = [
-            os.path.join(os.getcwd(), "cookies.txt"),
-            os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                "cookies.txt",
-            ),
-            "/Users/harshodaikolluru/Public/askmukthiguru-8119b0e8/cookies.txt",
-        ]
-        cookie_path = None
-        for path in possible_paths:
-            if os.path.exists(path):
-                cookie_path = path
-                break
-
-        ydl_opts = {
-            "quiet": True,
-            "extract_flat": True,
-            "no_warnings": True,
-        }
-        if cookie_path:
-            ydl_opts["cookiefile"] = cookie_path
-            logger.info(f"Using cookies from: {cookie_path}")
-        else:
-            ydl_opts["cookiesfrombrowser"] = ("chrome",)
-            logger.info("Using Chrome cookies-from-browser fallback")
-
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            result = ydl.extract_info(playlist_url, download=False)
-            if result and "entries" in result:
-                ids = [e.get("id") for e in result["entries"] if e and e.get("id")]
-                logger.info(f"Playlist resolved: {len(ids)} videos")
-                return ids
-        return []
+        videos = get_playlist_video_urls(playlist_url)
+        ids = [str(v["video_id"]) for v in videos if isinstance(v, dict) and v.get("video_id")]
+        logger.info(f"Playlist resolved: {len(ids)} videos")
+        return ids
+    except WebFetchEgressUnavailable:
+        raise
     except Exception as e:
         logger.error(f"Playlist expansion failed: {e}")
         return []
@@ -564,7 +554,35 @@ def parse_args():
         default="general",
         help="Comma-separated knowledge tags for ingested content (default: general)",
     )
+    parser.add_argument(
+        "--tenant-id",
+        type=str,
+        default=None,
+        help="Explicit tenant_id for governed ingestion (or set INGEST_TENANT_ID)",
+    )
     return parser.parse_args()
+
+
+def resolve_bulk_tenant_id(tenant_id: str | None = None) -> str | None:
+    """Require explicit tenant_id when governed ingestion is enabled (OPEN-ENG-05)."""
+    from app.config import settings
+
+    candidate = (
+        tenant_id
+        if isinstance(tenant_id, str)
+        else (os.environ.get("INGEST_TENANT_ID") or os.environ.get("TENANT_ID") or "")
+    )
+    resolved = candidate.strip() if isinstance(candidate, str) else ""
+    governed = bool(
+        getattr(settings, "canonical_evidence_document_intake_enabled", False)
+        or getattr(settings, "canonical_evidence_timed_caption_intake_enabled", False)
+        or os.environ.get("REQUIRE_TENANT_ID", "").strip().lower() in {"1", "true", "yes"}
+    )
+    if governed and not resolved:
+        raise ValueError(
+            "Explicit tenant_id (--tenant-id or INGEST_TENANT_ID) is required for governed bulk ingestion"
+        )
+    return resolved or None
 
 
 def _parse_tags(raw: str) -> list[str]:
@@ -576,6 +594,11 @@ def _parse_tags(raw: str) -> list[str]:
 async def main():
     global _shutdown_requested
     args = parse_args()
+    try:
+        args.tenant_id = resolve_bulk_tenant_id(getattr(args, "tenant_id", None))
+    except ValueError as exc:
+        logger.error(str(exc))
+        sys.exit(2)
     tags = _parse_tags(args.tags)
 
     # ── Signal Handlers for graceful shutdown ───────────────
@@ -849,11 +872,22 @@ async def main():
                     f"[Qdrant] Ingesting video: {url} (Attempt {attempt}/{max_attempts})..."
                 )
                 logger.info(f"[Tags] {tags}")
-                res = await pipeline.ingest_url(url, max_accuracy=True, tags=tags)
+                tenant_id = getattr(args, "tenant_id", None)
+                tenant_kw = {"tenant_id": tenant_id} if tenant_id else {}
+                res = await pipeline.ingest_url(url, max_accuracy=True, tags=tags, **tenant_kw)
 
                 # Check status return to throw error and trigger the retry delays
-                if res.get("status") == "error":
-                    raise ValueError(res.get("message", "Ingestion pipeline returned error status"))
+                # §26.4.5: only a fully successful result may mark the video processed.
+                # "partial"/"rejected"/"failed"/unknown previously fell through and the
+                # video was checkpointed as done; raising routes them into the retry/DLQ path.
+                # Why: "rejected" is deterministic; retrying it only burns cooldown sleeps.
+                if res.get("status") == "rejected":
+                    raise IngestionRejected(res.get("message") or "Ingestion rejected")
+                if res.get("status") not in ("success", "ok", "indexed"):
+                    raise ValueError(
+                        res.get("message")
+                        or f"Ingestion pipeline returned non-success status: {res.get('status')!r}"
+                    )
 
                 chunks = res.get("chunks_indexed", 0)
                 title = res.get("title") or res.get("metadata", {}).get("title") or "Unknown"
@@ -924,6 +958,18 @@ async def main():
                 success = True
                 break
 
+            except IngestionRejected as e:
+                # Record once as failed and stop retrying (no DLQ exists in this script).
+                state["metrics"][vid] = {
+                    "latency": time.time() - start_video_time,
+                    "status": "failed",
+                    "error": str(e),
+                    "error_category": "permanent",
+                }
+                save_state()
+                logger.error(f"❌ Video rejected (permanent, not retried): {vid} | {e}")
+                break
+
             except Exception as e:
                 latency = time.time() - start_video_time
                 logger.warning(f"⚠️ Attempt {attempt}/{max_attempts} failed for video {vid}: {e}")
@@ -969,6 +1015,10 @@ async def main():
         logger.warning(f"\n⚠️  {len(failed)} items failed. Re-run this script to retry them.")
 
     logger.info(f"{'=' * 60}")
+    if failed:
+        # Non-zero exit so a run with failed items is never read as fully successful
+        # (§26.4.5). State is already saved, so a re-run resumes from the checkpoint.
+        sys.exit(1)
 
 
 if __name__ == "__main__":

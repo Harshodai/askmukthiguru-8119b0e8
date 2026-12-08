@@ -54,6 +54,9 @@ async def neo4j_fulltext_search(
     neo4j_uri: Optional[str] = None,
     neo4j_user: Optional[str] = None,
     neo4j_password: Optional[str] = None,
+    *,
+    tenant_id: Optional[str] = None,
+    corpus_id: Optional[str] = None,
 ) -> list[dict]:
     """Execute a Neo4j full-text search on the ``chunk_text`` index.
 
@@ -74,13 +77,31 @@ async def neo4j_fulltext_search(
         logger.debug("SemanticRouterFallback: NEO4J_URI not configured; skipping")
         return []
 
+    from services.ontology_exporter import _node_scope_predicate, _resolve_graph_scope
+
+    resolved = _resolve_graph_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+    if resolved is None:
+        logger.debug(
+            "SemanticRouterFallback: missing explicit scope in governed mode; failing closed"
+        )
+        return []
+    eff_tenant, eff_corpus, allow_legacy_null = resolved
+    if eff_corpus is None:
+        eff_corpus = (
+            getattr(_settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+        ).strip()
+
     # Use the shared, process-wide driver unless the caller explicitly passed
     # custom connection params (e.g. tests) — then fall back to a one-off driver.
     use_shared_driver = neo4j_uri is None and neo4j_user is None and neo4j_password is None
 
-    cypher = """
-    CALL db.index.fulltext.queryNodes('chunk_text', $query, {limit: $limit})
+    node_pred = _node_scope_predicate("node", has_corpus=True, allow_legacy_null=allow_legacy_null)
+    scan_limit = min(max(int(limit) * 4, 20), 200)
+    cypher = f"""
+    CALL db.index.fulltext.queryNodes('chunk_text', $query, {{limit: $scan_limit}})
     YIELD node, score
+    WHERE NOT any(l IN labels(node) WHERE l IN $private_labels)
+      AND {node_pred}
     RETURN
         node.text AS text,
         node.source_url AS source_url,
@@ -108,7 +129,15 @@ async def neo4j_fulltext_search(
 
         try:
             with driver.session() as session:
-                result = session.run(cypher, query=query, limit=limit)
+                result = session.run(
+                    cypher,
+                    query=query,
+                    limit=limit,
+                    scan_limit=scan_limit,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
+                    private_labels=["User", "GlobalMemory", "SeekerTurn"],
+                )
                 records = []
                 for record in result:
                     records.append(
@@ -158,8 +187,20 @@ class SemanticRouterFallback:
     Tier 3: LightRAG GraphRAG context extraction (for complex/spiritual queries)
     """
 
-    def __init__(self, lightrag_service=None) -> None:
+    def __init__(
+        self,
+        lightrag_service=None,
+        *,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
+    ) -> None:
         self._lightrag = lightrag_service
+        self._tenant_id = (
+            tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+        )
+        self._corpus_id = (
+            corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+        )
 
     async def search_with_fallback(
         self,
@@ -167,6 +208,9 @@ class SemanticRouterFallback:
         qdrant_results: list[dict],
         min_results: int = DEFAULT_MIN_RESULTS,
         use_lightrag: bool = True,
+        *,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> list[dict]:
         """Return enriched results using the fallback chain if needed.
 
@@ -188,7 +232,11 @@ class SemanticRouterFallback:
         )
 
         # Tier 2: Neo4j full-text search
-        neo4j_results = await neo4j_fulltext_search(query)
+        neo4j_results = await neo4j_fulltext_search(
+            query,
+            tenant_id=tenant_id if tenant_id is not None else self._tenant_id,
+            corpus_id=corpus_id if corpus_id is not None else self._corpus_id,
+        )
         combined = list(qdrant_results)
 
         # Dedup by text content

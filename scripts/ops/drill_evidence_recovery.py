@@ -24,6 +24,9 @@ from drill_postgres_recovery import drill as drill_postgres
 EVIDENCE_ID = "recovery-evidence"
 COLLECTION = "governed_evidence_recovery_drill"
 POINT_ID = "81818181-0000-4000-8000-000000000004"
+PRESERVED_POINT_ID = "81818181-0000-4000-8000-000000000005"
+ERASED_SUBJECT_DIGEST = "a" * 64
+PRESERVED_SUBJECT_DIGEST = "b" * 64
 
 
 def require(actual, expected, description: str) -> None:
@@ -53,7 +56,18 @@ def qdrant_result(connection: HTTPConnection):
 
 def qdrant_restore(source: int, target: int, archive: Path) -> dict:
     collection = f"/collections/{COLLECTION}"
-    payload = {"evidence_id": EVIDENCE_ID, "tenant_id": "recovery-tenant", "source_version": "1"}
+    erased_payload = {
+        "evidence_id": EVIDENCE_ID,
+        "tenant_id": "recovery-tenant",
+        "source_version": "1",
+        "subject_digest": ERASED_SUBJECT_DIGEST,
+    }
+    preserved_payload = {
+        "evidence_id": "preserved-recovery-evidence",
+        "tenant_id": "recovery-tenant",
+        "source_version": "1",
+        "subject_digest": PRESERVED_SUBJECT_DIGEST,
+    }
     require(
         qdrant_json(target, "GET", "/collections")["collections"], [], "Qdrant target collections"
     )
@@ -66,7 +80,16 @@ def qdrant_restore(source: int, target: int, archive: Path) -> dict:
         f"{collection}/points?wait=true",
         {
             "points": [
-                {"id": POINT_ID, "vector": {"passage_dense": [1, 0, 0]}, "payload": payload}
+                {
+                    "id": POINT_ID,
+                    "vector": {"passage_dense": [1, 0, 0]},
+                    "payload": erased_payload,
+                },
+                {
+                    "id": PRESERVED_POINT_ID,
+                    "vector": {"passage_dense": [0, 1, 0]},
+                    "payload": preserved_payload,
+                },
             ],
         },
     )
@@ -79,6 +102,19 @@ def qdrant_restore(source: int, target: int, archive: Path) -> dict:
             shutil.copyfileobj(response, out, 1024**2)
     checksum = sha256(archive)
     require(checksum, snapshot["checksum"], "Qdrant snapshot checksum")
+    qdrant_json(source, "POST", f"{collection}/points/delete?wait=true", {"points": [POINT_ID]})
+    require(
+        qdrant_json(source, "POST", f"{collection}/points/count", {"exact": True})["count"],
+        1,
+        "Qdrant post-snapshot source erasure",
+    )
+    marker_path = archive.with_name(f"{archive.name}.erasure.json")
+    with private_file(marker_path) as stream:
+        stream.write(
+            json.dumps(
+                {"point_id": POINT_ID, "recorded_after_snapshot": True}, sort_keys=True
+            ).encode()
+        )
 
     started = monotonic()
     boundary = uuid4().hex
@@ -98,8 +134,8 @@ def qdrant_restore(source: int, target: int, archive: Path) -> dict:
         connection.send(tail)
         require(qdrant_result(connection), True, "Qdrant snapshot restore")
     count = qdrant_json(target, "POST", f"{collection}/points/count", {"exact": True})
-    require(count["count"], 1, "Qdrant restored point count")
-    hits = qdrant_json(
+    require(count["count"], 2, "Qdrant restored pre-erasure point count")
+    stale_hit = qdrant_json(
         target,
         "POST",
         f"{collection}/points/query",
@@ -111,9 +147,36 @@ def qdrant_restore(source: int, target: int, archive: Path) -> dict:
         },
     )["points"]
     require(
+        [(hit["id"], hit["payload"]) for hit in stale_hit],
+        [(POINT_ID, erased_payload)],
+        "Qdrant restored the pre-erasure synthetic record before replay",
+    )
+    tombstone = json.loads(marker_path.read_text(encoding="utf-8"))
+    if tombstone != {"point_id": POINT_ID, "recorded_after_snapshot": True}:
+        raise RuntimeError("Qdrant erasure sidecar failed validation")
+    qdrant_json(
+        target,
+        "POST",
+        f"{collection}/points/delete?wait=true",
+        {"points": [tombstone["point_id"]]},
+    )
+    count = qdrant_json(target, "POST", f"{collection}/points/count", {"exact": True})
+    require(count["count"], 1, "Qdrant point count after erasure replay")
+    hits = qdrant_json(
+        target,
+        "POST",
+        f"{collection}/points/query",
+        {
+            "query": [0, 1, 0],
+            "using": "passage_dense",
+            "with_payload": True,
+            "limit": 1,
+        },
+    )["points"]
+    require(
         [(hit["id"], hit["payload"]) for hit in hits],
-        [(POINT_ID, payload)],
-        "Qdrant restored retrieval",
+        [(PRESERVED_POINT_ID, preserved_payload)],
+        "Qdrant replay preserved unrelated synthetic subject",
     )
     return {
         "artifact_sha256": checksum,
@@ -145,7 +208,9 @@ def memgraph_restore(docker: str, source: str, start_target, archive: Path) -> d
         (
             "CREATE CONSTRAINT ON (e:RecoveryEvidence) ASSERT e.evidence_id IS UNIQUE;\n"
             f'CREATE (:RecoveryEvidence {{evidence_id: "{EVIDENCE_ID}", source_version: "1"}})'
-            '-[:TEACHES]->(:Concept {name: "Reflection"});'
+            '-[:TEACHES]->(:Concept {name: "Reflection"});\n'
+            f'CREATE (:RecoveryMemory {{subject_digest: "{ERASED_SUBJECT_DIGEST}", tenant_id: "recovery-tenant"}});\n'
+            f'CREATE (:RecoveryMemory {{subject_digest: "{PRESERVED_SUBJECT_DIGEST}", tenant_id: "recovery-tenant"}});'
         ),
     )
     with private_file(archive) as stream:
@@ -160,6 +225,30 @@ def memgraph_restore(docker: str, source: str, start_target, archive: Path) -> d
             stdout=stream,
         )
     checksum = sha256(archive)
+    marker_path = archive.with_name(f"{archive.name}.erasure.json")
+    query(
+        source,
+        f'MATCH (m:RecoveryMemory {{subject_digest: "{ERASED_SUBJECT_DIGEST}"}}) DELETE m;',
+    )
+    require(
+        query(
+            source,
+            f'MATCH (m:RecoveryMemory {{subject_digest: "{ERASED_SUBJECT_DIGEST}"}}) RETURN count(m);',
+        ),
+        [["0"]],
+        "Memgraph post-snapshot source erasure",
+    )
+    with private_file(marker_path) as stream:
+        stream.write(
+            json.dumps(
+                {
+                    "subject_digest": ERASED_SUBJECT_DIGEST,
+                    "tenant_id": "recovery-tenant",
+                    "recorded_after_snapshot": True,
+                },
+                sort_keys=True,
+            ).encode()
+        )
     target = start_target()
     if target == source:
         raise RuntimeError("Memgraph recovery requires distinct fixture instances")
@@ -176,7 +265,7 @@ def memgraph_restore(docker: str, source: str, start_target, archive: Path) -> d
             stdin=stream,
             stdout=subprocess.DEVNULL,
         )
-    require(query(target, nodes), [["2"]], "Memgraph restored node count")
+    require(query(target, nodes), [["4"]], "Memgraph restored pre-erasure node count")
     require(
         query(target, "MATCH ()-[r]->() RETURN count(r);"), [["1"]], "Memgraph restored edge count"
     )
@@ -197,6 +286,33 @@ def memgraph_restore(docker: str, source: str, start_target, archive: Path) -> d
         for row in constraints
     ):
         raise RuntimeError(f"Memgraph restored constraint missing: {constraints!r}")
+    tombstone = json.loads(marker_path.read_text(encoding="utf-8"))
+    if tombstone != {
+        "recorded_after_snapshot": True,
+        "subject_digest": ERASED_SUBJECT_DIGEST,
+        "tenant_id": "recovery-tenant",
+    }:
+        raise RuntimeError("Memgraph erasure sidecar failed validation")
+    query(
+        target,
+        f'MATCH (m:RecoveryMemory {{subject_digest: "{tombstone["subject_digest"]}"}}) DELETE m;',
+    )
+    require(
+        query(
+            target,
+            f'MATCH (m:RecoveryMemory {{subject_digest: "{ERASED_SUBJECT_DIGEST}"}}) RETURN count(m);',
+        ),
+        [["0"]],
+        "Memgraph erased subject after replay",
+    )
+    require(
+        query(
+            target,
+            f'MATCH (m:RecoveryMemory {{subject_digest: "{PRESERVED_SUBJECT_DIGEST}"}}) RETURN count(m);',
+        ),
+        [["1"]],
+        "Memgraph preserved unrelated synthetic subject",
+    )
     return {
         "artifact_sha256": checksum,
         "restore_and_verify_seconds": round(monotonic() - started, 3),
@@ -227,11 +343,24 @@ def redis_restore(docker: str, source: str, target: str, archive: Path) -> dict:
         "OK",
         "Redis source cache entry",
     )
+    require(
+        redis(source, "SET", "recovery:other", "preserved-evidence", "EX", "3600"),
+        "OK",
+        "Redis unrelated synthetic cache entry",
+    )
     require(redis(source, "SAVE"), "OK", "Redis source RDB")
     run(docker, "exec", source, "redis-check-rdb", "/data/dump.rdb", stdout=subprocess.DEVNULL)
     with private_file(archive) as stream:
         run(docker, "exec", source, "cat", "/data/dump.rdb", stdout=stream)
     checksum = sha256(archive)
+    require(redis(source, "DEL", "recovery:evidence"), "1", "Redis post-snapshot source erasure")
+    marker_path = archive.with_name(f"{archive.name}.erasure.json")
+    with private_file(marker_path) as stream:
+        stream.write(
+            json.dumps(
+                {"key": "recovery:evidence", "recorded_after_snapshot": True}, sort_keys=True
+            ).encode()
+        )
     started = monotonic()
     run(docker, "stop", target, stdout=subprocess.DEVNULL)
     run(docker, "cp", str(archive), f"{target}:/data/dump.rdb")
@@ -249,14 +378,28 @@ def redis_restore(docker: str, source: str, target: str, archive: Path) -> dict:
         if monotonic() >= deadline:
             raise RuntimeError("Redis target did not answer after loading the RDB")
         sleep(0.25)
-    require(redis(target, "DBSIZE"), "2", "Redis restored key count")
-    require(redis(target, "GET", "recovery:evidence"), EVIDENCE_ID, "Redis restored cache entry")
+    require(redis(target, "DBSIZE"), "3", "Redis restored pre-erasure key count")
+    require(
+        redis(target, "GET", "recovery:evidence"),
+        EVIDENCE_ID,
+        "Redis restored the pre-erasure synthetic key before replay",
+    )
+    tombstone = json.loads(marker_path.read_text(encoding="utf-8"))
+    if tombstone != {"key": "recovery:evidence", "recorded_after_snapshot": True}:
+        raise RuntimeError("Redis erasure sidecar failed validation")
+    require(redis(target, "DEL", tombstone["key"]), "1", "Redis replayed erasure tombstone")
+    require(redis(target, "EXISTS", "recovery:evidence"), "0", "Redis erased key after replay")
+    require(
+        redis(target, "GET", "recovery:other"),
+        "preserved-evidence",
+        "Redis unrelated subject preserved",
+    )
     require(
         redis(target, "HMGET", "job:recovery:meta", "evidence_id", "status"),
         f"{EVIDENCE_ID}\ndone",
         "Redis restored job metadata",
     )
-    ttl = int(redis(target, "TTL", "recovery:evidence"))
+    ttl = int(redis(target, "TTL", "recovery:other"))
     if not 0 < ttl <= 3600:
         raise RuntimeError(f"Redis recovered cache expiry is invalid: {ttl}")
     return {

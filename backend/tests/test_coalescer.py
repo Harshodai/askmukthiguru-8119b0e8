@@ -57,7 +57,7 @@ async def test_coalesced_chat_rechecks_governed_evidence_after_withdrawal(
 
     active = True
 
-    async def citations_current(citations, *, verbatim=False):
+    async def citations_current(citations, *, verbatim=False, **_scope):
         return not citations or active
 
     monkeypatch.setattr(chat_evidence, "citations_current", citations_current)

@@ -116,6 +116,22 @@ def _personalize_scope_for(chat_body: Any, user: dict | None) -> str:
         return ""
 
 
+def _assistant_corpus_conflicts(resolution: object, user: object) -> bool:
+    """True when the assistant's corpus and an explicit user/TenantContext corpus differ."""
+    from services.tenant_context import TenantContext, explicit_corpus_id_from_user
+
+    scope = getattr(resolution, "scope", None)
+    raw = getattr(scope, "corpus_id", None)
+    assistant_corpus = raw.strip() if isinstance(raw, str) and raw.strip() else None
+    if assistant_corpus is None:
+        return False
+    claims = {explicit_corpus_id_from_user(user if isinstance(user, dict) else None)}
+    if TenantContext.is_corpus_explicit():
+        claims.add(TenantContext.get_corpus().strip() or None)
+    claims.discard(None)
+    return any(claim != assistant_corpus for claim in claims)
+
+
 class PipelineCoordinator:
     """Core pipeline shared between sync and streaming orchestrators."""
 
@@ -146,7 +162,7 @@ class PipelineCoordinator:
             self._seed_turn_trace(trace, kwargs)
         try:
             result = await self._execute_stages(**kwargs)
-            self._emit_answer_outcome(result)
+            self._emit_answer_outcome(result, user_msg=kwargs.get("user_msg"))
             return result
         finally:
             if trace_token is not None:
@@ -191,7 +207,7 @@ class PipelineCoordinator:
             return
 
     @staticmethod
-    def _emit_answer_outcome(result: PipelineResult) -> None:
+    def _emit_answer_outcome(result: PipelineResult, user_msg: Any = None) -> None:
         try:
             from app.answer_outcome import build_answer_outcome, emit_answer_outcome
             from app.grounding import grounding_state_for
@@ -220,6 +236,8 @@ class PipelineCoordinator:
                     errored=result.route_decision in ("error", "timeout"),
                     stage_latencies_ms=stage_timings,
                     llm_calls=llm_calls,
+                    # Keyed digest, never the message: lets replay match the question.
+                    query_fingerprint=_query_token(user_msg) if isinstance(user_msg, str) else None,
                 ),
                 # NEW-SEC-1 (OPS-001): keyed to the posture (generated teaching
                 # not allowed), not to the bridge flag. With the bridge switched
@@ -266,6 +284,19 @@ class PipelineCoordinator:
             assistant_resolution = await resolve_effective_assistant(
                 assistant_slug, user, self.container
             )
+            if assistant_resolution is not None and _assistant_corpus_conflicts(
+                assistant_resolution, user
+            ):
+                # Why: the assistant's corpus used to win silently over the user's corpus
+                # claim, so retrieval ran on the assistant's corpus while the final evidence
+                # check re-entered the user's corpus (PR #133 review P3). A conflicting
+                # assistant is refused exactly like an unresolved one: no scope applied,
+                # and the bridge refuses ``assistant_authorized=False``.
+                logger.warning(
+                    "Assistant %s refused: its corpus contradicts the user's corpus claim",
+                    assistant_slug,
+                )
+                assistant_resolution = None
             if assistant_resolution is not None:
                 assistant_slug = assistant_resolution.slug
                 assistant_system_prompt = assistant_resolution.system_prompt

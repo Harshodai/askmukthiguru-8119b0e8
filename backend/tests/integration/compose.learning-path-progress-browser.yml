@@ -1,0 +1,7 @@
+# Overlay for the progress browser journey.
+# REAL: the learning-path router, PostgREST and the consent/progress migrations.
+# FIXTURE-BACKED: the entrypoint module adds the keyed /__test/consent endpoint
+# that writes consent receipts for the synthetic Auth user.
+services:
+  api:
+    command: [learning_path_progress_browser_api:app, --app-dir, tests/integration, --host, 0.0.0.0, --port, "8000"]

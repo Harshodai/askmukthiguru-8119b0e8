@@ -290,7 +290,10 @@ def main() -> int:
             "answer_role": "primary",
             "start_ms": start_ms,
             "end_ms": end_ms,
-            "duration_ms": end_ms - start_ms,
+            # Row 26.4.7: duration_ms is the SOURCE recording length, not the clip's slice width
+            # (end_ms - start_ms). The source length is unknown here, so record null; the playback
+            # cap treats null as "no cap" instead of using a fabricated value.
+            "duration_ms": None,
             "text": a["text"],
             "source_url": f"https://www.youtube.com/watch?v={a['video_id']}",
             "rights_cleared": True,
@@ -317,7 +320,8 @@ def main() -> int:
         )
 
     before = client.count(TARGET).count
-    client.upsert(collection_name=TARGET, points=points, wait=True)
+    # v13 shadow builder write (owner-approved 2026-11-21).
+    client.upsert(collection_name=TARGET, points=points, wait=True)  # fp-write-ok
     after = client.count(TARGET).count
     print(f"upserted {len(points)} points into {TARGET}: {before} -> {after}")
     return 0

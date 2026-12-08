@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.config import settings
+from app.sanitization import sanitize_log_input
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +216,9 @@ async def create_link_challenge(
 
     await asyncio.to_thread(_insert)
     logger.info(
-        "Created WhatsApp link challenge for %s (expires: %s)", p_masked, expires_at.isoformat()
+        "Created WhatsApp link challenge for %s (expires: %s)",
+        sanitize_log_input(p_masked),
+        sanitize_log_input(expires_at.isoformat()),
     )
     return raw_token, challenge_row
 
@@ -420,7 +423,11 @@ async def unlink_account(supabase: Any, user_id: str) -> bool:
 
     res = await asyncio.to_thread(_revoke)
     rows = getattr(res, "data", []) or []
-    logger.info("Unlinked WhatsApp account for user %s (rows affected: %d)", user_id, len(rows))
+    logger.info(
+        "Unlinked WhatsApp account for user %s (rows affected: %d)",
+        sanitize_log_input(user_id),
+        len(rows),
+    )
     return len(rows) > 0
 
 
@@ -471,7 +478,9 @@ async def optout_account_by_phone(supabase: Any, phone: str) -> bool:
     res = await asyncio.to_thread(_optout)
     rows = getattr(res, "data", []) or []
     logger.info(
-        "Opted out WhatsApp account for phone hash %s (rows affected: %d)", p_hash[:8], len(rows)
+        "Opted out WhatsApp account for phone hash %s (rows affected: %d)",
+        sanitize_log_input(p_hash[:8]),
+        len(rows),
     )
     return len(rows) > 0
 
@@ -495,7 +504,9 @@ async def resume_account_by_phone(supabase: Any, phone: str) -> bool:
     res = await asyncio.to_thread(_resume)
     rows = getattr(res, "data", []) or []
     logger.info(
-        "Resumed WhatsApp account for phone hash %s (rows affected: %d)", p_hash[:8], len(rows)
+        "Resumed WhatsApp account for phone hash %s (rows affected: %d)",
+        sanitize_log_input(p_hash[:8]),
+        len(rows),
     )
     return len(rows) > 0
 
@@ -510,7 +521,7 @@ def get_whatsapp_redis():
 
         return redis.Redis.from_url(redis_url, decode_responses=True)
     except Exception as exc:
-        logger.warning("Failed to initialize Redis for WhatsApp: %s", exc)
+        logger.warning("Failed to initialize Redis for WhatsApp: %s", sanitize_log_input(exc))
         return None
 
 
@@ -521,10 +532,14 @@ def pause_whatsapp_ai(phone_hash: str, duration_seconds: int = 3600) -> bool:
         return False
     try:
         r.set(f"wa:pause:{phone_hash}", "1", ex=duration_seconds)
-        logger.info("WhatsApp AI paused for %s for %d seconds", phone_hash[:8], duration_seconds)
+        logger.info(
+            "WhatsApp AI paused for %s for %d seconds",
+            sanitize_log_input(phone_hash[:8]),
+            duration_seconds,
+        )
         return True
     except Exception as exc:
-        logger.warning("Failed setting WhatsApp AI pause: %s", exc)
+        logger.warning("Failed setting WhatsApp AI pause: %s", sanitize_log_input(exc))
         return False
 
 
@@ -536,7 +551,7 @@ def is_whatsapp_ai_paused(phone_hash: str) -> bool:
     try:
         return bool(r.exists(f"wa:pause:{phone_hash}"))
     except Exception as exc:
-        logger.warning("Failed checking WhatsApp AI pause: %s", exc)
+        logger.warning("Failed checking WhatsApp AI pause: %s", sanitize_log_input(exc))
         return False
 
 
@@ -547,10 +562,10 @@ def resume_whatsapp_ai(phone_hash: str) -> bool:
         return False
     try:
         r.delete(f"wa:pause:{phone_hash}")
-        logger.info("WhatsApp AI resumed for %s", phone_hash[:8])
+        logger.info("WhatsApp AI resumed for %s", sanitize_log_input(phone_hash[:8]))
         return True
     except Exception as exc:
-        logger.warning("Failed deleting WhatsApp AI pause: %s", exc)
+        logger.warning("Failed deleting WhatsApp AI pause: %s", sanitize_log_input(exc))
         return False
 
 
@@ -561,10 +576,10 @@ def clear_whatsapp_session(phone_hash: str) -> bool:
         return False
     try:
         r.delete(f"wa:session:{phone_hash}", f"whatsapp:session:{phone_hash}")
-        logger.info("Cleared WhatsApp session for %s", phone_hash[:8])
+        logger.info("Cleared WhatsApp session for %s", sanitize_log_input(phone_hash[:8]))
         return True
     except Exception as exc:
-        logger.warning("Failed clearing WhatsApp session: %s", exc)
+        logger.warning("Failed clearing WhatsApp session: %s", sanitize_log_input(exc))
         return False
 
 
@@ -620,9 +635,17 @@ def build_whatsapp_guided_menu(to_number: str, guides: bool = False) -> dict[str
             else "Your account is connected. Ask a spiritual question, explore a guide, or continue your journey. History and memory follow your Profile choices."
         ),
         buttons=(
-            [("guide_spiritual", "Spiritual Guidance"), ("guide_serene", "3-minute Practice"), ("guide_spirit", "Spirit Guides")]
+            [
+                ("guide_spiritual", "Spiritual Guidance"),
+                ("guide_serene", "3-minute Practice"),
+                ("guide_spirit", "Spirit Guides"),
+            ]
             if guides
-            else [("btn_ask", "Ask a Question"), ("btn_guides", "Explore Guides"), ("btn_profile", "My Journey")]
+            else [
+                ("btn_ask", "Ask a Question"),
+                ("btn_guides", "Explore Guides"),
+                ("btn_profile", "My Journey"),
+            ]
         ),
     )
 

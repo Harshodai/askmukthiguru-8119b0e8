@@ -1,0 +1,17 @@
+# Drill-only browser client for D10 (Chromium routed through the gateway CONNECT door).
+# Never deployed. Needs the internet at BUILD time only (apt + pip); at run time the container
+# sits on the internal gwnet exactly like `client`. System Chromium + Playwright's driver:
+# no `playwright install` download, and the arch (arm64/amd64) follows the base image.
+FROM python:3.12-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium libnss3-tools \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir playwright==1.65.3
+# Chromium GREASEs an ECH extension on every TLS handshake; the gateway refuses any ECH
+# ClientHello on purpose (it hides the SNI the gateway must verify). A managed policy turns ECH
+# off on the BROWSER side; the gateway check is not relaxed. (A --disable-features switch is
+# overridden by Playwright's own default --disable-features list, a policy is not.)
+RUN mkdir -p /etc/chromium/policies/managed \
+ && echo '{"EncryptedClientHelloEnabled": false}' > /etc/chromium/policies/managed/no-ech.json
+WORKDIR /drill
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp

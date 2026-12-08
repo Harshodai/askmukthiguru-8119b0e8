@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AnswerEvidence, BackendMetadata, Citation, GuidancePlan, GroundingState, LiveLogisticsEvent, PersonalizationProvenance, ProactiveSereneMindTrigger, TeachingPreview } from './chat/types';
+import type { ComprehensionRecoveryMeta } from './chat/epistemicLabels';
 import type { PersonalizeTeachingRef } from './chat/personalize';
 import { supabase } from '@/integrations/supabase/client';
 import { sha256Hex } from '@/lib/authConstants';
@@ -150,6 +151,10 @@ export interface Message {
   safetyNotices?: string[];
   /** Abstain-only related clips (not answers); persisted so a reload keeps them. */
   relatedClips?: Citation[];
+  /** First-class epistemic classification of the response. */
+  epistemicCategory?: string | null;
+  /** Comprehension recovery state when a confusion turn activated strategy selection. */
+  comprehensionRecovery?: ComprehensionRecoveryMeta | null;
 }
 
 // ── Feedback helpers ──────────────────────────────────────────────
@@ -252,6 +257,14 @@ const MessageSchema = z.object({
   // Must be declared here or z.object's default strip removes it on reload.
   safetyNotices: z.array(z.string()).optional(),
   relatedClips: z.array(CitationSchema).optional(),
+  epistemicCategory: z.string().nullable().optional(),
+  comprehensionRecovery: z.object({
+    active: z.boolean(),
+    strategy_used: z.string().nullable().optional(),
+    concept: z.string().nullable().optional(),
+    excluded_prior_evidence_ids: z.array(z.string()).optional(),
+    feedback_prompt: z.string().nullable().optional(),
+  }).nullable().optional(),
   sereneMindOffer: z.object({
     triggered: z.boolean(),
     level: z.string().optional(),

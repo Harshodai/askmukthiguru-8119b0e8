@@ -8,6 +8,10 @@ services:
     volumes:
       - ../../../supabase/migrations:/migrations:ro
       - ./evidence_fixture_bootstrap.sql:/docker-entrypoint-initdb.d/01-evidence.sql:ro
+      - ../../../supabase/migrations/20261204010000_learning_path_reviews.sql:/docker-entrypoint-initdb.d/02-learning-path-reviews.sql:ro
+      - ../../../supabase/migrations/20261204060000_learning_path_progress.sql:/docker-entrypoint-initdb.d/03-learning-path-progress.sql:ro
+      - ../../../supabase/migrations/20261204100000_restore_serving_fence.sql:/docker-entrypoint-initdb.d/04-restore-fence.sql:ro
+      - ../../../supabase/migrations/20261205210000_restore_fence_mirror_receipts.sql:/docker-entrypoint-initdb.d/05-restore-fence-mirror.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
       interval: 1s
@@ -28,6 +32,15 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.0
 
+  memgraph:
+    image: memgraph/memgraph-mage:latest@sha256:97383094cd266c1091e69ead8db91e162b0feb356cae438dd0422ce8559d514f
+    tmpfs: ["/var/lib/memgraph:uid=101,gid=101"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'RETURN 1;\\n' | mgconsole --output-format=csv"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   seeker-redis:
     image: redis:7-alpine
     healthcheck:
@@ -37,7 +50,7 @@ services:
       retries: 20
 
   seeker-api:
-    image: backend-backend:latest
+    image: ${SEEKER_LIVE_BACKEND_IMAGE:-backend-backend:latest}
     depends_on:
       db:
         condition: service_healthy
@@ -47,6 +60,8 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_started
+      memgraph:
+        condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -62,6 +77,8 @@ services:
       SEEKER_LIVE_POSTGREST_URL: http://editorial-integration-rest:3000
       SEEKER_LIVE_QDRANT_URL: http://qdrant:6333
       QDRANT_URL: http://qdrant:6333
+      NEO4J_URI: bolt://memgraph:7687
+      MEMGRAPH_URI: bolt://memgraph:7687
       DEFAULT_CORPUS_ID: oneness
       DEFAULT_TENANT_ID: oneness
       EMBEDDING_BACKEND: onnx_int8
@@ -71,6 +88,9 @@ services:
       EMBEDDING_DIMENSION: "1024"
       CANONICAL_CHAT_LOCAL_ENABLED: "true"
       SEEKER_COMPREHENSION_RECOVERY_ENABLED: "true"
+      LOG_TURN_TRACE_ENABLED: "true"
+      KG_EXPORT_ENABLED: ${SEEKER_LIVE_VERIFY_HTML_EXPORT:-false}
+      SEEKER_LIVE_WARM_EMBEDDINGS: ${SEEKER_LIVE_WARM_EMBEDDINGS:-true}
       FIRST_PERSON_COLLECTION: first_person_v1
       FIRST_PERSON_CONTEXT_HARNESS_ENABLED: "false"
       FIRST_PERSON_CHAT_BRIDGE_ENABLED: "true"
@@ -90,7 +110,10 @@ services:
       HOME: /tmp
     volumes:
       - ../../..:/workspace:ro
-    tmpfs: ["/tmp:mode=1777", "/workspace/backend/data:mode=1777"]
+    # Why: ComplianceLogger always scrubs the relative "logs" fallback dir too (erasure fails
+    # closed if it cannot); the read-only repo mount made that mkdir fail, so give cwd a
+    # throwaway writable logs dir exactly like data/.
+    tmpfs: ["/tmp:mode=1777", "/workspace/backend/data:mode=1777", "/workspace/backend/logs:mode=1777"]
     working_dir: /workspace/backend
     entrypoint: ["uvicorn"]
     command:

@@ -136,6 +136,9 @@ COPY --chmod=go+rX audits/evidence/public_release_phase4_rights_manifest_2026-10
 # serves the in-code fallback list instead of the reviewed one.
 COPY --chmod=go+rX config/helplines.yaml /config/helplines.yaml
 
+# Canonical ontology approvals are read from the same packet as the checkout.
+COPY --chmod=go+rX docs/reviews/2026-11-29-multilingual-ontology-aliases.csv /docs/reviews/2026-11-29-multilingual-ontology-aliases.csv
+
 # Copy the entrypoint script
 COPY --chmod=755 backend/docker-entrypoint.sh /app/docker-entrypoint.sh
 

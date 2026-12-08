@@ -1,0 +1,94 @@
+# Isolated, disposable broker and OTLP collector for §26.9.3. No project
+# credentials, persistent host data volumes, or published ports are used.
+name: askmukthiguru-celery-otel-2693
+services:
+  redis-test:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  jaeger-test:
+    image: jaegertracing/all-in-one:1.76.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+
+  celery-otel-worker:
+    image: backend-backend:latest
+    entrypoint: [python, -m, tests.integration.celery_otel_fixture_worker]
+    working_dir: /workspace/backend
+    environment: &otel-test-env
+      CELERY_BROKER_URL: redis://redis-test:6379/5
+      REDIS_URL: redis://redis-test:6379/15
+      OTEL_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger-test:4317
+      OTEL_SERVICE_NAME: mukthiguru-celery-otel-fixture
+      IS_PRODUCTION: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+      OPENROUTER_API_KEY: disposable-unused-fixture-value
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      redis-test:
+        condition: service_healthy
+      jaeger-test:
+        condition: service_started
+
+  celery-otel-api:
+    image: backend-backend:latest
+    entrypoint: [python, -m, tests.integration.celery_otel_fixture_api]
+    working_dir: /workspace/backend
+    environment:
+      <<: *otel-test-env
+      OTEL_SERVICE_NAME: mukthiguru-celery-otel-api-fixture
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/fixture/ready', timeout=2)"
+      interval: 1s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      redis-test:
+        condition: service_healthy
+      jaeger-test:
+        condition: service_started
+      celery-otel-worker:
+        condition: service_started
+
+  celery-otel-tests:
+    image: backend-backend:latest
+    entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
+    command: [tests/integration/test_celery_otlp_trace_propagation.py]
+    working_dir: /workspace/backend
+    environment:
+      <<: *otel-test-env
+      CELERY_OTEL_INTEGRATION: "1"
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      celery-otel-api:
+        condition: service_healthy
+
+networks:
+  default:
+    internal: true

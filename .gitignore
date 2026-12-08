@@ -413,3 +413,9 @@ docs/reviews/*/06-answer-sample.csv
 projects/
 outputs
 exports/
+
+# Local runtime artifacts that show up after test or OKF runs (never source).
+:memory:.ses
+memory/okf/.compiled.json.lock
+# Written by scripts/security_audit.py --save and uploaded as a CI artifact; not source.
+data/security_report.json

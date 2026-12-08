@@ -207,13 +207,14 @@ def test_part13_evidence_integrity_checks():
         title="Truth of Observation",
         teacher_id="krishnaji",
         rights_status="licensed",
+        rights_basis_ref="fixture/rights/video-truth-of-observation",
         source_version="2",
         segments=[
             {
                 "original_text": "Suffering ends when you observe division without judgment.",
                 "start_time_ms": 42000,
                 "end_time_ms": 58000,
-                "speaker_verified": True,
+                "speaker_verified": False,
             }
         ],
     )
@@ -251,13 +252,14 @@ def test_part13_evidence_integrity_checks():
         title="Second Teaching",
         teacher_id="krishnaji",
         rights_status="licensed",
+        rights_basis_ref="fixture/rights/video-second-teaching",
         source_version="2",
         segments=[
             {
                 "original_text": "Awareness is clarity.",
                 "start_time_ms": 1000,
                 "end_time_ms": 9000,
-                "speaker_verified": True,
+                "speaker_verified": False,
             }
         ],
     )
@@ -421,10 +423,10 @@ def test_part13_editorial_end_to_end_workflow_and_gates():
         search_fn=lambda topic, t, limit: [ev1],
         evidence_resolver=lambda ids: {ev1.evidence_id: ev1} if ev1.evidence_id in ids else {},
         seeker_demand_fn=lambda: [{"topic": "inner peace", "query_count": 90, "abstain_rate": 0.5}],
-        ingestion_status_fn=lambda: {"books_indexed": False},
+        ingestion_status_fn=lambda: {"book_registration": "none", "book_projection": "unknown"},
     )
     opps = svc.discover_opportunities(limit=5)
-    assert opps and "books/websites not yet fully indexed" in opps[0].ingestion_completeness_note
+    assert opps and "No active licensed book evidence" in opps[0].ingestion_completeness_note
 
     proj = svc.create_project(
         title="Why Resistance Creates Suffering",
@@ -496,16 +498,17 @@ def test_part13_operational_ingestion_dlq_takedown_and_degradation():
         title="The Four Sacred Secrets",
         teacher_id="preethaji",
         rights_status="licensed",
+        rights_basis_ref="fixture/rights/synthetic-book",
         segments=[
             {
                 "original_text": "Awareness frees you from the warring self.",
                 "page_number": 12,
-                "speaker_verified": True,
+                "speaker_verified": False,
             },
             {
                 "original_text": "Awareness frees you from the warring self.",
                 "page_number": 13,
-                "speaker_verified": True,
+                "speaker_verified": False,
             },  # duplicate
             {
                 "original_text": "Audience question transcript leaked here.",

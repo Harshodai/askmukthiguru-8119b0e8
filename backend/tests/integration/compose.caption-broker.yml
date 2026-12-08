@@ -1,0 +1,158 @@
+# Real Redis/Celery transport for synthetic canonical video intake.
+# Requires compose.evidence.yml for tmpfs PostgreSQL/PostgREST and Qdrant.
+services:
+  caption-egress-gateway:
+    build:
+      context: ../../..
+      dockerfile: infrastructure/egress-gateway/Dockerfile.compose
+    environment:
+      EGRESS_BIND_ADDR: 172.29.97.2
+      EGRESS_PROFILE: untrusted_fetch
+    networks:
+      caption-gwnet: {ipv4_address: 172.29.97.2}
+      caption-edge: {}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://172.29.97.2:3128/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  redis-test:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    networks:
+      default:
+        aliases: [redis]
+
+  caption-broker-gateway:
+    image: nginx:alpine
+    volumes:
+      - ./editorial_media_gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/rest/v1/"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      editorial-integration-rest:
+        condition: service_started
+
+  caption-ingest-worker:
+    image: backend-backend:latest
+    healthcheck:
+      disable: true
+    entrypoint: [python, -m, tests.integration.celery_caption_fixture_worker]
+    working_dir: /workspace/backend
+    environment: &caption-broker-env
+      CELERY_BROKER_URL: redis://redis-test:6379/5
+      REDIS_URL: redis://redis-test:6379/15
+      SUPABASE_URL: http://caption-broker-gateway:8000
+      SUPABASE_KEY: disposable-caption-fixture-key
+      OPENROUTER_API_KEY: disposable-caption-fixture-key
+      QDRANT_URL: http://qdrant:6333
+      CANONICAL_EVIDENCE_TIMED_CAPTION_INTAKE_ENABLED: "true"
+      CANONICAL_EVIDENCE_COLLECTION: governed_evidence_real_broker
+      CANONICAL_EVIDENCE_MEMGRAPH_PROJECTION_ENABLED: "false"
+      CANONICAL_EVIDENCE_OKF_PROJECTION_ENABLED: "false"
+      DEFAULT_CORPUS_ID: real-broker-caption-fixture
+      DEFAULT_TENANT_ID: real-broker-caption-fixture
+      CAPTION_FIXTURE_RETRY_KEY: caption-broker-fixture:retry-count
+      IS_PRODUCTION: "false"
+      CAPTION_BROKER_INTEGRATION: "1"
+      EGRESS_ROLE: ingest_worker
+      EGRESS_GATEWAY_URL: http://caption-egress-gateway:3128
+      EGRESS_ATTESTATION_TTL_S: "0"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    networks: [default, caption-gwnet]
+    depends_on:
+      redis-test:
+        condition: service_healthy
+      caption-broker-gateway:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      caption-egress-gateway:
+        condition: service_healthy
+
+  caption-general-worker:
+    image: backend-backend:latest
+    entrypoint: [python, -m, tests.integration.celery_caption_fixture_worker]
+    working_dir: /workspace/backend
+    environment:
+      <<: *caption-broker-env
+      CAPTION_WORKER_QUEUE: ingestion
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      redis-test:
+        condition: service_healthy
+
+  caption-leak-canary:
+    image: python:3.12-slim
+    command: [python, -c, "import socket; s=socket.socket(); s.bind(('0.0.0.0',443)); s.listen(); exec('while True:\\n c,a=s.accept(); c.close()')"]
+    networks:
+      caption-leaknet: {ipv4_address: 1.1.1.1}
+
+  caption-leaky-worker:
+    image: backend-backend:latest
+    healthcheck: {disable: true}
+    entrypoint: [python, -m, tests.integration.celery_caption_fixture_worker]
+    working_dir: /workspace/backend
+    environment:
+      <<: *caption-broker-env
+      CAPTION_WORKER_QUEUE: caption_leak_test
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    networks: [default, caption-gwnet, caption-leaknet]
+    depends_on:
+      redis-test: {condition: service_healthy}
+      caption-egress-gateway: {condition: service_healthy}
+      caption-leak-canary: {condition: service_started}
+
+  caption-broker-tests:
+    image: backend-backend:latest
+    entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
+    command: [tests/integration/test_caption_batch_real_broker.py]
+    working_dir: /workspace/backend
+    environment:
+      <<: *caption-broker-env
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    read_only: true
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      caption-ingest-worker:
+        condition: service_started
+      caption-general-worker:
+        condition: service_started
+
+networks:
+  caption-gwnet:
+    internal: true
+    ipam: {config: [{subnet: 172.29.97.0/24}]}
+  # Isolated even from the internet: no external calls are required by this fixture.
+  caption-edge:
+    internal: true
+  caption-leaknet:
+    internal: true
+    ipam: {config: [{subnet: 1.1.1.0/24, gateway: 1.1.1.254}]}

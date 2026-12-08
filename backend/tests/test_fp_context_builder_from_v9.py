@@ -564,3 +564,25 @@ def test_parent_window_contains_every_child_even_when_the_last_span_ends_earlier
         for child in mine:
             assert parent["start_ms"] <= child["start_ms"]
             assert child["end_ms"] <= parent["end_ms"]
+
+
+def test_source_duration_is_carried_only_when_the_source_has_one(tmp_path):
+    """Row 26.4.7: duration_ms is the recording length, copied, never end-start."""
+    text = (
+        "When you observe the mind, the division between the observer and the observed dissolves."
+    )
+
+    def child(**overrides):
+        manifest, _, _ = build(
+            [_point(text, **overrides)],
+            transcripts_dir=_transcripts_dir(tmp_path),
+            corpus_version=DEFAULT_CORPUS_VERSION,
+            min_alignment=0.90,
+        )
+        return next(r for r in manifest if r["record_type"] == "retrieval_child")
+
+    assert child(duration_ms=600000)["duration_ms"] == 600000
+    assert child()["duration_ms"] is None  # absent stays absent
+    assert child(duration_ms=0)["duration_ms"] is None
+    assert child(duration_ms=30000)["duration_ms"] is None  # shorter than end_ms=59520
+    assert child(duration_ms="600000")["duration_ms"] is None

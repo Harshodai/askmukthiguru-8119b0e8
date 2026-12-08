@@ -39,7 +39,10 @@ _ITEM_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 def build_packet(evaluation: dict[str, Any], destination: Path) -> None:
     if not isinstance(evaluation, dict):
         raise ValueError("Evaluation export must be a JSON object")
-    if evaluation.get("mechanical_passed") is False:
+    if (
+        evaluation.get("mechanical_passed") is not True
+        or evaluation.get("mechanical_failures") != []
+    ):
         raise ValueError(
             "An evaluation with failed mechanical checks cannot produce a review packet"
         )
@@ -51,6 +54,7 @@ def build_packet(evaluation: dict[str, Any], destination: Path) -> None:
         or type(fingerprint.get("points")) is not int
         or fingerprint["points"] <= 0
         or not _SHA256.fullmatch(str(fingerprint.get("ids_sha256", "")))
+        or not _SHA256.fullmatch(str(fingerprint.get("points_sha256", "")))
     ):
         raise ValueError("A nonempty collection fingerprint is required")
     for key in ("dataset_sha256", "implementation_sha256"):
@@ -68,6 +72,59 @@ def build_packet(evaluation: dict[str, Any], destination: Path) -> None:
         if not isinstance(item_id, str) or not _ITEM_ID.fullmatch(item_id) or item_id in seen:
             raise ValueError("Candidate IDs must be unique, nonempty identifiers")
         seen.add(item_id)
+
+    if "graph_ablation" in evaluation:
+        ablation = evaluation["graph_ablation"]
+        if not isinstance(ablation, dict):
+            raise ValueError("Invalid ablation evidence")
+        reports = ablation.get("arm_reports")
+        comparisons = ablation.get("arm_comparisons")
+        arm_names = {"vector_only", "vector_graph", "vector_okf", "combined"}
+        if not isinstance(reports, dict) or set(reports) != arm_names:
+            raise ValueError("All four ablation arms are required")
+        if not isinstance(comparisons, dict) or set(comparisons) != arm_names - {"vector_only"}:
+            raise ValueError("All ablation comparisons are required")
+        replays = ablation.get("replay_status")
+        if (
+            not isinstance(replays, dict)
+            or set(replays) != arm_names
+            or any(
+                not isinstance(row, dict)
+                or row.get("stable") is not True
+                or row.get("unstable_item_ids") != []
+                for row in replays.values()
+            )
+        ):
+            raise ValueError("All ablation arm replays must be stable")
+        for arm in reports.values():
+            if (
+                not isinstance(arm, dict)
+                or arm.get("mechanical_passed") is not True
+                or arm.get("mechanical_failures") != []
+            ):
+                raise ValueError("Ablation arms must pass mechanical checks")
+            observations = arm.get("observations")
+            if (
+                not isinstance(observations, list)
+                or len(observations) != len(seen)
+                or any(not isinstance(item, dict) for item in observations)
+                or any(not isinstance(item.get("item_id"), str) for item in observations)
+                or {item["item_id"] for item in observations} != seen
+            ):
+                raise ValueError("Ablation arm observations are incomplete")
+        for comparison in comparisons.values():
+            if not isinstance(comparison, dict) or comparison.get("comparable_cases") != len(seen):
+                raise ValueError("Ablation comparison is incomplete")
+            pairs = comparison.get("per_item")
+            if (
+                not isinstance(pairs, list)
+                or len(pairs) != len(seen)
+                or any(not isinstance(pair, dict) for pair in pairs)
+                or any(not isinstance(pair.get("item_id"), str) for pair in pairs)
+                or {pair.get("item_id") for pair in pairs} != seen
+                or any(pair.get("comparison_status") != "comparable" for pair in pairs)
+            ):
+                raise ValueError("Ablation comparison is incomplete")
 
     frozen = {
         "corpus_fingerprint": fingerprint,
@@ -90,6 +147,9 @@ def build_packet(evaluation: dict[str, Any], destination: Path) -> None:
         "generated_at": datetime.now(UTC).isoformat(),
         "inputs_sha256": hashlib.sha256(inputs.encode("utf-8")).hexdigest(),
         "human_label_status_at_creation": "UNVERIFIED",
+        # Stamped so verify_promotion_packet can require the verdict (row 26.8.7);
+        # build_packet raised above unless it was true.
+        "mechanical_passed": True,
     }
     (destination / "PROVENANCE.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"

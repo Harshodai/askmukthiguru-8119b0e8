@@ -1,5 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
+import { useTranslation } from 'react-i18next';
 import { Flame, Award, Sprout, Shield, Compass, Heart, Lock } from 'lucide-react';
 import { Progress } from '@/components/ui/progress';
 
@@ -74,6 +75,7 @@ export const SACRED_MILESTONES: Omit<MilestoneBadge, 'unlocked'>[] = [
 export const StreakMilestoneCard: React.FC<StreakMilestoneCardProps> = ({
   currentStreak = 0,
 }) => {
+  const { t } = useTranslation();
   const milestones: MilestoneBadge[] = SACRED_MILESTONES.map((m) => ({
     ...m,
     unlocked: currentStreak >= m.requiredDays,
@@ -89,19 +91,22 @@ export const StreakMilestoneCard: React.FC<StreakMilestoneCardProps> = ({
   const unlockedCount = milestones.filter((m) => m.unlocked).length;
 
   return (
-    <div className="rounded-2xl border border-saffron-gold/30 bg-gradient-to-br from-card via-card to-saffron-gold/5 p-5 sm:p-6 shadow-xs space-y-4">
+    <div className="rounded-2xl border border-saffron-gold/30 bg-gradient-to-br from-card via-card to-saffron-gold/5 p-4 sm:p-6 shadow-xs space-y-4">
       {/* Header with Title and Integrated Next Milestone Progress */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-saffron-gold/15 border border-saffron-gold/30 flex items-center justify-center text-saffron-gold shrink-0">
               <Award className="w-4 h-4" aria-hidden="true" />
             </div>
-            <div>
-              <h4 className="text-sm font-semibold text-foreground tracking-tight flex items-center gap-2">
-                <span>Practice Milestones & Sacred Badges</span>
-                <span className="text-[11px] font-mono font-medium text-saffron-gold px-2 py-0.5 rounded-full bg-saffron-gold/10 border border-saffron-gold/20">
-                  {unlockedCount} / {milestones.length} Unlocked
+            <div className="min-w-0 flex-1">
+              <h4 className="text-sm font-semibold text-foreground tracking-tight flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="break-words">{t('profile.milestones.title', 'Practice Milestones & Sacred Badges')}</span>
+                <span className="text-[11px] font-mono font-medium text-saffron-gold px-2 py-0.5 rounded-full bg-saffron-gold/10 border border-saffron-gold/20 whitespace-nowrap">
+                  {t('profile.milestones.unlockedCount', '{{unlocked}} / {{total}} Unlocked', {
+                    unlocked: unlockedCount,
+                    total: milestones.length,
+                  })}
                 </span>
               </h4>
             </div>
@@ -109,12 +114,14 @@ export const StreakMilestoneCard: React.FC<StreakMilestoneCardProps> = ({
         </div>
 
         {/* Milestone Progress Mini-Bar */}
-        <div className="w-full sm:w-64 space-y-1.5 rounded-xl bg-background/60 border border-border/40 p-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-muted-foreground font-medium truncate">
-              {nextMilestone.unlocked ? 'All Milestones Reached' : `Next: ${nextMilestone.name}`}
+        <div className="w-full sm:w-64 space-y-1.5 rounded-xl bg-background/60 border border-border/40 p-2.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+            <span className="text-muted-foreground font-medium break-words min-w-0">
+              {nextMilestone.unlocked
+                ? t('profile.milestones.allReached', 'All Milestones Reached')
+                : t('profile.milestones.next', 'Next: {{name}}', { name: nextMilestone.name })}
             </span>
-            <span className="font-mono text-saffron-gold font-semibold shrink-0 ml-2">
+            <span className="font-mono text-saffron-gold font-semibold shrink-0 whitespace-nowrap">
               {currentStreak}/{nextMilestone.requiredDays}d
             </span>
           </div>
@@ -123,21 +130,21 @@ export const StreakMilestoneCard: React.FC<StreakMilestoneCardProps> = ({
       </div>
 
       {/* 6 Sacred Milestone Badges Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 sm:gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
         {milestones.map((m) => {
           const Icon = m.icon;
           return (
             <motion.div
               key={m.id}
               whileHover={{ y: -2, scale: 1.02 }}
-              className={`relative group rounded-2xl border p-3.5 flex flex-col items-center text-center space-y-2 transition-all ${
+              className={`relative group min-w-0 rounded-2xl border p-3 sm:p-3.5 flex flex-col items-center text-center space-y-2 transition-all ${
                 m.unlocked
                   ? 'bg-gradient-to-b from-saffron-gold/15 to-card border-saffron-gold/40 shadow-xs'
                   : 'bg-card/40 border-border/40 opacity-55'
               }`}
             >
               <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                   m.unlocked
                     ? 'bg-saffron-gold/20 text-saffron-gold shadow-[0_0_12px_rgba(234,179,8,0.3)]'
                     : 'bg-muted text-muted-foreground'
@@ -147,8 +154,8 @@ export const StreakMilestoneCard: React.FC<StreakMilestoneCardProps> = ({
               </div>
 
               <div className="space-y-0.5 min-w-0 w-full">
-                <p className="text-xs font-semibold font-sans text-foreground truncate">{m.name}</p>
-                <p className="text-[10px] font-mono text-saffron-gold/80 italic">{m.sanskritName}</p>
+                <p className="text-xs font-semibold font-sans text-foreground break-words leading-snug">{m.name}</p>
+                <p className="text-[10px] font-mono text-saffron-gold/80 italic break-words">{m.sanskritName}</p>
                 <p className="text-[10px] text-muted-foreground">{m.requiredDays} Days</p>
               </div>
             </motion.div>

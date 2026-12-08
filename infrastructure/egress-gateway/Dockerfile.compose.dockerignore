@@ -1,0 +1,11 @@
+*
+!backend/
+backend/*
+!backend/services/
+backend/services/*
+!backend/services/egress_policy.py
+!infrastructure/
+infrastructure/*
+!infrastructure/egress-gateway/
+infrastructure/egress-gateway/*
+!infrastructure/egress-gateway/gateway.py

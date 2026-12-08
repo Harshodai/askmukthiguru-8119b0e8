@@ -79,6 +79,39 @@ def _cid(citation: Any) -> str | None:
     return None
 
 
+def _span_versions(citations: list | None) -> list[dict[str, Any]]:
+    """Per-span release identity (version + content hash) so a replay can detect drift.
+
+    Ids alone cannot prove the same bytes were served later; the content hash and
+    source version can. Hashes and version labels only, never text.
+    """
+    out: list[dict[str, Any]] = []
+    for c in citations or []:
+        sid = _cid(c)
+        if not sid:
+            continue
+        get = c.get if isinstance(c, dict) else (lambda k, _c=c: getattr(_c, k, None))
+        out.append(
+            {
+                "span_id": sid,
+                "source_version": get("source_version"),
+                "content_hash": get("content_hash") or get("transcript_hash"),
+            }
+        )
+    return out
+
+
+def _config_fingerprint() -> str | None:
+    """Effective-flag fingerprint; total so telemetry can never break a turn."""
+    try:
+        from app.config import settings
+        from app.runtime_budget import runtime_config_fingerprint
+
+        return runtime_config_fingerprint(settings)
+    except Exception:  # noqa: BLE001 - telemetry must not raise
+        return None
+
+
 def build_answer_outcome(
     *,
     request_id: str | None,
@@ -95,8 +128,14 @@ def build_answer_outcome(
     stage_latencies_ms: dict[str, float] | None = None,
     llm_calls: list[dict[str, Any]] | None = None,
     trace: Any | None = None,
+    query_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Build the record. Takes no text or identity arguments by design.
+
+    ``query_fingerprint`` is a caller-computed keyed digest (``q_digest``), never raw
+    text. The HMAC key is random per process and never persisted, so the fingerprint
+    only matches records written by the same process (it cannot match across restarts,
+    replicas or a later replay run); that is the price of not being dictionary-reversible.
 
     ``trace`` (a ``TurnTrace``, only when LOG_TURN_TRACE_ENABLED) adds the additive
     ``turn``/``fp``/``summary`` blocks and per-call timing; without it the record is
@@ -149,6 +188,10 @@ def build_answer_outcome(
         "grounding_state": state,
         "citation_count": len(citations or []),
         "span_ids": ids,
+        # Replay (§26.3.9): which bytes, under which flags, for which question.
+        "span_versions": _span_versions(citations),
+        "config_fingerprint": _config_fingerprint(),
+        "query_fingerprint": query_fingerprint,
         "verification_method": ver.get("method"),
         "verification_passed": ver.get("passed"),
         "cache_hit": bool(cache_hit),

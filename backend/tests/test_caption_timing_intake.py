@@ -26,6 +26,8 @@ from services.evidence_governance import EvidenceGovernanceStore
 def test_source_loader_preserves_manual_caption_timing(monkeypatch):
     from ingest import youtube_loader
 
+    monkeypatch.setattr(youtube_loader, "_require_youtube_egress", lambda: None)
+
     track = Mock(language_code="en")
     track.fetch.return_value = [
         SimpleNamespace(start=0.172, duration=0.778, text="Attention begins."),
@@ -36,7 +38,9 @@ def test_source_loader_preserves_manual_caption_timing(monkeypatch):
     api = Mock()
     api.list.return_value = listing
     monkeypatch.setattr(youtube_loader, "_apply_proxy", lambda: None)
-    monkeypatch.setattr("youtube_transcript_api.YouTubeTranscriptApi", lambda: api)
+    # Since M2 the loader builds the client through the egress gateway builder, which
+    # refuses when no gateway is configured; stub the builder (unit test, not egress proof).
+    monkeypatch.setattr(youtube_loader, "_build_youtube_transcript_api", lambda *_a, **_k: api)
 
     language, actual = fetch_timed_youtube_captions("synthetic01", allow_auto=False)
 
@@ -46,6 +50,50 @@ def test_source_loader_preserves_manual_caption_timing(monkeypatch):
         {"start_time_ms": 1400, "end_time_ms": 2315, "text": "Observe directly."},
     ]
     listing.find_generated_transcript.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("snippet", "reason", "expected_start", "expected_end"),
+    [
+        (
+            SimpleNamespace(start=1.2345, duration=float("nan"), text="Valid words."),
+            "invalid_cue_timing",
+            1235,
+            None,
+        ),
+        (
+            SimpleNamespace(start=1.2345, duration=0.7655, text=None),
+            "invalid_cue_text",
+            1235,
+            2000,
+        ),
+    ],
+)
+def test_source_loader_rejections_keep_recoverable_rounded_coordinates(
+    monkeypatch, snippet, reason, expected_start, expected_end
+):
+    from ingest import youtube_loader
+
+    monkeypatch.setattr(youtube_loader, "_require_youtube_egress", lambda: None)
+
+    track = Mock(language_code="en")
+    track.fetch.return_value = [snippet]
+    listing = Mock()
+    listing.find_manually_created_transcript.return_value = track
+    api = Mock()
+    api.list.return_value = listing
+    monkeypatch.setattr(youtube_loader, "_apply_proxy", lambda: None)
+    # Since M2 the loader builds the client through the egress gateway builder, which
+    # refuses when no gateway is configured; stub the builder (unit test, not egress proof).
+    monkeypatch.setattr(youtube_loader, "_build_youtube_transcript_api", lambda *_a, **_k: api)
+
+    with pytest.raises(CaptionTimingIntakeError) as exc:
+        fetch_timed_youtube_captions("synthetic01", allow_auto=False)
+
+    assert exc.value.reasons == [reason]
+    assert exc.value.cue_index == 0
+    assert exc.value.cue_start_time_ms == expected_start
+    assert exc.value.cue_end_time_ms == expected_end
 
 
 def _span(
@@ -122,6 +170,228 @@ def test_parse_vtt_rejects_missing_timing_inverted_and_empty_text() -> None:
 
     with pytest.raises(CaptionTimingIntakeError, match="empty caption text"):
         parse_timed_cues_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v preethaji></v>\n")
+
+
+@pytest.mark.asyncio
+async def test_live_timed_intake_persists_rejection_coordinates_and_reason(monkeypatch) -> None:
+    from app import telemetry_db
+    from ingest import youtube_loader
+    from ingest.pipeline import IngestionPipeline
+
+    client = Mock()
+    monkeypatch.setattr(telemetry_db, "_get_client", lambda: client)
+
+    def reject_caption_fetch(*_args, **_kwargs):
+        raise CaptionTimingIntakeError(
+            "Caption cue overlaps its predecessor",
+            reasons=["overlapping_or_out_of_order_cue"],
+            cue_index=3,
+            cue_start_time_ms=900,
+            cue_end_time_ms=2315,
+        )
+
+    monkeypatch.setattr(youtube_loader, "fetch_timed_youtube_captions", reject_caption_fetch)
+    pipeline = object.__new__(IngestionPipeline)
+    pipeline._corpus_id = "fixture-corpus"
+
+    result = await pipeline._ingest_timed_youtube(
+        "synthetic01", "fixture-tenant", [], None, allow_auto=False
+    )
+
+    assert result["status"] == "rejected"
+    client.table.assert_called_once_with("corpus_gate_rejections")
+    row = client.table.return_value.insert.call_args.args[0]
+    assert row == {
+        "source_url": "https://www.youtube.com/watch?v=synthetic01",
+        "chunk_index": 3,
+        "gate_layer": "quality_gate_tier_1",
+        "gate_verdict": "rejected",
+        "reason": "timed_caption_intake:overlapping_or_out_of_order_cue",
+        "gate_reason": "timed_caption_intake:overlapping_or_out_of_order_cue",
+        "source_start_time_ms": 900,
+        "source_end_time_ms": 2315,
+    }
+    client.table.return_value.insert.return_value.execute.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_timed_intake_does_not_return_rejection_when_ledger_write_fails(monkeypatch) -> None:
+    from app import telemetry_db
+    from ingest import youtube_loader
+    from ingest.pipeline import IngestionPipeline
+    from ingest.quality_gate import RejectionLedgerPersistenceError
+
+    client = Mock()
+    client.table.return_value.insert.return_value.execute.side_effect = OSError("fixture offline")
+    monkeypatch.setattr(telemetry_db, "_get_client", lambda: client)
+
+    def reject_caption_fetch(*_args, **_kwargs):
+        raise CaptionTimingIntakeError(
+            "Caption track has no usable cues", reasons=["missing_timed_source_captions"]
+        )
+
+    monkeypatch.setattr(youtube_loader, "fetch_timed_youtube_captions", reject_caption_fetch)
+    pipeline = object.__new__(IngestionPipeline)
+    pipeline._corpus_id = "fixture-corpus"
+
+    with pytest.raises(RejectionLedgerPersistenceError, match="could not persist"):
+        await pipeline._ingest_timed_youtube(
+            "synthetic02", "fixture-tenant", [], None, allow_auto=False
+        )
+
+
+@pytest.mark.asyncio
+async def test_missing_tenant_is_recorded_before_intake_aborts(monkeypatch) -> None:
+    from app import telemetry_db
+    from app.config import settings
+    from ingest.pipeline import IngestionPipeline, SafeIngestionAbort
+
+    client = Mock()
+    monkeypatch.setattr(telemetry_db, "_get_client", lambda: client)
+    monkeypatch.setattr(settings, "canonical_evidence_timed_caption_intake_enabled", True)
+    pipeline = object.__new__(IngestionPipeline)
+    pipeline._corpus_id = "fixture-corpus"
+
+    with pytest.raises(SafeIngestionAbort, match="explicit tenant"):
+        await pipeline._ingest_url_impl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    row = client.table.return_value.insert.call_args.args[0]
+    assert row == {
+        "source_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "chunk_index": None,
+        "gate_layer": "quality_gate_tier_1",
+        "gate_verdict": "rejected",
+        "reason": "missing_explicit_tenant",
+        "gate_reason": "missing_explicit_tenant",
+    }
+
+
+@pytest.mark.asyncio
+async def test_missing_tenant_ledger_failure_cannot_become_policy_success(monkeypatch) -> None:
+    from app import telemetry_db
+    from app.config import settings
+    from ingest.pipeline import IngestionPipeline
+    from ingest.quality_gate import RejectionLedgerPersistenceError
+
+    client = Mock()
+    client.table.return_value.insert.return_value.execute.side_effect = OSError("fixture offline")
+    monkeypatch.setattr(telemetry_db, "_get_client", lambda: client)
+    monkeypatch.setattr(settings, "canonical_evidence_timed_caption_intake_enabled", True)
+    pipeline = object.__new__(IngestionPipeline)
+    pipeline._corpus_id = "fixture-corpus"
+
+    with pytest.raises(RejectionLedgerPersistenceError, match="could not persist"):
+        await pipeline._ingest_url_impl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+
+@pytest.mark.asyncio
+async def test_ordinary_web_ingest_persists_quality_rejection(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from app import telemetry_db
+    from ingest import web_scraper
+    from ingest.pipeline import IngestionPipeline
+    from ingest.quality_gate import QualityResult
+
+    client = Mock()
+    monkeypatch.setattr(telemetry_db, "_get_client", lambda: client)
+
+    async def scraped_article(*_args, **_kwargs):
+        return "Synthetic article content rejected by the quality gate."
+
+    monkeypatch.setattr(web_scraper, "scrape_and_clean_web_article", scraped_article)
+    pipeline = object.__new__(IngestionPipeline)
+    pipeline._corpus_id = "fixture-corpus"
+    pipeline._auditor = SimpleNamespace(
+        run=AsyncMock(
+            return_value=QualityResult(
+                passed=False,
+                score=12,
+                tier_reached=2,
+                reasons=["QUALITY_UNKNOWN: provider echoed source excerpt: private quote text"],
+            )
+        )
+    )
+
+    result = await pipeline._ingest_url_impl("https://example.invalid/rejected-article")
+
+    assert result["status"] == "rejected"
+    row = client.table.return_value.insert.call_args.args[0]
+    assert row == {
+        "source_url": "https://example.invalid/rejected-article",
+        "chunk_index": None,
+        "gate_layer": "quality_gate_tier_2",
+        "gate_verdict": "rejected",
+        "reason": "source_quality_rejected",
+        "gate_reason": "source_quality_rejected",
+    }
+    assert "matched_span" not in row
+
+
+@pytest.mark.asyncio
+async def test_ordinary_web_ingest_ledger_failure_returns_error_not_rejection_or_success(
+    monkeypatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app import telemetry_db
+    from ingest import web_scraper
+    from ingest.pipeline import IngestionPipeline
+    from ingest.quality_gate import QualityResult
+
+    client = Mock()
+    client.table.return_value.insert.return_value.execute.side_effect = OSError("fixture offline")
+    monkeypatch.setattr(telemetry_db, "_get_client", lambda: client)
+    record_run = AsyncMock()
+    monkeypatch.setattr(telemetry_db, "log_ingestion_run", record_run)
+
+    async def scraped_article(*_args, **_kwargs):
+        return "Synthetic article content rejected by the quality gate."
+
+    monkeypatch.setattr(web_scraper, "scrape_and_clean_web_article", scraped_article)
+    pipeline = object.__new__(IngestionPipeline)
+    pipeline._corpus_id = "fixture-corpus"
+    pipeline._auditor = SimpleNamespace(
+        run=AsyncMock(
+            return_value=QualityResult(
+                passed=False,
+                score=12,
+                tier_reached=2,
+                reasons=["high_repetition_ratio"],
+            )
+        )
+    )
+
+    result = await pipeline.ingest_url("https://example.invalid/rejected-article")
+
+    assert result["status"] == "error"
+    assert result.get("status") not in ("success", "partial", "rejected")
+    assert "could not persist" in result["message"]
+    record_run.assert_awaited_once()
+    assert record_run.await_args.args[0]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_rejected_quality_result_without_source_identity_fails_closed() -> None:
+    from unittest.mock import AsyncMock
+
+    from ingest.pipeline import IngestionPipeline
+    from ingest.quality_gate import QualityResult, RejectionLedgerPersistenceError
+
+    pipeline = object.__new__(IngestionPipeline)
+    pipeline._auditor = SimpleNamespace(
+        run=AsyncMock(
+            return_value=QualityResult(
+                passed=False,
+                score=10,
+                tier_reached=1,
+                reasons=["missing_source_identity"],
+            )
+        )
+    )
+
+    with pytest.raises(RejectionLedgerPersistenceError, match="source identity"):
+        await pipeline._audit_source_quality("synthetic rejected content", "  ")
 
 
 def test_attach_grounded_cues_rejects_inconsistent_and_never_invents() -> None:
@@ -223,12 +493,15 @@ async def test_partial_playlist_and_missing_tenant_raw_text_never_report_success
 ) -> None:
     from unittest.mock import AsyncMock
 
+    from app import telemetry_db
     from app.config import settings
     from ingest import pipeline as pipeline_mod
     from ingest.pipeline import IngestionPipeline, SafeIngestionAbort
 
     monkeypatch.setattr(settings, "canonical_evidence_timed_caption_intake_enabled", True)
     monkeypatch.setattr(settings, "canonical_evidence_document_intake_enabled", True)
+    rejection_client = Mock()
+    monkeypatch.setattr(telemetry_db, "_get_client", lambda: rejection_client)
     pipeline = object.__new__(IngestionPipeline)
     pipeline._corpus_id = "test-corpus"
 
@@ -254,6 +527,9 @@ async def test_partial_playlist_and_missing_tenant_raw_text_never_report_success
     assert partial["status"] == "partial"
     assert partial["processed"] == 1
     assert partial["failed"] == 1
+    rejected_row = rejection_client.table.return_value.insert.call_args.args[0]
+    assert rejected_row["source_url"] == "https://example.invalid/not-a-youtube-video"
+    assert rejected_row["reason"] == "invalid_source_video_identifier"
 
     with pytest.raises(SafeIngestionAbort, match="explicit tenant"):
         await pipeline.ingest_raw_text(

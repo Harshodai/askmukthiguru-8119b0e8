@@ -580,6 +580,9 @@ class SavedAnswer(BaseModel):
     notes: Optional[str] = None
     created_at: str
     citations: list[dict] = Field(default_factory=list)
+    # True when a cited source was withdrawn (or could not be verified): the
+    # quote text is blanked but the saved item stays visible.
+    withdrawn: bool = False
 
 
 def _default_saved_answers_path() -> str:
@@ -612,6 +615,29 @@ def _read_saved_answers(user_id: str, collection: Optional[str] = None) -> list[
     except OSError as exc:
         logging.getLogger(__name__).warning("Failed to read saved answers: %s", exc)
     return records
+
+
+async def _fence_saved_answer(record: dict) -> dict:
+    """Read-time withdrawal fence (row 26.1.7); guard error fails closed.
+
+    Saved citations are client-supplied snapshots taken before any takedown,
+    so they are re-checked on every read with the shared chat guard.
+    """
+    citations = record.get("citations") or []
+    if not citations:
+        return record
+    from services.chat_evidence import citations_current
+
+    try:
+        ok = await citations_current(list(citations), verbatim=False)
+    # why: the guard fails closed by raising RuntimeError (registry/governance outage),
+    # TimeoutError, ValueError or TypeError; narrowed from a broad catch for the exception
+    # ratchet (ceiling 759). Any of these means: serve nothing.
+    except (RuntimeError, TimeoutError, ValueError, TypeError):
+        ok = False
+    if ok:
+        return record
+    return {**record, "answer_text": "", "citations": [], "withdrawn": True}
 
 
 @router.post("/saved-answers", response_model=SavedAnswer, status_code=201)
@@ -652,7 +678,7 @@ async def get_saved_answers(
     """List saved answers for the current user, optionally filtered by collection."""
     user_id = (user or {}).get("id") or "anonymous"
     records = await asyncio.to_thread(_read_saved_answers, user_id, collection)
-    return [SavedAnswer(**r) for r in records]
+    return [SavedAnswer(**await _fence_saved_answer(r)) for r in records]
 
 
 @router.delete("/saved-answers/{save_id}", status_code=200)

@@ -131,6 +131,9 @@
     "first_person_v10": {
       "schema": "fp-context-v1",
       "role": "context",
+      "tenant_id": "oneness",
+      "corpus_id": "askmukthiguru",
+      "frozen_legacy_pnk_only": true,
       "corpus_version": "fp-context-transcript-v1",
       "embedding_model": "BAAI/bge-m3",
       "embedding_dimension": 1024,
@@ -194,6 +197,10 @@
     "first_person_v13_shadow": {
       "schema": "fp-context-v1",
       "role": "context",
+      "tenant_id": "oneness",
+      "corpus_id": "askmukthiguru",
+      "frozen_legacy_pnk_only": true,
+      "collection_digest": "24d38e169a02230a8dd3b81de7d82ce121f185c1b39e095b62e8a5e240a26e56",
       "corpus_version": "fp-context-transcript-v1",
       "embedding_model": "BAAI/bge-m3",
       "embedding_dimension": 1024,

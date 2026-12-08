@@ -150,7 +150,7 @@ export const MessageList = React.memo(({
         <React.Fragment key={group.label}>
           {/* Date separator: a quiet centred label. Not sticky, so it never covers a bubble. */}
           <div className="flex justify-center pt-2">
-            <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 select-none">
+            <span className="text-[11px] font-medium tracking-wide text-muted-foreground select-none">
               {group.label}
             </span>
           </div>

@@ -100,6 +100,9 @@ COPY --chown=appuser:appuser audits/evidence/public_release_phase4_rights_manife
 # serves the in-code fallback list instead of the reviewed one.
 COPY --chown=appuser:appuser config/helplines.yaml /config/helplines.yaml
 
+# Canonical ontology approvals are read from the same packet as the checkout.
+COPY --chown=appuser:appuser docs/reviews/2026-11-29-multilingual-ontology-aliases.csv /docs/reviews/2026-11-29-multilingual-ontology-aliases.csv
+
 # Create runtime directories with non-root ownership
 RUN mkdir -p /app/data /app/logs && chown -R appuser:appuser /app/data /app/logs /app/.cache && \
     find /app -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true && \

@@ -226,6 +226,13 @@ try:
 except Exception:
     settings = None
 
+from services.ontology_exporter import (
+    _edge_scope_predicate,
+    _is_governed_or_enforced,  # noqa: F401  re-exported: rag/nodes/tools.py imports it from here
+    _node_scope_predicate,
+    _resolve_graph_scope,
+)
+
 
 async def expand_query_via_kg(
     query: str,
@@ -235,6 +242,8 @@ async def expand_query_via_kg(
     max_entities: int | None = None,
     timeout: float | None = None,
     allow_dynamic_concepts: bool = True,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> list[str]:
     """Execute Neo4j graph ontology expansion bounded by hops, entity limit, and timeout.
 
@@ -255,6 +264,14 @@ async def expand_query_via_kg(
     """
     if not query or neo4j_driver is None:
         return []
+
+    resolved = _resolve_graph_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+    if resolved is None:
+        logger.debug(
+            "[KGExpansion] Missing explicit (tenant_id, corpus_id) scope in governed mode; failing closed"
+        )
+        return []
+    active_tenant_id, active_corpus_id, allow_legacy_null = resolved
 
     default_hops = getattr(settings, "kg_max_hops", 2) if settings else 2
     default_entities = getattr(settings, "kg_max_entities", 20) if settings else 20
@@ -285,16 +302,27 @@ async def expand_query_via_kg(
     limit_val = max_entities if max_entities is not None else default_entities
     limit_clamped = min(max(1, int(limit_val)), 20)
 
-    from services.tenant_context import TenantContext
-
-    active_tenant_id = TenantContext.get() or (
-        settings.default_tenant_id if settings else "oneness"
+    has_corpus = active_corpus_id is not None
+    seed_pred = _node_scope_predicate(
+        "n", has_corpus=has_corpus, allow_legacy_null=allow_legacy_null
+    )
+    edge_pred = _edge_scope_predicate(
+        "r", has_corpus=has_corpus, allow_legacy_null=allow_legacy_null
+    )
+    neighbor_pred = _node_scope_predicate(
+        "neighbor", has_corpus=has_corpus, allow_legacy_null=allow_legacy_null
+    )
+    path_nodes_pred = _node_scope_predicate(
+        "node", has_corpus=has_corpus, allow_legacy_null=allow_legacy_null
+    )
+    path_edges_pred = _edge_scope_predicate(
+        "rel", has_corpus=has_corpus, allow_legacy_null=allow_legacy_null
     )
 
     cypher = (
         (
             "MATCH (n {entity_id: $concept})-[r]-(neighbor) "
-            "WHERE (r.tenant_id = $tenant_id OR r.tenant_id IS NULL) "
+            f"WHERE {seed_pred} AND {edge_pred} AND {neighbor_pred} "
             "AND neighbor.entity_id IS NOT NULL AND neighbor.entity_id <> $concept "
             "RETURN DISTINCT neighbor.entity_id AS neighbor "
             "LIMIT $limit"
@@ -302,7 +330,8 @@ async def expand_query_via_kg(
         if hops_clamped == 1
         else (
             f"MATCH path = (n {{entity_id: $concept}})-[*1..{hops_clamped}]-(neighbor) "
-            "WHERE ALL(rel IN relationships(path) WHERE rel.tenant_id = $tenant_id OR rel.tenant_id IS NULL) "
+            f"WHERE ALL(node IN nodes(path) WHERE {path_nodes_pred}) "
+            f"AND ALL(rel IN relationships(path) WHERE {path_edges_pred}) "
             "AND neighbor.entity_id IS NOT NULL AND neighbor.entity_id <> $concept "
             "RETURN DISTINCT neighbor.entity_id AS neighbor "
             "LIMIT $limit"
@@ -320,6 +349,7 @@ async def expand_query_via_kg(
                         concept=concept,
                         limit=limit_clamped,
                         tenant_id=active_tenant_id,
+                        **({"corpus_id": active_corpus_id} if active_corpus_id else {}),
                     )
                     for rec in result:
                         neighbor = rec.get("neighbor")
@@ -350,6 +380,8 @@ async def expand_query_with_ontology(
     neo4j_driver: Any,
     *,
     max_neighbors: int = 10,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> list[str]:
     """Return ontology-neighbor terms to broaden the query (backward compatible)."""
     return await expand_query_via_kg(
@@ -357,6 +389,8 @@ async def expand_query_with_ontology(
         neo4j_driver,
         max_hops=1,
         max_entities=max_neighbors,
+        tenant_id=tenant_id,
+        corpus_id=corpus_id,
     )
 
 
@@ -379,20 +413,43 @@ def fetch_doctrine_subgraph(
     concepts: list[str],
     neo4j_driver: Any,
     limit: int = 10,
+    *,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> str:
     """Retrieve doctrine context from Memgraph for concepts and format as concise text."""
     if not concepts or neo4j_driver is None:
         return ""
+    resolved = _resolve_graph_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+    if resolved is None:
+        logger.debug(
+            "[kg_expansion] fetch_doctrine_subgraph missing explicit scope; failing closed"
+        )
+        return ""
+    active_tenant_id, active_corpus_id, allow_legacy_null = resolved
+    default_corpus = (
+        getattr(settings, "default_corpus_id", "askmukthiguru") if settings else "askmukthiguru"
+    ) or "askmukthiguru"
+    eff_corpus = active_corpus_id or default_corpus.strip()
+    c_pred = _node_scope_predicate("c", has_corpus=True, allow_legacy_null=allow_legacy_null)
+    r_pred = _edge_scope_predicate("r", has_corpus=True, allow_legacy_null=allow_legacy_null)
+    m_pred = _node_scope_predicate("m", has_corpus=True, allow_legacy_null=allow_legacy_null)
     try:
         query = (
-            "MATCH (c) WHERE (c.entity_id IN $concepts OR c.name IN $concepts) "
-            "OPTIONAL MATCH (c)-[r]-(m) "
+            f"MATCH (c) WHERE (c.entity_id IN $concepts OR c.name IN $concepts) AND {c_pred} "
+            f"OPTIONAL MATCH (c)-[r]-(m) WHERE {r_pred} AND {m_pred} "
             "RETURN coalesce(c.name, c.entity_id) AS concept, c.description AS description, "
             "type(r) AS rel, coalesce(m.name, m.entity_id) AS related "
             "LIMIT $limit"
         )
         with neo4j_driver.session() as session:
-            records = session.run(query, concepts=concepts, limit=limit).data()
+            records = session.run(
+                query,
+                concepts=concepts,
+                limit=limit,
+                tenant_id=active_tenant_id,
+                corpus_id=eff_corpus,
+            ).data()
         if not records:
             return ""
         doctrine_lines = []

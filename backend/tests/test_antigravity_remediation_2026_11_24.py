@@ -167,7 +167,7 @@ class TestCsrfSessionBinding(unittest.TestCase):
                 "validate_csrf_token",
             ):
                 mod_ast = ast.Module(body=[node], type_ignores=[])
-                exec(compile(mod_ast, "security_utils.py", "exec"), ns)
+                exec(compile(mod_ast, "security_utils.py", "exec"), ns)  # nosec B102 -- isolated AST load of repo source
         return ns["generate_csrf_token"], ns["validate_csrf_token"]
 
     def test_csrf_rejects_cross_user_token(self):
@@ -235,6 +235,8 @@ class TestMemgraphSyncDriverExpansion(unittest.TestCase):
         try:
             out = expand_teaching_units(
                 ["span-seed-1"],
+                tenant_id="tenant-a",
+                corpus_id="corpus-a",
                 max_hops=1,
                 max_nodes=5,
                 timeout_s=2.0,

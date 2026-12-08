@@ -102,7 +102,12 @@ async def test_breath_teaching_uses_verified_clip_and_never_generates_fallback(m
     with pytest.raises(HTTPException) as exc:
         await handler(request, "serene_mind", {"id": "user-1"}, container)
     assert exc.value.status_code == 503
-    resolve.assert_awaited_once_with(["withdrawn-passage"])
+    resolve.assert_awaited_once_with(
+        ["withdrawn-passage"],
+        tenant_id=settings.default_tenant_id,
+        corpus_id=settings.default_corpus_id,
+        require_explicit_scope=True,
+    )
 
 
 @pytest.mark.asyncio
@@ -152,7 +157,7 @@ async def test_concept_graph_does_not_return_mock_nodes_when_unconfigured(monkey
     with pytest.raises(HTTPException) as exc:
         await chat_api.get_concept_graph(
             container=SimpleNamespace(),
-            user={"id": "admin-1", "is_superuser": True},
+            user={"id": "admin-1", "is_superuser": True, "aal": "aal2"},
         )
     assert exc.value.status_code == 503
 
@@ -165,6 +170,124 @@ async def test_concept_graph_returns_unavailable_when_driver_is_down(monkeypatch
     with pytest.raises(HTTPException) as exc:
         await chat_api.get_concept_graph(
             container=SimpleNamespace(neo4j_driver=None),
-            user={"id": "admin-1", "is_superuser": True},
+            user={"id": "admin-1", "is_superuser": True, "aal": "aal2"},
         )
     assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_breath_teaching_withdrawal_during_output_rail_returns_503_with_zero_quote(
+    monkeypatch,
+):
+    """Astra #4: withdrawing evidence during awaited _output_rail_passes must fail closed (503)."""
+    from app.api import chat as chat_api
+    from app.api import first_person as first_person_api
+    from domain.evidence_contract import EvidenceCandidate
+
+    monkeypatch.setattr(settings, "first_person_route_enabled", True)
+    monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
+    monkeypatch.setattr(settings, "first_person_collection", "first_person_test")
+    monkeypatch.setattr(settings, "multitenancy_guard_mode", "enforce")
+
+    quote = "Rest in silent awareness and let the breath return naturally."
+    cit = _citation(
+        quote,
+        evidence_id="ev-breath-race",
+        source_id="src-breath-race",
+        tenant_id="tenant-breath",
+        corpus_id="corpus-breath",
+        speaker_verified=True,
+        speaker="Sri Krishnaji",
+        teacher_id="krishnaji",
+        source_version="1",
+        source_url="https://www.youtube.com/watch?v=video123",
+    )
+    active = {
+        "ev-breath-race": EvidenceCandidate(
+            evidence_id="ev-breath-race",
+            source_id="src-breath-race",
+            source_type="video",
+            source_url="https://www.youtube.com/watch?v=video123",
+            teacher_id="krishnaji",
+            speaker_verified=True,
+            text=quote,
+            start_time=12.0,
+            end_time=26.0,
+            retrieval_source="canonical_registry",
+            source_version="1",
+            verification_status="human_verified",
+            rights_status="licensed",
+            content_hash=cit["transcript_hash"],
+            provenance={"tenant_id": "tenant-breath", "corpus_id": "corpus-breath"},
+        )
+    }
+    seen_scopes: list[tuple[str | None, str | None]] = []
+
+    async def _resolve(ids, *, tenant_id=None, corpus_id=None, require_explicit_scope=False):
+        seen_scopes.append((tenant_id, corpus_id))
+        assert require_explicit_scope is True
+        return {eid: active[eid] for eid in ids if eid in active}
+
+    monkeypatch.setattr("services.chat_evidence.resolve_active_candidates", _resolve)
+
+    pipeline = MagicMock()
+    pipeline.execute.return_value = SimpleNamespace(
+        status="success",
+        is_direct_answer=True,
+        citations=[cit],
+        latency_ms=3.0,
+    )
+    monkeypatch.setattr(first_person_api, "_pipeline", lambda *args, **kwargs: pipeline)
+    monkeypatch.setattr(first_person_api, "_english_query", AsyncMock(side_effect=lambda q, c: q))
+
+    async def _withdraw_during_rail(_container, _teaching):
+        active.clear()
+        return True
+
+    monkeypatch.setattr(first_person_api, "_output_rail_passes", _withdraw_during_rail)
+    container = SimpleNamespace(
+        embedding=SimpleNamespace(
+            encode_single_full_async=AsyncMock(return_value={"dense": [0.1, 0.2], "sparse": {}})
+        ),
+        serene_mind=None,
+        openrouter=None,
+        nim=None,
+        ollama=None,
+    )
+    handler = getattr(chat_api.get_breath_teaching, "__wrapped__", chat_api.get_breath_teaching)
+    user = {"id": "user-race", "tenant_id": "tenant-breath", "corpus_id": "corpus-breath"}
+
+    with pytest.raises(HTTPException) as exc:
+        await handler(MagicMock(), "serene_mind", user, container)
+
+    assert exc.value.status_code == 503
+    assert quote not in str(exc.value.detail)
+    assert seen_scopes == [
+        ("tenant-breath", "corpus-breath"),
+        ("tenant-breath", "corpus-breath"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_breath_teaching_enforce_mode_rejects_missing_scope(monkeypatch):
+    from app.api import chat as chat_api
+    from app.api import first_person as first_person_api
+
+    monkeypatch.setattr(settings, "first_person_route_enabled", True)
+    monkeypatch.setattr(settings, "first_person_mode", "retrieval_only")
+    monkeypatch.setattr(settings, "multitenancy_guard_mode", "enforce")
+    monkeypatch.setattr(first_person_api, "_pipeline", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(first_person_api, "_english_query", AsyncMock(side_effect=lambda q, c: q))
+    monkeypatch.setattr(
+        "services.first_person_llm_provider.resolve_first_person_llm", lambda _c: object()
+    )
+    container = SimpleNamespace(
+        embedding=SimpleNamespace(
+            encode_single_full_async=AsyncMock(return_value={"dense": [0.1], "sparse": {}})
+        )
+    )
+    handler = getattr(chat_api.get_breath_teaching, "__wrapped__", chat_api.get_breath_teaching)
+
+    with pytest.raises(HTTPException) as exc:
+        await handler(MagicMock(), "serene_mind", {"id": "u-no-scope"}, container)
+    assert exc.value.status_code == 403

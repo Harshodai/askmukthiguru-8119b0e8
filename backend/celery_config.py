@@ -156,14 +156,38 @@ task_queues = (
     Queue("okf", Exchange("ingestion"), routing_key="okf"),
     Queue("memory", Exchange("memory"), routing_key="memory"),
     Queue("editorial", Exchange("editorial"), routing_key="editorial"),
+    # Untrusted-fetch role (OPEN-ENG-37): the only queue whose tasks may touch yt-dlp, caption or
+    # page fetches. Only a worker on the isolated network (gateway-only egress) consumes it.
+    Queue("ingest_untrusted", Exchange("ingest_untrusted"), routing_key="ingest_untrusted"),
 )
 
 celery_app.conf.task_queues = task_queues
 
+# Connect trace-context/correlation-id propagation (26.9.3). Imported here, not in a task
+# module, so the API and beat processes (which only publish) get the publish-side hook too.
+from celery.signals import worker_process_init  # noqa: E402
+
+import app.workflow_telemetry  # noqa: E402,F401
+from app.observability import init_worker_observability  # noqa: E402
+
+# Install the TracerProvider in each worker child (26.9.3). Without it workflow_telemetry's
+# spans are no-ops in a deployed worker; the helper reuses the API's config path and never raises.
+worker_process_init.connect(init_worker_observability, weak=False)
+
 celery_app.conf.task_routes = {
-    "tasks.ingest_tasks.orchestrate_ingestion": {"queue": "ingestion"},
+    "tasks.ingest_tasks.orchestrate_ingestion": {"queue": "ingest_untrusted"},
     "tasks.ingest_tasks.ingest_document_task": {"queue": "ingestion"},
-    "tasks.ingest_tasks.ingest_playlist": {"queue": "ingestion"},
+    "tasks.ingest_tasks.ingest_book_task": {"queue": "ingestion"},
+    "tasks.ingest_tasks.post_ingestion_maintenance": {"queue": "ingestion"},
+    # Both fetch attacker-influenceable content (yt-dlp download + ffmpeg/Whisper on the media;
+    # httpx page fetch + HTML parse), so they belong with the other untrusted-fetch tasks. Left
+    # unrouted they landed on the default `celery` queue, which the general worker drains with
+    # full egress and secrets. tests/test_worker_queue_config.py pins this list.
+    "tasks.ingest_tasks.ingest_first_person_video_task": {"queue": "ingest_untrusted"},
+    "tasks.web_ingest_tasks.ingest_url_task": {"queue": "ingest_untrusted"},
+    "tasks.ingest_tasks.ingest_playlist": {"queue": "ingest_untrusted"},
+    "tasks.contextual_reingest_task.contextual_reingest": {"queue": "ingest_untrusted"},
+    "tasks.contextual_reingest_task.contextual_reingest_dry_run": {"queue": "ingest_untrusted"},
     "tasks.ingest_tasks.playlist_complete": {"queue": "ingestion"},
     "tasks.ingest_tasks.sweep_stale_ingest_jobs": {"queue": "ingestion"},
     "tasks.okf_compile_tasks.compile_okf_index": {"queue": "okf"},

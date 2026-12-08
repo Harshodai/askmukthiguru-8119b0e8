@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container_async
+from app.sanitization import sanitize_log_input
 from services.auth_service import get_optional_user, require_scoped_identity, resolve_anon_identity
 from services.tenant_context import get_tenant_id_from_user
 
@@ -70,7 +71,7 @@ def _log_result_fetched(job_id: str, job: dict) -> None:
         created_at = job.get("created_at")
         logger.info(
             "JOB_RESULT_FETCHED job_id=%s fetch_lag_ms=%d since_created_ms=%d",
-            job_id,
+            sanitize_log_input(job_id),
             round(max(0.0, now - float(completed_at)) * 1000) if completed_at else -1,
             round(max(0.0, now - float(created_at)) * 1000) if created_at else -1,
         )

@@ -1,7 +1,7 @@
 """Canonical first-person context contract (fp-context-v1).
 
 This module is the single source of truth for the parent/child context schema
-described in ``FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md``.
+described in ``docs/plans/FIRST_PERSON_CONTEXT_HARNESS_AND_TAGGING_PLAN_2026-10-20.md``.
 It is deliberately free of Qdrant, LLM, Redis, and FastAPI imports: enums,
 frozen models, deterministic identifiers, and pure conversion helpers only.
 The Qdrant adapter and the harness depend on this module, never the reverse.
@@ -256,6 +256,13 @@ class SourceSpan(BaseModel):
     source_asset_id: str = Field(min_length=1)
     evidence_id: str | None = None
     source_version: str | None = None
+    # Canonical scope (ADR G8). None keeps every historical payload loadable; the
+    # rule that a span on a non-frozen collection MUST carry all three, and that a
+    # scoped span is served only inside its own scope, is enforced by
+    # services.first_person_scope at write and read time, not by this model.
+    source_id: str | None = None
+    tenant_id: str | None = None
+    corpus_id: str | None = None
     source_span_id: str = Field(min_length=1)
     parent_unit_id: str = Field(min_length=1)
     turn_id: str = Field(min_length=1)
@@ -452,6 +459,10 @@ class SourceSpan(BaseModel):
         payload = self.model_dump(mode="json")
         if self.ingest_namespace is None:
             payload.pop("ingest_namespace", None)
+        # Unscoped legacy spans keep byte-identical payloads (no new null keys).
+        for key in ("source_id", "tenant_id", "corpus_id"):
+            if payload.get(key) is None:
+                payload.pop(key, None)
         payload["record_type"] = "retrieval_child"
         if self.schema_version == SCHEMA_VERSION_V2:
             if not payload.get("span_text_sha256") and self.source_text_hash:

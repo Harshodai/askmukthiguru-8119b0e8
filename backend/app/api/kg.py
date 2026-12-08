@@ -43,7 +43,13 @@ from services.auth_service import (  # auth guard
     require_aal2,
 )
 from services.ontology_exporter import OntologyExporter
-from services.tenant_context import TenantContext, get_tenant_id_from_user
+from services.personalization.restore_fence import require_restore_replay_complete
+from services.tenant_context import (
+    TenantContext,
+    TenantScopeError,
+    get_tenant_id_from_user,
+    require_tenant_id_from_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -214,18 +220,80 @@ class SparqlResponse(BaseModel):
     note: str | None = None
 
 
+def _is_admin_user(user: Any) -> bool:
+    if isinstance(user, dict):
+        if user.get("is_superuser") or user.get("is_admin"):
+            return True
+        roles = user.get("roles") or (user.get("app_metadata") or {}).get("roles") or []
+        return isinstance(roles, (list, tuple)) and "admin" in roles
+    return bool(getattr(user, "is_superuser", False) or getattr(user, "is_admin", False))
+
+
+def _is_authenticated_user(user: Any) -> bool:
+    if not isinstance(user, dict):
+        uid = getattr(user, "id", None)
+        is_anon = getattr(user, "is_anonymous", False)
+        return bool(uid) and uid != "anonymous" and not is_anon
+    uid = user.get("id")
+    return bool(uid) and uid != "anonymous" and not user.get("is_anonymous")
+
+
 def _require_admin(user: Any) -> None:
     """Raise 403 unless the caller is an admin/superuser."""
-    is_admin = False
-    if isinstance(user, dict):
-        is_admin = bool(user.get("is_superuser") or user.get("is_admin"))
-        roles = user.get("roles") or []
-        if isinstance(roles, (list, tuple)) and "admin" in roles:
-            is_admin = True
-    else:
-        is_admin = bool(getattr(user, "is_superuser", False) or getattr(user, "is_admin", False))
-    if not is_admin:
+    if not _is_admin_user(user):
         raise HTTPException(status_code=403, detail="Admin role required.")
+
+
+def _kg_governed_or_enforced() -> bool:
+    guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+    governed_col = (getattr(settings, "canonical_evidence_collection", None) or "").strip()
+    return guard_mode == "enforce" or bool(governed_col)
+
+
+def _require_admin_kg_tenant(user: Any) -> str | None:
+    """Fail closed for global-admin graph queries lacking a tenant claim in governed/enforced scope (OPEN-ENG-07)."""
+    if not _kg_governed_or_enforced():
+        return (
+            get_tenant_id_from_user(user) if isinstance(user, dict) else settings.default_tenant_id
+        )
+    user_dict = user if isinstance(user, dict) else getattr(user, "__dict__", None)
+    try:
+        return require_tenant_id_from_user(user_dict)
+    except TenantScopeError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="Explicit tenant_id claim required for admin graph queries.",
+        ) from exc
+
+
+PLATFORM_OPERATOR_ROLE = "platform_operator"
+
+
+def _require_platform_operator_for_raw_graph(user: Any, surface: str) -> None:
+    """Arbitrary-Cypher / unscoped graph reads need a separately audited operator role.
+
+    Why: the sparql endpoint runs caller-supplied Cypher that cannot be rewritten to carry a
+    tenant predicate, and the ontology export reads Concept/Practice/Teacher nodes with no
+    tenant filter. A tenant claim alone therefore does NOT confine either to one tenant's
+    subgraph (cross-tenant read). In governed/enforced scope we fail closed for everyone
+    except an explicit ``platform_operator`` role; every use is logged at WARNING.
+    Outside governed/enforced scope (single-tenant/dev) behaviour is unchanged.
+    """
+    if not _kg_governed_or_enforced():
+        return
+    d = user if isinstance(user, dict) else getattr(user, "__dict__", {})
+    roles = d.get("roles") or (d.get("app_metadata") or {}).get("roles") or []
+    if isinstance(roles, (list, tuple)) and PLATFORM_OPERATOR_ROLE in roles:
+        logger.warning(
+            "kg_platform_operator_access surface=%s user=%s",
+            surface,
+            sanitize_log_input(str(d.get("id", "?"))),
+        )
+        return
+    raise HTTPException(
+        status_code=403,
+        detail="Unscoped graph access requires the platform_operator role.",
+    )
 
 
 @router.post("/kg/sparql", response_model=SparqlResponse)
@@ -240,6 +308,8 @@ async def kg_sparql(req: SparqlRequest, user=Depends(require_aal2)) -> SparqlRes
     plain auto-commit `session.run`.
     """
     _require_admin(user)
+    _require_admin_kg_tenant(user)
+    _require_platform_operator_for_raw_graph(user, "kg_sparql")
 
     raw_query = req.query.strip()
     if not raw_query:
@@ -284,11 +354,15 @@ async def kg_sparql(req: SparqlRequest, user=Depends(require_aal2)) -> SparqlRes
 
     timeout_s = settings.kg_query_timeout_s
     db_timeout_s = max(0.5, timeout_s - 0.5)
-    _query = neo4j.Query(normalized, timeout=db_timeout_s)
 
     def _run() -> tuple[list[str], list[dict[str, Any]]]:
+        # Why unit_of_work: a neo4j.Query(timeout=...) is only valid for session.run; inside
+        # execute_read the driver raises "Query object is only supported for session.run"
+        # (seen on a real Memgraph/Bolt driver), so the DB-side timeout rides on the
+        # transaction function instead.
+        @neo4j.unit_of_work(timeout=db_timeout_s)
         def _read(tx):
-            result = tx.run(_query)
+            result = tx.run(normalized)
             recs = []
             for rec in result:
                 recs.append(rec)
@@ -410,7 +484,12 @@ _KG_SUBGRAPH_RATE_LIMITER = TTLRateLimiter(ttl=60.0, max_requests=30)
 _KG_PERSONAL_RATE_LIMITER = TTLRateLimiter(ttl=60.0, max_requests=15)
 
 
-@router.get("/kg/personal-subgraph", response_model=SubgraphResponse)
+# Personal graph only: the public /kg/subgraph and ontology routes stay unfenced.
+@router.get(
+    "/kg/personal-subgraph",
+    response_model=SubgraphResponse,
+    dependencies=[Depends(require_restore_replay_complete)],
+)
 async def kg_personal_subgraph(
     request: Request,
     query: str = Query("", max_length=200),
@@ -510,6 +589,8 @@ async def kg_subgraph(
         ..., min_length=1, description="Concept or keyword to center the subgraph on"
     ),
     limit: int = Query(20, ge=1, le=100),
+    corpus_id: str | None = Query(None, max_length=128),
+    tenant_id: str | None = Query(None, max_length=128),
     user: dict = Depends(get_optional_user),
 ) -> SubgraphResponse:
     """Return a concept subgraph around `query` for the KG visualizer.
@@ -522,6 +603,47 @@ async def kg_subgraph(
     limit_key = f"kg_subgraph:{user.get('id') or remote_addr or 'anon'}"
     if not _KG_SUBGRAPH_RATE_LIMITER.is_allowed(limit_key):
         raise HTTPException(status_code=429, detail="Rate limit exceeded. Try again later.")
+
+    guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+    default_tenant = (settings.default_tenant_id or "oneness").strip()
+    default_corpus = (settings.default_corpus_id or "askmukthiguru").strip()
+    claim_tenant = (
+        user.get("tenant_id") or (user.get("app_metadata") or {}).get("tenant_id")
+        if isinstance(user, dict)
+        else None
+    )
+    clean_claim = (
+        claim_tenant.strip() if isinstance(claim_tenant, str) and claim_tenant.strip() else None
+    )
+    clean_req_tenant = (
+        tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+    )
+    if clean_claim and clean_req_tenant and clean_req_tenant != clean_claim:
+        raise HTTPException(
+            status_code=403, detail="Requested tenant_id does not match user claim."
+        )
+    if clean_req_tenant and clean_claim is None:
+        if not _is_authenticated_user(user) or not _is_admin_user(user):
+            raise HTTPException(
+                status_code=403,
+                detail="Authenticated tenant claim or admin role required when tenant_id is specified.",
+            )
+    clean_req_corpus = (
+        corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+    )
+    if guard_mode == "enforce":
+        if not (clean_claim or clean_req_tenant) or not clean_req_corpus:
+            raise HTTPException(
+                status_code=403,
+                detail="Explicit tenant_id and corpus_id are required in enforced multitenancy mode.",
+            )
+    eff_tenant = clean_claim or clean_req_tenant or default_tenant
+    eff_corpus = clean_req_corpus or default_corpus
+    allow_legacy_null = (
+        not _kg_governed_or_enforced()
+        and eff_tenant == default_tenant
+        and eff_corpus == default_corpus
+    )
 
     container = get_container()
     driver = container.neo4j_driver
@@ -545,6 +667,11 @@ async def kg_subgraph(
             MATCH (n)
             WHERE n.entity_id IS NOT NULL
               AND NOT any(l IN labels(n) WHERE l IN $private_labels)
+              AND NOT n:Quarantined
+              AND (n.tenant_id = $tenant_id OR ($allow_legacy_null AND n.tenant_id IS NULL))
+              AND (n.corpus_id = $corpus_id OR ($allow_legacy_null AND n.corpus_id IS NULL))
+              AND (n.rights_status = 'licensed' OR n.rights_status IS NULL)
+              AND (n.review_status = 'approved' OR n.review_status IS NULL)
               AND toLower(n.entity_id) CONTAINS $q
             WITH n LIMIT $cap
             CALL {
@@ -552,6 +679,15 @@ async def kg_subgraph(
                 OPTIONAL MATCH (n)-[r]->(m)
                 WHERE m.entity_id IS NOT NULL
                   AND NOT any(l IN labels(m) WHERE l IN $private_labels)
+                  AND NOT m:Quarantined
+                  AND (m.tenant_id = $tenant_id OR ($allow_legacy_null AND m.tenant_id IS NULL))
+                  AND (m.corpus_id = $corpus_id OR ($allow_legacy_null AND m.corpus_id IS NULL))
+                  AND (m.rights_status = 'licensed' OR m.rights_status IS NULL)
+                  AND (m.review_status = 'approved' OR m.review_status IS NULL)
+                  AND (r IS NULL OR r.tenant_id = $tenant_id OR r.tenant_id IS NULL)
+                  AND (r IS NULL OR r.corpus_id = $corpus_id OR ($allow_legacy_null AND r.corpus_id IS NULL))
+                  AND (r IS NULL OR r.rights_status = 'licensed' OR r.rights_status IS NULL)
+                  AND (r IS NULL OR r.review_status = 'approved' OR r.review_status IS NULL)
                 WITH r, m
                 LIMIT $edge_cap
                 RETURN r, m
@@ -564,6 +700,9 @@ async def kg_subgraph(
                 cap=limit,
                 edge_cap=edge_cap,
                 private_labels=list(PRIVATE_GRAPH_LABELS),
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
+                allow_legacy_null=allow_legacy_null,
             )
             for rec in result:
                 src = rec.get("src_id")
@@ -607,6 +746,8 @@ async def kg_subgraph(
 @router.get("/ontology/export")
 async def export_ontology(
     format: str = Query("jsonld", pattern="^(turtle|jsonld)$"),
+    corpus_id: str | None = Query(None, max_length=128),
+    tenant_id: str | None = Query(None, max_length=128),
     user: dict = Depends(require_aal2),
 ) -> Any:
     """Export the live Neo4j ontology to Turtle or JSON-LD.
@@ -618,13 +759,51 @@ async def export_ontology(
     """
     if settings.is_production:
         _require_admin(user)
+    claim_or_default_tenant = _require_admin_kg_tenant(user)
+    clean_req_tenant = (
+        tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+    )
+    clean_req_corpus = (
+        corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+    )
+    claim_tenant = (
+        user.get("tenant_id") or (user.get("app_metadata") or {}).get("tenant_id")
+        if isinstance(user, dict)
+        else None
+    )
+    clean_claim = (
+        claim_tenant.strip() if isinstance(claim_tenant, str) and claim_tenant.strip() else None
+    )
+    if clean_claim and clean_req_tenant and clean_req_tenant != clean_claim:
+        raise HTTPException(
+            status_code=403, detail="Requested tenant_id does not match user claim."
+        )
+    if clean_req_tenant and clean_claim is None and not _is_admin_user(user):
+        raise HTTPException(
+            status_code=403, detail="Admin role required to query an explicit tenant_id."
+        )
+    eff_tenant = clean_claim or clean_req_tenant or claim_or_default_tenant
+    if not clean_req_corpus:
+        _require_platform_operator_for_raw_graph(user, "ontology_export")
 
     container = get_container()
     driver = container.neo4j_driver
     if driver is None:
         raise HTTPException(status_code=503, detail="Neo4j driver unavailable.")
 
-    exporter = OntologyExporter(neo4j_driver=driver)
+    if clean_req_corpus:
+        exporter = OntologyExporter(
+            neo4j_driver=driver,
+            tenant_id=eff_tenant,
+            corpus_id=clean_req_corpus,
+        )
+    else:
+        exporter = OntologyExporter(
+            neo4j_driver=driver,
+            allow_unscoped=_kg_governed_or_enforced(),
+            tenant_id=eff_tenant,
+            corpus_id=(settings.default_corpus_id or "askmukthiguru").strip(),
+        )
 
     import asyncio
 
@@ -633,6 +812,8 @@ async def export_ontology(
             asyncio.to_thread(exporter.materialize_from_graph),
             timeout=30.0,
         )
+    except TenantScopeError as _scope_exc:
+        raise HTTPException(status_code=403, detail=str(_scope_exc)) from _scope_exc
     except TimeoutError as _to_exc:  # noqa: BLE001
         logger.warning("ontology/export timed out (>30s): %s", _to_exc)
         raise HTTPException(status_code=504, detail="Ontology export timed out (>30s).")
@@ -661,6 +842,8 @@ class OntologyVersionResponse(BaseModel):
 
 @router.get("/ontology/version", response_model=OntologyVersionResponse)
 async def ontology_version(
+    corpus_id: str | None = Query(None, max_length=128),
+    tenant_id: str | None = Query(None, max_length=128),
     user: dict = Depends(require_aal2),
 ) -> OntologyVersionResponse:
     """Return the current ontology version + live concept/relation counts.
@@ -671,6 +854,37 @@ async def ontology_version(
     """
     if settings.is_production:
         _require_admin(user)
+    claim_or_default_tenant = _require_admin_kg_tenant(user)
+    clean_req_tenant = (
+        tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+    )
+    clean_req_corpus = (
+        corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+    )
+    claim_tenant = (
+        user.get("tenant_id") or (user.get("app_metadata") or {}).get("tenant_id")
+        if isinstance(user, dict)
+        else None
+    )
+    clean_claim = (
+        claim_tenant.strip() if isinstance(claim_tenant, str) and claim_tenant.strip() else None
+    )
+    if clean_claim and clean_req_tenant and clean_req_tenant != clean_claim:
+        raise HTTPException(
+            status_code=403, detail="Requested tenant_id does not match user claim."
+        )
+    if clean_req_tenant and clean_claim is None and not _is_admin_user(user):
+        raise HTTPException(
+            status_code=403, detail="Admin role required to query an explicit tenant_id."
+        )
+    default_tenant = (settings.default_tenant_id or "oneness").strip()
+    default_corpus = (settings.default_corpus_id or "askmukthiguru").strip()
+    eff_tenant = clean_claim or clean_req_tenant or claim_or_default_tenant or default_tenant
+    allow_legacy_null = (
+        not _kg_governed_or_enforced()
+        and eff_tenant == default_tenant
+        and (clean_req_corpus is None or clean_req_corpus == default_corpus)
+    )
 
     container = get_container()
     driver = container.neo4j_driver
@@ -679,34 +893,76 @@ async def ontology_version(
         import asyncio
 
         def _version_and_counts() -> dict:
+            corpus_clause_n = (
+                " AND (n.corpus_id = $corpus_id OR ($allow_legacy_null AND n.corpus_id IS NULL))"
+                if clean_req_corpus
+                else ""
+            )
+            corpus_clause_ab = (
+                " AND (a.corpus_id = $corpus_id OR ($allow_legacy_null AND a.corpus_id IS NULL))"
+                " AND (b.corpus_id = $corpus_id OR ($allow_legacy_null AND b.corpus_id IS NULL))"
+                " AND (r.corpus_id = $corpus_id OR ($allow_legacy_null AND r.corpus_id IS NULL))"
+                if clean_req_corpus
+                else ""
+            )
+            params: dict[str, Any] = {
+                "tenant_id": eff_tenant,
+                "allow_legacy_null": allow_legacy_null,
+                "private_labels": list(PRIVATE_GRAPH_LABELS),
+            }
+            if clean_req_corpus:
+                params["corpus_id"] = clean_req_corpus
+
             with driver.session() as session:
-                # Read the ontology_version persisted on any node — all
-                # ontology writer writes stamp the same version on every
-                # node and relationship, so the first non-null value is
-                # authoritative. Returns the imported constant only when
-                # no persisted version exists (pre-versioning graph).
                 version_row = session.run(
                     "MATCH (n) WHERE n.ontology_version IS NOT NULL "
-                    "RETURN n.ontology_version AS v LIMIT 1"
+                    "AND NOT any(l IN labels(n) WHERE l IN $private_labels) "
+                    "AND NOT n:Quarantined "
+                    "AND (n.tenant_id = $tenant_id OR ($allow_legacy_null AND n.tenant_id IS NULL)) "
+                    f"{corpus_clause_n} "
+                    "AND (n.rights_status = 'licensed' OR ($allow_legacy_null AND n.rights_status IS NULL)) "
+                    "AND (n.review_status = 'approved' OR ($allow_legacy_null AND n.review_status IS NULL)) "
+                    "RETURN n.ontology_version AS v LIMIT 1",
+                    **params,
                 ).single()
                 persisted_version = (
                     str(version_row["v"])
                     if version_row and version_row.get("v")
                     else ONTOLOGY_VERSION
                 )
-                # Count only records matching the persisted version.
                 c = session.run(
                     "MATCH (n) WHERE any(l IN labels(n) WHERE l IN "
                     "['Concept', 'Practice', 'Teacher']) "
+                    "AND NOT any(l IN labels(n) WHERE l IN $private_labels) "
+                    "AND NOT n:Quarantined "
+                    "AND (n.tenant_id = $tenant_id OR ($allow_legacy_null AND n.tenant_id IS NULL)) "
+                    f"{corpus_clause_n} "
+                    "AND (n.rights_status = 'licensed' OR ($allow_legacy_null AND n.rights_status IS NULL)) "
+                    "AND (n.review_status = 'approved' OR ($allow_legacy_null AND n.review_status IS NULL)) "
                     "AND n.ontology_version = $v RETURN count(n) AS c",
                     v=persisted_version,
+                    **params,
                 ).single()
                 r = session.run(
                     "MATCH (a)-[r]->(b) WHERE any(la IN labels(a) WHERE la IN "
                     "['Concept', 'Practice', 'Teacher']) AND any(lb IN labels(b) "
                     "WHERE lb IN ['Concept', 'Practice', 'Teacher']) "
+                    "AND NOT any(la IN labels(a) WHERE la IN $private_labels) "
+                    "AND NOT any(lb IN labels(b) WHERE lb IN $private_labels) "
+                    "AND NOT a:Quarantined AND NOT b:Quarantined "
+                    "AND (a.tenant_id = $tenant_id OR ($allow_legacy_null AND a.tenant_id IS NULL)) "
+                    "AND (b.tenant_id = $tenant_id OR ($allow_legacy_null AND b.tenant_id IS NULL)) "
+                    "AND (r.tenant_id = $tenant_id OR ($allow_legacy_null AND r.tenant_id IS NULL)) "
+                    f"{corpus_clause_ab} "
+                    "AND (a.rights_status = 'licensed' OR ($allow_legacy_null AND a.rights_status IS NULL)) "
+                    "AND (b.rights_status = 'licensed' OR ($allow_legacy_null AND b.rights_status IS NULL)) "
+                    "AND (r.rights_status = 'licensed' OR ($allow_legacy_null AND r.rights_status IS NULL)) "
+                    "AND (a.review_status = 'approved' OR ($allow_legacy_null AND a.review_status IS NULL)) "
+                    "AND (b.review_status = 'approved' OR ($allow_legacy_null AND b.review_status IS NULL)) "
+                    "AND (r.review_status = 'approved' OR ($allow_legacy_null AND r.review_status IS NULL)) "
                     "AND r.ontology_version = $v RETURN count(r) AS c",
                     v=persisted_version,
+                    **params,
                 ).single()
                 return {
                     "version": persisted_version,

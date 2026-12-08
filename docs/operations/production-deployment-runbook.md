@@ -23,7 +23,7 @@ Deploy one web worker per Railway replica initially. The local embedding and rer
 |---|---|---|
 | 1 | Confirm the release commit is clean and target-platform variables retain the safe defaults above. | No credentials are in Git and frozen features remain disabled. |
 | 2 | Deploy the backend through the Railway Docker configuration. | `/api/healthz` is successful after the start grace period. |
-| 3 | Deploy the frontend through Vercel with the established backend URL and authentication origin settings. | API, authentication, and chat traffic are not intercepted by the service worker. |
+| 3 | Publish the frontend through Lovable with the established backend URL and authentication origin settings. | API, authentication, and chat traffic are not intercepted by the service worker. |
 | 4 | Run authorised non-production smoke tests using a disposable user. Include supported teaching, sparse evidence, Hindi or Tamil or Hinglish, and client-disconnect scenarios. | Citations and support labels are truthful, sparse evidence is limited support, and streaming stops cleanly. |
 | 5 | Record release metadata and exceptions. | The release owner can reproduce sign-off. |
 

@@ -1,0 +1,47 @@
+# Layered on compose.evidence.yml (db + PostgREST). Adds the PDF parser sandbox, hardened like the
+# media sandbox (design 2026-12-05 sections 2.1 and 5), and a test runner sharing its two volumes.
+# PDF_INBOX_DIR / PDF_OUTBOX_DIR are host temp dirs set by run_pdf_sandbox_disposable.sh.
+services:
+  pdf-sandbox:
+    build:
+      context: ../../..
+      dockerfile: infrastructure/pdf-sandbox/Dockerfile
+    image: pdf-sandbox-test:disp
+    network_mode: none
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: "1.0"
+    ulimits:
+      nofile: 256
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,uid=10001,gid=10001
+    volumes:
+      - ${PDF_INBOX_DIR}:/inbox:ro
+      - ${PDF_OUTBOX_DIR}:/outbox
+    environment:
+      PDF_WALL_TIMEOUT_S: "30"
+  pdf-tests:
+    image: backend-backend:latest
+    entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
+    working_dir: /workspace/backend
+    environment:
+      PDF_SANDBOX_DISPOSABLE: "1"
+      PDF_SOURCE_REST_URL: http://editorial-integration-rest:3000
+      SUPABASE_URL: http://editorial-integration-rest:3000
+      IS_PRODUCTION: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+      - ${PDF_INBOX_DIR}:/pdf-inbox
+      - ${PDF_OUTBOX_DIR}:/pdf-outbox
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      editorial-integration-rest:
+        condition: service_started

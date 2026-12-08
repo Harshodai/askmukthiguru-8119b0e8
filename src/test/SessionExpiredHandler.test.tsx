@@ -88,11 +88,29 @@ describe('SessionExpiredHandler', () => {
     // Simulate initial SIGNED_IN event with valid user
     authCallback('SIGNED_IN', { user: { email: 'allowed@gmail.com' } });
 
+    localStorage.setItem('askmukthiguru_profile', JSON.stringify({
+      id: 'user-a-local-profile', displayName: 'User A', avatarDataUrl: 'data:image/png;base64,private',
+      avatarUrl: 'https://example.com/user-a.png', bio: 'private bio',
+      prePracticeLog: { counts: { soul_sync: 2, serene_mind: 3, both: 1, none: 4 }, lastAnswer: 'both', lastAnsweredAt: '2026-12-05', history: [{ answer: 'both' }] },
+      preferredLanguage: 'hi', theme: 'dark',
+    }));
+
     // Simulate subsequent natural SIGNED_OUT event
     authCallback('SIGNED_OUT', null);
 
     expect(toastErrorMock).toHaveBeenCalledWith('Your session has ended', expect.any(Object));
     expect(navigateMock).toHaveBeenCalledWith('/auth', { replace: true });
+    const after = JSON.parse(localStorage.getItem('askmukthiguru_profile') ?? '{}');
+    expect(after.displayName).toBe('Seeker');
+    expect(after.avatarDataUrl).toBeNull();
+    expect(after.avatarUrl).toBeNull();
+    expect(after.bio).toBe('');
+    expect(after.prePracticeLog.lastAnswer).toBeNull();
+    expect(after.prePracticeLog.lastAnsweredAt).toBeNull();
+    expect(after.prePracticeLog.history).toEqual([]);
+    expect(after.prePracticeLog.counts).toEqual({ soul_sync: 0, serene_mind: 0, both: 0, none: 0 });
+    expect(after.theme).toBe('dark');
+    expect(after.preferredLanguage).toBe('hi');
   });
 
   it('does not show toast but redirects on explicit/auto-triggered signout', async () => {
@@ -151,6 +169,52 @@ describe('SessionExpiredHandler', () => {
       }),
     );
     expect(localStorage.getItem(PUSH_DEVICE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('clears account profile data before explicit sign-out and remains safe when repeated', async () => {
+    localStorage.setItem('askmukthiguru_profile', JSON.stringify({
+      id: 'user-a-local-profile', displayName: 'User A', avatarDataUrl: null,
+      bio: 'private bio', prePracticeLog: { counts: { soul_sync: 1, serene_mind: 0, both: 0, none: 0 }, history: [{ answer: 'soul_sync' }] },
+      preferredLanguage: 'te', theme: 'light',
+    }));
+
+    const { supabase } = await import('@/integrations/supabase/client');
+    await supabase.auth.signOut();
+    const afterFirstSignOut = JSON.parse(localStorage.getItem('askmukthiguru_profile') ?? '{}');
+    await supabase.auth.signOut();
+    const afterSecondSignOut = JSON.parse(localStorage.getItem('askmukthiguru_profile') ?? '{}');
+
+    expect(afterSecondSignOut.displayName).toBe('Seeker');
+    expect(afterSecondSignOut.bio).toBe('');
+    expect(afterSecondSignOut.prePracticeLog.history).toEqual([]);
+    expect(afterSecondSignOut.theme).toBe('light');
+    expect(afterSecondSignOut.preferredLanguage).toBe('te');
+    expect(afterSecondSignOut.id).toBe(afterFirstSignOut.id);
+  });
+
+  it('clears account-bound voice and reminder preferences even when other fields are already default', async () => {
+    const defaultProfile = {
+      id: 'user-a-local-profile', displayName: 'Seeker', avatarDataUrl: null, avatarUrl: null, bio: '',
+      preferredLanguage: 'en', guruTone: 'gentle', familiarityLevel: 'seeker', theme: 'system',
+      ttsEnabled: false, voiceAutoplay: false, ttsRate: 0.9, preferredVoice: 'priya',
+      meditationReminders: false, reminderTimeMinutes: 420,
+      prePracticeLog: { counts: { soul_sync: 0, serene_mind: 0, both: 0, none: 0 }, lastAnswer: null, lastAnsweredAt: null, history: [] },
+    };
+    localStorage.setItem('askmukthiguru_profile', JSON.stringify({
+      ...defaultProfile, speaker: 'user-a-voice', voiceAutoplay: true, meditationReminders: true,
+    }));
+
+    const { supabase } = await import('@/integrations/supabase/client');
+    await supabase.auth.signOut();
+    const afterFirstSignOut = JSON.parse(localStorage.getItem('askmukthiguru_profile') ?? '{}');
+    await supabase.auth.signOut();
+    const afterSecondSignOut = JSON.parse(localStorage.getItem('askmukthiguru_profile') ?? '{}');
+
+    expect(afterSecondSignOut.speaker).toBeUndefined();
+    expect(afterSecondSignOut.voiceAutoplay).toBe(false);
+    expect(afterSecondSignOut.meditationReminders).toBe(false);
+    expect(afterSecondSignOut.reminderTimeMinutes).toBe(420);
+    expect(afterSecondSignOut.id).toBe(afterFirstSignOut.id);
   });
 
   it('skips push unregister when no device token was ever stored', async () => {

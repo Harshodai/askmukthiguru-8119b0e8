@@ -90,6 +90,7 @@ async def test_def_02_quality_gate_100_percent_inspection():
 
         async def side_effect(text, source_url="", speaker=""):
             res = MagicMock()
+            res.tier_reached = 1
             if "text correction expert" in text:
                 res.passed = False
                 res.score = 0
@@ -102,7 +103,10 @@ async def test_def_02_quality_gate_100_percent_inspection():
 
         mock_run.side_effect = side_effect
 
-        clean_chunks, results = await gate.run_chunks(chunks, source_url="https://test.com")
+        # Tests use an isolated fake ledger; never allow this suite to touch the
+        # configured telemetry project (the repository test guard returns None).
+        with patch("app.telemetry_db._get_client", return_value=MagicMock()):
+            clean_chunks, results = await gate.run_chunks(chunks, source_url="https://test.com")
         # 100% inspection means mock_run must be called for ALL 4 chunks
         assert mock_run.call_count == len(chunks), (
             f"Expected {len(chunks)} inspections, got {mock_run.call_count}"

@@ -25,12 +25,14 @@ from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import settings
 from app.sanitization import sanitize_log_input
 from services.auth_service import get_current_user_from_supabase, get_optional_user
+from services.chat_evidence import _canonical_evidence_enforced, filter_current_verbatim_clips
 from services.okf_quality_filter import _LEAKAGE_RE
 
 logger = logging.getLogger(__name__)
@@ -257,6 +259,156 @@ def _teaching_for(day: str) -> dict:
     return dict(pool[index])
 
 
+# Bound on registry lookups per request: each probe is one DB read, and a pool
+# where this many consecutive quotes are withdrawn is a corpus incident, not a
+# day to keep scanning.
+_MAX_WITHDRAWAL_PROBES = 20
+
+
+async def _quote_is_current(quote: dict) -> bool:
+    """Withdrawal fence for one verbatim quote (row 26.1.7).
+
+    Why: the pool is a static artifact compiled before any takedown, so without
+    this a withdrawn source kept being served as today's teaching. Reuses the
+    shared chat guard (legacy clip fence: scope + source_releases withdrawal).
+    Fails closed: a quote with no resolvable video id, or any guard error,
+    is treated as not servable.
+    """
+    video_id = (parse_qs(urlsplit(quote.get("url") or "").query).get("v") or [""])[0]
+    if not video_id:
+        return False
+    clip = {"video_id": video_id, "source_url": quote["url"], "speaker": quote.get("speaker")}
+    try:
+        return bool(await filter_current_verbatim_clips([clip]))
+    # why: the guard fails closed by raising RuntimeError (registry/governance outage),
+    # TimeoutError, ValueError or TypeError; narrowed from a broad catch for the exception
+    # ratchet (ceiling 759). Any of these means: serve nothing.
+    except (RuntimeError, TimeoutError, ValueError, TypeError):
+        logger.warning("Ritual withdrawal guard errored; treating quote as unservable")
+        return False
+
+
+# why: anonymous callers hit /today unauthenticated and each call probes up to 20 registry
+# reads. The pick is the same all UTC day, so cache it per day. A full-day TTL would keep
+# serving a quote withdrawn mid-day, so entries also expire after 5 minutes (bounds the
+# stale-withdrawal window). Process-local; the dict only ever holds the current day.
+_SAFE_TEACHING_TTL_S = 300.0
+_safe_teaching_cache: dict[str, tuple[float, dict]] = {}
+
+
+async def _safe_teaching_for(day: str) -> dict:
+    hit = _safe_teaching_cache.get(day)
+    if hit is not None and time.monotonic() - hit[0] < _SAFE_TEACHING_TTL_S:
+        return dict(hit[1])
+    result = await _safe_teaching_uncached(day)
+    _safe_teaching_cache.clear()  # day rolled over (or entry expired): drop old days
+    _safe_teaching_cache[day] = (time.monotonic(), result)
+    return dict(result)
+
+
+def _practice_prompt_for(day: str) -> dict:
+    day_hash = int.from_bytes(hashlib.sha256(day.encode("utf-8")).digest()[:8], "big")
+    return dict(_FALLBACK_PROMPTS[day_hash % len(_FALLBACK_PROMPTS)])
+
+
+# Governed library read size; /api/teachings/library caps at 25 per call.
+_CANONICAL_POOL_LIMIT = 25
+
+
+async def _canonical_teaching_for(day: str) -> dict:
+    """Today's quote from governed canonical evidence (used only when it is enforced).
+
+    Why: verbatim_clusters.json holds legacy Qdrant point ids with no canonical
+    ``evidence_id`` and no registry row, so under enforcement the withdrawal guard
+    refuses every one (CLAUDE.md invariants 1, 2, 12). We never invent an id. Instead
+    we read the same governed store and per-item guard /api/teachings/library uses
+    (licensed, speaker-verified, active, citations_current) and render the stored span
+    exactly: no LLM, no rewriting. Any store/guard failure, or an empty pool, falls
+    back to the labelled practice prompt (fail closed, never an unfenced quote).
+    """
+    # Lazy imports: teachings.py is a heavy module and the legacy path never needs it.
+    from app.api.teachings import get_teachings_library
+    from app.dependencies import get_container_async
+
+    try:
+        library = await get_teachings_library(
+            q=None,
+            topic=None,
+            teacher=None,
+            pedagogical_role=None,
+            limit=_CANONICAL_POOL_LIMIT,
+            container=await get_container_async(),
+        )
+    except (RuntimeError, OSError, TimeoutError, ValueError, TypeError, AttributeError):
+        logger.warning("Ritual: governed evidence read failed; serving practice prompt")
+        return _practice_prompt_for(day)
+
+    pool: list[dict] = []
+    for item in library.get("items") or []:
+        excerpt = item.get("excerpt")
+        url = str(item.get("source_url") or "").strip()
+        start_ms = item.get("start_ms")
+        if (
+            not isinstance(excerpt, str)
+            or not item.get("evidence_id")
+            or item.get("speaker_verified") is not True
+            or item.get("rights_status") != "licensed"
+            or not (item.get("teacher") and url)
+            or not isinstance(start_ms, int)
+            or isinstance(start_ms, bool)
+            or not _quote_is_safe(excerpt)
+            or _is_denylisted(" ".join(excerpt.split()).lower())
+        ):
+            continue
+        start_s = start_ms // 1000
+        if start_s > 0:
+            url = f"{url}{'&' if '?' in url else '?'}t={start_s}s"
+        pool.append(
+            {
+                # Byte-for-byte the stored span: never normalized or trimmed here.
+                "text": excerpt,
+                "speaker": item["teacher"],
+                "attribution": item["teacher"],
+                "source_label": str(item.get("title") or "") or "Discourse transcript",
+                "url": url,
+                "kind": "verbatim_quote",
+                "evidence_id": item["evidence_id"],
+                "start_ms": start_ms,
+                "end_ms": item.get("end_ms"),
+            }
+        )
+    if not pool:
+        logger.warning("Ritual: no governed verbatim evidence available; serving practice prompt")
+        return _practice_prompt_for(day)
+    # Sorted by id so the day-seeded pick does not depend on store scroll order.
+    pool.sort(key=lambda q: q["evidence_id"])
+    index = int.from_bytes(hashlib.sha256(day.encode("utf-8")).digest()[:8], "big") % len(pool)
+    return pool[index]
+
+
+async def _safe_teaching_uncached(day: str) -> dict:
+    """``_teaching_for`` plus the withdrawal fence.
+
+    Starts at the deterministic pick and advances to the next pool entry until
+    one is current, so the same day still maps to the same quote while nothing
+    is withdrawn. If none passes, serve the labelled practice prompt (never a
+    teacher quotation) rather than an unfenced quote.
+    """
+    if _canonical_evidence_enforced([]):
+        return await _canonical_teaching_for(day)
+    pool = _teaching_pool()
+    first = _teaching_for(day)
+    if first.get("kind") != "verbatim_quote":
+        return first  # practice prompts are product copy, not source evidence
+    start = pool.index(next(q for q in pool if q["text"] == first["text"]))
+    for step in range(min(len(pool), _MAX_WITHDRAWAL_PROBES)):
+        candidate = pool[(start + step) % len(pool)]
+        if await _quote_is_current(candidate):
+            return dict(candidate)
+    logger.warning("Ritual: no current verbatim quote; serving practice prompt")
+    return _practice_prompt_for(day)
+
+
 # --- Redis: teachings.py lazy-client pattern + bounded failure backoff -------
 
 _redis_client: Any = None
@@ -363,7 +515,7 @@ async def today_teaching(user: dict = Depends(get_optional_user)) -> dict:
     state = _read_streak(uid) if uid else None
     return {
         "date": today,
-        "teaching": _teaching_for(today),
+        "teaching": await _safe_teaching_for(today),
         "streak": _effective_streak(state, today),
         "last_date": state["last_date"] if state else None,
         "checked_in_today": bool(state and state["last_date"] == today),
@@ -378,7 +530,9 @@ async def checkin(user: dict = Depends(get_current_user_from_supabase)) -> dict:
         raise HTTPException(status_code=401, detail="Sign in to keep a streak")
 
     today = _utc_today()
-    teaching = _teaching_for(today)
+    # why: _teaching_for is the unfenced legacy pick; under canonical enforcement it would
+    # hand back an evidence_id-less quote the guard refuses on /today.
+    teaching = await _safe_teaching_for(today)
     state = _read_streak(uid)
     new_state = _advance_streak(state, today)
     stored = True if new_state == state else _write_streak(uid, new_state)

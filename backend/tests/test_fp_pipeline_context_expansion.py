@@ -120,6 +120,10 @@ class FakeStore:
         enrich_error: Exception | None = None,
         enrich_map: dict[str, ParentContext] | None = None,
     ) -> None:
+        # Graph expansion now fails closed without a known scope, so the fake
+        # store carries one like a real scoped FirstPersonContextStore does.
+        self._tenant_id = "oneness"
+        self._corpus_id = "askmukthiguru"
         self._contexts = list(contexts or [])
         self._graph_contexts = list(graph_contexts or [])
         self._graph_error = graph_error

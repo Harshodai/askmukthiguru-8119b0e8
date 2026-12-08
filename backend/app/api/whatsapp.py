@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container_async
+from app.sanitization import pseudonymize_identity, sanitize_log_input
 from services.auth_service import get_current_user_from_supabase
 from services.whatsapp_service import (
     CRISIS_HELPLINE_COPY,
@@ -178,8 +179,8 @@ async def meta_webhook_receiver(
             ):
                 logger.warning(
                     "Mismatched phone_number_id rejected: received=%s, configured=%s",
-                    phone_number_id,
-                    configured_phone_id,
+                    pseudonymize_identity(phone_number_id),
+                    pseudonymize_identity(configured_phone_id),
                 )
                 continue
 
@@ -199,21 +200,21 @@ async def meta_webhook_receiver(
                             logger.warning(
                                 "WhatsApp delivery window expired (code 131047): recipient=%s, msg_id=%s. User must initiate contact.",
                                 mask_phone(recipient_id),
-                                st_id,
+                                sanitize_log_input(st_id),
                             )
                         else:
                             logger.error(
                                 "WhatsApp delivery error: code=%s, title=%s, msg=%s, recipient=%s",
-                                err_code,
-                                err_title,
-                                err_msg,
+                                sanitize_log_input(err_code),
+                                sanitize_log_input(err_title),
+                                sanitize_log_input(err_msg),
                                 mask_phone(recipient_id),
                             )
                 else:
                     logger.info(
                         "WhatsApp delivery callback: msg_id=%s, status=%s, recipient=%s",
-                        st_id,
-                        st_status,
+                        sanitize_log_input(st_id),
+                        sanitize_log_input(st_status),
                         mask_phone(recipient_id),
                     )
 
@@ -225,7 +226,7 @@ async def meta_webhook_receiver(
                 msg_type = msg.get("type", "")
 
                 if _is_duplicate_event(wamid):
-                    logger.info("Ignoring duplicate WhatsApp message %s", wamid)
+                    logger.info("Ignoring duplicate WhatsApp message %s", sanitize_log_input(wamid))
                     continue
 
                 text_body = ""
@@ -239,14 +240,16 @@ async def meta_webhook_receiver(
                     text_body = (reply_obj.get("id") or reply_obj.get("title") or "").strip()
                     logger.info(
                         "WhatsApp interactive reply received: %s from %s",
-                        text_body,
+                        sanitize_log_input(text_body),
                         mask_phone(from_number),
                     )
                 elif msg_type == "text":
                     text_body = ((msg.get("text") or {}).get("body") or "").strip()
                 else:
                     logger.info(
-                        "Non-text WhatsApp message (%s) from %s", msg_type, mask_phone(from_number)
+                        "Non-text WhatsApp message (%s) from %s",
+                        sanitize_log_input(msg_type),
+                        sanitize_log_input(mask_phone(from_number)),
                     )
                     continue
 
@@ -324,7 +327,9 @@ async def meta_webhook_receiver(
                         _record_processed_event(wamid)
                         continue
                     except Exception as e:
-                        logger.exception("Failed generating link challenge: %s", e)
+                        logger.exception(
+                            "Failed generating link challenge: %s", sanitize_log_input(e)
+                        )
 
                 if upper_body in ("STOP", "OPTOUT", "UNSUBSCRIBE"):
                     logger.info("WhatsApp user %s sent STOP", mask_phone(clean_from))
@@ -424,7 +429,9 @@ async def meta_webhook_receiver(
                             is_linked = True
                     except Exception as exc:
                         logger.warning(
-                            "Error checking account link for %s: %s", mask_phone(clean_from), exc
+                            "Error checking account link for %s: %s",
+                            sanitize_log_input(mask_phone(clean_from)),
+                            sanitize_log_input(exc),
                         )
 
                 if not is_linked:
@@ -439,7 +446,9 @@ async def meta_webhook_receiver(
                                 db, clean_from, confirmed_whatsapp=True
                             )
                         except Exception as exc:
-                            logger.exception("Failed generating link challenge: %s", exc)
+                            logger.exception(
+                                "Failed generating link challenge: %s", sanitize_log_input(exc)
+                            )
                     if not token:
                         raise HTTPException(status_code=503, detail="Link service unavailable")
 
@@ -462,11 +471,24 @@ async def meta_webhook_receiver(
                     continue
 
                 # D. All guided actions require the same live linked-account gate as questions.
-                if upper_body in ("START", "CONFIRM", "MENU", "OPTIONS", "HI", "HELLO", "NAMASTE", "BTN_GUIDES", "GUIDES"):
+                if upper_body in (
+                    "START",
+                    "CONFIRM",
+                    "MENU",
+                    "OPTIONS",
+                    "HI",
+                    "HELLO",
+                    "NAMASTE",
+                    "BTN_GUIDES",
+                    "GUIDES",
+                ):
                     from tasks.whatsapp_tasks import _send_meta_interactive
+
                     sent = _send_meta_interactive(
                         phone_number_id,
-                        build_whatsapp_guided_menu(clean_from, guides=upper_body in ("BTN_GUIDES", "GUIDES")),
+                        build_whatsapp_guided_menu(
+                            clean_from, guides=upper_body in ("BTN_GUIDES", "GUIDES")
+                        ),
                     )
                     if not sent:
                         raise HTTPException(status_code=503, detail="Menu reply unavailable")
@@ -478,6 +500,7 @@ async def meta_webhook_receiver(
                     website_reply = "What would you like to reflect on? Send your spiritual question here. Your reply uses your linked account and the same teaching checks as website Chat. Send GUIDES to explore a guide."
                 if website_reply:
                     from tasks.whatsapp_tasks import _send_meta_outbound
+
                     if not _send_meta_outbound(phone_number_id, clean_from, website_reply):
                         raise HTTPException(status_code=503, detail="Guide reply unavailable")
                     _record_processed_event(wamid)
@@ -493,7 +516,9 @@ async def meta_webhook_receiver(
                         user_message=text_body,
                         metadata={"wamid": wamid, "phone_number_id": phone_number_id},
                     )
-                    logger.info("Enqueued Celery task for WhatsApp message %s", wamid)
+                    logger.info(
+                        "Enqueued Celery task for WhatsApp message %s", sanitize_log_input(wamid)
+                    )
                     _record_processed_event(wamid)
                 except Exception as exc:
                     logger.warning("Celery dispatch unavailable: %s", type(exc).__name__)
@@ -560,7 +585,7 @@ async def verify_account_link(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        logger.exception("Unexpected error verifying link challenge: %s", exc)
+        logger.exception("Unexpected error verifying link challenge: %s", sanitize_log_input(exc))
         raise HTTPException(status_code=500, detail="Unable to complete account linking")
 
 
@@ -606,7 +631,7 @@ async def update_account_consent(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
-        logger.exception("Failed updating consent: %s", exc)
+        logger.exception("Failed updating consent: %s", sanitize_log_input(exc))
         raise HTTPException(status_code=500, detail="Consent update failed")
 
 
@@ -629,7 +654,7 @@ async def disconnect_account(
         if link_status.get("masked_phone"):
             clear_whatsapp_session(user_id)
     except Exception as exc:
-        logger.debug("Unlink session clearing note: %s", exc)
+        logger.debug("Unlink session clearing note: %s", sanitize_log_input(exc))
 
     success = await unlink_account(db, user_id)
     return {"success": success, "status": "unlinked"}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import json
 import os
@@ -39,6 +40,9 @@ from tasks.evidence_outbox_tasks import drain_evidence_outbox
     reason="Requires the private evidence Compose project",
 )
 async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path):
+    # Fixture teachers are deliberately not the registered P&K teachers: the registry binds
+    # preethaji/krishnaji to the default tenant, so using them here would be a cross-tenant
+    # attribution that the speaker-review trigger now (correctly) refuses.
     tenant, corpus = "corpus-journey-tenant", "corpus-journey"
     source_url = "https://example.invalid/synthetic/reflection"
     collection = "governed_evidence_corpus_journey"
@@ -144,7 +148,7 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
                     {
                         "evidence_id": evidence_id,
                         "reviewer_id": actor,
-                        "teacher_id": teacher_id or "preethaji",
+                        "teacher_id": teacher_id or "journey_alpha_guru",
                         "evidence_ref": "synthetic fixture attribution",
                     }
                 ).execute()
@@ -192,11 +196,18 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
         vector = QdrantEvidenceAdapter(qdrant, collection, tenant_id=tenant, corpus_id=corpus)
         concepts = MemgraphEvidenceAdapter(graph, tenant_id=tenant)
         okf = GovernedOKFEvidenceAdapter(db, tenant_id=tenant, corpus_id=corpus)
+        journey_config = HarnessConfig(
+            store_timeout_s=10, allow_unattributed=True, tenant_scoped_teachers=True
+        )
         harness = UnifiedEvidenceHarness(
             qdrant_adapter=vector,
             memgraph_adapter=concepts,
             okf_adapter=okf,
-            config=HarnessConfig(store_timeout_s=10),
+            # This journey ingests a teacher-less document; M4 (G13) makes the harness refuse
+            # unattributed evidence unless a caller opts in, and an unscoped query is bounded to
+            # the P&K registry unless the tenant opts out (tenant_scoped_teachers): this fixture
+            # is a non-P&K tenant, so it sets both explicitly.
+            config=journey_config,
             resolve_candidates=resolve,
         )
 
@@ -224,6 +235,24 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             query_dense=embedding, raise_on_error=True
         )
         assert [hit.text for hit in discover()] == [original]
+        # No Bolt listener exists on loopback in this test container. Keep the
+        # actual adapter and driver so the real transport failure is exercised.
+        with GraphDatabase.driver("bolt://127.0.0.1:7687", connection_timeout=1) as offline_graph:
+            degraded_harness = UnifiedEvidenceHarness(
+                qdrant_adapter=vector,
+                memgraph_adapter=MemgraphEvidenceAdapter(offline_graph, tenant_id=tenant),
+                okf_adapter=okf,
+                config=dataclasses.replace(journey_config, store_timeout_s=5),
+                resolve_candidates=resolve,
+            )
+            degraded = degraded_harness.retrieve_and_verify(
+                query="Reflection", query_dense=embedding, research_mode=True
+            )
+        assert [item.evidence_id for item in degraded.evidence_items] == [first_id]
+        assert any(failure.startswith("memgraph:") for failure in degraded.degraded_stores)
+        assert not harness.retrieve_and_verify(
+            query="Reflection", query_dense=embedding, research_mode=True
+        ).degraded_stores
         baseline = {"id": "reflection", "query": "Reflection", "expected_status": "answered"}
         report = evaluate_candidates([baseline], lambda _: embedding, harness, research_mode=True)
         assert report["mechanical_passed"], report["mechanical_failures"]
@@ -232,19 +261,91 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             ops = Path(__file__).resolve().parents[3] / "scripts" / "ops"
             monkeypatch.syspath_prepend(str(ops))
             runner = importlib.import_module("run_governed_retrieval_eval")
+            # The synthetic tenant deliberately uses unattributed documents. Keep the
+            # evaluator's rights and speaker gates while declaring this fixture's scope.
+            monkeypatch.setattr(
+                "services.unified_evidence_harness.HarnessConfig",
+                lambda **kwargs: HarnessConfig(
+                    **kwargs, allow_unattributed=True, tenant_scoped_teachers=True
+                ),
+            )
             dataset = tmp_path / "governed-cases.jsonl"
             dataset.write_text(json.dumps(baseline) + "\n", encoding="utf-8")
-            run = runner.run(
-                SimpleNamespace(
-                    dataset=dataset,
-                    collection=collection,
-                    tenant=tenant,
-                    corpus=corpus,
-                    qdrant_url="http://qdrant:6333",
-                    memgraph_url="bolt://memgraph:7687",
-                    ablation=True,
-                )
+            receipt_path = tmp_path / "shadow-build.json"
+            receipt = {
+                "status": "shadow_built_and_verified",
+                "tenant_id": tenant,
+                "corpus_id": corpus,
+                "collection_fingerprint": runner.collection_fingerprint(
+                    qdrant, collection, tenant, corpus
+                ),
+            }
+            args = SimpleNamespace(
+                dataset=dataset,
+                collection=collection,
+                tenant=tenant,
+                corpus=corpus,
+                qdrant_url="http://qdrant:6333",
+                memgraph_url="bolt://memgraph:7687",
+                ablation=True,
+                shadow_build_report=receipt_path,
             )
+            receipt_path.write_text(json.dumps({**receipt, "tenant_id": "other"}))
+            with pytest.raises(ValueError, match="differs from the verified shadow build"):
+                runner.run(args)
+            receipt_path.write_text(json.dumps(receipt))
+            # Competing same-tenant corpus hits sort before the fixture and exceed
+            # the graph limit. A tenant-only adapter can starve the correct corpus.
+            with graph.session() as session:
+                session.run(
+                    """
+                    UNWIND range(1, 15) AS i
+                    CREATE (c:Concept {name: 'Reflection', tenant_id: $tenant,
+                        corpus_id: 'other-corpus', rights_status: 'licensed',
+                        review_status: 'approved', release_status: 'active',
+                        source_id: 'other', source_version: '1', source_hash: 'hash'})
+                    CREATE (u:TUTeachingUnit {evidence_id: '000-other-' + toString(i),
+                        tenant_id: $tenant, corpus_id: 'other-corpus', rights_status: 'licensed',
+                        review_status: 'approved', release_status: 'active',
+                        source_id: 'other', source_version: '1', source_hash: 'hash'})
+                    CREATE (c)-[:TU_HAS_CONCEPT {tenant_id: $tenant, corpus_id: 'other-corpus',
+                        rights_status: 'licensed', review_status: 'approved', release_status: 'active',
+                        source_id: 'other', source_version: '1', source_hash: 'hash',
+                        provenance_kind: 'fixture'}]->(u)
+                    """,
+                    tenant=tenant,
+                ).consume()
+            unscoped_hits = MemgraphEvidenceAdapter(graph, tenant_id=tenant).discover_by_concepts(
+                ["Reflection"], limit=10, raise_on_error=True
+            )
+            assert (
+                len([hit for hit in unscoped_hits if hit.evidence_id.startswith("000-other-")])
+                == 10
+            )
+            recorded = []
+            original_discover = MemgraphEvidenceAdapter.discover_by_concepts
+
+            def capture_discovery(adapter, *values, **options):
+                hits = original_discover(adapter, *values, **options)
+                recorded.append(
+                    (adapter._tenant_id, adapter._corpus_id, [hit.evidence_id for hit in hits])
+                )
+                return hits
+
+            with monkeypatch.context() as scoped:
+                scoped.setattr(settings, "multitenancy_guard_mode", "enforce")
+                scoped.setattr(MemgraphEvidenceAdapter, "discover_by_concepts", capture_discovery)
+                run = runner.run(args)
+            assert recorded
+            assert all(t == tenant and c == corpus for t, c, _ in recorded)
+            assert all(
+                not any(eid.startswith("000-other-") for eid in hits) for _, _, hits in recorded
+            )
+            with graph.session() as session:
+                session.run(
+                    "MATCH (n {tenant_id: $tenant, corpus_id: 'other-corpus'}) DETACH DELETE n",
+                    tenant=tenant,
+                ).consume()
             assert run["mechanical_passed"], run["mechanical_failures"]
             assert run["candidate_cases_for_human_review"][0]["top_evidence_id"] == first_id
             assert len(run["corpus_fingerprint"]["points_sha256"]) == 64
@@ -252,6 +353,18 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             assert ablation_summary["total_cases"] == 1
             assert ablation_summary["combined_mechanical_passed"] is True
             assert ablation_summary["combined_answered"] == 1
+            ablation = run["graph_ablation"]
+            assert set(ablation["arm_reports"]) == {
+                "vector_only",
+                "vector_graph",
+                "vector_okf",
+                "combined",
+            }
+            assert all(arm["mechanical_passed"] for arm in ablation["arm_reports"].values())
+            assert all(
+                pair["comparable_cases"] == 1 for pair in ablation["arm_comparisons"].values()
+            )
+            assert all(len(arm["observations"]) == 1 for arm in ablation["arm_reports"].values())
             if use_local_model:
                 assert run["scope"]["embedding"]["revision"]
             packet = tmp_path / "review-packet"
@@ -304,13 +417,18 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
         )
         other_reviewer = str(uuid4())
         approve(alpha_release)
-        review(alpha_id, teacher_id="preethaji")
+        review(alpha_id, teacher_id="journey_alpha_guru")
         approve(beta_release, actor=other_reviewer)
-        review(beta_id, actor=other_reviewer, teacher_id="krishnaji")
+        review(beta_id, actor=other_reviewer, teacher_id="journey_beta_guru")
         approve(gamma_release, actor=other_reviewer)
-        review(gamma_id, actor=other_reviewer, teacher_id="preethaji")
+        review(gamma_id, actor=other_reviewer, teacher_id="journey_alpha_guru")
         approve(outside_release, actor=other_reviewer)
-        review(outside_id, tenant_id=outside_tenant, actor=other_reviewer, teacher_id="preethaji")
+        review(
+            outside_id,
+            tenant_id=outside_tenant,
+            actor=other_reviewer,
+            teacher_id="journey_alpha_guru",
+        )
         drain()
 
         assert set(resolve([alpha_id, beta_id, gamma_id, outside_id, pending_id])) == {
@@ -338,7 +456,7 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
             claim_id="quote",
             claim_text="quiet attention",
             epistemic_category=EpistemicCategory.VERBATIM_EVIDENCE,
-            teacher_attributed="preethaji",
+            teacher_attributed="journey_alpha_guru",
             evidence_ids=[alpha_id, alpha_id, beta_id, gamma_id],
         )
         all_sources = harness.retrieve_and_verify(
@@ -365,7 +483,10 @@ async def test_ingest_review_project_correct_and_withdraw(monkeypatch, tmp_path)
         assert len(mapping.supporting_source_ids) == 2
         assert set(mapping.supporting_source_ids) == {sources[alpha_id], sources[gamma_id]}
         scoped = harness.retrieve_and_verify(
-            query="Reflection", query_dense=embedding, teacher_scope="krishnaji", research_mode=True
+            query="Reflection",
+            query_dense=embedding,
+            teacher_scope="journey_beta_guru",
+            research_mode=True,
         )
         assert [item.evidence_id for item in scoped.evidence_items] == [beta_id]
 

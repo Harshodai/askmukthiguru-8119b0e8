@@ -95,6 +95,9 @@ def test_record_and_get_job_progress_mock_redis():
 
 
 def test_api_enqueue_succeeds_when_wired(test_client, monkeypatch):
+    monkeypatch.setattr("ingestion.web_ingest_pipeline._require_isolated_egress", lambda: None)
+    # OPEN-ENG-37 dispatch gate: no ingest_untrusted worker in unit tests; stub the liveness check.
+    monkeypatch.setattr("ingest.youtube_loader._require_untrusted_ingest_worker", lambda: None)
     mock_apply_async = MagicMock()
     monkeypatch.setattr(
         "tasks.ingest_tasks.ingest_first_person_video_task.apply_async", mock_apply_async

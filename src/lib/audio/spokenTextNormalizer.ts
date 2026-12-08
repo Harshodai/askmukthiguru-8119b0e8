@@ -30,7 +30,13 @@ export function normalizeForSpeech(text: string): string {
   cleaned = cleaned.replace(/```[\s\S]*?```/g, '');
 
   // 3. Remove HTML tags
-  cleaned = cleaned.replace(/<[^>]+>/g, '');
+  // Repeat until no tag is left. Input is spoken text, not HTML, so this is defensive: it
+  // satisfies CodeQL js/incomplete-multi-character-sanitization without relying on that argument.
+  let previous: string;
+  do {
+    previous = cleaned;
+    cleaned = cleaned.replace(/<[^>]+>/g, '');
+  } while (cleaned !== previous);
 
   // 4. Remove bracketed citations (e.g., [1], [2, 3], [1-4], [citation needed], [source: ...])
   cleaned = cleaned.replace(/\[\s*(?:\d+[\d\s,\-–]*|citation|source[^\]]*|reference[^\]]*)\]/gi, '');
@@ -162,7 +168,7 @@ export class SentenceAccumulator {
     let searchStart = 0;
     while (searchStart < this.buffer.length) {
       const remainingBuffer = this.buffer.slice(searchStart);
-      
+
       // 1. Primary check: Sentence terminators (. ! ? । \n)
       const match = remainingBuffer.match(/([.!?।\n])(\s+|$)/);
       if (match && match.index !== undefined) {

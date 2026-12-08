@@ -97,6 +97,41 @@ _OPTIONAL_PAYLOAD_FIELDS = (
 )
 
 
+# Offsets copied verbatim from the span payload onto the TeachingUnit node.
+# Why: without them a graph hit cannot be mapped back to a playable window or
+# a transcript word range. Absent stays None (Cypher SET n.x = null removes the
+# property); an offset is never derived or defaulted here.
+_OFFSET_FIELDS = ("start_ms", "end_ms", "word_start", "word_end", "char_start", "char_end")
+
+
+def _offset_params(payload: dict[str, Any]) -> dict[str, int | None]:
+    out: dict[str, int | None] = {}
+    for key in _OFFSET_FIELDS:
+        v = payload.get(key)
+        # Canonical evidence names the char range start_char/end_char (provenance);
+        # accept it as an alias so graph offsets equal the canonical span's.
+        if v is None and key.startswith("char_"):
+            v = payload.get(f"{key.split('_')[1]}_char")
+        # bool is an int subclass; a stray True must not become offset 1.
+        out[key] = int(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+    return out
+
+
+def _check_offsets(payload: dict[str, Any]) -> list[str]:
+    """Return inconsistent offset pairs; such a span is rejected, never repaired.
+
+    Why: canonical evidence refuses a negative/empty/half-set range; a graph
+    node must not carry a range the canonical span would be refused for.
+    """
+    o = _offset_params(payload)
+    bad = []
+    for a, b in (("start_ms", "end_ms"), ("word_start", "word_end"), ("char_start", "char_end")):
+        x, y = o[a], o[b]
+        if (x is None) != (y is None) or (x is not None and (x < 0 or y <= x)):
+            bad.append(f"{a}/{b}")
+    return bad
+
+
 def _load_queries() -> dict[str, Any]:
     """Load Cypher query templates from config JSON."""
     with _QUERIES_PATH.open() as fh:
@@ -106,6 +141,30 @@ def _load_queries() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Rejection helpers
 # ---------------------------------------------------------------------------
+
+
+def _require_scope(tenant_id: str | None, corpus_id: str | None) -> tuple[str, str]:
+    """Return the explicit build scope or raise: an unscoped TU graph is unreachable."""
+    # Lowercased like every read path (TenantContext/graph scope), or nothing could reach it.
+    tenant = (tenant_id or "").strip().lower()
+    corpus = (corpus_id or "").strip()
+    if not tenant or not corpus:
+        raise RuntimeError("TU graph build requires explicit --tenant-id and --corpus-id")
+    return tenant, corpus
+
+
+def _check_scope(payload: dict[str, Any], tenant_id: str, corpus_id: str) -> list[str]:
+    """Reject a payload whose own scope names a different tenant or corpus.
+
+    A payload with no scope (frozen legacy collections) takes the operator's build scope; one
+    that names another tenant/corpus is never re-stamped into this one.
+    """
+    bad = []
+    if payload.get("tenant_id") not in (None, "", tenant_id):
+        bad.append("scope:tenant_id")
+    if payload.get("corpus_id") not in (None, "", corpus_id):
+        bad.append("scope:corpus_id")
+    return bad
 
 
 def _check_required(payload: dict[str, Any]) -> list[str]:
@@ -131,6 +190,12 @@ def _run_ddl(driver: Any, cypher: str) -> None:
 
 def _apply_constraints_and_indexes(driver: Any, queries: dict[str, Any]) -> None:
     """Create uniqueness constraints and indexes idempotently."""
+    # v1 single-property constraints would make a second tenant's same-named topic collide.
+    for stmt in queries.get("drop_legacy_constraints", []):
+        try:
+            _run_ddl(driver, stmt)
+        except Exception as exc:
+            logger.info("DDL (legacy constraint drop) skipped: %s — %s", stmt[:60], exc)
     for stmt in queries.get("create_constraints", []):
         try:
             _run_ddl(driver, stmt)
@@ -204,6 +269,8 @@ def build_graph(
     dry_run: bool = False,
     memgraph_uri: str = "bolt://localhost:7687",
     qdrant_url: str = "http://localhost:6333",
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> GraphBuildManifest:  # noqa: F821 — imported lazily below
     """Build (or rebuild) the TeachingUnit graph projection.
 
@@ -213,6 +280,9 @@ def build_graph(
     from domain.first_person_graph import GraphBuildManifest  # noqa: PLC0415
 
     _assert_non_production()
+    # Every TU node and edge is stamped with this scope; graph walks require it on every hop
+    # (fail closed), so an unscoped build would be unreachable. No default: the operator names it.
+    tenant_id, corpus_id = _require_scope(tenant_id, corpus_id)
 
     queries = _load_queries()
 
@@ -237,7 +307,11 @@ def build_graph(
     rejected_span_ids: list[str] = []
 
     for payload in all_payloads:
-        missing = _check_required(payload)
+        missing = (
+            _check_required(payload)
+            + [f"offsets:{b}" for b in _check_offsets(payload)]
+            + _check_scope(payload, tenant_id, corpus_id)
+        )
         if missing:
             span_hint = payload.get("source_span_id") or payload.get("_qdrant_id", "unknown")
             logger.warning("Rejecting payload %s: missing required fields %s", span_hint, missing)
@@ -365,7 +439,7 @@ def build_graph(
         logger.info("Applying constraints and indexes …")
         _apply_constraints_and_indexes(driver, queries)
 
-        schema_version = "tu_graph_v1"
+        schema_version = "tu_graph_v2"
         edge_count = 0
         corpus_version = "unknown"
 
@@ -383,6 +457,8 @@ def build_graph(
             )
             topics: list[str] = list(payload.get("topics") or payload.get("topic_ids") or [])
             concepts: list[str] = list(payload.get("concepts") or payload.get("entity_ids") or [])
+            # Scope + rights travel on every node and edge this unit writes (graph walks check all).
+            scope = dict(tenant_id=tenant_id, corpus_id=corpus_id, rights_status=rights_status)
             next_span_id: str | None = payload.get("next_span_id")
             previous_span_id: str | None = payload.get("previous_span_id")
 
@@ -396,8 +472,9 @@ def build_graph(
                     video_id=video_id,
                     guru_id=guru_id,
                     corpus_version=corpus_version,
-                    rights_status=rights_status,
                     schema_version=schema_version,
+                    **scope,
+                    **_offset_params(payload),
                 ),
             )
 
@@ -405,23 +482,25 @@ def build_graph(
             _merge_node(
                 driver,
                 queries["merge_video_source"],
-                dict(video_id=video_id, schema_version=schema_version),
+                dict(video_id=video_id, schema_version=schema_version, **scope),
             )
             _merge_edge(
                 driver,
                 queries["merge_from_video_edge"],
-                dict(span_id=span_id, video_id=video_id, epistemic_state="observed"),
+                dict(span_id=span_id, video_id=video_id, epistemic_state="observed", **scope),
             )
             edge_count += 1
 
             # Guru node + TU_SPOKEN_BY edge
             _merge_node(
-                driver, queries["merge_guru"], dict(guru_id=guru_id, schema_version=schema_version)
+                driver,
+                queries["merge_guru"],
+                dict(guru_id=guru_id, schema_version=schema_version, **scope),
             )
             _merge_edge(
                 driver,
                 queries["merge_spoken_by_edge"],
-                dict(span_id=span_id, guru_id=guru_id, epistemic_state="observed"),
+                dict(span_id=span_id, guru_id=guru_id, epistemic_state="observed", **scope),
             )
             edge_count += 1
 
@@ -435,12 +514,17 @@ def build_graph(
                 _merge_node(
                     driver,
                     queries["merge_guru"],
-                    dict(guru_id=shared_primary, schema_version=schema_version),
+                    dict(guru_id=shared_primary, schema_version=schema_version, **scope),
                 )
                 _merge_edge(
                     driver,
                     queries["merge_shared_founder_edge"],
-                    dict(guru_id=guru_id, collective_id=shared_primary, epistemic_state="observed"),
+                    dict(
+                        guru_id=guru_id,
+                        collective_id=shared_primary,
+                        epistemic_state="observed",
+                        **scope,
+                    ),
                 )
                 edge_count += 1
 
@@ -450,12 +534,12 @@ def build_graph(
                     _merge_node(
                         driver,
                         queries["merge_topic"],
-                        dict(name=topic, schema_version=schema_version),
+                        dict(name=topic, schema_version=schema_version, **scope),
                     )
                     _merge_edge(
                         driver,
                         queries["merge_has_topic_edge"],
-                        dict(span_id=span_id, topic=topic, epistemic_state="observed"),
+                        dict(span_id=span_id, topic=topic, epistemic_state="observed", **scope),
                     )
                     edge_count += 1
 
@@ -465,12 +549,12 @@ def build_graph(
                     _merge_node(
                         driver,
                         queries["merge_concept"],
-                        dict(name=concept, schema_version=schema_version),
+                        dict(name=concept, schema_version=schema_version, **scope),
                     )
                     _merge_edge(
                         driver,
                         queries["merge_has_concept_edge"],
-                        dict(span_id=span_id, concept=concept, epistemic_state="observed"),
+                        dict(span_id=span_id, concept=concept, epistemic_state="observed", **scope),
                     )
                     edge_count += 1
 
@@ -479,7 +563,12 @@ def build_graph(
                 _merge_edge(
                     driver,
                     queries["merge_continues_edge"],
-                    dict(from_span_id=span_id, to_span_id=next_span_id, epistemic_state="verified"),
+                    dict(
+                        from_span_id=span_id,
+                        to_span_id=next_span_id,
+                        epistemic_state="verified",
+                        **scope,
+                    ),
                 )
                 edge_count += 1
 
@@ -491,6 +580,7 @@ def build_graph(
                         from_span_id=span_id,
                         to_span_id=previous_span_id,
                         epistemic_state="verified",
+                        **scope,
                     ),
                 )
                 edge_count += 1
@@ -504,7 +594,9 @@ def build_graph(
         driver.close()
 
     manifest = GraphBuildManifest(
-        build_id=_deterministic_build_id(collection, corpus_version, len(valid)),
+        build_id=_deterministic_build_id(
+            f"{collection}:{tenant_id}:{corpus_id}", corpus_version, len(valid)
+        ),
         built_at=datetime.now(UTC).isoformat(),
         corpus_version=corpus_version,
         qdrant_collection=collection,
@@ -549,6 +641,8 @@ def _parse_args() -> argparse.Namespace:
         default="first_person_v10",
         help="Qdrant collection name (default: first_person_v10)",
     )
+    parser.add_argument("--tenant-id", required=True, help="Tenant stamped on every TU node/edge")
+    parser.add_argument("--corpus-id", required=True, help="Corpus stamped on every TU node/edge")
     parser.add_argument(
         "--batch-size",
         type=int,
@@ -582,6 +676,8 @@ if __name__ == "__main__":
             dry_run=args.dry_run,
             memgraph_uri=args.memgraph_uri,
             qdrant_url=args.qdrant_url,
+            tenant_id=args.tenant_id,
+            corpus_id=args.corpus_id,
         )
         print(
             f"Done. nodes={manifest.node_count}, edges={manifest.edge_count}, "

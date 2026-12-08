@@ -17,16 +17,42 @@ import logging
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
 
+from services import governance_ledger
 from services.qdrant.client import QdrantClientManager
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_LEDGER_PATH = Path.home() / "mukthiguru_attribution_data" / "qdrant_alias_ledger.json"
+_LEDGER_KIND = "qdrant_alias_swap"
+
+
+_FINGERPRINT_KEYS = ("points", "ids_sha256", "points_sha256")
+
+
+def _extract_fingerprint(fp: Any, collection: str) -> dict[str, Any] | None:
+    """Validate and normalize a collection fingerprint for ledger storage/comparison."""
+    if not isinstance(fp, dict):
+        return None
+    if fp.get("collection") not in (None, collection):
+        return None
+    points = fp.get("points")
+    if isinstance(points, bool) or not isinstance(points, int) or points < 0:
+        return None
+    normalized: dict[str, Any] = {"collection": collection, "points": points}
+    for key in ("ids_sha256", "points_sha256"):
+        val = fp.get(key)
+        if (
+            not isinstance(val, str)
+            or len(val) != 64
+            or any(c not in "0123456789abcdef" for c in val)
+        ):
+            return None
+        normalized[key] = val
+    return normalized
 
 
 class QdrantAliasError(Exception):
@@ -77,51 +103,108 @@ class QdrantAliasManager:
 
     def __init__(
         self,
-        client: Optional[QdrantClient] = None,
-        ledger_path: Optional[str] = None,
+        client: QdrantClient | None = None,
+        ledger_path: str | None = None,
+        ledger_client: Any = None,
     ) -> None:
         if client is not None:
             self._client = client
         else:
             self._client = QdrantClientManager().client
-        self._ledger_path = Path(ledger_path) if ledger_path else _DEFAULT_LEDGER_PATH
+        # Durable ledger (decision 2026-12-08): Supabase governance_audit_ledger by default, because
+        # Railway wipes local disk on redeploy and a rollback is bound to the ledger head. A local
+        # file is used only when a caller passes ledger_path explicitly (tests, offline drills).
+        self._ledger_path = Path(ledger_path) if ledger_path else None
+        self._ledger_client = ledger_client
 
     @property
     def client(self) -> QdrantClient:
         return self._client
 
+    def _ledger_db(self) -> Any:
+        """Supabase client for the durable ledger; raises when unreachable (no disk fallback)."""
+        if self._ledger_client is None:
+            self._ledger_client = governance_ledger.default_client()
+        return self._ledger_client
+
+    def _read_ledger_entries(self) -> list[dict[str, Any]]:
+        if self._ledger_path is None:
+            rows = governance_ledger.entries(self._ledger_db(), _LEDGER_KIND)
+            return [row["payload"] for row in rows]
+        if not self._ledger_path.exists():
+            return []
+        try:
+            data = json.loads(self._ledger_path.read_text())
+        except (json.JSONDecodeError, OSError) as e:
+            logger.warning(f"[QdrantAliasManager] Ledger unreadable: {e}")
+            return []
+        return data if isinstance(data, list) else []
+
     def _append_ledger_entry(
-        self, alias: str, from_collection: Optional[str], to_collection: str
+        self,
+        alias: str,
+        from_collection: str | None,
+        to_collection: str,
+        *,
+        from_fingerprint: dict[str, Any] | None = None,
+        to_fingerprint: dict[str, Any] | None = None,
     ) -> None:
-        """Record a completed alias swap so rollback_alias can find the
-        previous target without the caller having to remember it."""
+        """Record a completed alias swap and collection fingerprints in the ledger."""
         entry = {
             "alias": alias,
             "from": from_collection,
             "to": to_collection,
             "at": datetime.now(UTC).isoformat(),
+            "from_fingerprint": (
+                _extract_fingerprint(from_fingerprint, from_collection) if from_collection else None
+            ),
+            "to_fingerprint": _extract_fingerprint(to_fingerprint, to_collection),
         }
-        entries: list[dict[str, Any]] = []
-        if self._ledger_path.exists():
-            try:
-                entries = json.loads(self._ledger_path.read_text())
-            except (json.JSONDecodeError, OSError) as e:
-                logger.warning(f"[QdrantAliasManager] Ledger unreadable, starting fresh: {e}")
-                entries = []
+        if self._ledger_path is None:
+            # JSON round-trip so the readback comparison sees exactly what the store keeps.
+            stored = json.loads(json.dumps(entry))
+            governance_ledger.append(self._ledger_db(), _LEDGER_KIND, alias, stored)
+            return
+        entries = self._read_ledger_entries()
         entries.append(entry)
         self._ledger_path.parent.mkdir(parents=True, exist_ok=True)
         self._ledger_path.write_text(json.dumps(entries, indent=2))
 
-    def _last_ledger_entry(self, alias: str) -> Optional[dict[str, Any]]:
-        if not self._ledger_path.exists():
-            return None
-        try:
-            entries = json.loads(self._ledger_path.read_text())
-        except (json.JSONDecodeError, OSError) as e:
-            logger.warning(f"[QdrantAliasManager] Ledger unreadable: {e}")
-            return None
-        for entry in reversed(entries):
+    def import_legacy_ledger_file(self, path: str) -> int:
+        """One-off: copy swaps from the old local ledger file into the durable table.
+
+        Without it the first rollback after this change finds no predecessor (it fails closed).
+        Entries already present (same alias, from, to, at) are skipped, so a rerun is harmless.
+        """
+        data = json.loads(Path(path).read_text())
+        if not isinstance(data, list):
+            raise ValueError("legacy ledger file is not a JSON list")
+        client = self._ledger_db()
+        seen = {
+            (e.get("alias"), e.get("from"), e.get("to"), e.get("at"))
+            for e in (r["payload"] for r in governance_ledger.entries(client, _LEDGER_KIND))
+        }
+        added = 0
+        for entry in data:
+            if not isinstance(entry, dict) or not isinstance(entry.get("alias"), str):
+                raise ValueError(f"malformed legacy ledger entry: {entry!r}")
+            key = (entry["alias"], entry.get("from"), entry.get("to"), entry.get("at"))
+            if key in seen:
+                continue
+            governance_ledger.append(client, _LEDGER_KIND, entry["alias"], entry)
+            seen.add(key)
+            added += 1
+        return added
+
+    def _last_ledger_entry(self, alias: str) -> dict[str, Any] | None:
+        for entry in reversed(self._read_ledger_entries()):
             if entry.get("alias") == alias:
+                return entry
+        return None
+
+    def _find_ledger_predecessor_entry(self, alias: str, predecessor: str) -> dict[str, Any] | None:
+        for entry in reversed(self._read_ledger_entries()):
+            if entry.get("alias") == alias and entry.get("from") == predecessor:
                 return entry
         return None
 
@@ -136,7 +219,7 @@ class QdrantAliasManager:
             logger.error(f"[QdrantAliasManager] Failed to list aliases: {e}")
             raise QdrantAliasError(f"Failed to list aliases: {e}") from e
 
-    def get_alias_target(self, alias_name: str) -> Optional[str]:
+    def get_alias_target(self, alias_name: str) -> str | None:
         """
         Get the collection name currently pointed to by alias_name, or None if not found.
         """
@@ -157,7 +240,7 @@ class QdrantAliasManager:
     def create_shadow_collection(
         self,
         base_collection_or_alias: str,
-        suffix: Optional[str] = None,
+        suffix: str | None = None,
     ) -> str:
         """
         Create a new timestamped shadow collection inheriting schema, vector configs,
@@ -193,7 +276,7 @@ class QdrantAliasManager:
         # create_collection() expects HnswConfigDiff / OptimizersConfigDiff / WalConfigDiff;
         # passing the raw read models raises a validation error at runtime.
         _hnsw = col_info.config.hnsw_config
-        hnsw_config_diff: Optional[models.HnswConfigDiff] = (
+        hnsw_config_diff: models.HnswConfigDiff | None = (
             models.HnswConfigDiff(
                 m=_hnsw.m,
                 ef_construct=_hnsw.ef_construct,
@@ -207,7 +290,7 @@ class QdrantAliasManager:
         )
 
         _opt = col_info.config.optimizer_config
-        optimizer_config_diff: Optional[models.OptimizersConfigDiff] = (
+        optimizer_config_diff: models.OptimizersConfigDiff | None = (
             models.OptimizersConfigDiff(
                 deleted_threshold=_opt.deleted_threshold,
                 vacuum_min_vector_number=_opt.vacuum_min_vector_number,
@@ -223,7 +306,7 @@ class QdrantAliasManager:
         )
 
         _wal = col_info.config.wal_config
-        wal_config_diff: Optional[models.WalConfigDiff] = (
+        wal_config_diff: models.WalConfigDiff | None = (
             models.WalConfigDiff(
                 wal_capacity_mb=_wal.wal_capacity_mb,
                 wal_segments_ahead=_wal.wal_segments_ahead,
@@ -279,13 +362,66 @@ class QdrantAliasManager:
         logger.info(f"[QdrantAliasManager] Successfully created shadow collection {shadow_name}")
         return shadow_name
 
+    def _target_fingerprint(self, collection: str) -> dict[str, Any]:
+        """Fresh content fingerprint of the collection about to serve.
+
+        ponytail: scrolls every point with vectors into memory; fine at the current
+        ~5k points, switch to a streaming digest if the corpus grows by 100x.
+        """
+        from scripts.ops.collection_fingerprint import fingerprint_from_points
+
+        points: list[Any] = []
+        offset = None
+        while True:
+            batch, offset = self._client.scroll(
+                collection, limit=256, offset=offset, with_payload=True, with_vectors=True
+            )
+            points.extend(batch)
+            if offset is None:
+                break
+        return {"collection": collection, **fingerprint_from_points(points)}
+
     def atomic_alias_swap(
         self,
         alias_name: str,
         new_target_collection: str,
+        *,
+        promotion_packet: str | Path,
+    ) -> dict[str, Any]:
+        """Promote: verify the review packet against the target's fresh fingerprint, then swap.
+
+        Row 26.8.7: the only public way to move an alias forward, so no caller can
+        skip the quality gate. Only rollback_alias bypasses it (restoring a
+        previously-served collection must stay possible when the packet is the problem).
+        """
+        from services.first_person_release import verify_promotion_packet
+
+        try:
+            self._client.get_collection(new_target_collection)
+        except Exception as e:
+            raise ValueError(
+                f"Target collection '{new_target_collection}' does not exist: {e}"
+            ) from e
+        to_fingerprint = self._target_fingerprint(new_target_collection)
+        verify_promotion_packet(promotion_packet, to_fingerprint)
+        return self._swap_alias_unchecked(
+            alias_name, new_target_collection, to_fingerprint=to_fingerprint
+        )
+
+    def _swap_alias_unchecked(
+        self,
+        alias_name: str,
+        new_target_collection: str,
+        *,
+        from_fingerprint: dict[str, Any] | None = None,
+        to_fingerprint: dict[str, Any] | None = None,
+        expected_current: str | None = None,
+        check_expected_current: bool = False,
     ) -> dict[str, Any]:
         """
         Atomically points alias_name to new_target_collection.
+        Private: callers must have verified a promotion packet or the ledger-bound
+        rollback rules. ``check_expected_current`` makes it compare-and-swap.
         If alias_name already points to an existing collection, the delete and create
         operations are executed in a single atomic transaction.
         """
@@ -298,6 +434,13 @@ class QdrantAliasManager:
             ) from e
 
         current_target = self.get_alias_target(alias_name)
+        # CAS: the alias must still be where the caller validated it (Qdrant has no
+        # server-side CAS; this re-read immediately before the update is the tightest
+        # window available. ponytail: residual race is microseconds, not zero).
+        if check_expected_current and current_target != expected_current:
+            raise QdrantAliasError(
+                f"Alias '{alias_name}' moved: expected {expected_current!r}, found {current_target!r}"
+            )
         if current_target == new_target_collection:
             logger.info(
                 f"[QdrantAliasManager] Alias '{alias_name}' already points to '{new_target_collection}'. No-op."
@@ -308,6 +451,18 @@ class QdrantAliasManager:
                 "collection_name": new_target_collection,
                 "previous_collection": current_target,
             }
+
+        if current_target and from_fingerprint is None:
+            from_fingerprint = self._target_fingerprint(current_target)
+        if to_fingerprint is None:
+            to_fingerprint = self._target_fingerprint(new_target_collection)
+
+        # Fail before moving the alias if the ledger cannot record it: an unrecorded swap would
+        # leave rollback with no bound predecessor.
+        if self._ledger_path is None:
+            # A read, not just a client: proves the table exists (migration applied) and is
+            # readable before the alias moves.
+            governance_ledger.entries(self._ledger_db(), _LEDGER_KIND, alias_name)
 
         operations: list[models.ChangeAliasesOperation] = []
         if current_target:
@@ -343,7 +498,19 @@ class QdrantAliasManager:
                 f"Alias swap verification failed! Expected '{new_target_collection}', got '{verified_target}'"
             )
 
-        self._append_ledger_entry(alias_name, current_target, new_target_collection)
+        try:
+            self._append_ledger_entry(
+                alias_name,
+                current_target,
+                new_target_collection,
+                from_fingerprint=from_fingerprint,
+                to_fingerprint=to_fingerprint,
+            )
+        except Exception as e:
+            raise QdrantAliasError(
+                f"Alias '{alias_name}' now points to '{new_target_collection}' but the ledger "
+                f"write failed ({type(e).__name__}); record it before any rollback"
+            ) from e
 
         return {
             "status": "success",
@@ -353,19 +520,64 @@ class QdrantAliasManager:
             "swapped_at": datetime.now(UTC).isoformat(),
         }
 
+    def _can_rollback_without_packet(
+        self,
+        *,
+        alias_name: str,
+        previous_collection: str,
+        current_target: str | None,
+        last_entry: dict[str, Any] | None,
+        live_fp: dict[str, Any],
+    ) -> tuple[bool, str]:
+        if last_entry is None:
+            return False, "no ledger entry for alias"
+        if not current_target or current_target != last_entry.get("to"):
+            return (
+                False,
+                f"alias '{alias_name}' points to {current_target!r}, not ledger head {last_entry.get('to')!r}",
+            )
+        # Only the *immediately* previous served collection is exempt; any older
+        # predecessor must come with a verified packet like a promotion.
+        if last_entry.get("from") != previous_collection:
+            return (
+                False,
+                f"{previous_collection!r} is not the immediate predecessor "
+                f"{last_entry.get('from')!r} of '{alias_name}'",
+            )
+        pred_entry = last_entry if last_entry.get("from_fingerprint") else None
+        if pred_entry is None:
+            return (
+                False,
+                f"{previous_collection!r} is not a recorded predecessor for '{alias_name}'",
+            )
+        recorded_fp = _extract_fingerprint(pred_entry.get("from_fingerprint"), previous_collection)
+        if recorded_fp is None:
+            return False, f"predecessor {previous_collection!r} has no recorded fingerprint"
+        live_norm = _extract_fingerprint(live_fp, previous_collection)
+        if live_norm is None or live_norm != recorded_fp:
+            return False, f"live fingerprint of {previous_collection!r} drifted from ledger"
+        return True, ""
+
     def rollback_alias(
         self,
         alias_name: str,
-        previous_collection: Optional[str] = None,
+        previous_collection: str | None = None,
+        *,
+        promotion_packet: str | Path | None = None,
     ) -> dict[str, Any]:
         """
         Roll back alias_name to previous_collection atomically.
 
-        If previous_collection is not given, it is read from the last swap
-        ledger entry for this alias.
+        Packet exemption is bound strictly to the ledger: the live alias must
+        match the ledger's latest ``to`` target, ``previous_collection`` must be
+        a fingerprinted predecessor for this exact alias, and its live content
+        fingerprint must match the ledger record. Otherwise a verified
+        ``promotion_packet`` is required.
         """
+        from services.first_person_release import FirstPersonReleaseError, verify_promotion_packet
+
+        last_entry = self._last_ledger_entry(alias_name)
         if previous_collection is None:
-            last_entry = self._last_ledger_entry(alias_name)
             if not last_entry or not last_entry.get("from"):
                 raise QdrantAliasError(
                     f"No ledger entry with a previous collection found for alias "
@@ -373,18 +585,46 @@ class QdrantAliasManager:
                 )
             previous_collection = last_entry["from"]
 
+        try:
+            self._client.get_collection(previous_collection)
+        except Exception as e:
+            raise ValueError(
+                f"Target collection '{previous_collection}' does not exist: {e}"
+            ) from e
+
+        live_fp = self._target_fingerprint(previous_collection)
+        current_target = self.get_alias_target(alias_name)
+        exempt, refusal_reason = self._can_rollback_without_packet(
+            alias_name=alias_name,
+            previous_collection=previous_collection,
+            current_target=current_target,
+            last_entry=last_entry,
+            live_fp=live_fp,
+        )
+        if not exempt:
+            if promotion_packet is None or (
+                isinstance(promotion_packet, str) and not promotion_packet.strip()
+            ):
+                raise FirstPersonReleaseError(
+                    f"Rollback to {previous_collection!r} requires a valid promotion_packet: {refusal_reason}"
+                )
+            verify_promotion_packet(promotion_packet, live_fp)
+
         logger.warning(
             f"[QdrantAliasManager] Executing ROLLBACK for alias '{alias_name}' to '{previous_collection}'"
         )
-        return self.atomic_alias_swap(
+        return self._swap_alias_unchecked(
             alias_name=alias_name,
             new_target_collection=previous_collection,
+            to_fingerprint=live_fp,
+            expected_current=current_target,
+            check_expected_current=True,
         )
 
     def cleanup_old_collections(
         self,
         alias_name: str,
-        prefix: Optional[str] = None,
+        prefix: str | None = None,
         keep_last_n: int = 3,
         dry_run: bool = True,
     ) -> list[str]:

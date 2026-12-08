@@ -207,10 +207,23 @@ class _OpenRouterContextualizer:
         }
         headers = {"Authorization": f"Bearer {self._api_key}"}
 
+        client_kwargs: dict[str, Any] = {}
+        egress_role = (settings.egress_role or "").strip()
+        gateway_url = (settings.egress_gateway_url or "").strip()
+        if egress_role or gateway_url:
+            from services.egress_attestation import require_gateway_url
+            from services.egress_gateway_client import httpx_proxy_kwargs
+
+            if egress_role:
+                gateway_url = await asyncio.to_thread(require_gateway_url)
+            client_kwargs.update(httpx_proxy_kwargs(gateway_url, job_id="reingest_or"))
+
         last_exc: Optional[Exception] = None
         for attempt in range(max(1, max_retries + 1)):
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                async with httpx.AsyncClient(
+                    timeout=timeout, follow_redirects=False, **client_kwargs
+                ) as client:
                     resp = await client.post(self._ENDPOINT, json=payload, headers=headers)
                     resp.raise_for_status()
                     data = resp.json()
@@ -1059,9 +1072,21 @@ class ContextualReingestEngine:
             except ValueError as exc:
                 # A mutilated or mixed-pooling SECTION must not abort the other 24.
                 logger.error("Section %s failed and was skipped: %s", label, exc)
+                # X40 / row 26.4.5: the skipped section is a rejection; if the ledger is
+                # down this raises (RuntimeError, not caught here) and aborts the source.
+                from ingest.quality_gate import arecord_gate_rejections
+
+                await arecord_gate_rejections(
+                    source_url, "contextual_reingest", [(None, f"section_failed:{exc}", label)]
+                )
                 continue
             if not chunks:
                 logger.warning("Section %s produced no chunks after the quality gate", label)
+                from ingest.quality_gate import arecord_gate_rejections
+
+                await arecord_gate_rejections(
+                    source_url, "contextual_reingest", [(None, "no_chunks_after_gate", label)]
+                )
                 done.append(label)
                 done_all[source_url] = done
                 self._save_state()
@@ -1308,7 +1333,10 @@ class ContextualReingestEngine:
             chunks=raw_chunks,
             tags=unit_tags,
         )
-        unit_teacher_id = first.get("teacher_id") or resolved_tid
+        from services.teacher_attribution import UNATTRIBUTED_TEACHER_ID
+
+        # Never write an empty teacher id: unmatched sources carry the pending sentinel.
+        unit_teacher_id = first.get("teacher_id") or resolved_tid or UNATTRIBUTED_TEACHER_ID
         unit_teacher_ids = first.get("teacher_ids") or resolved_tids
         unit_tenant_id = first.get("tenant_id") or "oneness"
         unit_corpus_id = first.get("corpus_id") or getattr(
@@ -1388,6 +1416,14 @@ class ContextualReingestEngine:
 
         _keep, _rejected = select_clean(contextual_chunks)
         if _rejected:
+            # X40 / row 26.4.5: persist rejected chunks before dropping (raises if ledger is down).
+            from ingest.quality_gate import arecord_gate_rejections
+
+            await arecord_gate_rejections(
+                source_url,
+                "contextual_reingest",
+                [(i, art, prev) for i, art, prev in _rejected],
+            )
             logger.warning(
                 "Contextual re-ingest: dropped %d/%d chunks from %s failing the "
                 "quality gate. First: %r in %r",

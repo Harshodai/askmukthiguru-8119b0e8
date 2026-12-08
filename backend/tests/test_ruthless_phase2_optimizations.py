@@ -181,6 +181,7 @@ async def test_generate_answer_captures_fallback_telemetry():
 
     with (
         patch("rag.nodes._services._ollama", mock_ollama),
+        patch("rag.nodes._services._llm_gateway", None),
         patch(
             "services.gateways.anthropic_gateway.AnthropicGateway.from_settings",
             side_effect=AnthropicGatewayError("Simulated provider outage"),

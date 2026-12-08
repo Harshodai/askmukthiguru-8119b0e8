@@ -3,19 +3,24 @@ name: lovable-pr-guard
 # NEW-LOV-02. Lovable (gpt-engineer-app[bot]) has no pre-commit hook, so the guards
 # run here. The job never merges anything. Making it a required check on main is
 # an owner step in GitHub settings (NEW-LOV-01).
-# 2026-11-12 (Harsha): no paid GitHub Actions. The pull_request trigger is removed, so this
-# job runs only when started by hand (workflow_dispatch). Run the same guards locally before
-# merging a Lovable PR: python3 scripts/guards/lesson_guards.py claims|publication and
-# python3 scripts/guards/lovable_pr_paths.py. Do not mark `lovable-guard` as a required check.
+# 2026-12-08 (owner): the cheap security guards run on every PR again (the 2026-11-12
+# manual-only decision is reversed). Human PRs are never blocked by lovable_pr_paths.py.
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lovable-guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:

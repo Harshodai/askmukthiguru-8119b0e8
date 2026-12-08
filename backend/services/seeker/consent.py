@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -18,11 +19,22 @@ from postgrest.exceptions import APIError
 
 from app.config import settings
 from services.first_person_seen_store import clear_seen_clips
-from services.seeker.comprehension_recovery import ComprehensionRecoveryService
+from services.seeker.comprehension_recovery import (
+    DEFAULT_FEEDBACK_PROMPT,
+    ComprehensionRecoveryService,
+)
 from services.tenant_context import TenantContext
 from services.user_profile_service import _is_persistable_user_id
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ExportReadResult:
+    rows: list[dict]
+    total_count: int | None
+    complete: bool | None
+
 
 SIGNALS_TABLE = "seeker_comprehension_signals"
 SIGNAL_ERRORS = (
@@ -78,6 +90,244 @@ def is_confusion_turn(user_msg: str) -> bool:
     return any(c in low for c in _CONFUSION_CUES)
 
 
+def _field(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _extract_history_recovery_state(ctx: Any) -> tuple[list[str], list[str], str]:
+    """Extract prior evidence/clip IDs, strategies, and concept from in-session history."""
+    sources: list[Any] = []
+    state = getattr(ctx, "state", None)
+    for raw_list in (
+        getattr(ctx, "conversation_history", None),
+        getattr(ctx, "chat_body_messages", None),
+        state.get("original_chat_history") if isinstance(state, dict) else None,
+    ):
+        if isinstance(raw_list, list):
+            sources.extend(raw_list)
+
+    prior_evidence_ids: list[str] = []
+    seen_ids: set[str] = set()
+    prior_strategies: list[str] = []
+    seen_strategies: set[str] = set()
+    concept = "unspecified"
+
+    for msg in sources:
+        role = str(_field(msg, "role", "") or "").strip().lower()
+        if role not in {"assistant", "guru"}:
+            continue
+
+        msg_recovery = _field(msg, "comprehension_recovery")
+        if not isinstance(msg_recovery, dict):
+            route_meta = _field(msg, "route_metadata")
+            if isinstance(route_meta, dict) and isinstance(
+                route_meta.get("comprehension_recovery"), dict
+            ):
+                msg_recovery = route_meta.get("comprehension_recovery")
+
+        for strat_cand in (
+            _field(msg, "strategy_used"),
+            msg_recovery.get("strategy_used") if isinstance(msg_recovery, dict) else None,
+        ):
+            if (
+                isinstance(strat_cand, str)
+                and strat_cand.strip()
+                and strat_cand != "explicit_feedback"
+                and strat_cand not in seen_strategies
+            ):
+                seen_strategies.add(strat_cand)
+                prior_strategies.append(strat_cand)
+
+        if concept == "unspecified" and isinstance(msg_recovery, dict):
+            cand_concept = str(msg_recovery.get("concept") or "").strip()
+            if cand_concept and cand_concept != "unspecified":
+                concept = cand_concept
+        if concept == "unspecified":
+            cand_concept = str(_field(msg, "concept") or "").strip()
+            if cand_concept and cand_concept != "unspecified":
+                concept = cand_concept
+
+        for explicit_list_key in ("evidence_ids", "prior_evidence_ids"):
+            raw_ids = _field(msg, explicit_list_key)
+            if isinstance(raw_ids, list):
+                for raw_id in raw_ids:
+                    eid = str(raw_id or "").strip()
+                    if eid and eid not in seen_ids:
+                        seen_ids.add(eid)
+                        prior_evidence_ids.append(eid)
+
+        citations = _field(msg, "citations")
+        if isinstance(citations, list):
+            for cit in citations:
+                if not isinstance(cit, dict):
+                    continue
+                for id_key in (
+                    "evidence_id",
+                    "clip_id",
+                    "id",
+                    "chunk_id",
+                    "point_id",
+                    "source_span_id",
+                ):
+                    val = cit.get(id_key)
+                    if val is not None:
+                        eid = str(val).strip()
+                        if eid and eid not in seen_ids:
+                            seen_ids.add(eid)
+                            prior_evidence_ids.append(eid)
+                if concept == "unspecified":
+                    cit_concept = str(cit.get("concept") or "").strip()
+                    if (
+                        not cit_concept
+                        and isinstance(cit.get("concepts"), list)
+                        and cit["concepts"]
+                    ):
+                        cit_concept = str(cit["concepts"][0] or "").strip()
+                    if cit_concept and cit_concept != "unspecified":
+                        concept = cit_concept
+
+    return prior_evidence_ids, prior_strategies, concept
+
+
+def _resolve_familiarity_level(ctx: Any) -> str:
+    state = getattr(ctx, "state", None)
+    user_profile = (
+        state.get("user_profile") if isinstance(state, dict) else getattr(ctx, "user_profile", None)
+    )
+    raw_level = _field(user_profile, "spiritual_level")
+    if hasattr(raw_level, "value"):
+        raw_level = raw_level.value
+    level = str(raw_level or "beginner").strip().lower()
+    if level in {"", "none", "beginner", "new"}:
+        return "beginner"
+    return level
+
+
+async def prepare_comprehension_recovery_context(ctx: Any, container: Any) -> dict[str, Any]:
+    """Prepare in-session and (when consented) stored comprehension recovery context.
+
+    - Flag-gated on ``settings.seeker_comprehension_recovery_enabled``.
+    - Confusion-turn-gated on ``is_confusion_turn(user_msg)``.
+    - Anonymous/incognito/benchmark/unconsented users still receive in-session
+      prior-passage exclusion and pedagogical strategy selection without any
+      database read or write.
+    """
+    inactive: dict[str, Any] = {
+        "active": False,
+        "strategy_used": None,
+        "concept": "unspecified",
+        "excluded_prior_evidence_ids": [],
+        "prior_strategies": [],
+        "feedback_prompt": None,
+    }
+    if not getattr(settings, "seeker_comprehension_recovery_enabled", False):
+        return inactive
+    user_msg = str(getattr(ctx, "user_msg", "") or "")
+    if not is_confusion_turn(user_msg):
+        return inactive
+
+    prior_evidence_ids, prior_strategies, concept = _extract_history_recovery_state(ctx)
+    seen_ids = set(prior_evidence_ids)
+    seen_strategies = set(prior_strategies)
+
+    client = getattr(container, "supabase_client", None)
+    if client is not None:
+        receipt = await active_consent_receipt_id(ctx, container)
+        if receipt:
+            try:
+
+                def _read_signals() -> list[dict[str, Any]]:
+                    resp = (
+                        client.table(SIGNALS_TABLE)
+                        .select("evidence_id,strategy_used,concept_name,signal_type")
+                        .eq("user_id", str(ctx.user_id))
+                        .eq("tenant_id", TenantContext.get())
+                        .eq("consent_receipt_id", receipt)
+                        .order("created_at", desc=True)
+                        .limit(16)
+                        .execute()
+                    )
+                    data = getattr(resp, "data", None)
+                    return data if isinstance(data, list) else []
+
+                for row in await asyncio.to_thread(_read_signals):
+                    if not isinstance(row, dict):
+                        continue
+                    eid = str(row.get("evidence_id") or "").strip()
+                    signal_type = str(row.get("signal_type") or "").strip()
+                    strat = str(row.get("strategy_used") or "").strip()
+                    # Only explicit "needs_example" feedback identifies a passage the
+                    # seeker asked to replace; auto-logged "confused" rows store the
+                    # recovery passage that was served on that turn and must not
+                    # penalize the recovery passage itself on an immediate retry.
+                    if eid and signal_type == "needs_example" and eid not in seen_ids:
+                        seen_ids.add(eid)
+                        prior_evidence_ids.append(eid)
+                    if strat and strat != "explicit_feedback" and strat not in seen_strategies:
+                        seen_strategies.add(strat)
+                        prior_strategies.append(strat)
+                    if concept == "unspecified":
+                        cname = str(row.get("concept_name") or "").strip()
+                        if cname and cname != "unspecified":
+                            concept = cname
+            except SIGNAL_ERRORS:
+                logger.debug(
+                    "Seeker comprehension prior-signal lookup failed; using session history only"
+                )
+
+    familiarity_level = _resolve_familiarity_level(ctx)
+    strategy = ComprehensionRecoveryService.select_strategy(
+        prior_strategies, familiarity_level=familiarity_level
+    )
+    return {
+        "active": True,
+        "strategy_used": strategy,
+        "concept": concept,
+        "excluded_prior_evidence_ids": prior_evidence_ids,
+        "prior_strategies": prior_strategies,
+        "feedback_prompt": DEFAULT_FEEDBACK_PROMPT,
+    }
+
+
+def build_recovery_metadata(
+    recovery_context: dict[str, Any] | None,
+    *,
+    citations: list[dict[str, Any]] | None = None,
+    detected_concepts: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Build structured public/wire metadata when comprehension recovery is active."""
+    if not isinstance(recovery_context, dict) or not recovery_context.get("active"):
+        return None
+    concept = str(recovery_context.get("concept") or "unspecified").strip() or "unspecified"
+    if concept == "unspecified" and detected_concepts:
+        for cand in detected_concepts:
+            c_str = str(cand or "").strip()
+            if c_str and c_str != "unspecified":
+                concept = c_str
+                break
+    if concept == "unspecified" and citations:
+        for cit in citations:
+            if not isinstance(cit, dict):
+                continue
+            c_str = str(cit.get("concept") or "").strip()
+            if not c_str and isinstance(cit.get("concepts"), list) and cit["concepts"]:
+                c_str = str(cit["concepts"][0] or "").strip()
+            if c_str and c_str != "unspecified":
+                concept = c_str
+                break
+    return {
+        "active": True,
+        "strategy_used": recovery_context.get("strategy_used"),
+        "concept": concept,
+        "excluded_prior_evidence_ids": list(
+            recovery_context.get("excluded_prior_evidence_ids") or []
+        ),
+        "feedback_prompt": recovery_context.get("feedback_prompt") or DEFAULT_FEEDBACK_PROMPT,
+    }
+
+
 def _insert_signal(client: Any, receipt_id: str, payload: dict[str, Any]) -> bool:
     # Only structured fields: no question text. Scoped by user, tenant and consent receipt.
     row = {**payload, "consent_receipt_id": receipt_id}
@@ -86,7 +336,11 @@ def _insert_signal(client: Any, receipt_id: str, payload: dict[str, Any]) -> boo
 
 
 async def record_comprehension_signal(
-    ctx: Any, container: Any, citations: list[dict[str, Any]]
+    ctx: Any,
+    container: Any,
+    citations: list[dict[str, Any]],
+    *,
+    recovery_context: dict[str, Any] | None = None,
 ) -> bool:
     """Flag-gated, consent-gated, observational: never alters the served answer."""
     if not getattr(settings, "seeker_comprehension_recovery_enabled", False):
@@ -112,7 +366,30 @@ async def record_comprehension_signal(
         for c in citations
         if (c.get("evidence_id") or c.get("id") or c.get("clip_id") or c.get("chunk_id"))
     ]
-    concept = str((citations[0].get("concept") if citations else "") or "unspecified")
+    ctx_concept = (
+        str(recovery_context.get("concept") or "").strip()
+        if isinstance(recovery_context, dict)
+        else ""
+    )
+    cit_concept = str((citations[0].get("concept") if citations else "") or "").strip()
+    concept = (
+        ctx_concept
+        if ctx_concept and ctx_concept != "unspecified"
+        else (cit_concept or "unspecified")
+    )
+    prior_ids = (
+        list(recovery_context.get("excluded_prior_evidence_ids") or [])
+        if isinstance(recovery_context, dict)
+        else []
+    )
+    prior_strategies = (
+        list(recovery_context.get("prior_strategies") or [])
+        if isinstance(recovery_context, dict)
+        else []
+    )
+    selected_strategy = (
+        recovery_context.get("strategy_used") if isinstance(recovery_context, dict) else None
+    )
     service = ComprehensionRecoveryService(
         retrieve_fn=lambda _concept, _exclude: served,
         signal_sink=lambda payload: _insert_signal(client, receipt_id, payload),
@@ -121,7 +398,9 @@ async def record_comprehension_signal(
         service.recover,
         concept=concept,
         user_query="",
-        prior_evidence_ids=[],
+        prior_evidence_ids=prior_ids,
+        prior_strategies=prior_strategies,
+        strategy_used=selected_strategy,
         user_id=str(ctx.user_id),
         tenant_id=TenantContext.get() or "",
         consent_granted=True,
@@ -180,7 +459,7 @@ async def comprehension_diversity_signals(ctx: Any, container: Any) -> list[str]
                 .data
             )
 
-        latest = {}
+        latest: dict[str, str] = {}
         for row in await asyncio.to_thread(read):
             if row.get("evidence_id"):
                 latest.setdefault(row["evidence_id"], row["signal_type"])
@@ -190,22 +469,60 @@ async def comprehension_diversity_signals(ctx: Any, container: Any) -> list[str]
 
 
 async def export_comprehension_signals(db: Any, user_id: str, tenant_id: str) -> list[dict]:
-    rows = []
+    result = await export_comprehension_signals_result(db, user_id, tenant_id)
+    return result.rows
+
+
+async def export_comprehension_signals_result(
+    db: Any, user_id: str, tenant_id: str
+) -> ExportReadResult:
+    rows: list[dict[str, Any]] = []
+    cursor = None
+    page_size = 500
+
+    def scoped_count() -> int | None:
+        response = (
+            db.table(SIGNALS_TABLE)
+            .select("id", count="exact")
+            .eq("user_id", user_id)
+            .eq("tenant_id", tenant_id)
+            .limit(1)
+            .execute()
+        )
+        count = getattr(response, "count", None)
+        return (
+            count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+        )
+
+    expected_total = await asyncio.to_thread(scoped_count)
     while True:
-        page = await asyncio.to_thread(
-            lambda: (
+        # Bind the cursor at definition time (B023); the closure runs once per loop turn.
+        def read_page(after=cursor):
+            query = (
                 db.table(SIGNALS_TABLE)
                 .select(
                     "id,concept_name,evidence_id,signal_type,strategy_used,confidence,created_at"
                 )
                 .eq("user_id", user_id)
                 .eq("tenant_id", tenant_id)
-                .order("id")
-                .range(len(rows), len(rows) + 499)
-                .execute()
-                .data
             )
-        )
+            if after is not None:
+                query = query.gt("id", after)
+            return query.order("id").limit(page_size).execute()
+
+        response = await asyncio.to_thread(read_page)
+        page = response.data or []
         rows.extend(page)
-        if len(page) < 500:
-            return rows
+        if expected_total is not None and len(rows) >= expected_total:
+            final_total = await asyncio.to_thread(scoped_count)
+            complete = len(rows) == expected_total and final_total == expected_total
+            return ExportReadResult(rows, expected_total, complete)
+        if not page:
+            return ExportReadResult(
+                rows, expected_total, False if expected_total is not None else None
+            )
+        if len(page) < page_size and expected_total is None:
+            return ExportReadResult(rows, None, None)
+        cursor = page[-1].get("id")
+        if not cursor:
+            raise ValueError("comprehension signal page is missing its id cursor")

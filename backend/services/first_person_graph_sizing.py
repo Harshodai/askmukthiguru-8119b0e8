@@ -153,12 +153,10 @@ class MemgraphHarnessSizer:
                         teaching_nodes = int(rec_c["teaching_nodes"] or 0)
         except Exception as exc:
             elapsed = (time.monotonic() - start_time) * 1000.0
-            logger.debug(
-                "[MemgraphHarnessSizer] Graph query failed (%s: %s) in %.2fms; fallback to heuristic",
-                type(exc).__name__,
-                exc,
-                elapsed,
-            )
+            from services.first_person_graph_expansion import record_graph_degraded
+
+            # Heuristic fallback keeps serving; the counter is what makes the outage visible.
+            record_graph_degraded("sizing", "error", type(exc).__name__)
             return HarnessSizingDecision(
                 k=base_k + 1,
                 reason=f"fallback_error_{type(exc).__name__}",
@@ -247,10 +245,9 @@ class MemgraphHarnessSizer:
                 timeout=timeout_s,
             )
         except TimeoutError:
-            logger.debug(
-                "[MemgraphHarnessSizer] Query exceeded deadline (%.2fms); fallback to heuristic",
-                timeout_ms,
-            )
+            from services.first_person_graph_expansion import record_graph_degraded
+
+            record_graph_degraded("sizing", "timeout")
             min_k = int(getattr(settings, "first_person_memgraph_sizing_min_k", 3))
             return HarnessSizingDecision(
                 k=min_k + 1,

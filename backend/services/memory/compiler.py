@@ -7,20 +7,27 @@ memory/okf/compiled.json for fast runtime loading.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
 import json
 import logging
+import os
 import re
+import threading
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path, PurePath
 from typing import Any
 
 logger = logging.getLogger(__name__)
+_lifecycle_lock = threading.local()
 
 # parents[3] resolved to `/memory/okf` inside the image (backend/ IS /app there, so
 # the fourth parent is `/`), so POST /admin/okf/compile wrote where retrieval never
 # reads. okf_store owns the one resolver that handles both layouts.
+from services.memory.okf_store import _OFFSET_FIELDS, _extract_key_teachings, _optional_offset
 from services.memory.okf_store import OKF_DIR as _OKF_DIR
-from services.memory.okf_store import _extract_key_teachings
 
 _COMPILED_PATH = _OKF_DIR / "compiled.json"
 
@@ -182,6 +189,7 @@ def _load_okf_entries() -> list[dict[str, Any]]:
             "generated": e.generated,
             "verified": e.verified,
             "sources": e.sources,
+            **{k: getattr(e, k) for k in _OFFSET_FIELDS if getattr(e, k) is not None},
         }
         for e in store.list_entries()
     ]
@@ -231,12 +239,57 @@ def apply_updated_defaults(
     return entries, n_defaulted
 
 
+def _write_compiled_index(data: dict[str, Any]) -> None:
+    """Publish a complete compiled index atomically in the destination directory."""
+    _COMPILED_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = _COMPILED_PATH.with_name(f".{_COMPILED_PATH.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temp_path.open("w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, _COMPILED_PATH)
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Failed to remove temporary compiled OKF index %s", temp_path.name)
+
+
+@contextmanager
+def lock_okf_lifecycle() -> Iterator[None]:
+    """Serialize writers sharing the compiled index directory across processes."""
+    if getattr(_lifecycle_lock, "held", False):
+        yield
+        return
+
+    lock_path = _COMPILED_PATH.with_name(f".{_COMPILED_PATH.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        _lifecycle_lock.held = True
+        try:
+            yield
+        finally:
+            _lifecycle_lock.held = False
+
+
 def compile_okf() -> Path:
+    """Compile and atomically publish the OKF index under the lifecycle lock."""
+    with lock_okf_lifecycle():
+        path = _compile_okf_unlocked()
+        from services.memory.okf_store import invalidate_compiled_index_cache
+
+        invalidate_compiled_index_cache()
+        return path
+
+
+def _compile_okf_unlocked() -> Path:
     """Compile OKF entries into compiled.json. Returns the output path."""
     entries = _load_okf_entries()
     if not entries:
         logger.warning("No OKF entries found in %s", _OKF_DIR)
-        _COMPILED_PATH.write_text("{}", encoding="utf-8")
+        _write_compiled_index({})
         return _COMPILED_PATH
 
     entries, dedup_stats = dedupe_okf_entries(entries)
@@ -287,30 +340,33 @@ def compile_okf() -> Path:
     )
     for idx, emb in enumerate(embeddings):
         e = entries[idx]
-        compiled.append(
-            {
-                "path": e["path"],
-                "type": e["type"],
-                "title": e["title"],
-                "description": e.get("description", ""),
-                "tags": e["tags"],
-                "source": e["source"],
-                "resource": e.get("resource", e["source"]),
-                "teacher": e.get("teacher", "both"),
-                "body": e["body"][:2000],
-                "key_teachings": _extract_key_teachings(e),
-                "embedding": emb if embed_ok else [],
-                "status": e.get("status", "stable"),
-                "generated": e.get("generated"),
-                "verified": e.get("verified"),
-                "sources": e.get("sources", []),
-                "updated": e.get("updated", ""),
-                "updated_source": e.get("updated_source", "build_default"),
-            }
-        )
+        item: dict[str, Any] = {
+            "path": e["path"],
+            "type": e["type"],
+            "title": e["title"],
+            "description": e.get("description", ""),
+            "tags": e["tags"],
+            "source": e["source"],
+            "resource": e.get("resource", e["source"]),
+            "teacher": e.get("teacher", "both"),
+            "body": e["body"][:2000],
+            "key_teachings": _extract_key_teachings(e),
+            "embedding": emb if embed_ok else [],
+            "status": e.get("status", "stable"),
+            "generated": e.get("generated"),
+            "verified": e.get("verified"),
+            "sources": e.get("sources", []),
+            "updated": e.get("updated", ""),
+            "updated_source": e.get("updated_source", "build_default"),
+        }
+        for key in _OFFSET_FIELDS:
+            offset_val = _optional_offset(e.get(key))
+            if offset_val is not None:
+                item[key] = offset_val
+        compiled.append(item)
 
     output = {"version": 2, "entries": compiled}
-    _COMPILED_PATH.write_text(json.dumps(output, ensure_ascii=False), encoding="utf-8")
+    _write_compiled_index(output)
     logger.info("OKF compiled → %s", _COMPILED_PATH)
     return _COMPILED_PATH
 

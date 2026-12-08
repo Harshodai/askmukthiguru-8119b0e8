@@ -24,16 +24,25 @@ from services.second_brain.second_brain_service import SecondBrainService  # noq
 
 
 class _Exec:
-    def __init__(self, data=None):
+    def __init__(self, data=None, count=None):
         self.data = data or []
+        self.count = count
 
 
 class _Query:
     def __init__(self, store, table):
         self.store, self.table = store, table
         self._filters = []
+        self._gt = []
+        self._order = None
+        self._count = False
 
-    def select(self, *_a, **_k):
+    def select(self, *_a, **k):
+        self._count = k.get("count") == "exact"
+        return self
+
+    def gt(self, col, val):
+        self._gt.append((col, val))
         return self
 
     def eq(self, col, val):
@@ -44,7 +53,8 @@ class _Query:
         self._filters.append(("in", col, vals))
         return self
 
-    def order(self, *_a, **_k):
+    def order(self, col=None, *_a, **_k):
+        self._order = col
         return self
 
     def range(self, start, end):
@@ -108,11 +118,17 @@ class _Query:
                 rows = [r for r in rows if r.get(col) == val]
             elif op == "in":
                 rows = [r for r in rows if r.get(col) in val]
-            elif op == "limit":
+        for col, val in self._gt:  # keyset cursor (export pagination)
+            rows = [r for r in rows if r.get(col) > val]
+        if self._order:  # PostgREST orders before limit/range
+            rows.sort(key=lambda r: r[self._order])
+        total = len(rows)
+        for op, col, val in self._filters:
+            if op == "limit":
                 rows = rows[:val]
             elif op == "range":
                 rows = rows[col : val + 1]
-        return _Exec(rows)
+        return _Exec(rows, count=total if self._count else None)
 
 
 class FakeDB:
@@ -172,6 +188,77 @@ class BrokenVaultIndex(FakeVaultIndex):
 
 def make_svc():
     return SecondBrainService(FakeDB(), FakeEmbed(), FakeLLM(), FakeVaultIndex())
+
+
+def test_export_pages_raw_rows_and_reports_corruption(monkeypatch):
+    import services.second_brain.second_brain_service as module
+    from services.second_brain.crypto import VaultIntegrityError
+
+    svc = make_svc()
+    svc._db.store["user_brain_nodes"] = [
+        {
+            "id": f"n{i:04}",
+            "user_id": "owner",
+            "kind": "reflection",
+            "ciphertext": "bad" if i in (0, 250) else f"node-{i}",
+        }
+        for i in range(502)
+    ] + [{"id": "foreign", "user_id": "other", "kind": "reflection", "ciphertext": "foreign"}]
+    svc._db.store["user_brain_edges"] = [
+        {
+            "id": f"e{i:04}",
+            "user_id": "owner",
+            "src": "a",
+            "dst": "b",
+            "rel_cipher": "bad" if i == 0 else f"edge-{i}",
+        }
+        for i in range(502)
+    ]
+
+    def decrypt(_key, value, **_kwargs):
+        if value == "bad":
+            raise VaultIntegrityError("sensitive ciphertext must not escape")
+        return value.encode()
+
+    monkeypatch.setattr(module, "decrypt_payload", decrypt)
+    with UnlockedVault.from_dek(b"k" * 32) as vault:
+        result = asyncio.run(svc.export("owner", vault=vault))
+    assert len(result["items"]) == 500
+    assert len({item["id"] for item in result["items"]}) == 500
+    assert len(result["edges"]) == 501
+    assert len({edge["relation"] for edge in result["edges"]}) == 501
+    assert result["section_completeness"]["nodes"] == {
+        "rows_read": 502,
+        "total_count": 502,
+        "counts_match": True,
+        "integrity_failures": 2,
+    }
+    assert result["section_completeness"]["edges"]["integrity_failures"] == 1
+    assert result["export_complete"] is False and result["snapshot_consistent"] is False
+    assert "sensitive ciphertext" not in str(result) and "foreign" not in str(result)
+
+
+def test_export_unknown_count_and_database_error_fail_closed(monkeypatch):
+    svc = make_svc()
+    original = _Query.execute
+
+    def unknown(q):
+        result = original(q)
+        result.count = None
+        return result
+
+    monkeypatch.setattr(_Query, "execute", unknown)
+    with UnlockedVault.from_dek(b"k" * 32) as vault:
+        result = asyncio.run(svc.export("owner", vault=vault))
+        assert result["section_completeness"]["nodes"]["counts_match"] is None
+        assert result["export_complete"] is False
+
+        def broken(_q):
+            raise RuntimeError("database unavailable")
+
+        monkeypatch.setattr(_Query, "execute", broken)
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            asyncio.run(svc.export("owner", vault=vault))
 
 
 # --------------------------------------------------------------------------
@@ -439,6 +526,26 @@ def test_supersede_rejects_self_and_foreign_ids():
                 await svc.invalidate_and_supersede(a, "nope", a1, vault=va)
         row = next(r for r in svc._db.store["user_brain_nodes"] if r["id"] == a1)
         assert row["is_superseded"] is False and row["superseded_by"] is None
+        assert not svc._db.store.get("user_brain_edges")
+
+    asyncio.run(go())
+
+
+def test_add_edge_rejects_foreign_endpoint():
+    """A user-scoped edge must not reference another user's node."""
+    svc = make_svc()
+    a, b = "user-edge-a", "user-edge-b"
+    asyncio.run(svc.provision_vault(a))
+    asyncio.run(svc.provision_vault(b))
+
+    async def go():
+        with await svc.unlock(a) as va:
+            a1 = await svc.add_item(a, "reflection", "a node", vault=va)
+        with await svc.unlock(b) as vb:
+            b1 = await svc.add_item(b, "reflection", "b node", vault=vb)
+        with await svc.unlock(a) as va:
+            with pytest.raises(KeyError, match="not found for this user"):
+                await svc.add_edge(a, a1, b1, "RELATES_TO", vault=va)
         assert not svc._db.store.get("user_brain_edges")
 
     asyncio.run(go())

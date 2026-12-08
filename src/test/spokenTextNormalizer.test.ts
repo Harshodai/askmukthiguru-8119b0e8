@@ -144,7 +144,7 @@ describe('spokenTextNormalizer', () => {
       const accumulator = new SentenceAccumulator(10, 80);
       const chunk1 = 'When you begin your spiritual journey across the hills and valleys of consciousness, ';
       const chunk2 = 'you realize that all life is interconnected and every breath is a gift from the divine.';
-      
+
       const out1 = accumulator.push(chunk1);
       expect(out1.length).toBeGreaterThan(0);
       expect(out1[0]).toContain('When you begin your spiritual journey');
@@ -160,5 +160,13 @@ describe('spokenTextNormalizer', () => {
       accumulator.reset();
       expect(accumulator.flush()).toEqual([]);
     });
+  });
+});
+
+describe('normalizeForSpeech tag stripping', () => {
+  it('removes script-like tags and keeps the spoken text', () => {
+    const out = normalizeForSpeech('<script>alert(1)</script>Hello');
+    expect(out).not.toMatch(/<|>/);
+    expect(out).toContain('Hello');
   });
 });

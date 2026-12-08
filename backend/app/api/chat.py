@@ -12,7 +12,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from functools import wraps
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -21,6 +21,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     UploadFile,
 )
@@ -43,6 +44,7 @@ from services.anon_quota_port import QuotaResult
 from services.auth_service import (
     get_current_user_from_supabase,
     get_optional_user,
+    require_aal2,
     require_scoped_identity,
     resolve_anon_identity,
 )
@@ -64,8 +66,8 @@ async def chat_upload_endpoint(
     request: Request,
     user: dict = Depends(get_optional_user),
     files: list[UploadFile] = File(...),
-    language_code: Optional[str] = Form(None),
-    session_id: Optional[str] = Form(None),
+    language_code: str | None = Form(None),
+    session_id: str | None = Form(None),
     container: ServiceContainer = Depends(get_container_async),
 ):
     """Extract bounded evidence for the next chat turn without persisting uploads.
@@ -217,13 +219,13 @@ async def _release_anon_quota(
 # is a separate process with its own module-level semaphore (see
 # start_railway.py WEB_CONCURRENCY), so the effective replica-wide cap is
 # approximately workers x max_concurrent_chat. /api/health reports both.
-_chat_semaphore: Optional[asyncio.Semaphore] = None
-_chat_semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
+_chat_semaphore: asyncio.Semaphore | None = None
+_chat_semaphore_loop: asyncio.AbstractEventLoop | None = None
 # RP-A2 (review): crisis requests get their OWN bounded semaphore at the same
 # per-worker size — a separate pool so a crisis flood is bounded and visible
 # instead of unbounded, while never competing with ordinary traffic.
-_crisis_semaphore: Optional[asyncio.Semaphore] = None
-_crisis_semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
+_crisis_semaphore: asyncio.Semaphore | None = None
+_crisis_semaphore_loop: asyncio.AbstractEventLoop | None = None
 _CRISIS_ADMISSION_TIMEOUT_S = 0.05
 
 # Process-lifetime count of never-shed crisis admissions that ran without a
@@ -1185,6 +1187,8 @@ async def chat_v2_endpoint(
         # ai_provenance is the loosely-typed dict[str, Any] twin of that
         # strict model, not a second computation.
         ai_provenance=_provenance_manifest_for_result(result),
+        epistemic_category=getattr(result, "epistemic_category", None),
+        comprehension_recovery=getattr(result, "comprehension_recovery", None),
     )
 
 
@@ -1690,9 +1694,62 @@ async def get_breath_teaching(
 
         from services.chat_evidence import serve_first_person_with_current_evidence
         from services.first_person_pipeline import serve_first_person
-        from services.tenant_context import TenantContext, get_tenant_id_from_user
+        from services.tenant_context import (
+            TenantContext,
+            TenantScopeError,
+            get_corpus_id_from_user,
+            get_tenant_id_from_user,
+            resolve_corpus_scope,
+        )
 
-        with TenantContext.scope(get_tenant_id_from_user(user)):
+        guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+        require_explicit = guard_mode == "enforce"
+        try:
+            ctx_tenant = (
+                TenantContext.get().strip().lower() if TenantContext.is_explicit() else None
+            )
+            ctx_corpus = (
+                TenantContext.get_corpus().strip() if TenantContext.is_corpus_explicit() else None
+            )
+            has_user_tenant = isinstance(user, dict) and bool(
+                (isinstance(user.get("tenant_id"), str) and user["tenant_id"].strip())
+                or (
+                    isinstance(user.get("app_metadata"), dict)
+                    and isinstance(user["app_metadata"].get("tenant_id"), str)
+                    and user["app_metadata"]["tenant_id"].strip()
+                )
+            )
+            has_user_corpus = isinstance(user, dict) and bool(
+                (isinstance(user.get("corpus_id"), str) and user["corpus_id"].strip())
+                or (
+                    isinstance(user.get("app_metadata"), dict)
+                    and isinstance(user["app_metadata"].get("corpus_id"), str)
+                    and user["app_metadata"]["corpus_id"].strip()
+                )
+            )
+            eff_tenant_cand = (
+                get_tenant_id_from_user(user, require_explicit=True)
+                if has_user_tenant
+                else ctx_tenant
+            )
+            if has_user_tenant and ctx_tenant and eff_tenant_cand.strip().lower() != ctx_tenant:
+                raise TenantScopeError("User tenant_id contradicts active TenantContext")
+            eff_corpus_cand = (
+                get_corpus_id_from_user(user, require_explicit=True)
+                if has_user_corpus
+                else ctx_corpus
+            )
+            if has_user_corpus and ctx_corpus and eff_corpus_cand.strip() != ctx_corpus:
+                raise TenantScopeError("User corpus_id contradicts active TenantContext")
+            eff_tenant, eff_corpus = resolve_corpus_scope(
+                tenant_id=eff_tenant_cand,
+                corpus_id=eff_corpus_cand,
+                require_explicit=require_explicit,
+            )
+        except TenantScopeError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from None
+
+        with TenantContext.scope(eff_tenant, corpus_id=eff_corpus):
             result = await asyncio.wait_for(
                 serve_first_person_with_current_evidence(
                     serve_first_person,
@@ -1706,6 +1763,8 @@ async def get_breath_teaching(
                     language="en",
                     # The first-person pipeline owns exact-cache reuse and revalidates cached citations and point servability.
                     cache_bypass=False,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
                 ),
                 timeout=float(settings.pipeline_timeout),
             )
@@ -1758,8 +1817,10 @@ async def get_breath_teaching(
     )
     from services.chat_evidence import citations_current
 
-    with TenantContext.scope(get_tenant_id_from_user(user)):
-        current = citation is not None and await citations_current([citation], verbatim=True)
+    with TenantContext.scope(eff_tenant, corpus_id=eff_corpus):
+        current = citation is not None and await citations_current(
+            [citation], verbatim=True, tenant_id=eff_tenant, corpus_id=eff_corpus
+        )
     if not current:
         # An abstention or empty/invalid evidence result is not a reason to
         # generate a substitute teaching. Keep it visible as unavailable.
@@ -1797,9 +1858,28 @@ async def get_breath_teaching(
             status_code=503, detail="The recorded passage did not pass output safety checks."
         )
 
+    # Guard against withdrawal racing the awaited output rail check above.
+    with TenantContext.scope(eff_tenant, corpus_id=eff_corpus):
+        if not await citations_current(
+            [citation], verbatim=True, tenant_id=eff_tenant, corpus_id=eff_corpus
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail="No verified recorded passage was found for this practice.",
+            )
+
+    # Carry the evidence identity beside the quote (never inside it) so the
+    # client can re-verify source/version/speaker state; same wire projection
+    # as /api/chat citations. Every served span is a verbatim stored span.
+    from app.orchestrator import _coerce_citations
+
     return {
         "technique_id": technique_id,
         "teaching": teaching,
+        "citations": _coerce_citations([citation]),
+        # Correct by construction: reaching here requires the single citation to
+        # have passed the hash/integrity check and citations_current(verbatim=True).
+        "epistemic_category": "verbatim_evidence",
         "cached": False,
         "is_direct_answer": is_direct_answer,
         "verification_method": (
@@ -1810,14 +1890,82 @@ async def get_breath_teaching(
     }
 
 
+_CONCEPT_GRAPH_CYPHER = """
+MATCH (n)-[r]->(m)
+WHERE NOT n:User
+  AND NOT n:GlobalMemory
+  AND NOT n:SeekerTurn
+  AND NOT m:User
+  AND NOT m:GlobalMemory
+  AND NOT m:SeekerTurn
+  AND (
+      n:Concept OR n:Practice OR n:Teacher
+      OR n:TUTeachingUnit OR n:TUTopic OR n:TUConcept OR n:TUGuru OR n:TUVideoSource
+      OR n:base
+  )
+  AND (
+      m:Concept OR m:Practice OR m:Teacher
+      OR m:TUTeachingUnit OR m:TUTopic OR m:TUConcept OR m:TUGuru OR m:TUVideoSource
+      OR m:base
+  )
+  AND n.tenant_id = $tenant_id
+  AND m.tenant_id = $tenant_id
+  AND r.tenant_id = $tenant_id
+  AND (n.rights_status IS NULL OR n.rights_status = 'licensed')
+  AND (m.rights_status IS NULL OR m.rights_status = 'licensed')
+  AND (r.rights_status IS NULL OR r.rights_status = 'licensed')
+  AND (n.review_status IS NULL OR n.review_status = 'approved')
+  AND (m.review_status IS NULL OR m.review_status = 'approved')
+  AND (r.review_status IS NULL OR r.review_status = 'approved')
+  AND (n.release_status IS NULL OR n.release_status = 'active')
+  AND (m.release_status IS NULL OR m.release_status = 'active')
+  AND (r.release_status IS NULL OR r.release_status = 'active')
+RETURN coalesce(n.entity_id, n.name, n.span_id, n.evidence_id, n.guru_id, n.video_id) AS source_name,
+       labels(n)[0] AS source_label,
+       type(r) AS rel_type,
+       coalesce(m.entity_id, m.name, m.span_id, m.evidence_id, m.guru_id, m.video_id) AS target_name,
+       labels(m)[0] AS target_label
+LIMIT 100
+"""
+
+
 @router.get("/admin/concept-graph")
 async def get_concept_graph(
+    tenant_id: str | None = Query(None, min_length=1, max_length=128),
     container: ServiceContainer = Depends(get_container_async),
-    user: dict = Depends(get_current_user_from_supabase),
+    user: dict = Depends(require_aal2),
 ):
-    """Return live graph data only; never substitute fabricated mock nodes."""
+    """Return tenant-scoped governed teaching graph data; exclude personal seeker nodes."""
     if not user or not user.get("is_superuser"):
         raise HTTPException(status_code=403, detail="Admin access required")
+    if user.get("aal") != "aal2":
+        raise HTTPException(status_code=403, detail="AAL2 step-up required")
+    allowlist = getattr(settings, "admin_user_ids_list", None) or []
+    if allowlist and user.get("id") not in allowlist:
+        raise HTTPException(status_code=403, detail="Admin access required (not allowlisted)")
+
+    user_tenant_id = get_tenant_id_from_user(user)
+    explicit_user_tenant = user.get("tenant_id") or (user.get("app_metadata") or {}).get(
+        "tenant_id"
+    )
+    requested_tenant = (
+        tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+    )
+    if requested_tenant is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", requested_tenant):
+            raise HTTPException(status_code=400, detail="Invalid tenant_id")
+        if (
+            isinstance(explicit_user_tenant, str)
+            and explicit_user_tenant.strip()
+            and requested_tenant != user_tenant_id
+        ):
+            raise HTTPException(status_code=403, detail="Cross-tenant graph access denied")
+        effective_tenant_id = requested_tenant
+    elif isinstance(explicit_user_tenant, str) and explicit_user_tenant.strip():
+        effective_tenant_id = user_tenant_id
+    else:
+        effective_tenant_id = TenantContext.get() or user_tenant_id
+
     if not settings.neo4j_uri:
         raise HTTPException(
             status_code=503,
@@ -1833,15 +1981,7 @@ async def get_concept_graph(
             nodes = {}
             links = []
             with driver.session() as session:
-                result = session.run(
-                    """
-                    MATCH (n)-[r]->(m)
-                    RETURN n.entity_id AS source_name, labels(n)[0] AS source_label,
-                           type(r) AS rel_type,
-                           m.entity_id AS target_name, labels(m)[0] AS target_label
-                    LIMIT 100
-                    """
-                )
+                result = session.run(_CONCEPT_GRAPH_CYPHER, tenant_id=effective_tenant_id)
                 for record in result:
                     src = record["source_name"]
                     tgt = record["target_name"]
@@ -1853,11 +1993,13 @@ async def get_concept_graph(
             return {
                 "nodes": list(nodes.values()),
                 "links": links,
+                "tenant_id": effective_tenant_id,
                 "available": True,
                 "source": "configured_graph_store",
             }
 
-        return await asyncio.to_thread(_query_graph)
+        with TenantContext.scope(effective_tenant_id, user_id=str(user.get("id") or "")):
+            return await asyncio.to_thread(_query_graph)
     except Exception as exc:
         # Avoid leaking database connection details while making degraded
         # service status explicit to the authenticated admin client.

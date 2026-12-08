@@ -36,7 +36,15 @@ logger = logging.getLogger(__name__)
 TTL_S = 30.0
 FETCH_TIMEOUT_S = 3.0
 # Same set as start_railway._CELERY_ALLOWED_QUEUES (a test pins both).
-CELERY_QUEUES = ("ingestion", "embedding", "indexing", "okf", "memory", "editorial")
+CELERY_QUEUES = (
+    "ingestion",
+    "embedding",
+    "indexing",
+    "okf",
+    "memory",
+    "editorial",
+    "ingest_untrusted",
+)
 
 RESULT_HASH = "mukthi:celery:task_result"
 BEAT_KEY = "mukthi:celery:beat_last_tick"
@@ -49,15 +57,21 @@ class OpsSnapshot:
     job_queue_depth: int | None = None
     beat_ts: float | None = None
     task_results: dict[tuple[str, str], int] = field(default_factory=dict)
+    # Worker-side outbox/media event counts (app/workflow_telemetry.py mirrors them to Redis
+    # because the worker is not scraped; the backend re-exports them here).
+    workflow_events: dict[tuple[str, str], int] = field(default_factory=dict)
 
 
-_state: dict[str, Any] = {"at": None, "results": {}, "beat_ts": None}
+WORKFLOW_EVENT_HASH = "mukthi:celery:workflow_events"  # keep equal to workflow_telemetry.EVENT_HASH
+
+_state: dict[str, Any] = {"at": None, "results": {}, "beat_ts": None, "workflow": {}}
 _lock: asyncio.Lock | None = None
 
 
 def reset_for_tests() -> None:
     _state["at"] = None
     _state["results"] = {}
+    _state["workflow"] = {}
     _state["beat_ts"] = None
     QDRANT_COLLECTION_POINTS_COUNT.clear()
     CELERY_QUEUE_LENGTH.clear()
@@ -115,6 +129,9 @@ def _fetch_snapshot(cfg) -> OpsSnapshot:
             for field_name, count in (client.hgetall(RESULT_HASH) or {}).items():
                 task, _, result = field_name.decode().rpartition("|")
                 snap.task_results[(task, result)] = int(count)
+            for field_name, count in (client.hgetall(WORKFLOW_EVENT_HASH) or {}).items():
+                workflow, _, event = field_name.decode().rpartition("|")
+                snap.workflow_events[(workflow, event)] = int(count)
         finally:
             client.close()
     except (redis.RedisError, ValueError, OSError) as exc:
@@ -140,6 +157,7 @@ def _apply(snap: OpsSnapshot) -> None:
     # unknown tick is an absent series, never a stale or NaN sample.
     _state["beat_ts"] = snap.beat_ts
     _state["results"] = dict(snap.task_results)
+    _state["workflow"] = dict(snap.workflow_events)
 
 
 def _drop(gauge, *labels: str) -> None:
@@ -205,6 +223,14 @@ class _TaskResultCollector:
         for (task, result), count in sorted(_state["results"].items()):
             family.add_metric([task, result], count)
         yield family
+        workflow = CounterMetricFamily(
+            "guru_worker_workflow_events",
+            "Outbox and media-render lifecycle events counted by the worker",
+            labels=["workflow", "event"],
+        )
+        for (name, event), count in sorted(_state["workflow"].items()):
+            workflow.add_metric([name, event], count)
+        yield workflow
 
 
 try:

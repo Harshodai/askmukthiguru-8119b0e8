@@ -65,6 +65,9 @@ class OntologyAwareRetriever:
         expansion_depth: int = _DEFAULT_DEPTH,
         hop_limit: int = _DEFAULT_HOP_LIMIT,
         confidence_floor: float = _CONFIDENCE_FLOOR,
+        *,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> None:
         self.neo4j = neo4j_driver
         self.embeddings = embedding_service
@@ -72,12 +75,42 @@ class OntologyAwareRetriever:
         self.expansion_depth = expansion_depth
         self.hop_limit = hop_limit
         self.confidence_floor = confidence_floor
+        self._tenant_id = (
+            tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
+        )
+        self._corpus_id = (
+            corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+        )
+
+    def _resolve_scope(
+        self,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
+    ) -> tuple[str, str, bool] | None:
+        from app.config import settings
+        from services.ontology_exporter import _resolve_graph_scope
+
+        resolved = _resolve_graph_scope(
+            tenant_id=tenant_id if tenant_id is not None else self._tenant_id,
+            corpus_id=corpus_id if corpus_id is not None else self._corpus_id,
+        )
+        if resolved is None:
+            return None
+        eff_tenant, eff_corpus, allow_legacy_null = resolved
+        if eff_corpus is None:
+            eff_corpus = (
+                getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+            ).strip()
+        return eff_tenant, eff_corpus, allow_legacy_null
 
     async def retrieve_with_ontology_expansion(
         self,
         query: str,
         top_k: int = 10,
         expansion_depth: Optional[int] = None,
+        *,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> dict:
         """Retrieve documents with ontological query expansion.
 
@@ -89,12 +122,20 @@ class OntologyAwareRetriever:
           5. Deduplicate and rerank by ontological relevance.
         """
         depth = expansion_depth if expansion_depth is not None else self.expansion_depth
+        scope = self._resolve_scope(tenant_id=tenant_id, corpus_id=corpus_id)
 
         query_embedding = await self.embeddings.encode_single_async(query)
 
-        initial_concepts = await self._find_concepts_by_text(query)
-
-        expanded_concepts = await self._expand_via_ontology(initial_concepts, depth=depth)
+        if scope is None:
+            initial_concepts = []
+            expanded_concepts = []
+        else:
+            initial_concepts = await self._find_concepts_by_text(
+                query, tenant_id=scope[0], corpus_id=scope[1]
+            )
+            expanded_concepts = await self._expand_via_ontology(
+                initial_concepts, depth=depth, tenant_id=scope[0], corpus_id=scope[1]
+            )
 
         docs = await self._retrieve_docs(query_embedding, top_k=max(top_k * 2, top_k))
 
@@ -110,7 +151,13 @@ class OntologyAwareRetriever:
             },
         }
 
-    async def _find_concepts_by_text(self, query: str) -> list[SpiritualConcept]:
+    async def _find_concepts_by_text(
+        self,
+        query: str,
+        *,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
+    ) -> list[SpiritualConcept]:
         """Find ontology concepts whose Neo4j name/entity_id match query tokens.
 
         The real Neo4j graph is not vector-indexed for this workload, so we
@@ -120,14 +167,23 @@ class OntologyAwareRetriever:
         if self.neo4j is None:
             return []
 
+        scope = self._resolve_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+        if scope is None:
+            return []
+        eff_tenant, eff_corpus, allow_legacy_null = scope
+
         tokens = [t.strip().lower() for t in query.split() if len(t.strip()) > 2]
         if not tokens:
             return []
 
-        cypher = """
+        from services.ontology_exporter import _node_scope_predicate
+
+        n_pred = _node_scope_predicate("n", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        cypher = f"""
         MATCH (n)
         WHERE any(tok IN $tokens WHERE toLower(coalesce(n.name, n.entity_id, '')) CONTAINS tok)
           AND (n:Concept OR n:Practice OR n:Teacher OR n:base)
+          AND {n_pred}
         WITH n LIMIT $cap
         RETURN coalesce(n.entity_id, n.name) AS eid,
                n.name AS name,
@@ -138,7 +194,13 @@ class OntologyAwareRetriever:
         def _run() -> list[SpiritualConcept]:
             out: list[SpiritualConcept] = []
             with self.neo4j.session() as session:
-                result = session.run(cypher, tokens=tokens, cap=self.hop_limit)
+                result = session.run(
+                    cypher,
+                    tokens=tokens,
+                    cap=self.hop_limit,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
+                )
                 for rec in result:
                     eid = rec.get("eid") or rec.get("name")
                     if not eid:
@@ -166,6 +228,9 @@ class OntologyAwareRetriever:
         self,
         seed_concepts: list[SpiritualConcept],
         depth: int,
+        *,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
     ) -> list[SpiritualConcept]:
         """BFS-expand the seed set via the Neo4j graph (depth N, confidence>floor).
 
@@ -190,7 +255,9 @@ class OntologyAwareRetriever:
             for concept in frontier:
                 if len(next_frontier) >= MAX_FRONTIER_WIDTH:
                     break
-                related = await self._get_related_concepts(concept.uri)
+                related = await self._get_related_concepts(
+                    concept.uri, tenant_id=tenant_id, corpus_id=corpus_id
+                )
                 for rel_concept, _relation, confidence in related:
                     if rel_concept.uri in seen_uris:
                         continue
@@ -207,7 +274,13 @@ class OntologyAwareRetriever:
 
         return expanded
 
-    async def _get_related_concepts(self, concept_uri: str) -> list[tuple]:
+    async def _get_related_concepts(
+        self,
+        concept_uri: str,
+        *,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
+    ) -> list[tuple]:
         """Get concepts related to ``concept_uri`` via the real Neo4j graph.
 
         The analysis imagined a ``Concept {uri}`` schema; the real graph keys
@@ -218,15 +291,27 @@ class OntologyAwareRetriever:
         if self.neo4j is None:
             return []
 
+        scope = self._resolve_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+        if scope is None:
+            return []
+        eff_tenant, eff_corpus, allow_legacy_null = scope
+
         eid = concept_uri.rsplit("/", 1)[-1]
         if not eid:
             return []
 
-        cypher = """
-        MATCH (n)
-        WHERE coalesce(n.entity_id, n.name) = $eid
+        from services.ontology_exporter import _edge_scope_predicate, _node_scope_predicate
+
+        n_pred = _node_scope_predicate("n", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        r_pred = _edge_scope_predicate("r", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        m_pred = _node_scope_predicate("m", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        cypher = f"""
         MATCH (n)-[r]-(m)
-        WHERE coalesce(m.entity_id, m.name) IS NOT NULL
+        WHERE coalesce(n.entity_id, n.name) = $eid
+          AND {n_pred}
+          AND {r_pred}
+          AND {m_pred}
+          AND coalesce(m.entity_id, m.name) IS NOT NULL
         WITH m, type(r) AS rel, coalesce(r.confidence, r.weight, 1.0) AS conf
         RETURN coalesce(m.entity_id, m.name) AS eid,
                m.name AS name,
@@ -241,7 +326,13 @@ class OntologyAwareRetriever:
         def _run() -> list[tuple]:
             out: list[tuple] = []
             with self.neo4j.session() as session:
-                result = session.run(cypher, eid=eid, cap=self.hop_limit)
+                result = session.run(
+                    cypher,
+                    eid=eid,
+                    cap=self.hop_limit,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
+                )
                 for rec in result:
                     m_eid = rec.get("eid") or rec.get("name")
                     if not m_eid:

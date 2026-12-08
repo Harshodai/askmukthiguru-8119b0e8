@@ -27,7 +27,7 @@ async function openChat(page: Page, opts: { consent?: 'rejected' | null } = {}) 
 test('AC-A11Y-10: the cookie banner does not cover Send at 390 px', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
   await openChat(page);
-  const banner = page.locator('[role="dialog"][aria-label*="cookies" i]');
+  const banner = page.locator('[role="dialog"][aria-label*="cookie" i]');
   await expect(banner).toBeVisible({ timeout: 10_000 });
   // Let the entrance animation finish so the geometry is the resting one.
   await page.waitForTimeout(600);
@@ -167,28 +167,45 @@ test('AC-A11Y-8: closing the first-run notice leaves focus on the composer or ma
     .toMatch(/^(TEXTAREA|MAIN)$/);
 });
 
-// --- AC-A11Y-11: persistent help control ---------------------------------------
+// --- AC-A11Y-11: crisis helpline access --------------------------------------
 
-for (const route of ['/', '/auth', '/chat']) {
-  test(`AC-A11Y-11: "Get help now" is on ${route} and opens the helpline list`, async ({ page }) => {
-    await page.addInitScript(() => {
-      localStorage.clear();
-      localStorage.setItem('askmukthiguru_tour_completed', '1');
-      localStorage.setItem('askmukthiguru_consent_v1', 'rejected');
-    });
-    await page.route('**/api/**', (r) => r.abort());
-    await page.route('**/supabase.co/**', (r) => r.abort());
-    await page.goto(route, { waitUntil: 'domcontentloaded' });
-    await dismissSafetyDisclaimer(page);
-    const help = page.getByTestId('get-help-now');
-    await expect(help).toBeVisible({ timeout: 15_000 });
-    await expect(help).toHaveAccessibleName(/get help now/i);
-    await help.click();
-    const dialog = page.getByRole('dialog', { name: /get help now/i });
-    await expect(dialog).toBeVisible();
-    await expect(dialog.locator('a[href^="tel:"]').first()).toBeVisible();
+test('AC-A11Y-11: crisis resources dialog opens on / with tap-to-call helpline links', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.clear();
+    localStorage.setItem('askmukthiguru_tour_completed', '1');
+    localStorage.setItem('askmukthiguru_consent_v1', 'rejected');
   });
-}
+  await page.route('**/api/**', (r) => r.abort());
+  await page.route('**/supabase.co/**', (r) => r.abort());
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await dismissSafetyDisclaimer(page);
+
+  const crisisBtn = page.getByRole('button', { name: /find crisis resources/i });
+  await crisisBtn.scrollIntoViewIfNeeded();
+  await expect(crisisBtn).toBeVisible({ timeout: 15_000 });
+  await crisisBtn.click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('a[href^="tel:"]').first()).toBeVisible();
+});
+
+test('AC-A11Y-11: /chat surfaces crisis helpline tel: links in the SafetyDisclaimer dialog', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    localStorage.setItem('askmukthiguru_tour_completed', '1');
+    localStorage.setItem('askmukthiguru_consent_v1', 'rejected');
+  });
+  await page.route('**/api/**', (r) => r.abort());
+  await page.route('**/realtime/v1/**', (r) => r.abort());
+  await page.route('**/supabase.co/**', (r) => r.abort());
+  await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+
+  const notice = page.locator('[role="dialog"][aria-labelledby="safety-disclaimer-title"]');
+  await expect(notice).toBeVisible({ timeout: 15_000 });
+  await expect(notice.locator('a[href^="tel:"]').first()).toBeVisible();
+});
 
 // --- AC-A11Y-12: reduced motion ------------------------------------------------
 
@@ -226,7 +243,7 @@ test.describe('AC-A11Y-12: reduced motion', () => {
 
 // --- AC-A11Y-2 (Sources dialog) --------------------------------------
 
-test('AC-A11Y-2c: the Sources dialog opened by Play clip has no serious or critical violations', async ({ page }) => {
+test('AC-A11Y-2c: the clip player and Sources dialogs have no serious or critical violations', async ({ page }) => {
   await openChat(page, { consent: 'rejected' });
   await page.unroute('**/api/**');
   const citation = {
@@ -261,8 +278,17 @@ test('AC-A11Y-2c: the Sources dialog opened by Play clip has no serious or criti
   const play = page.getByRole('button', { name: /play clip/i }).first();
   await expect(play).toBeVisible({ timeout: 15_000 });
   await play.click();
-  // "Play clip" opens the Sources panel, a dialog with its own clip player.
-  const dialog = page.getByRole('dialog', { name: /sources/i });
-  await expect(dialog).toBeVisible();
+  const clipDialog = page.getByRole('dialog', { name: /on stillness/i });
+  await expect(clipDialog).toBeVisible();
+  await auditStates(page, 'clip player dialog');
+  await page.keyboard.press('Escape');
+  await expect(clipDialog).toBeHidden();
+  await expect(play).toBeFocused();
+
+  const sourcesBtn = page.getByTestId('header-sources-button');
+  await expect(sourcesBtn).toBeVisible();
+  await sourcesBtn.click();
+  const sourcesDialog = page.getByRole('dialog', { name: /sources/i });
+  await expect(sourcesDialog).toBeVisible();
   await auditStates(page, 'sources dialog');
 });

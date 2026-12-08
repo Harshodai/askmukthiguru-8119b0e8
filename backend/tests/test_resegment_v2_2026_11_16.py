@@ -55,6 +55,25 @@ def _build(words):
     return res, parents
 
 
+def test_cleaner_cannot_turn_interior_deletion_into_a_verbatim_quote():
+    words = [
+        {"w": word, "s": i * 1000, "e": (i + 1) * 1000, "al": True}
+        for i, word in enumerate(["Life", "please", "subscribe", "continues."])
+    ]
+    with pytest.raises(ValueError, match=r"word range \[0, 4\)"):
+        r2._clip_payload("vid", "krishnaji", words, [{"a": 0, "b": 3}], {}, "0" * 64)
+
+
+def test_cleaner_can_trim_source_edges_without_changing_internal_text():
+    words = [
+        {"w": word, "s": i * 1000, "e": (i + 1) * 1000, "al": True}
+        for i, word in enumerate(["It", "kind", "of,", "Life", "continues."])
+    ]
+    result = r2._clip_payload("vid", "krishnaji", words, [{"a": 0, "b": 4}], {}, "0" * 64)
+    assert result is not None
+    assert result["verbatim_text"] in result["source_transcript_text"]
+
+
 def test_clips_validate_as_serving_models_and_are_unverified():
     res, parents = _build(_words())
     assert res["clips"], "expected at least one clip"

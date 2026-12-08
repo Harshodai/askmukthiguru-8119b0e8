@@ -1,0 +1,42 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ../../../supabase/migrations:/migrations:ro
+      - ../../..:/workspace:ro
+      - ./learning_path_bootstrap.sql:/docker-entrypoint-initdb.d/01-learning.sql:ro
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+  rest:
+    image: postgrest/postgrest:v14.3
+    environment:
+      PGRST_DB_URI: postgresql://postgres@db/postgres
+      PGRST_DB_ANON_ROLE: service_role
+      PGRST_JWT_SECRET: disposable-learning-path-only-secret
+    depends_on:
+      db: {condition: service_healthy}
+  tests:
+    image: backend-backend:latest
+    entrypoint: [python, -m, pytest, -q, -p, "no:cacheprovider"]
+    command: [tests/integration/test_learning_path_postgrest.py]
+    working_dir: /workspace/backend
+    environment:
+      LEARNING_PATH_DISPOSABLE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      IS_PRODUCTION: "false"
+    volumes:
+      - ../../..:/workspace:ro
+      - /dev/null:/workspace/backend/.env:ro
+      - /dev/null:/workspace/.env:ro
+    tmpfs: [/tmp, /workspace/backend/data]
+    depends_on:
+      rest: {condition: service_started}
+networks:
+  default:
+    internal: true

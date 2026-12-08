@@ -3,6 +3,9 @@
 
   publication FILES...  L-PUBLIC-REPO-1   block NEW clip-text/audio/dump files in the public repo
   claims FILES...       L-GO-NEEDS-COMMAND-1 / L-PRELAUNCH-SKIP-1  block unqualified "ready/GO/green" in added doc lines
+  fp-writes FILES...    block point writes in files that name a first_person_* collection
+  workflow-timeouts     every job in .github/workflows/*.yml must set timeout-minutes (hung job = 360 min of runner)
+  root-layout FILES...  Clean Root Policy: a root file or top-level dir must be in root_allowlist.txt
 
 Run by pre-commit (local hooks) and by the CI pre-commit step, so --no-verify does not bypass them.
 Diff base for `claims`: $GUARD_BASE, else staged changes, else HEAD~1.
@@ -306,6 +309,10 @@ def fp_write_problems(path: str, text: str) -> list[str]:
         return []
     out = []
     for i, line in enumerate(text.splitlines()):
+        # A decorator line (`@router.delete("/admin/...")`) declares an HTTP route; it can
+        # never write points, so it is not a candidate. Every other `.delete(` still is.
+        if line.lstrip().startswith("@"):
+            continue
         if FP_WRITE_CALL.search(line) and "fp-write-ok" not in line:
             out.append(
                 f"{path}:{i + 1}: write call in a file that names a first_person_* collection"
@@ -313,18 +320,63 @@ def fp_write_problems(path: str, text: str) -> list[str]:
     return out
 
 
+# --- root layout guard ------------------------------------------------------------
+# The Clean Root Policy was prose only, and loose plans, prompts and model files kept
+# landing at the root. Every repo path's first component must be allowlisted.
+ROOT_ALLOW = ROOT / "scripts/guards/root_allowlist.txt"
+
+
+def root_layout_problem(path: str) -> str | None:
+    allowed = {
+        ln.strip()
+        for ln in ROOT_ALLOW.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.startswith("#")
+    }
+    head, sep, _ = path.partition("/")
+    name = head + "/" if sep else head
+    if name in allowed:
+        return None
+    return (
+        f"{path}: `{name}` is not allowed at the repository root "
+        "(move it under docs/, audits/, scripts/ or evals/, or add it to "
+        "scripts/guards/root_allowlist.txt with a reason)"
+    )
+
+
+# --- workflow timeout guard -------------------------------------------------------
+# GitHub's default job timeout is 360 minutes; a hung job holds a runner for 6 hours.
+def workflow_timeout_problems(wf_dir: Path | None = None) -> list[str]:
+    import yaml  # PyYAML is a pre-commit/CI dependency already
+
+    out = []
+    wf = wf_dir or ROOT / ".github/workflows"
+    # GitHub accepts both extensions; a .yaml workflow must not escape the guard.
+    for f in sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]):
+        for name, job in (yaml.safe_load(f.read_text(encoding="utf-8")).get("jobs") or {}).items():
+            # a reusable-workflow call (`uses:`) cannot carry timeout-minutes
+            if "uses" not in job and "timeout-minutes" not in job:
+                out.append(f"{f.name}: job `{name}` has no timeout-minutes")
+    return out
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[1] not in {"publication", "claims", "fp-writes"}:
+    if len(argv) < 2 or argv[1] not in {"publication", "claims", "fp-writes", "root-layout", "workflow-timeouts"}:
         print(__doc__)
         return 2
     mode, files = argv[1], argv[2:]
     problems: list[str] = []
+    if mode == "workflow-timeouts":
+        files = []
+        problems = workflow_timeout_problems()
     for f in files:
         if mode == "fp-writes":
             try:
                 problems += fp_write_problems(f, (ROOT / f).read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError):
                 continue
+        elif mode == "root-layout":
+            msg = root_layout_problem(f)
+            problems += [msg] if msg else []
         elif mode == "publication":
             msg = publication_problem(f)
             problems += [msg] if msg else []

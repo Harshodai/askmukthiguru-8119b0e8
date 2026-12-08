@@ -1,9 +1,11 @@
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { Sprout } from 'lucide-react';
+import { Cookie, Sprout } from 'lucide-react';
 import { usePageMeta } from '@/hooks/usePageMeta';
 import { buildCanonical, getPrivacyEmail } from '@/lib/domain';
 import { PublicShell } from '@/components/layout/PublicShell';
+import { Button } from '@/components/ui/button';
+import { openCookieSettings } from '@/lib/cookieConsent';
 
 /**
  * Public trust page — factual description of current product behaviour only.
@@ -20,7 +22,7 @@ const TrustPage = () => {
     canonical: buildCanonical('/trust'),
   });
 
-  const TRUST_REVISION_DATE = '2026-11-22';
+  const TRUST_REVISION_DATE = '2026-12-05';
 
   return (
     <PublicShell>
@@ -55,6 +57,22 @@ const TrustPage = () => {
                 <li>{t('trust.systemError')}</li>
               </ul>
 
+              <h2>{t('trust.excerptsVsGuidanceTitle', 'Recorded excerpts vs. assistant guidance')}</h2>
+              <p>
+                {t(
+                  'trust.excerptsVsGuidanceBody',
+                  'Verbatim excerpts come from recorded transcripts with speaker attribution and source links, and adjacent matches are labelled "Related, not a direct answer" rather than certified answers. Any assistant-authored summary, transition, or personalized reflection is labelled separately from a teacher quotation so you can always tell them apart.',
+                )}
+              </p>
+
+              <h2>{t('trust.serviceUnavailableTitle', 'When the service is unavailable')}</h2>
+              <p>
+                {t(
+                  'trust.serviceUnavailableBody',
+                  'If the teaching backend, AI model provider, or verification check is offline, unreachable, rate-limited, or unconfigured, AskMukthiGuru reports that the service or verification is unavailable rather than improvising an unsourced answer. Public guides and breathwork practices remain available even when live chat is offline.',
+                )}
+              </p>
+
               <h2>{t('trust.neverTitle')}</h2>
               <ul>
                 <li>{t('trust.neverFabricate')}</li>
@@ -70,6 +88,9 @@ const TrustPage = () => {
                 <li>{t('trust.teachingsAttribution')}</li>
                 <li>{t('trust.transcriptSources')}</li>
                 <li>{t('trust.dailySource')}</li>
+                <li>
+                  {t('trust.independenceNote')}
+                </li>
               </ul>
               <p>
                 {t('trust.rightsNote')}{' '}
@@ -80,6 +101,23 @@ const TrustPage = () => {
               <p>
                 {t('trust.privacyBody')} <Link to="/privacy">{t('privacy.title')}</Link>.
               </p>
+              <p>
+                {t(
+                  'trust.privacyHonestyBody',
+                  'Keeping conversation drafts in browser storage does not mean questions stay only on your device: submitting a chat message sends it to configured backend and AI services to respond. Signed-in cloud saving, personal memory, and optional analytics each have separate controls, and optional analytics stay off unless you opt in (and stay off under Global Privacy Control).',
+                )}
+              </p>
+              <div className="not-prose mt-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="gap-2 rounded-xl min-h-[44px]"
+                  onClick={() => openCookieSettings()}
+                >
+                  <Cookie className="w-4 h-4" aria-hidden="true" />
+                  {t('common.cookieSettings', 'Cookie settings')}
+                </Button>
+              </div>
             </div>
           </div>
           <Link to="/" className="inline-flex mt-6 text-sm text-ojas-ink dark:text-ojas hover:underline">

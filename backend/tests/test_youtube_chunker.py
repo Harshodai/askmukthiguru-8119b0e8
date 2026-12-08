@@ -1,9 +1,39 @@
+import sys
+from types import SimpleNamespace
+
 from ingest.chunkers.youtube_chunker import (
     _build_chunk,
     _fallback_split,
     _find_overlap_segments,
     _format_timestamp,
+    chunk_youtube_transcript,
 )
+
+
+def test_segment_fetch_fails_closed_before_transcript_api_creation(monkeypatch):
+    created = []
+
+    class ForbiddenClient:
+        def __init__(self):
+            created.append(self)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "youtube_transcript_api",
+        SimpleNamespace(YouTubeTranscriptApi=ForbiddenClient),
+    )
+
+    from ingest.chunkers.youtube_chunker import _fetch_segments
+
+    assert _fetch_segments("dQw4w9WgXcQ", ["en"]) is None
+    assert created == []
+
+
+def test_local_transcript_uses_fallback_split_when_external_segments_are_unavailable():
+    text = "Local transcript remains available. It must not need a remote caption request."
+    chunks = chunk_youtube_transcript("dQw4w9WgXcQ", text, chunk_size=24, chunk_overlap=0)
+    assert chunks
+    assert "Local transcript remains available" in " ".join(chunk["text"] for chunk in chunks)
 
 
 def test_format_timestamp():

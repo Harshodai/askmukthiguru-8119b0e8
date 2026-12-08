@@ -69,10 +69,25 @@ async def run_louvain(
     node_label: str = "base",
     relationship_type: str = "RELATED_TO",
     graph_name: str = "kg_louvain",
+    tenant_id: Optional[str] = None,
+    corpus_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Run Louvain community detection. Returns [{node_id, communityId}, ...]."""
     if neo4j_driver is None:
         return []
+    from app.config import settings
+    from services.ontology_exporter import _node_scope_predicate, _resolve_graph_scope
+
+    scope = _resolve_graph_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+    if scope is None:
+        return []
+    eff_tenant, eff_corpus, allow_legacy_null = scope
+    if eff_corpus is None:
+        eff_corpus = (
+            getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+        ).strip()
+    node_pred = _node_scope_predicate("node", has_corpus=True, allow_legacy_null=allow_legacy_null)
+
     backend = await asyncio.to_thread(_detect_algorithm_backend, neo4j_driver)
     if backend == "none":
         return []
@@ -83,8 +98,11 @@ async def run_louvain(
                 if backend == "mage":
                     # Memgraph MAGE community detection
                     rows = session.run(
-                        "CALL community_detection.get() YIELD node, community_id "
-                        "RETURN coalesce(node.entity_id, node.name, toString(id(node))) AS node_id, community_id AS communityId"
+                        f"CALL community_detection.get() YIELD node, community_id "
+                        f"WHERE {node_pred} "
+                        "RETURN coalesce(node.entity_id, node.name, toString(id(node))) AS node_id, community_id AS communityId",
+                        tenant_id=eff_tenant,
+                        corpus_id=eff_corpus,
                     )
                     return [
                         {"node_id": r["node_id"], "communityId": r["communityId"]} for r in rows
@@ -92,7 +110,7 @@ async def run_louvain(
                 else:
                     # Neo4j GDS projection
                     try:
-                        session.run(f"CALL gds.graph.drop('{graph_name}', false)").consume()
+                        session.run("CALL gds.graph.drop($name, false)", name=graph_name).consume()
                     except Exception as _e:
                         logger.debug("[kg algorithms] suppressed non-critical error: %s", _e)
                     session.run(
@@ -102,9 +120,14 @@ async def run_louvain(
                         rel=relationship_type,
                     ).consume()
                     rows = session.run(
-                        f"CALL gds.louvain.stream('{graph_name}') "
+                        "CALL gds.louvain.stream($name) "
                         "YIELD nodeId, communityId "
-                        "RETURN gds.util.asNode(nodeId).entity_id AS node_id, communityId"
+                        "WITH gds.util.asNode(nodeId) AS node, communityId "
+                        f"WHERE {node_pred} "
+                        "RETURN node.entity_id AS node_id, communityId",
+                        name=graph_name,
+                        tenant_id=eff_tenant,
+                        corpus_id=eff_corpus,
                     )
                     return [
                         {"node_id": r["node_id"], "communityId": r["communityId"]} for r in rows
@@ -123,10 +146,25 @@ async def run_pagerank(
     relationship_type: str = "RELATED_TO",
     graph_name: str = "kg_pagerank",
     max_iterations: int = 20,
+    tenant_id: Optional[str] = None,
+    corpus_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Run PageRank. Returns [{node_id, score}, ...] sorted desc by score."""
     if neo4j_driver is None:
         return []
+    from app.config import settings
+    from services.ontology_exporter import _node_scope_predicate, _resolve_graph_scope
+
+    scope = _resolve_graph_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+    if scope is None:
+        return []
+    eff_tenant, eff_corpus, allow_legacy_null = scope
+    if eff_corpus is None:
+        eff_corpus = (
+            getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+        ).strip()
+    node_pred = _node_scope_predicate("node", has_corpus=True, allow_legacy_null=allow_legacy_null)
+
     backend = await asyncio.to_thread(_detect_algorithm_backend, neo4j_driver)
     if backend == "none":
         return []
@@ -137,15 +175,18 @@ async def run_pagerank(
                 if backend == "mage":
                     # Memgraph MAGE PageRank
                     rows = session.run(
-                        "CALL pagerank.get() YIELD node, rank "
+                        f"CALL pagerank.get() YIELD node, rank "
+                        f"WHERE {node_pred} "
                         "RETURN coalesce(node.entity_id, node.name, toString(id(node))) AS node_id, rank AS score "
-                        "ORDER BY score DESC LIMIT 50"
+                        "ORDER BY score DESC LIMIT 50",
+                        tenant_id=eff_tenant,
+                        corpus_id=eff_corpus,
                     )
                     return [{"node_id": r["node_id"], "score": r["score"]} for r in rows]
                 else:
                     # Neo4j GDS projection
                     try:
-                        session.run(f"CALL gds.graph.drop('{graph_name}', false)").consume()
+                        session.run("CALL gds.graph.drop($name, false)", name=graph_name).consume()
                     except Exception as _e:
                         logger.debug("[kg algorithms] suppressed non-critical error: %s", _e)
                     session.run(
@@ -155,11 +196,16 @@ async def run_pagerank(
                         rel=relationship_type,
                     ).consume()
                     rows = session.run(
-                        f"CALL gds.pageRank.stream('{graph_name}', {{maxIterations: $iter}}) "
+                        "CALL gds.pageRank.stream($name, {maxIterations: $iter}) "
                         "YIELD nodeId, score "
-                        "RETURN gds.util.asNode(nodeId).entity_id AS node_id, score "
+                        "WITH gds.util.asNode(nodeId) AS node, score "
+                        f"WHERE {node_pred} "
+                        "RETURN node.entity_id AS node_id, score "
                         "ORDER BY score DESC LIMIT 50",
+                        name=graph_name,
                         iter=max_iterations,
+                        tenant_id=eff_tenant,
+                        corpus_id=eff_corpus,
                     )
                     return [{"node_id": r["node_id"], "score": r["score"]} for r in rows]
 

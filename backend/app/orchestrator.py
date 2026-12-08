@@ -12,7 +12,7 @@ import hashlib
 import logging
 import time
 from dataclasses import asdict
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import BackgroundTasks, HTTPException, Request
 
@@ -30,10 +30,18 @@ from app.schemas.compliance_provenance import AIProvenanceManifest
 from app.security_utils import is_benchmark_request
 from app.telemetry_sink import QueryTrace
 from rag.memory import normalize_session_id
+from services.chat_epistemic import (
+    classify_chat_epistemic_category,
+    classify_citation_epistemic_category,
+)
 from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
 from services.cost_tracker import token_accumulator_var
 from services.seeker.consent import requires_current_learning_state
-from services.tenant_context import TenantContext, get_tenant_id_from_user
+from services.tenant_context import (
+    TenantContext,
+    explicit_corpus_id_from_user,
+    get_tenant_id_from_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +114,12 @@ class ChatRequestOrchestrator:
         )
         try:
             result = await run_with_current_teaching_evidence(
-                None if bypass_reuse else _coalescer, _coalesce_key, _run_pipeline
+                None if bypass_reuse else _coalescer,
+                _coalesce_key,
+                _run_pipeline,
+                # Corpus claim only: tenant stays the request context's, so the check never
+                # invents a tenant conflict; without it a non-default corpus was checked as default.
+                corpus_id=explicit_corpus_id_from_user(user),
             )
         except TeachingEvidenceUnavailable as exc:
             raise HTTPException(
@@ -171,6 +184,20 @@ class ChatRequestOrchestrator:
             result.model_provider or "unknown",
         )
 
+        coerced_citations = _coerce_citations(result.citations)
+        route_meta = getattr(result, "route_metadata", None) or {}
+        epistemic_category = classify_chat_epistemic_category(
+            grounding_state=response_grounding_state,
+            route_decision=result.route_decision,
+            route_metadata=route_meta,
+            citations=coerced_citations,
+            citations_verified=result.citations_verified,
+            verification=result.verification,
+            blocked=bool(result.blocked),
+        )
+        raw_recovery = route_meta.get("comprehension_recovery")
+        comprehension_recovery = raw_recovery if isinstance(raw_recovery, dict) else None
+
         return ChatResponse(
             response=result.final_answer,
             intent=result.intent,
@@ -183,7 +210,7 @@ class ChatRequestOrchestrator:
             # fixing either one leaves production unchanged.
             evaluation_trace=result.evaluation_trace or None,
             retrieval_metadata=result.retrieval_metadata or None,
-            citations=_coerce_citations(result.citations),
+            citations=coerced_citations,
             blocked=result.blocked,
             block_reason=result.block_reason,
             trace_id=result.trace_id,
@@ -219,12 +246,10 @@ class ChatRequestOrchestrator:
             # Platform copy (support line, safety boundaries, compassion framing)
             # that no longer rides in `response`. This is the live job/sync
             # serializer, so omitting it here drops the copy for every queued chat.
-            safety_notices=list(
-                (getattr(result, "route_metadata", None) or {}).get("safety_notices") or []
-            ),
-            related_clips=list(
-                (getattr(result, "route_metadata", None) or {}).get("related_clips") or []
-            ),
+            safety_notices=list(route_meta.get("safety_notices") or []),
+            related_clips=list(route_meta.get("related_clips") or []),
+            epistemic_category=epistemic_category,
+            comprehension_recovery=comprehension_recovery,
         )
 
     async def _log_telemetry(
@@ -233,7 +258,7 @@ class ChatRequestOrchestrator:
         user_id: str,
         session_id: str,
         user_msg: str,
-        assistant_slug: Optional[str] = None,
+        assistant_slug: str | None = None,
     ) -> None:
         """Log query trace to telemetry sink."""
         try:
@@ -336,6 +361,7 @@ async def queue_worker_factory(
         get_tenant_id_from_user(user),
         email=user.get("email") or "",
         user_id=user.get("id") or "",
+        corpus_id=explicit_corpus_id_from_user(user),
     ):
         return await _execute_queued_chat_job(request_data, is_stream, job_id, user)
 
@@ -615,6 +641,9 @@ def _coerce_citations(citations) -> list[dict]:
                     field: c[field]
                     for field in (
                         "evidence_id",
+                        # source_id was dropped at this boundary, so a client could
+                        # not tell which source a version number belonged to.
+                        "source_id",
                         "source_version",
                         "teacher_id",
                         "chapter",
@@ -659,9 +688,21 @@ def _coerce_citations(citations) -> list[dict]:
                 )
             text_snippet = c.get("text_snippet") or None
             transcript_status = c.get("transcript_status") or None
+            # Support labels must survive this rebuild: without them a
+            # "Related, not a direct answer" clip is indistinguishable from an
+            # answer on the wire (invariant: related clips never read as answers).
+            # Type-checked copy: these fields feed the typed Citation model, so a wrong-typed
+            # value from a stored/legacy citation must be dropped, not fail validation or
+            # silently coerce (e.g. "false" -> True would mislabel a related clip as an answer).
+            support = {
+                field: c[field]
+                for field, kind in (("related", bool), ("is_answer", bool), ("label", str))
+                if isinstance(c.get(field), kind)
+            }
             asr_artifacts = (
                 list(c["asr_artifacts"]) if isinstance(c.get("asr_artifacts"), list) else None
             )
+            epistemic_category = classify_citation_epistemic_category(c)
             valid_url: str | None = None
             for cand in (source_url, url):
                 if cand and str(cand).startswith(("http://", "https://")):
@@ -677,6 +718,8 @@ def _coerce_citations(citations) -> list[dict]:
             text_snippet = None
             transcript_status = None
             asr_artifacts = None
+            epistemic_category = classify_citation_epistemic_category({})
+            support = {}
         if not valid_url:
             continue
         key = (valid_url, canonical.get("evidence_id"))
@@ -694,7 +737,9 @@ def _coerce_citations(citations) -> list[dict]:
                 "text_snippet": text_snippet,
                 "transcript_status": transcript_status,
                 "asr_artifacts": asr_artifacts,
+                "epistemic_category": epistemic_category,
                 **canonical,
+                **support,
             }
         )
     return out
@@ -793,17 +838,31 @@ def _strict_provenance_manifest(result) -> AIProvenanceManifest | None:
 def _stream_done_metadata(result) -> dict:
     """Return the JSON-safe completion metadata shared by direct and queued SSE."""
     fields = build_public_answer_fields(result)
+    coerced_citations = _coerce_citations(result.citations)
+    grounding_state = grounding_state_for(result)
+    route_meta = getattr(result, "route_metadata", None) or {}
+    epistemic_category = classify_chat_epistemic_category(
+        grounding_state=grounding_state,
+        route_decision=getattr(result, "route_decision", None),
+        route_metadata=route_meta,
+        citations=coerced_citations,
+        citations_verified=getattr(result, "citations_verified", None),
+        verification=getattr(result, "verification", None),
+        blocked=bool(getattr(result, "blocked", False)),
+    )
+    raw_recovery = route_meta.get("comprehension_recovery")
+    comprehension_recovery = raw_recovery if isinstance(raw_recovery, dict) else None
     fields.update(
         {
-            "citations": _coerce_citations(result.citations),
-            "grounding_state": grounding_state_for(result),
+            "citations": coerced_citations,
+            "grounding_state": grounding_state,
             "release_manifest": to_public_manifest_dict(
                 getattr(result, "release_manifest", None)
             ).model_dump(),
             "provenance_manifest": _provenance_manifest_for_result(result),
-            "related_clips": list(
-                (getattr(result, "route_metadata", None) or {}).get("related_clips") or []
-            ),
+            "related_clips": list(route_meta.get("related_clips") or []),
+            "epistemic_category": epistemic_category,
+            "comprehension_recovery": comprehension_recovery,
         }
     )
     return fields

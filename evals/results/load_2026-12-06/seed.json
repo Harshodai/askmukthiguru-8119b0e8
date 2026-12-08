@@ -1,0 +1,20 @@
+{
+  "collection": "first_person_v1",
+  "dimension": 1024,
+  "clips": [
+    {
+      "evidence_id": "14b01868-cf96-4b9a-a7a9-fbd9773c8fd9",
+      "release_id": "b3c7d1e7-6f69-443d-986a-add8a058ca07",
+      "video_id": "dQw4w9WgXcQ",
+      "text_sha256": "e06626f3f8b56587db5daa7ac21ff7911f2a61a7501f34146e09c3daf91aca0d",
+      "text_chars": 128
+    },
+    {
+      "evidence_id": "6c03eb30-3fae-47fe-a760-671983f2ed2b",
+      "release_id": "36cb76b7-96fb-42e1-b4f4-8a6765475d7e",
+      "video_id": "jNQXAC9IVRw",
+      "text_sha256": "d4147993851713791417522f85a41950c714383c858c087fb2c076e0c65ea5fe",
+      "text_chars": 128
+    }
+  ]
+}

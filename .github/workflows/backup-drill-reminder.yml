@@ -20,6 +20,7 @@ jobs:
   create-drill-issue:
     name: Create monthly backup/restore drill issue
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       issues: write
       contents: read

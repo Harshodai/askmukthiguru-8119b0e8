@@ -11,8 +11,9 @@ repos:
     hooks:
       - id: trailing-whitespace
         # Hash-pinned eval datasets: a whitespace/EOF "fix" changes the bytes and
-        # breaks the sha256 pin (L-PINNED-DATASET-BYTES-1).
-        exclude: ^backend/evaluation/datasets/
+        # breaks the sha256 pin (L-PINNED-DATASET-BYTES-1). A .patch blank context
+        # line is a single space; stripping it makes the patch stop applying.
+        exclude: ^backend/evaluation/datasets/|\.patch$
       - id: end-of-file-fixer
         # Hash-pinned eval datasets: a whitespace/EOF "fix" changes the bytes and
         # breaks the sha256 pin (L-PINNED-DATASET-BYTES-1).
@@ -61,6 +62,10 @@ repos:
         entry: python3 scripts/guards/lesson_guards.py fp-writes
         language: system
         types: [python]
+      - id: guard-root-layout
+        name: Clean Root Policy - no new files or directories at the repository root
+        entry: python3 scripts/guards/lesson_guards.py root-layout
+        language: system
       - id: guard-guru-literals
         name: T8-02 teacher-name literals in runtime code only go down (guru_literal_baseline.txt)
         entry: python3 scripts/guards/guru_literal_guard.py

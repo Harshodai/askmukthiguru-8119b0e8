@@ -29,7 +29,8 @@ import hashlib
 import math
 import re
 from collections.abc import Mapping
-from typing import Any
+from pathlib import Path
+from typing import Any, TypeGuard
 
 #: ECAPA scored the exact served window (``start_ms-250`` to ``end_ms+250``)
 #: against the pinned calibration. Needs the full provenance set below.
@@ -99,22 +100,96 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 #: A human listen shorter than this cannot carry a speaker judgement (review D2).
 HUMAN_LISTEN_MIN_MS = 2000
 
-#: Which blind choice confirms which teacher. Anything else is not a confirmation.
-CONFIRMING_CHOICE = {"krishnaji": "sri_krishnaji", "preethaji": "sri_preethaji"}
+_DEFAULT_GURUS_CONFIG = Path(__file__).resolve().parents[1] / "config" / "gurus.yaml"
 
 
-def teacher_code(*names: Any) -> str | None:
-    """Map ``"Sri Krishnaji"`` / ``"krishnaji"`` / ``"sri_krishnaji"`` to ``"krishnaji"``.
+def _load_confirming_choices(config_path: Path | None = None) -> dict[str, str]:
+    """Load canonical teacher -> human-listen confirming choice from config/gurus.yaml.
 
-    Returns the first name that resolves, or None. Used by the human-listen rule so the
-    choice is compared with the span's own teacher, not just present.
+    Stdlib-only parser so dependency-free host scripts can import this module
+    without pydantic or PyYAML while staying single-sourced on gurus.yaml (ADR G3).
     """
+    # Why no env override: this module is stdlib-only (cannot import Settings) and the
+    # config guard forbids direct env reads outside Settings. GURU_REGISTRY_PATH was read
+    # nowhere else and set by no env file, script or test; callers pass config_path instead.
+    path = config_path or _DEFAULT_GURUS_CONFIG
+    if not path.exists():
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+
+    choices: dict[str, str] = {}
+    in_gurus = False
+    current_id: str | None = None
+    current_label: str | None = None
+    current_choice: str | None = None
+
+    def _flush() -> None:
+        if not current_id:
+            return
+        choice = current_choice
+        if not choice and current_label:
+            choice = re.sub(r"[^a-z0-9]+", "_", current_label.strip().casefold()).strip("_")
+        if choice:
+            choices[current_id] = choice
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.split("#", 1)[0].rstrip()
+        if not stripped.strip():
+            continue
+        indent = len(stripped) - len(stripped.lstrip(" "))
+        token = stripped.strip()
+        if indent == 0:
+            if in_gurus:
+                _flush()
+                current_id = None
+                current_label = None
+                current_choice = None
+            in_gurus = token.startswith("gurus:")
+            continue
+        if not in_gurus:
+            continue
+        if token.startswith("- id:"):
+            _flush()
+            current_id = token.split(":", 1)[1].strip().strip("'\"").casefold()
+            current_label = None
+            current_choice = None
+        elif current_id is not None:
+            if token.startswith("label:"):
+                current_label = token.split(":", 1)[1].strip().strip("'\"")
+            elif token.startswith("confirming_review_choice:"):
+                current_choice = token.split(":", 1)[1].strip().strip("'\"").casefold()
+    if in_gurus:
+        _flush()
+    return choices
+
+
+#: Which blind choice confirms which teacher. Derived from gurus.yaml (ADR G3).
+CONFIRMING_CHOICE: dict[str, str] = _load_confirming_choices()
+
+
+def teacher_code(*names: Any, confirming_choices: Mapping[str, str] | None = None) -> str | None:
+    """Resolve a display/slug teacher name to its canonical registry ID.
+
+    Returns the first name that resolves against ``CONFIRMING_CHOICE`` (or an
+    injected mapping), or None. Used by the human-listen rule so the choice is
+    compared with the span's own teacher, not just present.
+    """
+    choices = confirming_choices if confirming_choices is not None else CONFIRMING_CHOICE
     for name in names:
-        text = re.sub(r"[\s_]+", " ", str(name or "")).strip().casefold()
-        if text.startswith("sri "):
-            text = text[4:].strip()
-        if text in CONFIRMING_CHOICE:
+        text = re.sub(r"[\s_-]+", " ", str(name or "")).strip().casefold()
+        if text in choices:
             return text
+        if text.startswith("sri "):
+            stripped = text[4:].strip()
+            if stripped in choices:
+                return stripped
+        underscored = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
+        for tid, choice in choices.items():
+            if underscored == choice:
+                return tid
     return None
 
 
@@ -127,7 +202,7 @@ def _blank(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
-def _finite(value: Any) -> bool:
+def _finite(value: Any) -> TypeGuard[int | float]:
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
@@ -167,6 +242,11 @@ def speaker_write_violations(
         return [f"legacy_method_refused:{method}"]
 
     out: list[str] = []
+
+    speaker_teacher = teacher_code(payload.get("speaker_id"))
+    guru_teacher = teacher_code(payload.get("guru_id"))
+    if speaker_teacher is not None and guru_teacher is not None and speaker_teacher != guru_teacher:
+        out.append("speaker_identity_conflicts_with_guru")
 
     status = payload.get("speaker_verification_status")
     if not _blank(status) and status != STATUS_VERIFIED:
@@ -230,7 +310,10 @@ def speaker_write_violations(
         # D2: the recorded choice must confirm THIS span's teacher, and the clip must be long
         # enough to judge. `unclear`, `host_or_interviewer`, `other` or the other teacher's
         # choice are answers that mean "do not verify".
-        teacher = teacher_code(payload.get("speaker_id"), payload.get("guru_id"))
+        # The canonical guru attribution controls the review decision. A nested
+        # diarization label must not override it; speaker_id is only a fallback
+        # for legacy rows that have no recognized guru_id.
+        teacher = guru_teacher or speaker_teacher
         choice = payload.get("review_choice")
         if _blank(choice):
             out.append("human_missing:review_choice")
@@ -243,6 +326,16 @@ def speaker_write_violations(
             out.append("human_missing:clip_bounds")
         elif float(end) - float(start) < HUMAN_LISTEN_MIN_MS:
             out.append("human_clip_too_short")
+
+    if (
+        method in {METHOD_ECAPA_SPAN_SLICE_V2, METHOD_ECAPA_WINDOWED_V1}
+        and speaker_teacher is None
+        and not _blank(payload.get("speaker_id"))
+    ):
+        # A choice field alone does not prove anyone listened to the audio. Opaque
+        # diarization labels require the separate human_listen_v1 method and its
+        # complete reviewer, clip-hash, and confirming-choice evidence.
+        out.append("opaque_speaker_requires_human_listen")
 
     return out
 
