@@ -2,6 +2,10 @@
      Add new entries here; never append to the bottom of this file. -->
 ## Dec 8, 2026 — CI hangs, Docker drill capacity, fixture drift, audit claims
 
+### L-ENABLING-A-GATE-SURFACES-ITS-BACKLOG-1. Turning a manual check on for PRs reveals everything it never caught.
+- **What:** moving security-audit, dependency-check, migration-revert, CodeQL and Trivy onto `pull_request` exposed months of drift at once: expired ignore lists, 27 migrations without rollback notes, 13 npm advisories, a GPL runtime dependency, CodeQL path findings and real API keys in public git history (`backend/.env.test`).
+- **Rule:** a check that only runs by hand is not protection. When it is enabled, budget for its backlog in the same change, and never silence a finding to make it green (rotated-key and force-push decisions stay with the owner).
+
 ### L-CI-JOB-WITHOUT-TIMEOUT-LOSES-ITS-OWN-EVIDENCE-1. Every CI job needs `timeout-minutes`, and pytest needs a per-test timeout.
 - **What:** `Backend Lint & Test` hung in pytest on every PR #133 head from 2026-12-07 until GitHub's 6-hour cap cancelled it (`b7fe631ab` ran 6 h 05 min). Cancelled jobs keep no log (`BlobNotFound`), so the hung test could not even be named, and a green check page hid that backend tests never ran.
 - **Fix:** `timeout-minutes: 60` on the job, `pytest-timeout==2.4.0 --timeout=300` per test, `timeout-minutes` on every other job, and guard `lesson_guards.py workflow-timeouts` (runs on every PR).
