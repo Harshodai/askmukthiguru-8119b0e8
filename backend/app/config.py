@@ -2076,7 +2076,7 @@ class Settings(BaseSettings):
     # uses LightRAG for graph context alongside Qdrant vector search.
     # Ingestion, ontology seeder, and Qdrant-only paths are unaffected.
     knowledge_graph_query_enabled: bool = True
-    # Knowledge graph standalone HTML export via D3Blocks (requires d3blocks)
+    # Knowledge graph standalone HTML export (self-contained d3 v7 Wisdom Map, no extra deps)
     kg_export_enabled: bool = False
 
     # --- GraphRAG Fusion (multi-hop vector + KG) ---

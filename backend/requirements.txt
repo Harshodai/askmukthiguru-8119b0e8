@@ -17,7 +17,7 @@ python-dotenv>=1.0.0,<2.0
 # so only the lock can move them. Do NOT float these as a side effect of
 # another package's resolve (a fresh resolve downgrades litellm to 1.83.0 and
 # pulls openai 3.x — verified 2026-10-14).
-litellm==1.91.5
+litellm==1.100.4
 openai==2.54.0
 langchain>=1.3.9,<2.0  # PYSEC-2026-2192 fixed >=1.3.9
 langchain-core>=1.0,<2.0  # CVE-2025-68664 (LangGrinch deserialization); PYSEC-2026-2193/2562 fixed >=1.0
@@ -189,8 +189,3 @@ jellyfish>=1.2.1      # MIT
 rapidfuzz>=3.14.5     # MIT
 wordfreq>=3.1.1       # Apache-2.0
 
-# Interactive HTML export for the personal knowledge graph.
-d3blocks==1.7.5
-# D3Blocks 1.7.5 passes background_color to d3graph.show; 3.2.1 removed it.
-d3graph==3.0.1
-matplotlib>=3.10,<4

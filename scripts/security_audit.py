@@ -354,13 +354,36 @@ def check_secrets():
         text=True,
     )
     dotenv = re.compile(r"(^|/)\.env(\.[^/]+)?$")
-    leaked = sorted(
+    candidates = sorted(
         {
             path
             for path in result.stdout.splitlines()
             if dotenv.search(path) and not path.endswith(".env.example")
         }
     )
+    # Frontend dotenv files (.env.production, .env.mobile) are committed on purpose: Vite/Expo
+    # inline VITE_* / EXPO_PUBLIC_* into the shipped bundle, so they are public by design. A file
+    # counts as a leak only if some historical version assigns any other key.
+    public_key = re.compile(r"^(VITE_|EXPO_PUBLIC_)[A-Z0-9_]*$")
+
+    def _has_private_key(path: str) -> bool:
+        revs = subprocess.run(
+            ["git", "log", "--all", "--full-history", "--format=%H", "--", path],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+        for rev in revs:
+            body = subprocess.run(
+                ["git", "show", f"{rev}:{path}"], cwd=ROOT, capture_output=True, text=True
+            ).stdout
+            for line in body.splitlines():
+                key = line.split("=", 1)[0].strip().removeprefix("export ").strip()
+                if "=" in line and not line.lstrip().startswith("#") and not public_key.match(key):
+                    return True
+        return False
+
+    leaked = [path for path in candidates if _has_private_key(path)]
     if result.returncode != 0 or leaked:
         record(
             "Secrets",
