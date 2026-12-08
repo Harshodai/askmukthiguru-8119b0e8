@@ -77,7 +77,9 @@ def main() -> None:
         [
             "worker",
             "--pool=solo",
-            "--queues=celery,ingestion",
+            # ingest_url_task routes to ingest_untrusted since OPEN-ENG-37 (2026-12-07); without it
+            # the dispatch gate finds no consumer and the API answers 503.
+            "--queues=celery,ingestion,ingest_untrusted",
             "--loglevel=info",
             "--hostname=web-ingest-fixture@%h",
         ]
