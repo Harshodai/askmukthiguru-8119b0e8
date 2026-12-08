@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Youtube, Play, Clock, Quote, Sprout, ExternalLink, X, BookOpen, Search, Video, Flag, Check, AlertCircle } from 'lucide-react';
 import { quoteLang } from '@/lib/quoteLang';
-import { isYouTubeUrl } from '@/lib/youtubeUrl';
+import { isYouTubeUrl, withYoutubeStart } from '@/lib/youtubeUrl';
 import { buildCaptionVtt } from '@/lib/captionVtt';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { resolveAttributionLabel } from '@/lib/chat/types';
@@ -172,7 +172,7 @@ export const CitationBadge: React.FC<CitationBadgeProps> = ({
             )}
             {citation.quote && isUnreviewedTranscript(citation.transcriptStatus) && (
               <p className="mt-1 text-[10px] text-muted-foreground" data-testid="auto-transcript-note">
-                Auto-transcript
+                Auto-generated transcript, not reviewed
               </p>
             )}
 
@@ -403,7 +403,7 @@ export const DiscourseVideoModal: React.FC<{
               </span>
             ) : (
               <a
-                href={citation.url}
+                href={withYoutubeStart(citation.url, citation.playbackStartSeconds ?? citation.startTimestamp)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
@@ -416,7 +416,7 @@ export const DiscourseVideoModal: React.FC<{
             <div className="mt-3 rounded-xl border border-saffron-gold/20 bg-saffron-gold/5 p-3 text-xs italic text-muted-foreground">
               "{citation.quote}"
               {isUnreviewedTranscript(citation.transcriptStatus) && (
-                <span className="ml-2 not-italic text-[10px]" data-testid="auto-transcript-note">(Auto-transcript)</span>
+                <span className="ml-2 not-italic text-[10px]" data-testid="auto-transcript-note">(Auto-generated transcript, not reviewed)</span>
               )}
             </div>
           )}

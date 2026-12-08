@@ -1528,8 +1528,9 @@ async def test_flag_on_moderate_persona_violation_drops_the_clip(fp_pipeline, mo
 
 @pytest.mark.asyncio
 async def test_flag_on_moderate_indic_keeps_quotes_verbatim(fp_pipeline, monkeypatch):
-    """The compassion copy is glue (translated, fail-open); the teacher's words
-    are not."""
+    """The teacher's words are never translated. The compassion copy is reviewed static
+    copy: it is served labelled in English and never LLM-translated (faculty review,
+    2026-12-08)."""
     monkeypatch.setattr(settings, "first_person_distress_serve_clip_enabled", True)
     container = _container()
     container.serene_mind = _serene_mind()
@@ -1552,13 +1553,13 @@ async def test_flag_on_moderate_indic_keeps_quotes_verbatim(fp_pipeline, monkeyp
     assert _CLIP_TEXT in result.final_answer
     assert f"HI({_CLIP_TEXT})" not in result.final_answer
     assert result.final_answer.count(_CLIP_TEXT) == 1
-    assert any(_COMPASSION_MARKER in fragment for fragment in seen)
+    assert not any(_COMPASSION_MARKER in fragment for fragment in seen)
     for fragment in seen:
         assert _CLIP_TEXT not in fragment
-    # The framing is glue: delivered translated, and only as a notice.
+    # The framing is reviewed English copy, labelled, delivered only as a notice.
     assert _COMPASSION_MARKER not in result.final_answer
     assert any(
-        f"HI({_COMPASSION_MARKER[:20]}" in n for n in result.route_metadata["safety_notices"]
+        _COMPASSION_MARKER in n and "HI(" not in n for n in result.route_metadata["safety_notices"]
     )
 
 
@@ -1997,3 +1998,49 @@ async def test_soft_unserved_with_unverified_citations_drops_them_from_state(
     res = await FirstPersonBridgeStage().run(context)
     assert res is None  # yields to LangGraph
     assert "first_person_related_clips" not in context.state
+
+
+@pytest.mark.asyncio
+async def test_hindi_moderate_distress_clip_never_serves_translated_compassion_prose(
+    fp_pipeline, monkeypatch
+):
+    """Faculty regression (2026-12-08): a Hindi anxiety question got an English clip plus
+    LLM-translated, unlabelled first-person Hindi compassion copy. The reviewed English
+    compassion copy must be labelled, markdown-free, and never sent to the translator."""
+    monkeypatch.setattr(settings, "first_person_distress_serve_clip_enabled", True)
+    container = _container()
+    container.serene_mind = _serene_mind(
+        _COMPASSION_MARKER.replace("You can pause", "🧘 **Breathing practice**: You can pause")
+    )
+    translated_inputs: list[str] = []
+
+    async def _translate(*, text: str, source_lang: str, target_lang: str, **_kw):
+        translated_inputs.append(text)
+        return f"HI({text})"
+
+    container.translation = MagicMock()
+    container.translation.translate_text = _translate
+
+    result = await FirstPersonBridgeStage().run(
+        _moderate_distress_ctx(
+            container, msg="मन की चिंता और अशांति से कैसे मुक्त हों?", lang="hi", is_indic=True
+        )
+    )
+
+    assert result is not None
+    assert result.route_decision == "first_person_bridge"
+    # The teacher's clip is served verbatim and untranslated.
+    assert _CLIP_TEXT in result.final_answer
+    assert "HI(" not in result.final_answer
+    # The compassion copy is never handed to the translator and never translated.
+    assert not any("I hear you" in t for t in translated_inputs)
+    assert not any("Breathing practice" in t for t in translated_inputs)
+    notices = result.route_metadata["safety_notices"]
+    compassion = [n for n in notices if "I hear you" in n]
+    assert len(compassion) == 1
+    notice = compassion[0]
+    assert notice.startswith("From AskMukthiGuru (not a teacher's words):")
+    assert "HI(" not in notice
+    # The plain-text notice block shows raw markdown, so the bold markers are gone.
+    assert "**" not in notice
+    assert "Breathing practice:" in notice

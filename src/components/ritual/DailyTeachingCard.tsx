@@ -41,6 +41,10 @@ const DEFAULT_REMINDER_TIME = '08:00';
 /** setTimeout max (2^31-1 ms) — anything larger silently fires immediately. */
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
+/** Exported for tests. A verbatim teacher quote needs a source URL and label. */
+export const isShowableTeaching = (teaching: RitualTeaching): boolean =>
+  teaching.kind !== 'verbatim_quote' || (Boolean(teaching.url) && Boolean(teaching.source_label));
+
 const supportsNotifications = () => typeof window !== 'undefined' && 'Notification' in window;
 
 export const DailyTeachingCard = () => {
@@ -148,7 +152,10 @@ export const DailyTeachingCard = () => {
     return () => window.clearTimeout(timerId);
   }, [reminderEnabled, reminderTime, reminderFires, today, t]);
 
-  if (!today) return null;
+  // Attribution rule: a teacher quote without a source link or timestamp is not
+  // shown (no unverifiable words under a teacher's name). Practice prompts are
+  // not teacher quotes and always have their own practice link.
+  if (!today || !isShowableTeaching(today.teaching)) return null;
 
   const { teaching, streak, checked_in_today: checkedIn } = today;
   const isQuote = teaching.kind === 'verbatim_quote';
@@ -205,7 +212,7 @@ export const DailyTeachingCard = () => {
           type="button"
           onClick={handleCheckin}
           disabled={checking || checkedIn}
-          className="inline-flex items-center gap-1.5 rounded-full bg-ojas px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-ojas-light disabled:cursor-default disabled:bg-ojas/40"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-ojas px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-ojas-light disabled:cursor-default disabled:bg-ojas/40"
         >
           {checkedIn ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />}
           {checkedIn ? t('ritual.doneToday', 'Checked in for today') : t('ritual.checkIn', 'Done for today')}
@@ -228,7 +235,7 @@ export const DailyTeachingCard = () => {
               onChange={(event) => changeReminderTime(event.target.value)}
               disabled={!reminderEnabled}
               aria-label={t('ritual.reminderTime', 'Reminder time')}
-              className="h-7 rounded-md border border-border/50 bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
+              className="h-11 rounded-md border border-border/50 bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
             />
           </label>
           <button
@@ -237,7 +244,7 @@ export const DailyTeachingCard = () => {
             aria-checked={reminderEnabled}
             aria-label={t('ritual.reminderToggle', 'Toggle daily reminder')}
             onClick={toggleReminder}
-            className={`relative h-5 w-9 rounded-full transition-colors ${reminderEnabled ? 'bg-ojas' : 'bg-muted'}`}
+            className={`relative h-5 w-9 rounded-full transition-colors before:absolute before:-inset-3 before:content-[''] ${reminderEnabled ? 'bg-ojas' : 'bg-muted'}`}
           >
             <span
               className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${reminderEnabled ? 'left-4' : 'left-0.5'}`}

@@ -1,5 +1,25 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 8, 2026 — faculty-persona review of production
+
+### L-A-USER-REVIEW-FINDS-WHAT-SUITES-MISS-1. Walk the live app as the real audience before calling it ready.
+- **What:** 17,458 backend tests, 1,603 frontend tests, 13 Docker drills and the readiness gate were green, yet a faculty-persona walk of https://askmukthiguru.lovable.app found two blockers in minutes: first sends timing out at ~60 s, and an unlabelled machine-translated Hindi support text in first person beside a teacher clip.
+- **Rule:** run a scripted user walk (as faculty, as a seeker) on the deployed app after every release candidate, and treat what it finds as release evidence alongside CI.
+
+### L-SUPPORT-COPY-IS-NEVER-LLM-TRANSLATED-1. Reviewed support text must not pass through the glue translator.
+- **What:** the MODERATE distress path appended the Serene Mind template ("I hear you… your feelings are valid", `**Breathing practice**`) to a teacher clip and sent it through `_translate_glue_only`, so Hindi seekers got LLM-written first-person prose with raw markdown and no label.
+- **Fix:** the template is labelled "From AskMukthiGuru (not a teacher's words):", stripped of markdown and never translated (regression test in `tests/test_first_person_bridge.py`). Open: the non-clip MODERATE path still translates whole answers through TranslationStage.
+- **Rule:** only static glue strings may be machine-translated; safety and support copy ships reviewed per language or stays in its reviewed language with a label.
+
+### L-STREAM-SILENCE-LOOKS-LIKE-A-TIMEOUT-1. A queued stream must send bytes while it waits.
+- **What:** `GET /api/chat/stream/{job_id}` sent nothing while a job waited or the pipeline was pre-token; the client's 30 s idle timer fired and the timeout error skipped the JSON fallback.
+- **Fix:** a `: keepalive` comment line on every empty read (about every 2 s).
+- **Rule:** every long-lived stream sends a heartbeat shorter than the client idle timeout. The helpline on terminal errors is deliberate (a distressed user whose message failed still sees help) and is pinned by `src/test/chat/errors.test.ts`: do not remove it to tidy an error card.
+
+### L-FRONTEND-SHIPS-FROM-LOVABLE-NOT-RAILWAY-1. Railway deploys only the backend.
+- **What:** the reviewer saw a `/about` link and a floating cookie button that no longer exist in `main`: the Lovable frontend was an older build while Railway already ran the new backend.
+- **Rule:** after merging frontend changes, publish in Lovable and confirm the live bundle matches `main` before reviewing or inviting anyone.
+
 ## Dec 8, 2026 — CI hangs, Docker drill capacity, fixture drift, audit claims
 
 ### L-ENABLING-A-GATE-SURFACES-ITS-BACKLOG-1. Turning a manual check on for PRs reveals everything it never caught.

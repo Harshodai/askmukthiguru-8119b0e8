@@ -23,7 +23,7 @@ const PrivacyPage = () => {
     canonical: buildCanonical('/privacy'),
   });
 
-  const PRIVACY_REVISION_DATE = '2026-12-05';
+  const PRIVACY_REVISION_DATE = '2026-12-08';
   const [consentChoice, setConsentChoice] = useState<CookieConsentChoice | null>(() => getConsent());
   const [analyticsGranted, setAnalyticsGranted] = useState<boolean>(() => isAnalyticsConsentGranted());
   const [gpcActive, setGpcActive] = useState<boolean>(() => isGlobalPrivacyControlEnabled());
@@ -122,7 +122,16 @@ const PrivacyPage = () => {
               </ul>
               <h2>{t('privacy.yourRights')}</h2>
               <p>
-                {t('privacy.exportDeletion')}
+                {t(
+                  'privacy.selfServiceText',
+                  'You can export or delete your data yourself at any time: sign in, open Profile → Settings, then use Export data or Delete Account.',
+                )}{' '}
+                <Link to="/profile?tab=settings">{t('privacy.exportLink', 'Export data')}</Link>
+                {' · '}
+                <Link to="/profile?tab=settings">{t('privacy.deleteLink', 'Delete Account')}</Link>
+              </p>
+              <p>
+                {t('privacy.exportDeletion', 'For anything else, including a grievance under the DPDP Act, email')}
                 <a href={`mailto:${getPrivacyEmail()}`}> {getPrivacyEmail()}</a>.
               </p>
               <h2>{t('privacy.launchTitle')}</h2>

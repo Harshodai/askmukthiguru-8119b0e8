@@ -116,6 +116,11 @@ export const CookieConsentBanner = () => {
     setSettings(false);
   };
 
+  const openSettings = () => {
+    setAnalytics(currentChoice === 'accepted');
+    setSettings(true);
+  };
+
   // Settings stay reachable on admin routes too (main, 95254c682), so no route check here.
   if (Capacitor.isNativePlatform()) return null;
 
@@ -130,14 +135,23 @@ export const CookieConsentBanner = () => {
           transition={{ duration: 0.25 }}
           role="dialog"
           aria-label={t('common.cookiesConsent', 'Cookie and storage choices')}
-          className={`fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] left-3 right-3 sm:left-auto sm:right-4 sm:max-w-sm md:max-w-md z-[60] rounded-xl border border-border/60 bg-card/95 backdrop-blur-md shadow-lg p-3 sm:p-4`}
+          className={`fixed bottom-[calc(0.5rem+env(safe-area-inset-bottom))] sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] left-3 right-3 sm:left-auto sm:right-4 sm:max-w-sm md:max-w-md max-h-[96px] overflow-y-auto z-[60] rounded-xl border border-border/60 bg-card/95 backdrop-blur-md shadow-lg px-3 py-2 sm:p-4 sm:max-h-none`}
         >
           <div className="flex items-start gap-2.5">
             <div className="hidden sm:flex w-9 h-9 rounded-full bg-ojas/12 border border-ojas/25 items-center justify-center flex-shrink-0">
               <Cookie className="w-4 h-4 text-ojas" />
             </div>
             <div className="flex-1 space-y-1.5">
-              <p className="text-sm text-muted-foreground leading-snug">
+              <p className="sm:hidden text-xs text-muted-foreground leading-snug">
+                {t('common.cookieNoticeShort', 'Optional analytics stay off unless you accept.')}{' '}
+                <Link
+                  to="/privacy"
+                  className="text-foreground dark:text-cream font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                >
+                  {t('common.privacy', 'Privacy')}
+                </Link>
+              </p>
+              <p className="hidden sm:block text-sm text-muted-foreground leading-snug">
                 <span className="font-medium text-foreground">
                   {t('common.cookieNoticeTitle', 'Cookie & storage choices')}.
                 </span>{' '}
@@ -154,14 +168,14 @@ export const CookieConsentBanner = () => {
                 .
               </p>
               {gpcActive ? (
-                <p className="text-xs text-muted-foreground leading-snug">
+                <p className="hidden sm:block text-xs text-muted-foreground leading-snug">
                   {t(
                     'common.cookieGpcActive',
                     'Browser Global Privacy Control is active, so optional analytics stay off.',
                   )}
                 </p>
               ) : currentChoice !== null ? (
-                <p className="text-xs text-muted-foreground leading-snug">
+                <p className="hidden sm:block text-xs text-muted-foreground leading-snug">
                   {currentChoice === 'accepted'
                     ? t('common.cookieCurrentAccepted', 'Current choice: Optional analytics accepted.')
                     : t('common.cookieCurrentRejected', 'Current choice: Strictly necessary storage only.')}
@@ -188,20 +202,23 @@ export const CookieConsentBanner = () => {
               )}
               <div className="flex gap-2 pt-0.5">
                 <Button size="sm" variant="outline" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4" onClick={() => decide('rejected')}>
-                  Reject all
+                  {t('common.cookieRejectAll', 'Reject all')}
                 </Button>
                 <Button size="sm" className="min-h-[44px] flex-1 sm:flex-none text-sm px-4 bg-ojas hover:bg-ojas-dark !text-primary-foreground" onClick={() => decide('accepted')}>
-                  Accept all
+                  {t('common.cookieAcceptAll', 'Accept all')}
                 </Button>
+                {!settings && (
+                  <Button size="sm" variant="ghost" className="sm:hidden min-h-[44px] flex-1 text-sm px-2" onClick={openSettings}>
+                    {t('common.cookieSettingsShort', 'Settings')}
+                  </Button>
+                )}
               </div>
               {!settings && (
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => {
-                    setAnalytics(currentChoice === 'accepted');
-                    setSettings(true);
-                  }}
+                  className="hidden sm:inline-flex min-h-[44px]"
+                  onClick={openSettings}
                 >
                   {t('common.cookieSettings', 'Cookie settings')}
                 </Button>

@@ -1505,6 +1505,12 @@ async def chat_stream_poll(
                     continue
 
                 if not results:
+                    # ponytail: SSE comment every ~2 s while the job is queued or
+                    # the pipeline is pre-token. The client's per-read idle timer
+                    # (streaming.ts readWithTimeout, 30 s) resets on any bytes and
+                    # ignores comment lines, so a slow first token no longer reads
+                    # as a timeout. Skipped: a heartbeat event (would reach the UI).
+                    yield ": keepalive\n\n"
                     job_meta = await r.hgetall(f"job:{job_id}:meta")
                     if job_meta:
                         status = job_meta.get("status", "")

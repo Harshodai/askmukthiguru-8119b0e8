@@ -148,7 +148,7 @@ export const SampleWisdomSection = () => {
                   href={teachings[currentIndex].resource}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 text-xs font-semibold text-saffron-gold hover:text-pale-gold transition-colors self-start sm:self-auto bg-saffron-gold/10 hover:bg-saffron-gold/20 px-3.5 py-2 rounded-full border border-saffron-gold/20 min-h-[36px]"
+                  className="inline-flex items-center gap-2 text-xs font-semibold text-saffron-gold hover:text-pale-gold transition-colors self-start sm:self-auto bg-saffron-gold/10 hover:bg-saffron-gold/20 px-3.5 py-2 rounded-full border border-saffron-gold/20 min-h-11"
                 >
                   <Youtube className="w-4 h-4 text-red-500" />
                   <span>{t('wisdom.relatedTeaching', 'Explore a related teaching')}</span>
@@ -167,7 +167,7 @@ export const SampleWisdomSection = () => {
                   key={index}
                   type="button"
                   onClick={() => setCurrentIndex(index)}
-                  className="group flex h-6 w-6 min-h-[24px] min-w-[24px] items-center justify-center rounded-full p-1"
+                  className="group flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full"
                   aria-label={t('wisdom.goToSlide', 'Go to slide {{index}}', { index: index + 1 })}
                   aria-current={index === currentIndex ? 'true' : undefined}
                 >
@@ -187,14 +187,14 @@ export const SampleWisdomSection = () => {
             <div className="flex gap-2">
               <button
                 onClick={handlePrev}
-                className="w-10 h-10 rounded-full border border-border bg-background/50 hover:border-saffron-gold/40 flex items-center justify-center text-foreground hover:text-saffron-gold transition-all"
+                className="w-11 h-11 rounded-full border border-border bg-background/50 hover:border-saffron-gold/40 flex items-center justify-center text-foreground hover:text-saffron-gold transition-all"
                 aria-label={t('wisdom.prevTeaching', 'Previous teaching')}
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
               <button
                 onClick={handleNext}
-                className="w-10 h-10 rounded-full border border-border bg-background/50 hover:border-saffron-gold/40 flex items-center justify-center text-foreground hover:text-saffron-gold transition-all"
+                className="w-11 h-11 rounded-full border border-border bg-background/50 hover:border-saffron-gold/40 flex items-center justify-center text-foreground hover:text-saffron-gold transition-all"
                 aria-label={t('wisdom.nextTeaching', 'Next teaching')}
               >
                 <ChevronRight className="w-5 h-5" />

@@ -66,7 +66,7 @@ export const PracticesSection = () => {
                       description: fav ? t('landing.practices.removedDesc', { title: p.title }) : t('landing.practices.addedDesc', { title: p.title }),
                     });
                   }}
-                  className="absolute top-3 right-3 z-10 p-1.5 rounded-full bg-background/70 backdrop-blur-sm hover:bg-background transition-colors"
+                  className="absolute top-1 right-1 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-background/70 backdrop-blur-sm hover:bg-background transition-colors"
                 >
                   <Star
                     className={cn(

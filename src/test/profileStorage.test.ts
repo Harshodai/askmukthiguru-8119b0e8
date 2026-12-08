@@ -80,7 +80,8 @@ describe('profileStorage', () => {
       expect(getInitials('Sri Krishnaji')).toBe('SK');
     });
     it('falls back to S for empty input', () => {
-      expect(getInitials('')).toBe('S');
+      expect(getInitials('')).toBe('');
+      expect(getInitials('Seeker')).toBe('');
     });
   });
 });

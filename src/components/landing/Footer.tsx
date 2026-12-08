@@ -29,22 +29,22 @@ export const Footer = forwardRef<HTMLElement>((_, ref) => {
 
           {/* Links */}
           <div className="flex flex-wrap justify-center gap-x-6 gap-y-2 mb-8">
-            <Link to="/" className="text-caption hover:text-foreground transition-colors">
+            <Link to="/" className="text-caption hover:text-foreground transition-colors inline-flex min-h-11 items-center">
               {t('nav.home')}
             </Link>
-            <Link to="/chat" className="text-caption hover:text-foreground transition-colors">
+            <Link to="/chat" className="text-caption hover:text-foreground transition-colors inline-flex min-h-11 items-center">
               {t('nav.chat')}
             </Link>
-            <Link to="/practices" className="text-caption hover:text-foreground transition-colors">
+            <Link to="/practices" className="text-caption hover:text-foreground transition-colors inline-flex min-h-11 items-center">
               {t('nav.practices')}
             </Link>
-            <Link to="/launch" className="text-caption hover:text-foreground transition-colors">
+            <Link to="/launch" className="text-caption hover:text-foreground transition-colors inline-flex min-h-11 items-center">
               {t('launchUpdates.title', 'Launch updates')}
             </Link>
-            <Link to="/guides/ai-spiritual-companion" className="text-caption hover:text-foreground transition-colors">
+            <Link to="/guides/ai-spiritual-companion" className="text-caption hover:text-foreground transition-colors inline-flex min-h-11 items-center">
               {t('nav.aiMeditationGuide')}
             </Link>
-            <a href="/#gurus" className="text-caption hover:text-foreground transition-colors">
+            <a href="/#gurus" className="text-caption hover:text-foreground transition-colors inline-flex min-h-11 items-center">
               {t('nav.about')}
             </a>
             <a
@@ -63,19 +63,19 @@ export const Footer = forwardRef<HTMLElement>((_, ref) => {
               <span>Ekam (World Centre)</span>
               <ExternalLink className="w-3 h-3 text-muted-foreground/60" aria-hidden="true" />
             </a>
-            <Link to="/terms" className="text-caption hover:text-foreground transition-colors">
+            <Link to="/terms" className="text-caption hover:text-foreground transition-colors inline-flex min-h-11 items-center">
               {t('terms.title')}
             </Link>
-            <Link to="/privacy" className="text-caption hover:text-foreground transition-colors">
+            <Link to="/privacy" className="text-caption hover:text-foreground transition-colors inline-flex min-h-11 items-center">
               {t('privacy.title')}
             </Link>
-            <Link to="/trust" className="text-caption hover:text-foreground transition-colors">
+            <Link to="/trust" className="text-caption hover:text-foreground transition-colors inline-flex min-h-11 items-center">
               {t('trust.title')}
             </Link>
             <button
               type="button"
               onClick={() => openCookieSettings()}
-              className="text-caption hover:text-foreground transition-colors cursor-pointer underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+              className="text-caption hover:text-foreground transition-colors cursor-pointer underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm inline-flex min-h-11 items-center"
             >
               {t('common.cookieSettings', 'Cookie settings')}
             </button>

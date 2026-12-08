@@ -37,7 +37,7 @@ export const SafetyPillarsSection = () => {
             </p>
             <Link
               to="/privacy"
-              className="text-xs font-semibold text-saffron-gold hover:underline"
+              className="inline-flex min-h-11 items-center text-xs font-semibold text-saffron-gold hover:underline"
             >
               {t('landing.safety.viewPrivacy', 'Review privacy practices')}
             </Link>
@@ -56,7 +56,7 @@ export const SafetyPillarsSection = () => {
             </p>
             <Link
               to="/terms"
-              className="text-xs font-semibold text-saffron-gold hover:underline"
+              className="inline-flex min-h-11 items-center text-xs font-semibold text-saffron-gold hover:underline"
             >
               {t('landing.safety.viewTerms', 'Understand the terms')}
             </Link>
@@ -75,7 +75,7 @@ export const SafetyPillarsSection = () => {
             </p>
             <button
               onClick={() => setCrisisOpen(true)}
-              className="text-xs font-semibold text-saffron-gold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-saffron-gold focus-visible:ring-offset-2 rounded"
+              className="inline-flex min-h-11 items-center text-xs font-semibold text-saffron-gold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-saffron-gold focus-visible:ring-offset-2 rounded"
             >
               {t('landing.safety.viewHelplines', 'Find crisis resources')}
             </button>
