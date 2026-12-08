@@ -44,6 +44,8 @@ Risks:
 - **Schema ahead of code.** Prod schema matches this branch; Railway runs `main`. Checked: `main` code does not reference `pdf_orphan_deletions`, `pdf_source_objects` or `governance_audit_ledger`, so the v4 grant changes (service_role SELECT-only, writes only through SECURITY DEFINER RPCs) do not break `main`. `claim_evidence_delivery` was checked against its prior body before replacement on 12-07.
 - Post-apply reads (12-08): `pdf_orphan_fence_version()` = 4; six PDF RPCs SECURITY DEFINER, EXECUTE for `postgres`/`service_role` only; `pdf_fence_seq` has no `service_role` access; state CHECK includes `available`; `deleted_seq` NOT NULL; `governance_audit_ledger` RLS on, `service_role` SELECT/INSERT only, **0 rows**.
 
+Edge function `delete-my-account` (owner: "Patch it now", 2026-12-08): prod version 14 = the live version 13 (deployed 2026-12-02, single `index.ts`) plus `token_usage` in its delete list, nothing else. It is NOT the branch `handler.ts`: that one requires `restore_protection: "confirmed"` from `/api/account/purge-memory`, which only this branch's backend returns (`backend/app/api/memory.py:511`), so deploying it before the merge would fail every account deletion. Deploy the branch version right after PR #133 is merged and Railway runs it. Rollback: redeploy version 13. Smoke: OPTIONS 200, unauthenticated POST 401 `Missing Authorization header`; no authenticated deletion was run.
+
 Railway: per the 2026-12-07 read-only `railway_live_audit.py`, it runs `48f01321a` (on `main`), all services up, no findings. Not rechecked on 12-08. Root `CLAUDE.md` still says Railway is stopped; that line is stale if the 12-07 audit holds.
 
 ## 3. What this session shipped on the branch (by commit group)
