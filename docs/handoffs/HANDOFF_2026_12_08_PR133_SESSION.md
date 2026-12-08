@@ -95,3 +95,10 @@ Evidence on the final code tree (local, not CI): focused tests 787 passed / 5 sk
 - Bolt: a collected relationship's `end_node` is a property-less stub; return child nodes separately. `Session.run`'s first parameter is named `query`; pass Cypher params as a dict.
 - Local ruff is 0.17.1, CI pins 0.15.13; run the pinned one before pushing.
 - Commit with `/usr/bin/git` and output to a file; the `rtk` wrapper stalls on the post-commit hook. Stage explicit paths only; no force-push.
+
+## 7. Later on 2026-12-08: audit follow-up, final Docker drills (status)
+
+- **Done (detail: closure table section M):** assistant corpus conflict refused; account-erasure guard, `token_usage` erasure, two archives dropped in prod; `delete-my-account` v14 in prod; hosted egress fail-closed and wider attestation canaries; security workflows on every PR, job timeouts and guard; real-store cache-withdrawal and lease-race tests.
+- **Docker drills:** all 13 pass on the final working tree. Run drills one at a time; J10 needs the main backend stopped on the 7.7 GiB Docker VM (lesson `L-DOCKER-DRILLS-NEED-A-MEMORY-BUDGET-1`).
+- **Still open before merge:** backend CI green on the pushed head (the hang is bounded now; name and fix whatever `--timeout=300` reports), Opus/Astra final review, Harsha's merge go-ahead. After merge: deploy branch `delete-my-account`, run `railway_live_audit.py`, repair Supabase migration history (ten version mismatches).
+- **Open engineering, not blocking merge:** URL/book/document/re-ingest tasks do not re-attest egress at task start; OCR URL fetch and cookie extraction are refused on Railway until an egress gateway exists there (YouTube availability stays a direct fetch, it is on the serving path); editorial `runResearch` abort race; `check_wav` data-chunk check; ablation corpus fingerprint; load/SLO evidence is local only.

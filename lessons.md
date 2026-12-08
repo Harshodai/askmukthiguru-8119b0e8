@@ -1,5 +1,32 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 8, 2026 — CI hangs, Docker drill capacity, fixture drift, audit claims
+
+### L-CI-JOB-WITHOUT-TIMEOUT-LOSES-ITS-OWN-EVIDENCE-1. Every CI job needs `timeout-minutes`, and pytest needs a per-test timeout.
+- **What:** `Backend Lint & Test` hung in pytest on every PR #133 head from 2026-12-07 until GitHub's 6-hour cap cancelled it (`b7fe631ab` ran 6 h 05 min). Cancelled jobs keep no log (`BlobNotFound`), so the hung test could not even be named, and a green check page hid that backend tests never ran.
+- **Fix:** `timeout-minutes: 60` on the job, `pytest-timeout==2.4.0 --timeout=300` per test, `timeout-minutes` on every other job, and guard `lesson_guards.py workflow-timeouts` (runs on every PR).
+- **Rule:** a job without a timeout is a job whose failure you cannot read. Never call CI green from the PR check page alone; confirm the backend job itself completed on the exact head.
+
+### L-DOCKER-DRILLS-NEED-A-MEMORY-BUDGET-1. Run disposable drill stacks one at a time, and size them against the Docker VM.
+- **What:** two disposable stacks ran together beside the main stack and local Supabase on a 7.7 GiB Docker VM. The OOM killer took the drill API (exit 137, seen as `RemoteDisconnected` then `Connection refused`) and the main `mukthiguru-backend` (restarted by autoheal). J10 kept failing alone too: its API loads BGE-M3 and the reranker (ONNX) and then `all-MiniLM-L6-v2` (torch) on the first chat turn.
+- **Fix:** drills run sequentially; J10 passed (5/5) with the main backend stopped for the run (`docker stop` exits 143, which the liveness watchdog leaves alone) and started again by a trap.
+- **Rule:** before reading a drill failure as a product bug, check `docker events` for `oom` and exit 137. Give drill APIs a memory budget, or raise Docker Desktop memory to 10 GiB or more.
+
+### L-QUEUE-ROUTING-CHANGE-UPDATES-FIXTURE-WORKERS-1. When a task moves queue, update every fixture worker that consumes it.
+- **What:** OPEN-ENG-37 (2026-12-07) routed `ingest_url_task` to `ingest_untrusted`, and the dispatch gate refuses when no worker consumes that queue. The web-ingest drill's fixture worker still listened on `celery,ingestion`, so `/api/admin/ingest-url` answered 503 and the drill failed a day later.
+- **Fix:** `celery_web_ingest_fixture_worker.py` listens on `ingest_untrusted`; the drill passes.
+- **Rule:** grep `--queues=` in `backend/tests/integration/` whenever `celery_config.py` routing changes, and rerun those drills in the same change.
+
+### L-VERIFY-AN-AUDIT-FINDING-AGAINST-THE-LIVE-SYSTEM-1. An audit that reads only the migration that creates something can miss the one that removed it.
+- **What:** the privacy audit reported three backfill archive tables escaping account deletion. They had been dropped on 2026-11-19 (`20261119135236`). A guard that replays every migration and compares with the production schema found the real gaps instead: `token_usage`, a dedup archive and a hand-made vault-key archive.
+- **Fix:** `test_account_erasure_table_coverage_20261208.py`; `token_usage` erased; both archives dropped (`20261208090000`, owner-approved).
+- **Rule:** confirm a finding against the live schema or code before acting on it, and prefer a guard that checks the whole class over a fix for the reported instance.
+
+### L-EDGE-FUNCTION-DEPLOY-FOLLOWS-ITS-BACKEND-CONTRACT-1. Do not deploy an Edge function ahead of the backend it calls.
+- **What:** the branch `delete-my-account` requires `restore_protection: "confirmed"` from `/api/account/purge-memory`; only the branch backend returns it. Deploying it while Railway ran `main` would have failed every account deletion.
+- **Fix:** prod got version 14 = live version 13 plus `token_usage` only; the branch handler deploys after the merge.
+- **Rule:** before deploying a function, diff the live version against the branch and check every contract it depends on (tables, grants, response fields) on the target environment.
+
 ## Dec 8, 2026 — durable ledger migration
 
 ### L-READ-LEGACY-STATE-BEFORE-IMPORTING-INTO-APPEND-ONLY-1. Read the legacy data before you copy it into an append-only store.
