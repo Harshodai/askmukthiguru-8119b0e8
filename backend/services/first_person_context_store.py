@@ -19,7 +19,7 @@ import logging
 import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Optional, TypedDict, cast, overload
+from typing import Any, TypedDict, cast, overload
 
 from qdrant_client import QdrantClient
 from qdrant_client.http.exceptions import ResponseHandlingException
@@ -66,7 +66,7 @@ from services.text_quality_filter import find_artifact
 logger = logging.getLogger(__name__)
 
 
-def _normalize_sparse_query(query_sparse: Any) -> Optional[tuple[list[int], list[float]]]:
+def _normalize_sparse_query(query_sparse: Any) -> tuple[list[int], list[float]] | None:
     """Normalize sparse vector input to (indices, values) regardless of dict format."""
     if not query_sparse:
         return None
@@ -106,6 +106,10 @@ _SERVABILITY_PAYLOAD_KEYS: tuple[str, ...] = (
     "end_ms",
     "quality_status",
     "quarantine_reason",
+    "tenant_id",
+    "corpus_id",
+    "source_id",
+    "source_url",
     *AUTOMATED_PROVENANCE_KEYS,
     *HUMAN_REVIEW_KEYS,
 )
@@ -184,7 +188,7 @@ def _dense_cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     return dot / ((na**0.5) * (nb**0.5))
 
 
-def _hit_dense_vector(hit: Any) -> Optional[list[float]]:
+def _hit_dense_vector(hit: Any) -> list[float] | None:
     vec = getattr(hit, "vector", None)
     if isinstance(vec, dict):
         v = vec.get("passage_dense")
@@ -353,7 +357,7 @@ def _strip_record_type(payload: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _clean_concept_ids(values: Optional[Sequence[str]]) -> list[str]:
+def _clean_concept_ids(values: Sequence[str] | None) -> list[str]:
     """Strip blanks and expand case variants (lower and title) plus constituent tokens
     so Qdrant keyword MatchAny reliably hits both topic_ids (lowercase) and entity_ids (capitalized)."""
     if not values:
@@ -450,8 +454,8 @@ class FirstPersonContextStore:
         collection: str,
         *,
         check_health: bool = False,
-        tenant_id: Optional[str] = None,
-        corpus_id: Optional[str] = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> None:
         self._client = client
         self._collection = collection
@@ -492,9 +496,7 @@ class FirstPersonContextStore:
             )
         return self._collection.startswith("first_person")
 
-    def _assert_collection_scope(
-        self, tenant_id: Optional[str], corpus_id: Optional[str] = None
-    ) -> None:
+    def _assert_collection_scope(self, tenant_id: str | None, corpus_id: str | None = None) -> None:
         from app.config import settings
 
         default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
@@ -682,19 +684,64 @@ class FirstPersonContextStore:
         if span.corpus_version != parent.corpus_version:
             raise FirstPersonContextStoreError("span corpus_version differs from parent")
 
+    def _resolve_read_scope(
+        self, tenant_id: str | None = None, corpus_id: str | None = None
+    ) -> tuple[str, str, bool]:
+        """Resolve ``(tenant_id, corpus_id, frozen)`` for scoped reads, failing closed on gaps."""
+        from app.config import settings
+        from services.tenant_context import TenantContext
+
+        eff_tenant = (
+            tenant_id.strip().lower()
+            if isinstance(tenant_id, str) and tenant_id.strip()
+            else (
+                self._tenant_id
+                if self._tenant_id is not None
+                else (TenantContext.get().strip().lower() if TenantContext.is_explicit() else None)
+            )
+        )
+        eff_corpus = (
+            corpus_id.strip()
+            if isinstance(corpus_id, str) and corpus_id.strip()
+            else (
+                self._corpus_id
+                if self._corpus_id is not None
+                else (
+                    TenantContext.get_corpus().strip()
+                    if TenantContext.is_corpus_explicit()
+                    else None
+                )
+            )
+        )
+        self._assert_collection_scope(eff_tenant, eff_corpus)
+        guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+        frozen = self._is_frozen_legacy_pnk_collection()
+        if guard_mode == "enforce" and (not eff_tenant or not eff_corpus):
+            raise ValueError(
+                f"Collection {self._collection!r} requires explicit tenant_id and corpus_id in enforce mode"
+            )
+        if frozen:
+            default_tenant, default_corpus = default_scope()
+            return eff_tenant or default_tenant, eff_corpus or default_corpus, True
+        if eff_tenant and eff_corpus:
+            return eff_tenant, eff_corpus, False
+        raise ValueError(
+            f"Collection {self._collection!r} requires an explicit tenant_id and corpus_id"
+        )
+
     # ------------------------------------------------------------------- read
     def retrieve(
         self,
         query_dense: list[float],
         *,
-        query_sparse: Optional[dict[str, Any]] = None,
-        guru_id: Optional[str] = None,
+        query_sparse: dict[str, Any] | None = None,
+        guru_id: str | None = None,
         limit_parents: int = 16,
         spans_per_parent: int = 8,
-        concept_ids: Optional[Sequence[str]] = None,
-        span_ids: Optional[Sequence[str]] = None,
-        tenant_id: Optional[str] = None,
-        corpus_id: Optional[str] = None,
+        concept_ids: Sequence[str] | None = None,
+        span_ids: Sequence[str] | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> list[ParentContext]:
         """Search children, group by parent, then hydrate whole parents.
 
@@ -720,38 +767,8 @@ class FirstPersonContextStore:
             FieldCondition(key="domain_rights_status", match=MatchValue(value="licensed")),
         ]
         from app.config import settings
-        from services.tenant_context import TenantContext
 
-        eff_tenant = (
-            tenant_id.strip().lower()
-            if isinstance(tenant_id, str) and tenant_id.strip()
-            else (
-                self._tenant_id
-                if self._tenant_id is not None
-                else (TenantContext.get().strip().lower() if TenantContext.is_explicit() else None)
-            )
-        )
-        eff_corpus = (
-            corpus_id.strip()
-            if isinstance(corpus_id, str) and corpus_id.strip()
-            else self._corpus_id
-        )
-        self._assert_collection_scope(eff_tenant, eff_corpus)
-        # ADR G8: resolve ONE effective scope and enforce it twice (Qdrant filter
-        # now, per-span payload check after hydration). Frozen legacy collection:
-        # the default scope, and unscoped legacy points still match (they are
-        # default-scope by the freeze). Any other collection: explicit scope or raise.
-        frozen = self._is_frozen_legacy_pnk_collection()
-        if frozen:
-            default_tenant, default_corpus = default_scope()
-            scope_tenant = eff_tenant or default_tenant
-            scope_corpus = eff_corpus or default_corpus
-        elif eff_tenant and eff_corpus:
-            scope_tenant, scope_corpus = eff_tenant, eff_corpus
-        else:
-            raise ValueError(
-                f"Collection {self._collection!r} requires an explicit tenant_id and corpus_id"
-            )
+        scope_tenant, scope_corpus, frozen = self._resolve_read_scope(tenant_id, corpus_id)
         for key, wanted in (("tenant_id", scope_tenant), ("corpus_id", scope_corpus)):
             exact = FieldCondition(key=key, match=MatchValue(value=wanted))
             conditions.append(
@@ -893,7 +910,7 @@ class FirstPersonContextStore:
         self,
         query_dense: list[float],
         *,
-        query_sparse: Optional[dict[str, Any]] = None,
+        query_sparse: dict[str, Any] | None = None,
         query_filter: Filter,
         limit_parents: int,
         spans_per_parent: int,
@@ -976,7 +993,7 @@ class FirstPersonContextStore:
         self,
         query_dense: list[float],
         *,
-        query_sparse: Optional[dict[str, Any]] = None,
+        query_sparse: dict[str, Any] | None = None,
         query_filter: Filter,
         limit_parents: int,
         spans_per_parent: int,
@@ -1290,7 +1307,7 @@ class FirstPersonContextStore:
 
     def fetch_preceding_span(
         self, current_span: SourceSpan | str, before_start_ms: int | None = None
-    ) -> Optional[SourceSpan | ValidatedCrossParentEdge]:
+    ) -> SourceSpan | ValidatedCrossParentEdge | None:
         """Return the validated immediate previous sibling of ``current_span``.
 
         The two-argument ``(video_id, before_start_ms)`` form remains accepted as a
@@ -1303,7 +1320,7 @@ class FirstPersonContextStore:
 
     def fetch_succeeding_span(
         self, current_span: SourceSpan | str, after_end_ms: int | None = None
-    ) -> Optional[SourceSpan]:
+    ) -> SourceSpan | None:
         """Return the validated immediate next sibling of ``current_span``.
 
         The two-argument ``(video_id, after_end_ms)`` form remains accepted as a
@@ -1317,7 +1334,7 @@ class FirstPersonContextStore:
 
     def _fetch_adjacent_span(
         self, current_span: SourceSpan, *, direction: int
-    ) -> Optional[SourceSpan | ValidatedCrossParentEdge]:
+    ) -> SourceSpan | ValidatedCrossParentEdge | None:
         """Resolve one adjacent child through the validated parent ordering only."""
         if direction not in (-1, 1):
             return None
@@ -1387,7 +1404,7 @@ class FirstPersonContextStore:
 
     def _fetch_cross_parent_predecessor(
         self, current_span: SourceSpan, current_context: ParentContext
-    ) -> Optional[ValidatedCrossParentEdge]:
+    ) -> ValidatedCrossParentEdge | None:
         """Resolve the one authorized cross-parent antecedent edge.
 
         The predecessor is addressed by the opener's typed ``previous_span_id``;
@@ -1581,7 +1598,7 @@ class FirstPersonContextStore:
         point_ids: list[str],
         *,
         expected_evidence: Sequence[Mapping[str, Any]],
-    ) -> Optional[list[SourceSpan]]:
+    ) -> list[SourceSpan] | None:
         """Return current, validated child spans for an fp-context cache hit.
 
         Cache replay must not return Redis-derived attribution, links, timestamps, or
@@ -1663,9 +1680,21 @@ class FirstPersonContextStore:
         from app.config import settings
 
         require_speaker_verified = getattr(settings, "first_person_require_speaker_verified", False)
+        try:
+            scope_tenant, scope_corpus, frozen = self._resolve_read_scope()
+        except ValueError:
+            return None
         for span_id in authoritative_ids:
             span = spans_by_id.get(span_id)
             if span is None:
+                return None
+            span_payload = span.to_payload()
+            if not span_in_scope(
+                span_payload,
+                tenant_id=scope_tenant,
+                corpus_id=scope_corpus,
+                frozen_legacy=frozen,
+            ):
                 return None
             if (
                 span.speaker_role not in (SpeakerRole.GURU, SpeakerRole.TEACHER)
@@ -1679,13 +1708,13 @@ class FirstPersonContextStore:
                 or not span.video_id
                 or self._span_is_quarantined(span)
                 or video_is_blocked(span.video_id)
-                or (require_speaker_verified and speaker_write_violations(span.to_payload()))
+                or (require_speaker_verified and speaker_write_violations(span_payload))
             ):
                 return None
             point_id = point_id_for_record(span.source_span_id)
             if not self._citation_matches_current_payload(
                 point_id,
-                span.to_payload(),
+                span_payload,
                 expected_by_point[point_id],
             ):
                 return None
@@ -1731,9 +1760,20 @@ class FirstPersonContextStore:
         from app.config import settings
 
         require_speaker_verified = getattr(settings, "first_person_require_speaker_verified", False)
+        try:
+            scope_tenant, scope_corpus, frozen = self._resolve_read_scope()
+        except ValueError:
+            return False
         for record in records:
             payload = record.payload or {}
             point_id = str(record.id)
+            if not span_in_scope(
+                payload,
+                tenant_id=scope_tenant,
+                corpus_id=scope_corpus,
+                frozen_legacy=frozen,
+            ):
+                return False
             if payload.get("record_type") != "retrieval_child":
                 return False
             if point_id not in unique:

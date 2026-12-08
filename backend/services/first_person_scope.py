@@ -110,11 +110,32 @@ def span_in_scope(
     payload: Mapping[str, Any], *, tenant_id: str, corpus_id: str, frozen_legacy: bool
 ) -> bool:
     """True only when the span's resolved scope equals the requested scope exactly."""
+    clean_tenant = tenant_id.strip().lower() if isinstance(tenant_id, str) else ""
+    clean_corpus = corpus_id.strip() if isinstance(corpus_id, str) else ""
+    if not clean_tenant or not clean_corpus:
+        return False
     try:
         scope = span_scope(payload, frozen_legacy=frozen_legacy)
     except FirstPersonScopeError:
         return False
-    return scope.tenant_id == tenant_id.strip().lower() and scope.corpus_id == corpus_id.strip()
+    return scope.tenant_id == clean_tenant and scope.corpus_id == clean_corpus
+
+
+def canonical_citation_in_scope(citation: Any, *, tenant_id: str, corpus_id: str) -> bool:
+    """True only when ``citation`` carries complete canonical identity matching ``(tenant_id, corpus_id)``."""
+    clean_tenant = tenant_id.strip().lower() if isinstance(tenant_id, str) else ""
+    clean_corpus = corpus_id.strip() if isinstance(corpus_id, str) else ""
+    if not clean_tenant or not clean_corpus or not isinstance(citation, Mapping):
+        return False
+    if any(
+        not isinstance(citation.get(k), str) or not citation[k].strip()
+        for k in ("evidence_id", "source_id", "tenant_id", "corpus_id")
+    ):
+        return False
+    return (
+        citation["tenant_id"].strip().lower() == clean_tenant
+        and citation["corpus_id"].strip() == clean_corpus
+    )
 
 
 if __name__ == "__main__":

@@ -12,7 +12,6 @@ import json
 import logging
 import re
 import time
-from typing import Optional
 
 from fastapi import BackgroundTasks, Request
 from fastapi.responses import StreamingResponse
@@ -32,7 +31,11 @@ from rag.memory import normalize_session_id
 from services.anon_quota_port import QuotaResult
 from services.chat_evidence import pipeline_evidence_current
 from services.cost_tracker import TokenAccumulator, token_accumulator_var
-from services.tenant_context import TenantContext, get_tenant_id_from_user
+from services.tenant_context import (
+    TenantContext,
+    explicit_corpus_id_from_user,
+    get_tenant_id_from_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +171,9 @@ class ChatStreamRequestOrchestrator:
 
         async def evidence_current(result) -> bool:
             with TenantContext.scope(
-                get_tenant_id_from_user(user), user_id=str(user.get("id") or "")
+                get_tenant_id_from_user(user),
+                user_id=str(user.get("id") or ""),
+                corpus_id=explicit_corpus_id_from_user(user),
             ):
                 return await pipeline_evidence_current(result)
 
@@ -528,7 +533,7 @@ class ChatStreamRequestOrchestrator:
         user_id: str,
         session_id: str,
         user_msg: str,
-        assistant_slug: Optional[str] = None,
+        assistant_slug: str | None = None,
     ) -> None:
         """Log query trace to telemetry sink."""
         try:

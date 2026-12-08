@@ -129,6 +129,38 @@ def _is_assistant_config_present(ctx: PipelineContext) -> bool:
     return bool(ctx.assistant_config_present)
 
 
+def _cache_scope_from_ctx(ctx: PipelineContext) -> tuple[str | None, str | None]:
+    """Extract trusted ``(tenant_id, corpus_id)`` from request context for cache validation."""
+    from services.tenant_context import TenantContext
+
+    user = getattr(ctx, "user", None)
+    user_dict = user if isinstance(user, dict) else {}
+    app_meta = user_dict.get("app_metadata")
+    meta_dict = app_meta if isinstance(app_meta, dict) else {}
+
+    tenant_id = (
+        TenantContext.get().strip().lower()
+        if TenantContext.is_explicit()
+        else (
+            str(user_dict.get("tenant_id") or meta_dict.get("tenant_id") or "").strip().lower()
+            or None
+        )
+    )
+    corpus_id: str | None = None
+    assistant_scope = getattr(ctx, "assistant_scope", None)
+    if assistant_scope is not None and getattr(ctx, "assistant_authorized", True):
+        raw_scope_corpus = getattr(assistant_scope, "corpus_id", None)
+        if isinstance(raw_scope_corpus, str) and raw_scope_corpus.strip():
+            corpus_id = raw_scope_corpus.strip()
+    if corpus_id is None and TenantContext.is_corpus_explicit():
+        corpus_id = TenantContext.get_corpus().strip() or None
+    if corpus_id is None:
+        raw_user_corpus = user_dict.get("corpus_id") or meta_dict.get("corpus_id")
+        if isinstance(raw_user_corpus, str) and raw_user_corpus.strip():
+            corpus_id = raw_user_corpus.strip()
+    return tenant_id, corpus_id
+
+
 async def _invalidate_shared_entries(container, cache_key: str, *, semantic_query=None) -> None:
     """Purge previously-cached SHARED entries for one exact request scope.
 
@@ -178,6 +210,9 @@ class CacheCheckStage(Stage):
     name = "cache_check"
 
     async def run(self, ctx: PipelineContext) -> PipelineResult | None:
+        if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+            ctx.route_metadata["cache_policy"] = "canonical_adapter_bypass"
+            return None
         if getattr(settings, "latency_benchmark_cache_disabled", False):
             ctx.route_metadata["cache_policy"] = "disabled"
             logger.debug("Cache reads disabled for local latency benchmark")
@@ -289,11 +324,14 @@ class CacheCheckStage(Stage):
         # --- 1. Hot cache (sub-millisecond) ---
         # Personalized queries must never read from the shared hot cache — it has
         # no user scoping. Skip directly to user-scoped exact cache (step 3).
+        scope_tenant, scope_corpus = _cache_scope_from_ctx(ctx)
         if not _is_personalization_eligible(ctx):
             hot_hit = hot_cache.get(cache_key)
             if hot_hit is not None:
                 response, citations, cached_intent = hot_hit
-                if not await citations_current(citations):
+                if not await citations_current(
+                    citations, tenant_id=scope_tenant, corpus_id=scope_corpus
+                ):
                     return None
                 if cached_intent.upper() in ("CASUAL", "GREETING"):
                     return None
@@ -375,7 +413,9 @@ class CacheCheckStage(Stage):
             if cache_hit is not None:
                 SEARCH_PATH_TOTAL.labels(path="p90").inc()
                 response, citations, cached_intent = cache_hit
-                if not await citations_current(citations):
+                if not await citations_current(
+                    citations, tenant_id=scope_tenant, corpus_id=scope_corpus
+                ):
                     return None
                 output_check = await container.guardrails.check_output(response)
                 final_response = (
@@ -491,8 +531,12 @@ class CacheCheckStage(Stage):
             cached_route = cached.get("route_metadata") or {}
             if not isinstance(cached_route, dict):
                 return None
-            if not await response_evidence_current(cached) or not await response_evidence_current(
-                cached_route
+            if cached_route.get("canonical_adapter_enabled") is True:
+                return None
+            if not await response_evidence_current(
+                cached, tenant_id=scope_tenant, corpus_id=scope_corpus
+            ) or not await response_evidence_current(
+                cached_route, tenant_id=scope_tenant, corpus_id=scope_corpus
             ):
                 return None
 
@@ -546,6 +590,8 @@ class CacheUpdateStage(Stage):
     name = "cache_update"
 
     async def run(self, ctx: PipelineContext) -> PipelineResult | None:
+        if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+            return None
         if getattr(settings, "latency_benchmark_cache_disabled", False):
             logger.debug("Cache writes disabled for local latency benchmark")
             return None

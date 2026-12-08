@@ -104,7 +104,8 @@ async def get_concept_details(entity_id: str, state: GraphState) -> dict[str, An
             WHERE {r_pred} AND {child_pred}
             OPTIONAL MATCH (parent)-[p]->(n)
             WHERE {p_pred} AND {parent_pred}
-            RETURN n, collect(DISTINCT r) as rels, collect(DISTINCT p) as parents
+            RETURN n, collect(DISTINCT r) as rels, collect(DISTINCT p) as parents,
+                   collect(DISTINCT child) as children
             """
             if not _is_governed_or_enforced() and not _tx_accepts_scope_kwargs(tx):
                 result = tx.run(cypher, entity_id=entity_id)
@@ -128,11 +129,21 @@ async def get_concept_details(entity_id: str, state: GraphState) -> dict[str, An
             adjacent_concepts = []
             relationships = []
 
+            # Over Bolt a collected relationship's end_node is a stub without properties, so the
+            # child's entity_id/name come from the separately returned child nodes, by element id.
+            try:
+                child_nodes = record["children"] or []
+            except (KeyError, IndexError):
+                child_nodes = []  # older test doubles return only n/rels/parents
+            child_props = {
+                getattr(c, "element_id", None): dict(c) for c in child_nodes if c is not None
+            }
+
             # Extract child relationships from the records
             for rel in record["rels"]:
                 if rel:
                     child = rel.end_node
-                    child_dict = dict(child)
+                    child_dict = child_props.get(getattr(child, "element_id", None)) or dict(child)
                     adjacent_concepts.append(
                         {
                             "entity_id": child_dict.get("entity_id"),

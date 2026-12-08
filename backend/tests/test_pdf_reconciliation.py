@@ -131,23 +131,37 @@ from ingest.pdf_reconciliation import collect_orphans, recover_stale_claims  # n
 
 
 class FenceClient:
-    """Stateful mock of the registry plus the durable claim RPCs (mirrors the SQL semantics)."""
+    """Stateful mock of the registry plus the durable claim RPCs (mirrors the v4 SQL semantics)."""
 
-    def __init__(self, registered=(), register_at_claim=(), version=3):
+    def __init__(self, registered=(), register_at_claim=(), version=4):
         self.registered = set(registered)
         self.register_at_claim = set(register_at_claim)  # commits between scan and claim
-        self.rows = {}  # sha -> {"state", "generation"}
+        self.rows = {}  # sha -> {"state", "generation", "deleted_seq"}
         self.version = version
+        self._seq = 0
         self.on_claim = None  # hook run right after a successful claim
+        self.on_mark_deleted = None
         self.rpc_params = []
         self._table = None
         self._sha = None
         self._call = None
 
-    def register(self, sha):
-        """What register_pdf_source does: refuse any key that has a claim or tombstone."""
-        if sha in self.rows:
-            raise RuntimeError("fenced")
+    def begin_upload(self):
+        self._seq += 1
+        return self._seq
+
+    def register(self, sha, upload_lease=None):
+        """What register_pdf_source does: refuse claimed keys or stale/missing upload leases."""
+        if sha in self.registered:
+            return
+        if row := self.rows.get(sha):
+            if (
+                row["state"] not in ("deleted", "available")
+                or upload_lease is None
+                or upload_lease <= row["deleted_seq"]
+            ):
+                raise RuntimeError("fenced")
+            row["state"] = "available"
         self.registered.add(sha)
 
     # query-builder surface
@@ -190,24 +204,35 @@ class FenceClient:
         sha = p.get("p_source_sha256")
         if name == "pdf_orphan_fence_version":
             return SimpleNamespace(data=self.version)
+        if name == "begin_pdf_upload":
+            return SimpleNamespace(data=self.begin_upload())
         if name == "claim_pdf_orphan_deletion":
             if sha in self.registered or sha in self.register_at_claim:
                 self.registered.add(sha)
                 return SimpleNamespace(data="registered")
             row = self.rows.get(sha)
-            if row and row["state"] == "deleted":
-                return SimpleNamespace(data="deleted")
+            self._seq += 1
             gen = row["generation"] + 1 if row else 1
-            self.rows[sha] = {"state": "claimed", "generation": gen}
+            self.rows[sha] = {
+                "state": "claimed",
+                "generation": gen,
+                "deleted_seq": self._seq,
+            }
             if self.on_claim:
                 self.on_claim(sha)
             return SimpleNamespace(data=f"claimed:{gen}")
         row = self.rows.get(sha)
         ok = bool(row and row["state"] == "claimed" and row["generation"] == p["p_generation"])
         if ok and name == "release_pdf_orphan_claim":
-            del self.rows[sha]
+            self._seq += 1
+            row["state"] = "available"
+            row["deleted_seq"] = self._seq
         if ok and name == "mark_pdf_orphan_deleted":
+            if self.on_mark_deleted:
+                self.on_mark_deleted(sha)
+            self._seq += 1
             row["state"] = "deleted"
+            row["deleted_seq"] = self._seq
             row["actor"] = p["p_actor"]
         return SimpleNamespace(data=ok)
 
@@ -226,6 +251,10 @@ def _apply(client, tmp_path, **kw):
     return collect_orphans(client, str(tmp_path), "t", apply=True, deletion_enabled=True, **kw)
 
 
+def _recover(client, tmp_path, **kw):
+    return recover_stale_claims(client, str(tmp_path), "t", apply=True, recovery_enabled=True, **kw)
+
+
 def test_dry_run_deletes_nothing_and_never_claims(tmp_path):
     sha, path = _put(tmp_path, b"%PDF orphan")
     client = FenceClient()
@@ -238,8 +267,13 @@ def test_hold_and_missing_fence_fail_closed(tmp_path):
     _, path = _put(tmp_path, b"%PDF held")
     with pytest.raises(RuntimeError, match="deletion disabled"):
         collect_orphans(FenceClient(), str(tmp_path), "t", apply=True)
-    with pytest.raises(RuntimeError, match="fence migration"):
-        _apply(FenceClient(version=None), tmp_path)
+    with pytest.raises(RuntimeError, match="recovery disabled"):
+        recover_stale_claims(FenceClient(), str(tmp_path), "t", apply=True)
+    for bad_version in (None, 3):
+        with pytest.raises(RuntimeError, match="fence migration"):
+            _apply(FenceClient(version=bad_version), tmp_path)
+        with pytest.raises(RuntimeError, match="fence migration"):
+            _recover(FenceClient(version=bad_version), tmp_path)
     assert path.exists()
 
 
@@ -274,23 +308,26 @@ def test_apply_deletes_only_eligible_and_leaves_terminal_tombstone(tmp_path):
     assert client.rows[orphan]["state"] == "deleted"
 
 
-def test_claim_never_expires_and_deleted_claim_is_terminal(tmp_path):
-    # Finding 1: no time parameter exists on the claim, and after deletion a late registration of
-    # the same bytes (an uploader that published before the claim) is refused, not accepted.
+def test_claim_never_expires_and_deleted_claim_fences_old_leases(tmp_path):
+    # No time parameter exists on the claim, and after deletion a late registration without
+    # a newer upload lease is refused, not accepted.
     orphan, _ = _put(tmp_path, b"%PDF late registration")
     client = FenceClient()
+    old_lease = client.begin_upload()
     _apply(client, tmp_path)
     name, params = client.rpc_params[1]
     assert name == "claim_pdf_orphan_deletion" and set(params) == {"p_tenant_id", "p_source_sha256"}
-    with pytest.raises(RuntimeError, match="fenced"):
-        client.register(orphan)
+    for lease in (None, old_lease):
+        with pytest.raises(RuntimeError, match="fenced"):
+            client.register(orphan, upload_lease=lease)
     assert orphan not in client.registered
 
 
-def test_object_swapped_after_claim_is_not_unlinked_and_claim_released(tmp_path):
-    # Finding 2: same bytes, new inode (an uploader re-published) must not be unlinked.
+def test_object_swapped_after_claim_is_not_unlinked_and_leaves_claim(tmp_path):
+    # Same bytes, new inode (or missing): must not be unlinked, and ambiguous outcome stays claimed.
     sha, path = _put(tmp_path, b"%PDF swapped")
     client = FenceClient()
+    old_lease = client.begin_upload()
 
     def swap(_):
         replacement = path.with_suffix(".new")
@@ -299,20 +336,45 @@ def test_object_swapped_after_claim_is_not_unlinked_and_claim_released(tmp_path)
 
     client.on_claim = swap
     out = _apply(client, tmp_path)
-    assert out[0].outcome == "skipped:changed" and path.exists() and sha not in client.rows
+    assert out[0].outcome == "left_claimed:changed_or_missing" and path.exists()
+    assert client.rows[sha]["state"] == "claimed"
+    with pytest.raises(RuntimeError, match="fenced"):
+        client.register(sha, upload_lease=old_lease)
 
 
-def test_failure_after_claim_releases_the_claim(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "exc_factory", [lambda: OSError("disk fell over"), lambda: KeyboardInterrupt()]
+)
+def test_failure_after_claim_leaves_claim_intact(tmp_path, monkeypatch, exc_factory):
     sha, path = _put(tmp_path, b"%PDF boom")
     client = FenceClient()
+    old_lease = client.begin_upload()
 
     def boom(*_args):
-        raise OSError("disk fell over")
+        raise exc_factory()
 
     monkeypatch.setattr("ingest.pdf_reconciliation._verify_and_unlink", boom)
-    with pytest.raises(OSError):
+    with pytest.raises((OSError, KeyboardInterrupt)):
         _apply(client, tmp_path)
-    assert path.exists() and sha not in client.rows
+    assert path.exists() and client.rows[sha]["state"] == "claimed"
+    with pytest.raises(RuntimeError, match="fenced"):
+        client.register(sha, upload_lease=old_lease)
+
+
+def test_db_error_on_mark_deleted_leaves_claim_intact(tmp_path):
+    sha, path = _put(tmp_path, b"%PDF db err")
+    client = FenceClient()
+    old_lease = client.begin_upload()
+
+    def db_fail(_sha):
+        raise RuntimeError("db connection lost")
+
+    client.on_mark_deleted = db_fail
+    with pytest.raises(RuntimeError, match="db connection lost"):
+        _apply(client, tmp_path)
+    assert not path.exists() and client.rows[sha]["state"] == "claimed"
+    with pytest.raises(RuntimeError, match="fenced"):
+        client.register(sha, upload_lease=old_lease)
 
 
 def test_batch_size_bounds_deletions_and_grace_floor(tmp_path):
@@ -321,25 +383,44 @@ def test_batch_size_bounds_deletions_and_grace_floor(tmp_path):
     assert sum(p.exists() for p in paths) == 1
     with pytest.raises(ValueError):
         collect_orphans(FenceClient(), str(tmp_path), "t", grace_s=60)
+    with pytest.raises(ValueError):
+        recover_stale_claims(FenceClient(), str(tmp_path), "t", grace_s=60)
 
 
-def test_recovery_releases_claim_only_for_intact_unregistered_object(tmp_path):
+def test_recovery_releases_claim_only_for_intact_unregistered_object_and_keeps_watermark(tmp_path):
     sha, path = _put(tmp_path, b"%PDF crashed before unlink")
     client = FenceClient()
-    client.rows[sha] = {"state": "claimed", "generation": 3}
+    old_lease = client.begin_upload()
+    client.rows[sha] = {"state": "claimed", "generation": 3, "deleted_seq": old_lease + 1}
+    client._seq = old_lease + 1
     dry = recover_stale_claims(client, str(tmp_path), "t")
-    assert dry[0].outcome == "would_release" and sha in client.rows
-    out = recover_stale_claims(client, str(tmp_path), "t", apply=True)
-    assert out[0].outcome == "release" and sha not in client.rows and path.exists()
+    assert dry[0].outcome == "would_release" and client.rows[sha]["state"] == "claimed"
+    out = _recover(client, tmp_path)
+    assert out[0].outcome == "release" and path.exists()
+    assert client.rows[sha]["state"] == "available"
+    assert client.rows[sha]["deleted_seq"] > old_lease + 1
+    with pytest.raises(RuntimeError, match="fenced"):
+        client.register(sha, upload_lease=old_lease)
 
 
 def test_recovery_finalises_when_crash_happened_after_unlink(tmp_path):
     sha, path = _put(tmp_path, b"%PDF crashed after unlink")
     path.unlink()
     client = FenceClient()
-    client.rows[sha] = {"state": "claimed", "generation": 1}
-    out = recover_stale_claims(client, str(tmp_path), "t", apply=True)
+    client.rows[sha] = {"state": "claimed", "generation": 1, "deleted_seq": 1}
+    client._seq = 1
+    out = _recover(client, tmp_path)
     assert out[0].outcome == "finalise_deleted" and client.rows[sha]["state"] == "deleted"
+
+
+def test_recovery_leaves_registered_missing_claim_in_place(tmp_path):
+    sha, path = _put(tmp_path, b"%PDF registered missing")
+    path.unlink()
+    client = FenceClient(registered={sha})
+    client.rows[sha] = {"state": "claimed", "generation": 1, "deleted_seq": 1}
+    out = _recover(client, tmp_path)
+    assert out[0].outcome == "left_claimed:registered"
+    assert client.rows[sha]["state"] == "claimed"
 
 
 def test_recovery_leaves_unverifiable_claims_in_place(tmp_path):
@@ -347,11 +428,8 @@ def test_recovery_leaves_unverifiable_claims_in_place(tmp_path):
     reg, _ = _put(tmp_path, b"%PDF registered claim")
     client = FenceClient(registered={reg})
     for sha in (young, reg):
-        client.rows[sha] = {"state": "claimed", "generation": 1}
-    out = {
-        r.source_sha256: r.outcome
-        for r in recover_stale_claims(client, str(tmp_path), "t", apply=True)
-    }
+        client.rows[sha] = {"state": "claimed", "generation": 1, "deleted_seq": 1}
+    out = {r.source_sha256: r.outcome for r in _recover(client, tmp_path)}
     assert out[young] == "left_claimed:too_recent" and out[reg] == "left_claimed:registered"
     assert set(client.rows) == {young, reg}
 
@@ -361,18 +439,19 @@ def test_recovery_and_collector_refuse_while_collector_lock_held(tmp_path):
 
     sha, _ = _put(tmp_path, b"%PDF mid-collection")
     client = FenceClient()
-    client.rows[sha] = {"state": "claimed", "generation": 1}
+    client.rows[sha] = {"state": "claimed", "generation": 1, "deleted_seq": 1}
+    client._seq = 1
     fd = os.open(tmp_path / ".collector.t.lock", os.O_RDWR | os.O_CREAT)
     fcntl.flock(fd, fcntl.LOCK_EX)
     try:
         with pytest.raises(RuntimeError, match="already running"):
-            recover_stale_claims(client, str(tmp_path), "t", apply=True)
+            _recover(client, tmp_path)
         with pytest.raises(RuntimeError, match="already running"):
             _apply(client, tmp_path)
     finally:
         os.close(fd)
-    assert sha in client.rows  # nothing released
-    assert recover_stale_claims(client, str(tmp_path), "t", apply=True)[0].outcome == "release"
+    assert client.rows[sha]["state"] == "claimed"
+    assert _recover(client, tmp_path)[0].outcome == "release"
 
 
 def test_young_claim_is_not_released_by_recovery(tmp_path):
@@ -381,6 +460,6 @@ def test_young_claim_is_not_released_by_recovery(tmp_path):
     sha, _ = _put(tmp_path, b"%PDF fresh claim")
     client = FenceClient()
     now = datetime.now(UTC).isoformat()
-    client.rows[sha] = {"state": "claimed", "generation": 1, "claimed_at": now}
-    out = recover_stale_claims(client, str(tmp_path), "t", apply=True)
-    assert out[0].outcome == "left_claimed:young_claim" and sha in client.rows
+    client.rows[sha] = {"state": "claimed", "generation": 1, "deleted_seq": 1, "claimed_at": now}
+    out = _recover(client, tmp_path)
+    assert out[0].outcome == "left_claimed:young_claim" and client.rows[sha]["state"] == "claimed"

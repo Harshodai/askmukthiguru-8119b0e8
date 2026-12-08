@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Optional
 
 from fastapi import Request
 
@@ -36,10 +35,13 @@ logger = logging.getLogger(__name__)
 # -----------------------------------------------------------------------
 _tenant_id_var: ContextVar[str] = ContextVar("tenant_id", default=settings.default_tenant_id)
 _tenant_explicit_var: ContextVar[bool] = ContextVar("tenant_explicit", default=False)
+_corpus_id_var: ContextVar[str] = ContextVar("corpus_id", default=settings.default_corpus_id)
+_corpus_explicit_var: ContextVar[bool] = ContextVar("corpus_explicit", default=False)
 _tenant_email_var: ContextVar[str] = ContextVar("tenant_email", default="")
 _tenant_user_id_var: ContextVar[str] = ContextVar("tenant_user_id", default="")
 
 _LEGACY_TENANT = settings.default_tenant_id
+_LEGACY_CORPUS = settings.default_corpus_id
 _COLLECTION_SEPARATOR = "__tenant_"
 
 
@@ -68,6 +70,25 @@ class TenantContext:
         return _tenant_id_var.get().strip()
 
     @staticmethod
+    def get_corpus() -> str:
+        """Return the corpus ID for the currently executing asyncio task."""
+        return _corpus_id_var.get()
+
+    @staticmethod
+    def is_corpus_explicit() -> bool:
+        """True when a caller or request claim explicitly bound the active corpus."""
+        return bool(_corpus_explicit_var.get() and _corpus_id_var.get().strip())
+
+    @staticmethod
+    def require_corpus() -> str:
+        """Return the active corpus ID, failing closed if no explicit corpus was bound."""
+        if not TenantContext.is_corpus_explicit():
+            raise TenantScopeError(
+                "Explicit corpus_id is required; default corpus fallback is forbidden"
+            )
+        return _corpus_id_var.get().strip()
+
+    @staticmethod
     def get_email() -> str:
         """Return the email of the authenticated user for the current task."""
         return _tenant_email_var.get()
@@ -84,11 +105,21 @@ class TenantContext:
         user_id: str = "",
         *,
         explicit: bool = True,
+        corpus_id: str | None = None,
+        corpus_explicit: bool | None = None,
     ) -> None:
-        """Set the tenant context for the current asyncio task."""
+        """Set the tenant (and optional corpus) context for the current asyncio task."""
         clean_tid = tenant_id.strip() if isinstance(tenant_id, str) else ""
         _tenant_id_var.set(clean_tid)
         _tenant_explicit_var.set(bool(explicit and clean_tid))
+        if corpus_id is not None:
+            clean_cid = corpus_id.strip() if isinstance(corpus_id, str) else ""
+            _corpus_id_var.set(clean_cid)
+            is_c_exp = True if corpus_explicit is None else corpus_explicit
+            _corpus_explicit_var.set(bool(is_c_exp and clean_cid))
+        else:
+            _corpus_id_var.set(_LEGACY_CORPUS)
+            _corpus_explicit_var.set(False)
         _tenant_email_var.set(email)
         _tenant_user_id_var.set(user_id)
 
@@ -97,6 +128,8 @@ class TenantContext:
         """Reset the current task to the uninitialized legacy context."""
         _tenant_id_var.set(_LEGACY_TENANT)
         _tenant_explicit_var.set(False)
+        _corpus_id_var.set(_LEGACY_CORPUS)
+        _corpus_explicit_var.set(False)
         _tenant_email_var.set("")
         _tenant_user_id_var.set("")
 
@@ -107,21 +140,41 @@ class TenantContext:
 
     @staticmethod
     def clear() -> None:
-        """Clear the tenant context for the current task (empty string)."""
+        """Clear the tenant and corpus context for the current task (empty string)."""
         _tenant_id_var.set("")
         _tenant_explicit_var.set(False)
+        _corpus_id_var.set("")
+        _corpus_explicit_var.set(False)
         _tenant_email_var.set("")
         _tenant_user_id_var.set("")
 
     @classmethod
     @contextmanager
-    def scope(cls, tenant_id: str, email: str = "", user_id: str = ""):
-        """Context manager to run a code block with a scoped tenant identity."""
+    def scope(
+        cls,
+        tenant_id: str,
+        email: str = "",
+        user_id: str = "",
+        *,
+        corpus_id: str | None = None,
+    ):
+        """Context manager to run a code block with a scoped tenant (and optional corpus) identity."""
         clean_tid = tenant_id.strip() if isinstance(tenant_id, str) else ""
         if not clean_tid:
             raise TenantScopeError("TenantContext.scope requires a non-empty tenant_id")
+        if corpus_id is not None:
+            clean_cid = corpus_id.strip() if isinstance(corpus_id, str) else ""
+            if not clean_cid:
+                raise TenantScopeError("TenantContext.scope requires a non-empty corpus_id")
+            next_corpus = clean_cid
+            next_corpus_explicit = True
+        else:
+            next_corpus = _LEGACY_CORPUS
+            next_corpus_explicit = False
         t_tok = _tenant_id_var.set(clean_tid)
         x_tok = _tenant_explicit_var.set(True)
+        c_tok = _corpus_id_var.set(next_corpus)
+        cx_tok = _corpus_explicit_var.set(next_corpus_explicit)
         e_tok = _tenant_email_var.set(email)
         u_tok = _tenant_user_id_var.set(user_id)
         try:
@@ -129,13 +182,15 @@ class TenantContext:
         finally:
             _tenant_id_var.reset(t_tok)
             _tenant_explicit_var.reset(x_tok)
+            _corpus_id_var.reset(c_tok)
+            _corpus_explicit_var.reset(cx_tok)
             _tenant_email_var.reset(e_tok)
             _tenant_user_id_var.reset(u_tok)
 
 
 def require_governed_scope(
-    tenant_id: Optional[str] = None,
-    corpus_id: Optional[str] = None,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> tuple[str, str]:
     """Resolve explicit (tenant_id, corpus_id) or raise TenantScopeError (ADR G6)."""
     eff_tenant = tenant_id.strip() if isinstance(tenant_id, str) else ""
@@ -143,15 +198,13 @@ def require_governed_scope(
         eff_tenant = TenantContext.require()
     eff_corpus = corpus_id.strip() if isinstance(corpus_id, str) else ""
     if not eff_corpus:
-        raise TenantScopeError(
-            "Explicit corpus_id is required; default corpus fallback is forbidden"
-        )
+        eff_corpus = TenantContext.require_corpus()
     return eff_tenant, eff_corpus
 
 
 def resolve_corpus_scope(
-    tenant_id: Optional[str] = None,
-    corpus_id: Optional[str] = None,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
     *,
     require_explicit: bool = False,
 ) -> tuple[str, str]:
@@ -167,12 +220,16 @@ def resolve_corpus_scope(
     eff_corpus = (
         corpus_id.strip()
         if isinstance(corpus_id, str) and corpus_id.strip()
-        else settings.default_corpus_id
+        else (
+            TenantContext.get_corpus().strip()
+            if TenantContext.is_corpus_explicit()
+            else settings.default_corpus_id
+        )
     )
     return eff_tenant, eff_corpus
 
 
-def get_tenant_collection(base_collection: str, tenant_id: Optional[str] = None) -> str:
+def get_tenant_collection(base_collection: str, tenant_id: str | None = None) -> str:
     """Map the frozen legacy P&K chat collection strictly for the legacy tenant (ADR G12).
 
     Governed evidence collections use payload partitioning and must never be
@@ -227,6 +284,38 @@ def require_tenant_id_from_user(user: dict | None) -> str:
     return get_tenant_id_from_user(user, require_explicit=True)
 
 
+def get_corpus_id_from_user(user: dict | None, *, require_explicit: bool = False) -> str:
+    """Extract the corpus ID from an authenticated user dict or fall back to default when allowed."""
+    if isinstance(user, dict):
+        app_meta = user.get("app_metadata")
+        corpus_id = user.get("corpus_id") or (
+            app_meta.get("corpus_id") if isinstance(app_meta, dict) else None
+        )
+        if isinstance(corpus_id, str) and corpus_id.strip():
+            return corpus_id.strip()
+    if require_explicit:
+        raise TenantScopeError("Authenticated user carries no explicit corpus_id claim")
+    return _LEGACY_CORPUS
+
+
+def explicit_corpus_id_from_user(user: dict | None) -> str | None:
+    """The user's corpus claim, or None when it carries none (same rule as the request binder).
+
+    Why: ``TenantContext.scope(tenant)`` without a corpus resets the corpus to the default, so a
+    final evidence check that re-enters a scope must pass this claim or it checks a non-default
+    corpus user against the default corpus (Astra finding 1 review, 2026-12-08).
+    """
+    try:
+        return get_corpus_id_from_user(user, require_explicit=True)
+    except TenantScopeError:
+        return None
+
+
+def require_corpus_id_from_user(user: dict | None) -> str:
+    """Fail closed when an authenticated user/admin lacks an explicit corpus_id claim."""
+    return get_corpus_id_from_user(user, require_explicit=True)
+
+
 async def set_tenant_from_request(request: Request) -> None:
     """FastAPI dependency: populate the TenantContext for the current request."""
     user: dict = getattr(request.state, "user", {}) or {}
@@ -238,9 +327,33 @@ async def set_tenant_from_request(request: Request) -> None:
             and user["app_metadata"].get("tenant_id", "").strip()
         )
     )
+    has_explicit_corpus = isinstance(user, dict) and bool(
+        (isinstance(user.get("corpus_id"), str) and user.get("corpus_id", "").strip())
+        or (
+            isinstance(user.get("app_metadata"), dict)
+            and isinstance(user["app_metadata"].get("corpus_id"), str)
+            and user["app_metadata"].get("corpus_id", "").strip()
+        )
+    )
     guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
     tenant_id = get_tenant_id_from_user(user) if (has_explicit or guard_mode != "enforce") else ""
+    corpus_id = (
+        get_corpus_id_from_user(user) if (has_explicit_corpus or guard_mode != "enforce") else ""
+    )
     email = user.get("email", "")
     user_id = user.get("id", "")
-    TenantContext.set(tenant_id, email, user_id, explicit=has_explicit)
-    logger.debug(f"TenantContext set: tenant_id={tenant_id} explicit={has_explicit}")
+    TenantContext.set(
+        tenant_id,
+        email,
+        user_id,
+        explicit=has_explicit,
+        corpus_id=corpus_id,
+        corpus_explicit=has_explicit_corpus,
+    )
+    logger.debug(
+        "TenantContext set: tenant_id=%s explicit=%s corpus_id=%s corpus_explicit=%s",
+        tenant_id,
+        has_explicit,
+        corpus_id,
+        has_explicit_corpus,
+    )

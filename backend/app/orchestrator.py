@@ -12,7 +12,7 @@ import hashlib
 import logging
 import time
 from dataclasses import asdict
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import BackgroundTasks, HTTPException, Request
 
@@ -37,7 +37,11 @@ from services.chat_epistemic import (
 from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
 from services.cost_tracker import token_accumulator_var
 from services.seeker.consent import requires_current_learning_state
-from services.tenant_context import TenantContext, get_tenant_id_from_user
+from services.tenant_context import (
+    TenantContext,
+    explicit_corpus_id_from_user,
+    get_tenant_id_from_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +114,12 @@ class ChatRequestOrchestrator:
         )
         try:
             result = await run_with_current_teaching_evidence(
-                None if bypass_reuse else _coalescer, _coalesce_key, _run_pipeline
+                None if bypass_reuse else _coalescer,
+                _coalesce_key,
+                _run_pipeline,
+                # Corpus claim only: tenant stays the request context's, so the check never
+                # invents a tenant conflict; without it a non-default corpus was checked as default.
+                corpus_id=explicit_corpus_id_from_user(user),
             )
         except TeachingEvidenceUnavailable as exc:
             raise HTTPException(
@@ -249,7 +258,7 @@ class ChatRequestOrchestrator:
         user_id: str,
         session_id: str,
         user_msg: str,
-        assistant_slug: Optional[str] = None,
+        assistant_slug: str | None = None,
     ) -> None:
         """Log query trace to telemetry sink."""
         try:
@@ -352,6 +361,7 @@ async def queue_worker_factory(
         get_tenant_id_from_user(user),
         email=user.get("email") or "",
         user_id=user.get("id") or "",
+        corpus_id=explicit_corpus_id_from_user(user),
     ):
         return await _execute_queued_chat_job(request_data, is_stream, job_id, user)
 

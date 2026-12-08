@@ -272,3 +272,90 @@ def test_explicit_frozen_collection_with_foreign_scope_still_refuses(tmp_path):
     )
     assert report["success"] is False
     assert report["qdrant"]["skipped_frozen"] == []
+
+
+class _LedgerTable:
+    """In-memory PostgREST chain for public.governance_audit_ledger."""
+
+    def __init__(self, store, op=None, row=None, drop=False):
+        self.store, self.op, self.row, self.filters, self.drop = store, op, row, [], drop
+
+    def insert(self, row):
+        return _LedgerTable(self.store, "insert", row, self.drop)
+
+    def select(self, _cols):
+        return _LedgerTable(self.store, "select", drop=self.drop)
+
+    def eq(self, key, value):
+        self.filters.append((key, value))
+        return self
+
+    def execute(self):
+        import json
+
+        if self.op == "insert":
+            row = {"id": len(self.store) + 1, **json.loads(json.dumps(self.row))}
+            if not self.drop:
+                self.store.append(row)
+            return SimpleNamespace(data=[row])
+        return SimpleNamespace(
+            data=[r for r in self.store if all(r.get(k) == v for k, v in self.filters)]
+        )
+
+
+class _LedgerClient:
+    def __init__(self, drop=False):
+        self.store: list[dict] = []
+        self.drop = drop
+
+    def table(self, name):
+        assert name == "governance_audit_ledger"
+        return _LedgerTable(self.store, drop=self.drop)
+
+
+def _db_receipt_engine(ledger):
+    return CorpusTakedownEngine(
+        qdrant_client=FilteringQdrant({"p1": {"video_id": "vidX"}}),
+        redis_client=FakeRedis({}),
+        supabase_client=FakeSupabase([]),
+        ledger_client=ledger,
+    )
+
+
+def _take(engine):
+    return engine.takedown(
+        "vidX",
+        "legal",
+        collections=("first_person_v13_shadow",),
+        tenant_id="oneness",
+        corpus_id="askmukthiguru",
+    )
+
+
+def test_receipt_defaults_to_durable_ledger_row():
+    """Decision 2026-12-08: no local file by default; Railway wipes disk on redeploy."""
+    ledger = _LedgerClient()
+    report = _take(_db_receipt_engine(ledger))
+    assert report["success"] is True and report["audit_persisted"] is True
+    assert [(r["kind"], r["subject"]) for r in ledger.store] == [("corpus_takedown", "vidX")]
+    assert ledger.store[0]["payload"]["qdrant"]["matched_by_collection"] == {
+        "first_person_v13_shadow": 1
+    }
+
+
+def test_receipt_store_that_drops_the_row_is_not_success():
+    report = _take(_db_receipt_engine(_LedgerClient(drop=True)))
+    assert report["audit_persisted"] is False
+    assert report["success"] is False
+
+
+def test_unreachable_receipt_store_is_not_success(monkeypatch):
+    import services.corpus_takedown as mod
+
+    def unavailable():
+        raise mod.governance_ledger.GovernanceLedgerUnavailable("down")
+
+    monkeypatch.setattr(mod.governance_ledger, "default_client", unavailable)
+    report = _take(_db_receipt_engine(None))
+    assert report["success"] is False
+    assert report["audit_error"] == "GovernanceLedgerUnavailable"

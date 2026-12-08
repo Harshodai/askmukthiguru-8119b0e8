@@ -98,7 +98,7 @@ def _install_registry(monkeypatch, state: str) -> None:
         "withdrawn": None,
     }[state]
 
-    async def resolve(ids, corpus_id=None):
+    async def resolve(ids, corpus_id=None, **_scope):
         return {} if record is None else {i: record for i in ids if i == record.evidence_id}
 
     monkeypatch.setattr(chat_evidence, "resolve_active_candidates", resolve)

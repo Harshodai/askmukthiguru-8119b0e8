@@ -204,7 +204,13 @@ def test_first_person_route_rechecks_canonical_citations(monkeypatch, evidence_s
         assert resp.status_code == 200
         data = resp.json()
         if governed:
-            resolve.assert_awaited_with([evidence_id])
+            # Final delivery resolves with the trusted request scope (Astra finding 1).
+            resolve.assert_awaited_with(
+                [evidence_id],
+                tenant_id="oneness",
+                corpus_id="askmukthiguru",
+                require_explicit_scope=True,
+            )
             assert resolve.await_count == (2 if evidence_status == "active" else 1)
         else:
             resolve.assert_not_awaited()

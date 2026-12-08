@@ -12,7 +12,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from functools import wraps
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -66,8 +66,8 @@ async def chat_upload_endpoint(
     request: Request,
     user: dict = Depends(get_optional_user),
     files: list[UploadFile] = File(...),
-    language_code: Optional[str] = Form(None),
-    session_id: Optional[str] = Form(None),
+    language_code: str | None = Form(None),
+    session_id: str | None = Form(None),
     container: ServiceContainer = Depends(get_container_async),
 ):
     """Extract bounded evidence for the next chat turn without persisting uploads.
@@ -219,13 +219,13 @@ async def _release_anon_quota(
 # is a separate process with its own module-level semaphore (see
 # start_railway.py WEB_CONCURRENCY), so the effective replica-wide cap is
 # approximately workers x max_concurrent_chat. /api/health reports both.
-_chat_semaphore: Optional[asyncio.Semaphore] = None
-_chat_semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
+_chat_semaphore: asyncio.Semaphore | None = None
+_chat_semaphore_loop: asyncio.AbstractEventLoop | None = None
 # RP-A2 (review): crisis requests get their OWN bounded semaphore at the same
 # per-worker size — a separate pool so a crisis flood is bounded and visible
 # instead of unbounded, while never competing with ordinary traffic.
-_crisis_semaphore: Optional[asyncio.Semaphore] = None
-_crisis_semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
+_crisis_semaphore: asyncio.Semaphore | None = None
+_crisis_semaphore_loop: asyncio.AbstractEventLoop | None = None
 _CRISIS_ADMISSION_TIMEOUT_S = 0.05
 
 # Process-lifetime count of never-shed crisis admissions that ran without a
@@ -1694,9 +1694,62 @@ async def get_breath_teaching(
 
         from services.chat_evidence import serve_first_person_with_current_evidence
         from services.first_person_pipeline import serve_first_person
-        from services.tenant_context import TenantContext, get_tenant_id_from_user
+        from services.tenant_context import (
+            TenantContext,
+            TenantScopeError,
+            get_corpus_id_from_user,
+            get_tenant_id_from_user,
+            resolve_corpus_scope,
+        )
 
-        with TenantContext.scope(get_tenant_id_from_user(user)):
+        guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+        require_explicit = guard_mode == "enforce"
+        try:
+            ctx_tenant = (
+                TenantContext.get().strip().lower() if TenantContext.is_explicit() else None
+            )
+            ctx_corpus = (
+                TenantContext.get_corpus().strip() if TenantContext.is_corpus_explicit() else None
+            )
+            has_user_tenant = isinstance(user, dict) and bool(
+                (isinstance(user.get("tenant_id"), str) and user["tenant_id"].strip())
+                or (
+                    isinstance(user.get("app_metadata"), dict)
+                    and isinstance(user["app_metadata"].get("tenant_id"), str)
+                    and user["app_metadata"]["tenant_id"].strip()
+                )
+            )
+            has_user_corpus = isinstance(user, dict) and bool(
+                (isinstance(user.get("corpus_id"), str) and user["corpus_id"].strip())
+                or (
+                    isinstance(user.get("app_metadata"), dict)
+                    and isinstance(user["app_metadata"].get("corpus_id"), str)
+                    and user["app_metadata"]["corpus_id"].strip()
+                )
+            )
+            eff_tenant_cand = (
+                get_tenant_id_from_user(user, require_explicit=True)
+                if has_user_tenant
+                else ctx_tenant
+            )
+            if has_user_tenant and ctx_tenant and eff_tenant_cand.strip().lower() != ctx_tenant:
+                raise TenantScopeError("User tenant_id contradicts active TenantContext")
+            eff_corpus_cand = (
+                get_corpus_id_from_user(user, require_explicit=True)
+                if has_user_corpus
+                else ctx_corpus
+            )
+            if has_user_corpus and ctx_corpus and eff_corpus_cand.strip() != ctx_corpus:
+                raise TenantScopeError("User corpus_id contradicts active TenantContext")
+            eff_tenant, eff_corpus = resolve_corpus_scope(
+                tenant_id=eff_tenant_cand,
+                corpus_id=eff_corpus_cand,
+                require_explicit=require_explicit,
+            )
+        except TenantScopeError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from None
+
+        with TenantContext.scope(eff_tenant, corpus_id=eff_corpus):
             result = await asyncio.wait_for(
                 serve_first_person_with_current_evidence(
                     serve_first_person,
@@ -1710,6 +1763,8 @@ async def get_breath_teaching(
                     language="en",
                     # The first-person pipeline owns exact-cache reuse and revalidates cached citations and point servability.
                     cache_bypass=False,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
                 ),
                 timeout=float(settings.pipeline_timeout),
             )
@@ -1762,8 +1817,10 @@ async def get_breath_teaching(
     )
     from services.chat_evidence import citations_current
 
-    with TenantContext.scope(get_tenant_id_from_user(user)):
-        current = citation is not None and await citations_current([citation], verbatim=True)
+    with TenantContext.scope(eff_tenant, corpus_id=eff_corpus):
+        current = citation is not None and await citations_current(
+            [citation], verbatim=True, tenant_id=eff_tenant, corpus_id=eff_corpus
+        )
     if not current:
         # An abstention or empty/invalid evidence result is not a reason to
         # generate a substitute teaching. Keep it visible as unavailable.
@@ -1800,6 +1857,16 @@ async def get_breath_teaching(
         raise HTTPException(
             status_code=503, detail="The recorded passage did not pass output safety checks."
         )
+
+    # Guard against withdrawal racing the awaited output rail check above.
+    with TenantContext.scope(eff_tenant, corpus_id=eff_corpus):
+        if not await citations_current(
+            [citation], verbatim=True, tenant_id=eff_tenant, corpus_id=eff_corpus
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail="No verified recorded passage was found for this practice.",
+            )
 
     # Carry the evidence identity beside the quote (never inside it) so the
     # client can re-verify source/version/speaker state; same wire projection
@@ -1864,7 +1931,7 @@ LIMIT 100
 
 @router.get("/admin/concept-graph")
 async def get_concept_graph(
-    tenant_id: Optional[str] = Query(None, min_length=1, max_length=128),
+    tenant_id: str | None = Query(None, min_length=1, max_length=128),
     container: ServiceContainer = Depends(get_container_async),
     user: dict = Depends(require_aal2),
 ):

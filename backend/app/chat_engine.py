@@ -37,7 +37,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import HTTPException
 
@@ -56,7 +56,10 @@ from services.chat_epistemic import (
 )
 from services.chat_evidence import TeachingEvidenceUnavailable, run_with_current_teaching_evidence
 from services.seeker.consent import requires_current_learning_state
-from services.tenant_context import TenantContext
+from services.tenant_context import (
+    TenantContext,
+    explicit_corpus_id_from_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -94,32 +97,32 @@ class ChatResult:
         self.meditation_step: int = 0
         self.follow_up_suggestions: list[str] = []
         self.node_timings: dict = {}
-        self.audio_url: Optional[str] = None
+        self.audio_url: str | None = None
         self.kg_concept_nodes: list[str] = []
-        self.daily_practice_card: Optional[dict[str, Any]] = None
+        self.daily_practice_card: dict[str, Any] | None = None
         self.grounding_state: str = "abstained"
-        self.release_manifest: Optional[dict[str, Any]] = None
-        self.provenance_context: Optional[dict[str, Any]] = None
+        self.release_manifest: dict[str, Any] | None = None
+        self.provenance_context: dict[str, Any] | None = None
         # PipelineResult has these; _execute_batch below never copied them onto
         # ChatResult, so any direct (unguarded) access on the /api/chat/v2 path
         # raised AttributeError on every real request. Defaults match
         # PipelineResult's own (app/pipeline/result.py).
-        self.verification: Optional[dict] = None
+        self.verification: dict | None = None
         # Platform copy (support line, safety boundaries) that no longer rides in
         # the answer body; the response model must carry it to the client.
         self.safety_notices: list[str] = []
         self.related_clips: list[dict] = []
         self.live_logistics_events: list[dict] = []
-        self.answer_evidence: Optional[AnswerEvidence] = None
-        self.guidance_plan: Optional[GuidancePlan] = None
-        self.route_metadata: Optional[dict[str, Any]] = None
-        self.epistemic_category: Optional[str] = None
-        self.comprehension_recovery: Optional[dict[str, Any]] = None
-        self.prompt_tokens: Optional[int] = None
-        self.completion_tokens: Optional[int] = None
-        self.cost_estimate: Optional[float] = None
-        self.telemetry_model: Optional[str] = None
-        self.telemetry_provider: Optional[str] = None
+        self.answer_evidence: AnswerEvidence | None = None
+        self.guidance_plan: GuidancePlan | None = None
+        self.route_metadata: dict[str, Any] | None = None
+        self.epistemic_category: str | None = None
+        self.comprehension_recovery: dict[str, Any] | None = None
+        self.prompt_tokens: int | None = None
+        self.completion_tokens: int | None = None
+        self.cost_estimate: float | None = None
+        self.telemetry_model: str | None = None
+        self.telemetry_provider: str | None = None
 
 
 class ChatChunk:
@@ -129,11 +132,11 @@ class ChatChunk:
         self,
         text: str = "",
         is_final: bool = False,
-        citations: Optional[list[dict]] = None,
+        citations: list[dict] | None = None,
         grounding_state: str = "abstained",
-        release_manifest: Optional[dict[str, Any]] = None,
-        epistemic_category: Optional[str] = None,
-        comprehension_recovery: Optional[dict[str, Any]] = None,
+        release_manifest: dict[str, Any] | None = None,
+        epistemic_category: str | None = None,
+        comprehension_recovery: dict[str, Any] | None = None,
     ):
         self.text = text
         self.is_final = is_final
@@ -266,7 +269,7 @@ class ChatEngine:
         message: str,
         user_id: str,
         session_id: str,
-        assistant_slug: Optional[str],
+        assistant_slug: str | None,
         language: str,
     ) -> str:
         manifest = get_release_manifest()
@@ -316,7 +319,12 @@ class ChatEngine:
         )
         try:
             pipeline_result = await run_with_current_teaching_evidence(
-                None if bypass_reuse else self._get_coalescer(), coalesce_key, _run
+                None if bypass_reuse else self._get_coalescer(),
+                coalesce_key,
+                _run,
+                # Corpus claim only: tenant stays the request context's, so the check never
+                # invents a tenant conflict; without it a non-default corpus was checked as default.
+                corpus_id=explicit_corpus_id_from_user(user),
             )
         except TeachingEvidenceUnavailable as exc:
             raise HTTPException(

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
 from app.config import settings
@@ -84,12 +84,14 @@ def _allowed_legacy_pnk_teachers() -> set[str]:
     return allowed
 
 
-def _canonical_evidence_enforced(items: list) -> bool:
+def _canonical_evidence_enforced(
+    items: list, *, tenant_id: str | None = None, corpus_id: str | None = None
+) -> bool:
     """Return True when PostgreSQL canonical_evidence validation must govern delivery.
 
     Enforced whenever a governed collection is configured, local canonical chat
     is explicitly enabled, any candidate/citation carries an ``evidence_id``, or
-    the active tenant/teacher is outside the frozen P&K legacy corpus (ADR G14).
+    the active tenant/corpus/teacher is outside the frozen P&K legacy corpus (ADR G14).
     """
     from services.evidence_adapters.qdrant_projection import governed_collection_name
     from services.guru_registry import canonical_guru_id
@@ -99,8 +101,21 @@ def _canonical_evidence_enforced(items: list) -> bool:
         return True
     if settings.canonical_chat_local_enabled:
         return True
+    if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+        return True
     default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    default_corpus = (settings.default_corpus_id or "askmukthiguru").strip()
     if TenantContext.is_explicit() and TenantContext.get().strip().lower() != default_tenant:
+        return True
+    if TenantContext.is_corpus_explicit() and TenantContext.get_corpus().strip() != default_corpus:
+        return True
+    if (
+        isinstance(tenant_id, str)
+        and tenant_id.strip()
+        and tenant_id.strip().lower() != default_tenant
+    ):
+        return True
+    if isinstance(corpus_id, str) and corpus_id.strip() and corpus_id.strip() != default_corpus:
         return True
     allowed_pnk = _allowed_legacy_pnk_teachers()
     for item in items:
@@ -110,6 +125,9 @@ def _canonical_evidence_enforced(items: list) -> bool:
             return True
         item_tenant = str(item.get("tenant_id") or "").strip().lower()
         if item_tenant and item_tenant != default_tenant:
+            return True
+        item_corpus = str(item.get("corpus_id") or "").strip()
+        if item_corpus and item_corpus != default_corpus:
             return True
         for key in ("teacher_id", "guru_id"):
             raw_t = str(item.get(key) or "").strip()
@@ -126,14 +144,94 @@ def _canonical_evidence_enforced(items: list) -> bool:
     return False
 
 
-def _legacy_scope() -> tuple[str, str]:
+def _legacy_scope(tenant_id: str | None = None, corpus_id: str | None = None) -> tuple[str, str]:
     """Tenant/corpus the legacy (evidence_id-less) path is serving for right now."""
     from services.first_person_scope import default_scope
     from services.tenant_context import TenantContext
 
     default_tenant, default_corpus = default_scope()
-    tenant = TenantContext.get().strip().lower() if TenantContext.is_explicit() else ""
-    return tenant or default_tenant, default_corpus
+    tenant = (
+        tenant_id.strip().lower()
+        if isinstance(tenant_id, str) and tenant_id.strip()
+        else (TenantContext.get().strip().lower() if TenantContext.is_explicit() else "")
+    )
+    corpus = (
+        corpus_id.strip()
+        if isinstance(corpus_id, str) and corpus_id.strip()
+        else (TenantContext.get_corpus().strip() if TenantContext.is_corpus_explicit() else "")
+    )
+    return tenant or default_tenant, corpus or default_corpus
+
+
+def _resolve_scope_for_check(
+    tenant_id: str | None = None, corpus_id: str | None = None
+) -> tuple[str | None, str | None, bool, bool]:
+    """Resolve effective ``(tenant_id, corpus_id, conflict, missing_in_enforce)``."""
+    from services.tenant_context import TenantContext
+
+    ctx_tenant = TenantContext.get().strip().lower() if TenantContext.is_explicit() else None
+    ctx_corpus = TenantContext.get_corpus().strip() if TenantContext.is_corpus_explicit() else None
+    arg_tenant = (
+        tenant_id.strip().lower() if isinstance(tenant_id, str) and tenant_id.strip() else None
+    )
+    arg_corpus = corpus_id.strip() if isinstance(corpus_id, str) and corpus_id.strip() else None
+    conflict = bool(
+        (arg_tenant and ctx_tenant and arg_tenant != ctx_tenant)
+        or (arg_corpus and ctx_corpus and arg_corpus != ctx_corpus)
+    )
+    eff_tenant = arg_tenant or ctx_tenant
+    eff_corpus = arg_corpus or ctx_corpus
+    guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+    missing_in_enforce = (guard_mode == "enforce") and (not eff_tenant or not eff_corpus)
+    if guard_mode != "enforce":
+        default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+        default_corpus = (settings.default_corpus_id or "askmukthiguru").strip()
+        if eff_tenant and not eff_corpus:
+            eff_corpus = default_corpus
+        if eff_corpus and not eff_tenant:
+            eff_tenant = default_tenant
+    return eff_tenant, eff_corpus, conflict, missing_in_enforce
+
+
+async def _call_resolve_active_candidates(
+    ids: list[str],
+    *,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
+    require_explicit_scope: bool = False,
+) -> dict[str, EvidenceCandidate]:
+    """Resolve with the trusted scope passed straight through (no signature probing)."""
+    kwargs: dict[str, Any] = {}
+    if tenant_id is not None:
+        kwargs["tenant_id"] = tenant_id
+    if corpus_id is not None:
+        kwargs["corpus_id"] = corpus_id
+    if require_explicit_scope:
+        kwargs["require_explicit_scope"] = True
+    return await resolve_active_candidates(ids, **kwargs)
+
+
+def _record_matches_scope(
+    record: EvidenceCandidate, *, tenant_id: str | None, corpus_id: str | None
+) -> bool:
+    """Verify active record provenance scope when scope is bound."""
+    if not tenant_id or not corpus_id:
+        return True
+    prov = record.provenance if isinstance(record.provenance, dict) else {}
+    rec_tenant = prov.get("tenant_id")
+    rec_corpus = prov.get("corpus_id")
+    strict_provenance = (
+        getattr(settings, "first_person_canonical_adapter_enabled", False) is True
+        or (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+        == "enforce"
+    )
+    if rec_tenant is not None and str(rec_tenant).strip().lower() != tenant_id.strip().lower():
+        return False
+    if rec_corpus is not None and str(rec_corpus).strip() != corpus_id.strip():
+        return False
+    if strict_provenance and (rec_tenant is None or rec_corpus is None):
+        return False
+    return True
 
 
 def _governed_posture() -> bool:
@@ -161,7 +259,9 @@ def _bare_watch_url(clip: dict) -> str | None:
     return None
 
 
-def _fence_legacy_clips(clips: list[dict]) -> list[dict]:
+def _fence_legacy_clips(
+    clips: list[dict], *, tenant_id: str | None = None, corpus_id: str | None = None
+) -> list[dict]:
     """Canonical fence for clips WITHOUT an ``evidence_id`` (ADR G14, OPEN-ENG-35).
 
     Why: these clips come from the frozen legacy P&K store, which has no per-span
@@ -182,7 +282,7 @@ def _fence_legacy_clips(clips: list[dict]) -> list[dict]:
     tests) only the scope check applies, unless the governed/production posture is
     on (``_governed_posture``), where a missing client fails closed too.
     """
-    tenant, corpus = _legacy_scope()
+    tenant, corpus = _legacy_scope(tenant_id=tenant_id, corpus_id=corpus_id)
     in_scope: list[dict] = []
     for clip in clips:
         if not isinstance(clip, dict):
@@ -257,7 +357,13 @@ def _count_registry_unavailable(site: str) -> None:
         logger.debug("registry-unavailable counter unavailable")
 
 
-async def citations_verdict(citations: list, *, verbatim: bool = False) -> str:
+async def citations_verdict(
+    citations: list,
+    *,
+    verbatim: bool = False,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
+) -> str:
     """Like ``citations_current`` but says WHY a set was refused.
 
     Both refusals abstain; the split lets callers label an outage
@@ -266,7 +372,25 @@ async def citations_verdict(citations: list, *, verbatim: bool = False) -> str:
     """
     if not citations:
         return CURRENT
-    if not _canonical_evidence_enforced(citations):
+    eff_tenant, eff_corpus, conflict, missing_in_enforce = _resolve_scope_for_check(
+        tenant_id, corpus_id
+    )
+    if conflict:
+        return STALE_OR_WITHDRAWN
+    if verbatim and getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+        from services.first_person_scope import canonical_citation_in_scope
+        from services.tenant_context import TenantContext
+
+        if not TenantContext.is_explicit() or not eff_tenant or not eff_corpus:
+            return REGISTRY_UNAVAILABLE
+        if not all(
+            canonical_citation_in_scope(c, tenant_id=eff_tenant, corpus_id=eff_corpus)
+            for c in citations
+        ):
+            return STALE_OR_WITHDRAWN
+    if not _canonical_evidence_enforced(citations, tenant_id=eff_tenant, corpus_id=eff_corpus):
+        if missing_in_enforce:
+            return REGISTRY_UNAVAILABLE
         if not all(isinstance(c, (dict, str)) for c in citations):
             return STALE_OR_WITHDRAWN
         # ADR G14: legacy teaching citations (video-shaped, no evidence_id) get the
@@ -276,21 +400,32 @@ async def citations_verdict(citations: list, *, verbatim: bool = False) -> str:
         legacy = [c for c in citations if isinstance(c, dict) and c.get("video_id")]
         if legacy:
             try:
-                kept = await asyncio.to_thread(_fence_legacy_clips, legacy)
+                kept = await asyncio.to_thread(
+                    _fence_legacy_clips, legacy, tenant_id=eff_tenant, corpus_id=eff_corpus
+                )
             except CanonicalRegistryUnavailable:
                 return REGISTRY_UNAVAILABLE
             if len(kept) != len(legacy):
                 return STALE_OR_WITHDRAWN
         return CURRENT
+    if missing_in_enforce:
+        return REGISTRY_UNAVAILABLE
     if not all(isinstance(c, dict) for c in citations):
         return STALE_OR_WITHDRAWN
     ids = [c.get("evidence_id") for c in citations]
     if not all(isinstance(eid, str) and eid.strip() for eid in ids):
         return STALE_OR_WITHDRAWN
     try:
-        records = await asyncio.wait_for(resolve_active_candidates(ids), timeout=3.0)
+        lookup = _call_resolve_active_candidates(
+            ids,
+            tenant_id=eff_tenant,
+            corpus_id=eff_corpus,
+            require_explicit_scope=bool(eff_tenant and eff_corpus),
+        )
+        records = await asyncio.wait_for(lookup, timeout=3.0)
         ok = all(
             eid in records
+            and _record_matches_scope(records[eid], tenant_id=eff_tenant, corpus_id=eff_corpus)
             and _current(c, records[eid], verbatim=verbatim or c.get("is_verbatim") is True)
             for c, eid in zip(citations, ids, strict=True)
         )
@@ -301,9 +436,20 @@ async def citations_verdict(citations: list, *, verbatim: bool = False) -> str:
         return REGISTRY_UNAVAILABLE
 
 
-async def citations_current(citations: list, *, verbatim: bool = False) -> bool:
+async def citations_current(
+    citations: list,
+    *,
+    verbatim: bool = False,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
+) -> bool:
     """Check an entire set in one read. Partial validation cannot authorize an assembled answer."""
-    return await citations_verdict(citations, verbatim=verbatim) == CURRENT
+    return (
+        await citations_verdict(
+            citations, verbatim=verbatim, tenant_id=tenant_id, corpus_id=corpus_id
+        )
+        == CURRENT
+    )
 
 
 class CanonicalRegistryUnavailable(RuntimeError):
@@ -317,7 +463,11 @@ class CanonicalRegistryUnavailable(RuntimeError):
 
 
 async def filter_current_verbatim_clips(
-    clips: list[dict], *, raise_on_unavailable: bool = False
+    clips: list[dict],
+    *,
+    raise_on_unavailable: bool = False,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> list[dict]:
     """Filter candidate verbatim clips against canonical active/licensed PostgreSQL records.
 
@@ -328,13 +478,43 @@ async def filter_current_verbatim_clips(
     """
     if not clips:
         return []
-    if not _canonical_evidence_enforced(clips):
+    eff_tenant, eff_corpus, conflict, missing_in_enforce = _resolve_scope_for_check(
+        tenant_id, corpus_id
+    )
+    if conflict:
+        return []
+    if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+        from services.first_person_scope import canonical_citation_in_scope
+        from services.tenant_context import TenantContext
+
+        if not TenantContext.is_explicit() or not eff_tenant or not eff_corpus:
+            if raise_on_unavailable:
+                raise CanonicalRegistryUnavailable("canonical scope unavailable")
+            return []
+        clips = [
+            c
+            for c in clips
+            if canonical_citation_in_scope(c, tenant_id=eff_tenant, corpus_id=eff_corpus)
+        ]
+        if not clips:
+            return []
+    if not _canonical_evidence_enforced(clips, tenant_id=eff_tenant, corpus_id=eff_corpus):
+        if missing_in_enforce:
+            if raise_on_unavailable:
+                raise CanonicalRegistryUnavailable("explicit scope required")
+            return []
         try:
-            return await asyncio.to_thread(_fence_legacy_clips, list(clips))
+            return await asyncio.to_thread(
+                _fence_legacy_clips, list(clips), tenant_id=eff_tenant, corpus_id=eff_corpus
+            )
         except CanonicalRegistryUnavailable:
             if raise_on_unavailable:
                 raise
             return []
+    if missing_in_enforce:
+        if raise_on_unavailable:
+            raise CanonicalRegistryUnavailable("explicit scope required")
+        return []
     ids: list[str] = []
     for clip in clips:
         if not isinstance(clip, dict):
@@ -345,7 +525,15 @@ async def filter_current_verbatim_clips(
     if not ids:
         return []
     try:
-        records = await asyncio.wait_for(resolve_active_candidates(ids), timeout=3.0)
+        records = await asyncio.wait_for(
+            _call_resolve_active_candidates(
+                ids,
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
+                require_explicit_scope=bool(eff_tenant and eff_corpus),
+            ),
+            timeout=3.0,
+        )
     except (EvidenceGovernanceUnavailable, TimeoutError, ValueError, TypeError):
         logger.warning("Canonical candidate filtering unavailable; failing closed")
         _count_registry_unavailable("candidate_filter")
@@ -358,13 +546,22 @@ async def filter_current_verbatim_clips(
         if not isinstance(clip, dict):
             continue
         eid = clip.get("evidence_id")
-        if isinstance(eid, str) and eid in records and _current(clip, records[eid], verbatim=True):
+        if (
+            isinstance(eid, str)
+            and eid in records
+            and _record_matches_scope(records[eid], tenant_id=eff_tenant, corpus_id=eff_corpus)
+            and _current(clip, records[eid], verbatim=True)
+        ):
             kept.append(clip)
     return kept
 
 
 def filter_current_verbatim_clips_sync(
-    clips: list[dict], *, raise_on_unavailable: bool = False
+    clips: list[dict],
+    *,
+    raise_on_unavailable: bool = False,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> list[dict]:
     """Synchronous bridge to ``filter_current_verbatim_clips`` for sync worker-thread pipelines.
 
@@ -374,20 +571,53 @@ def filter_current_verbatim_clips_sync(
     """
     if not clips:
         return []
-    if not _canonical_evidence_enforced(clips):
+    eff_tenant, eff_corpus, conflict, missing_in_enforce = _resolve_scope_for_check(
+        tenant_id, corpus_id
+    )
+    if conflict:
+        return []
+    if getattr(settings, "first_person_canonical_adapter_enabled", False) is True:
+        from services.first_person_scope import canonical_citation_in_scope
+        from services.tenant_context import TenantContext
+
+        if not TenantContext.is_explicit() or not eff_tenant or not eff_corpus:
+            if raise_on_unavailable:
+                raise CanonicalRegistryUnavailable("canonical scope unavailable")
+            return []
+        clips = [
+            c
+            for c in clips
+            if canonical_citation_in_scope(c, tenant_id=eff_tenant, corpus_id=eff_corpus)
+        ]
+        if not clips:
+            return []
+    if not _canonical_evidence_enforced(clips, tenant_id=eff_tenant, corpus_id=eff_corpus):
+        if missing_in_enforce:
+            if raise_on_unavailable:
+                raise CanonicalRegistryUnavailable("explicit scope required")
+            return []
         # The legacy fence is a plain blocking read, so it is valid on or off an
         # event loop (unlike the enforced path below, which needs one).
         try:
-            return _fence_legacy_clips(list(clips))
+            return _fence_legacy_clips(list(clips), tenant_id=eff_tenant, corpus_id=eff_corpus)
         except CanonicalRegistryUnavailable:
             if raise_on_unavailable:
                 raise
             return []
+    if missing_in_enforce:
+        if raise_on_unavailable:
+            raise CanonicalRegistryUnavailable("explicit scope required")
+        return []
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(
-            filter_current_verbatim_clips(clips, raise_on_unavailable=raise_on_unavailable)
+            filter_current_verbatim_clips(
+                clips,
+                raise_on_unavailable=raise_on_unavailable,
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
+            )
         )
     logger.warning("Sync canonical filter called on active event loop; failing closed")
     if raise_on_unavailable:
@@ -398,12 +628,18 @@ def filter_current_verbatim_clips_sync(
 
 async def serve_first_person_with_current_evidence(serve_fn, pipeline, **kwargs):
     """Run ``serve_first_person`` and bypass stale cached hits after evidence withdrawal."""
+    tenant_id = kwargs.get("tenant_id")
+    corpus_id = kwargs.get("corpus_id")
     result = await serve_fn(pipeline, **kwargs)
     if bool(getattr(result, "cached", False)) and kwargs.get("cache_bypass") is not True:
         citations = getattr(result, "citations", None) or []
         related = getattr(result, "related_clips", None) or []
-        cits_ok = (not citations) or await citations_current(citations, verbatim=True)
-        rel_ok = (not related) or await citations_current(related, verbatim=True)
+        cits_ok = (not citations) or await citations_current(
+            citations, verbatim=True, tenant_id=tenant_id, corpus_id=corpus_id
+        )
+        rel_ok = (not related) or await citations_current(
+            related, verbatim=True, tenant_id=tenant_id, corpus_id=corpus_id
+        )
         if not (cits_ok and rel_ok):
             logger.info(
                 "[ChatEvidence] Bypassing stale first-person exact cache hit after canonical drift"
@@ -414,7 +650,13 @@ async def serve_first_person_with_current_evidence(serve_fn, pipeline, **kwargs)
     return result
 
 
-async def response_evidence_current(payload: dict, *, verbatim: bool = False) -> bool:
+async def response_evidence_current(
+    payload: dict,
+    *,
+    verbatim: bool = False,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
+) -> bool:
     """Validate primary and related evidence in the caller's verified tenant scope."""
     citations = payload.get("citations") or []
     related = payload.get("related_clips") or []
@@ -437,8 +679,11 @@ async def response_evidence_current(payload: dict, *, verbatim: bool = False) ->
         )
     )
     return (
-        official_web_result or await citations_current(citations, verbatim=fp_verbatim)
-    ) and await citations_current(related, verbatim=True)
+        official_web_result
+        or await citations_current(
+            citations, verbatim=fp_verbatim, tenant_id=tenant_id, corpus_id=corpus_id
+        )
+    ) and await citations_current(related, verbatim=True, tenant_id=tenant_id, corpus_id=corpus_id)
 
 
 class TeachingEvidenceUnavailable(RuntimeError):
@@ -452,10 +697,17 @@ class _EvidenceCoalescer(Protocol):
     async def get_or_run(self, key: str, coro_func: Callable[[], Awaitable]): ...
 
 
-async def pipeline_evidence_current(result) -> bool:
+async def pipeline_evidence_current(
+    result, *, tenant_id: str | None = None, corpus_id: str | None = None
+) -> bool:
     if isinstance(result, dict):
-        return await response_evidence_current(result) and await citations_current(
-            result.get("first_person_related_clips") or [], verbatim=True
+        return await response_evidence_current(
+            result, tenant_id=tenant_id, corpus_id=corpus_id
+        ) and await citations_current(
+            result.get("first_person_related_clips") or [],
+            verbatim=True,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
         )
     metadata = getattr(result, "route_metadata", None)
     return await response_evidence_current(
@@ -465,7 +717,9 @@ async def pipeline_evidence_current(result) -> bool:
             "verification": getattr(result, "verification", None),
             "route_metadata": metadata,
             "related_clips": metadata.get("related_clips") if isinstance(metadata, dict) else None,
-        }
+        },
+        tenant_id=tenant_id,
+        corpus_id=corpus_id,
     )
 
 
@@ -473,27 +727,47 @@ async def run_with_current_teaching_evidence(
     coalescer: _EvidenceCoalescer | None,
     key: str,
     run: Callable[[], Awaitable[_ChatResult]],
+    *,
+    tenant_id: str | None = None,
+    corpus_id: str | None = None,
 ) -> _ChatResult:
     """Authorize delivery in the active tenant and bypass stale reuse on retry."""
     if coalescer is None:
         fresh = await run()
-        if not await pipeline_evidence_current(fresh):
+        if not await pipeline_evidence_current(fresh, tenant_id=tenant_id, corpus_id=corpus_id):
             raise TeachingEvidenceUnavailable
         return fresh
     result: _ChatResult = await coalescer.get_or_run(key, run)
-    if await pipeline_evidence_current(result):
+    if await pipeline_evidence_current(result, tenant_id=tenant_id, corpus_id=corpus_id):
         return result
     refreshed = await run()
-    if not await pipeline_evidence_current(refreshed):
+    if not await pipeline_evidence_current(refreshed, tenant_id=tenant_id, corpus_id=corpus_id):
         raise TeachingEvidenceUnavailable
     return refreshed
 
 
 async def queued_evidence_current(payload: dict, user: dict) -> bool:
-    from services.tenant_context import TenantContext, get_tenant_id_from_user
+    from services.tenant_context import (
+        TenantContext,
+        TenantScopeError,
+        get_corpus_id_from_user,
+        get_tenant_id_from_user,
+    )
 
-    with TenantContext.scope(get_tenant_id_from_user(user), user_id=str(user.get("id") or "")):
-        return await response_evidence_current(payload)
+    guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+    require_explicit = guard_mode == "enforce"
+    try:
+        eff_tenant = get_tenant_id_from_user(user, require_explicit=require_explicit)
+        eff_corpus = get_corpus_id_from_user(user, require_explicit=require_explicit)
+    except TenantScopeError:
+        return False
+
+    with TenantContext.scope(
+        eff_tenant,
+        user_id=str(user.get("id") or ""),
+        corpus_id=eff_corpus,
+    ):
+        return await response_evidence_current(payload, tenant_id=eff_tenant, corpus_id=eff_corpus)
 
 
 async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget_s):
@@ -573,7 +847,7 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
         ),
         include_okf_projection=include_okf,
     )
-    with TenantContext.scope(scope.tenant_id):
+    with TenantContext.scope(scope.tenant_id, corpus_id=scope.corpus_id):
         package = await asyncio.to_thread(
             harness.retrieve_and_verify,
             query=question,

@@ -203,6 +203,8 @@ class TestDryRun:
         mock_client.get_collection.return_value = mock_info
         with patch("qdrant_client.QdrantClient", return_value=mock_client):
             manifest = builder.build_graph(
+                tenant_id="t1",
+                corpus_id="c1",
                 collection="fp_context_v1",
                 batch_size=200,
                 dry_run=True,
@@ -234,9 +236,13 @@ class TestDryRun:
         mock_client.get_collection.return_value = mock_info
 
         with patch("qdrant_client.QdrantClient", return_value=mock_client):
-            m1 = builder.build_graph(dry_run=True, qdrant_url="http://localhost:6333")
+            m1 = builder.build_graph(
+                tenant_id="t1", corpus_id="c1", dry_run=True, qdrant_url="http://localhost:6333"
+            )
         with patch("qdrant_client.QdrantClient", return_value=mock_client):
-            m2 = builder.build_graph(dry_run=True, qdrant_url="http://localhost:6333")
+            m2 = builder.build_graph(
+                tenant_id="t1", corpus_id="c1", dry_run=True, qdrant_url="http://localhost:6333"
+            )
 
         # build_id in dry-run uses uuid so will differ; check node_count is stable.
         assert m1.node_count == m2.node_count
@@ -269,7 +275,9 @@ class TestRejectionRecording:
         mock_client.get_collection.return_value = mock_info
 
         with patch("qdrant_client.QdrantClient", return_value=mock_client):
-            manifest = builder.build_graph(dry_run=True, qdrant_url="http://localhost:6333")
+            manifest = builder.build_graph(
+                tenant_id="t1", corpus_id="c1", dry_run=True, qdrant_url="http://localhost:6333"
+            )
 
         assert manifest.rejection_count == 1
         assert manifest.node_count == 0
@@ -293,7 +301,9 @@ class TestRejectionRecording:
         mock_client.get_collection.return_value = mock_info
 
         with patch("qdrant_client.QdrantClient", return_value=mock_client):
-            manifest = builder.build_graph(dry_run=True, qdrant_url="http://localhost:6333")
+            manifest = builder.build_graph(
+                tenant_id="t1", corpus_id="c1", dry_run=True, qdrant_url="http://localhost:6333"
+            )
 
         assert manifest.rejection_count == 1
 
@@ -301,6 +311,64 @@ class TestRejectionRecording:
 # ---------------------------------------------------------------------------
 # Manifest write
 # ---------------------------------------------------------------------------
+
+
+class TestBuildScope:
+    """Decision 2026-12-08: every TU node and edge carries the build's tenant/corpus.
+
+    Graph walks require tenant_id, corpus_id and rights_status on every hop (fail closed), so a
+    builder that left topics/concepts unscoped made scoped expansion return nothing.
+    """
+
+    def test_unscoped_build_refused(self, builder):
+        for tenant, corpus in ((None, "c1"), ("t1", None), (" ", "c1")):
+            with pytest.raises(RuntimeError, match="tenant-id"):
+                builder.build_graph(dry_run=True, tenant_id=tenant, corpus_id=corpus)
+
+    def test_payload_naming_other_scope_rejected(self, builder):
+        assert builder._check_scope({}, "t1", "c1") == []
+        assert builder._check_scope({"tenant_id": "t1", "corpus_id": "c1"}, "t1", "c1") == []
+        assert builder._check_scope({"tenant_id": "t2"}, "t1", "c1") == ["scope:tenant_id"]
+        assert builder._check_scope({"corpus_id": "c2"}, "t1", "c1") == ["scope:corpus_id"]
+
+    def test_every_write_query_is_scoped(self):
+        queries = json.loads(
+            (
+                Path(__file__).resolve().parents[1] / "config/teaching_unit_graph_queries.json"
+            ).read_text()
+        )["queries"]
+        writes = {k: v for k, v in queries.items() if k.startswith("merge_")}
+        assert writes
+        for name, cypher in writes.items():
+            # Node identity includes the scope, so two tenants never share a topic/concept node.
+            assert "tenant_id: $tenant_id, corpus_id: $corpus_id" in cypher, name
+            assert "rights_status = $rights_status" in cypher, name
+            if name.endswith("_edge"):
+                assert "r.tenant_id = $tenant_id" in cypher, name
+                assert "r.corpus_id = $corpus_id" in cypher, name
+        for stmt in queries["create_constraints"]:
+            assert "n.tenant_id, n.corpus_id," in stmt
+
+    def test_live_build_stamps_scope_on_every_write(self, builder, monkeypatch, tmp_path):
+        monkeypatch.setattr(builder, "_MANIFEST_PATH", tmp_path / "manifest.json")
+        payload = _make_valid_payload("span_001", topics=["stillness"], concepts=["suffering"])
+        monkeypatch.setattr(builder, "_scroll_qdrant", lambda *a, **kw: [payload])
+        writes: list[dict] = []
+        monkeypatch.setattr(builder, "_merge_node", lambda _d, _c, params: writes.append(params))
+        monkeypatch.setattr(builder, "_merge_edge", lambda _d, _c, params: writes.append(params))
+        monkeypatch.setattr(builder, "_apply_constraints_and_indexes", lambda *_a: None)
+        driver = MagicMock()
+        mock_client = MagicMock()
+        mock_client.get_collection.return_value = MagicMock(points_count=1)
+        with (
+            patch("qdrant_client.QdrantClient", return_value=mock_client),
+            patch("neo4j.GraphDatabase.driver", return_value=driver),
+        ):
+            builder.build_graph(tenant_id="t1", corpus_id="c1", qdrant_url="http://q")
+        assert len(writes) >= 8  # unit, video, guru, topic, concept + their edges
+        for params in writes:
+            assert (params["tenant_id"], params["corpus_id"]) == ("t1", "c1")
+            assert params["rights_status"] == "licensed"
 
 
 class TestManifestWrite:
@@ -321,6 +389,8 @@ class TestManifestWrite:
 
         with patch("qdrant_client.QdrantClient", return_value=mock_client):
             builder.build_graph(
+                tenant_id="t1",
+                corpus_id="c1",
                 collection="fp_context_v1",
                 dry_run=True,
                 qdrant_url="http://localhost:6333",

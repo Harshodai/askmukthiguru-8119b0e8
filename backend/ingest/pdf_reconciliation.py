@@ -37,7 +37,7 @@ MIN_GRACE_S = 24 * 3600
 # why: recovery must not release a claim a live collector took moments ago; claims younger than
 # this are left alone even if the collector lock is somehow free.
 MIN_CLAIM_AGE_S = 3600
-FENCE_VERSION = 3  # pdf_orphan_fence_version() of the durable-claim migration
+FENCE_VERSION = 4  # pdf_orphan_fence_version() of the durable generation-watermark migration
 
 
 @dataclass(frozen=True)
@@ -87,17 +87,8 @@ def inspect_pdf_object(
             after.st_ctime_ns,
         ) or digest.hexdigest() != source_sha256:
             return PDFObjectObservation(source_sha256, "invalid_object")
-        response = (
-            client.table("pdf_source_objects")
-            .select("source_sha256")
-            .eq("tenant_id", tenant_id)
-            .eq("source_sha256", source_sha256)
-            .execute()
-        )
-        if not isinstance(response.data, list):
-            raise RuntimeError("PDF registry returned an invalid response")
+        status = "registered" if _is_registered(client, tenant_id, source_sha256) else "unconfirmed"
         identity = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-        status = "registered" if response.data else "unconfirmed"
         return PDFObjectObservation(source_sha256, status, identity)
     except FileNotFoundError:
         return PDFObjectObservation(source_sha256, "missing")
@@ -144,13 +135,29 @@ def _list_candidates(storage_dir: str, tenant_id: str, limit: int) -> list[str]:
     return found
 
 
+def _is_registered(client: Any, tenant_id: str, source_sha256: str) -> bool:
+    response = (
+        client.table("pdf_source_objects")
+        .select("source_sha256")
+        .eq("tenant_id", tenant_id)
+        .eq("source_sha256", source_sha256)
+        .execute()
+    )
+    if not isinstance(response.data, list):
+        raise RuntimeError("PDF registry returned an invalid response")
+    return bool(response.data)
+
+
 def _rpc(client: Any, name: str, params: dict[str, Any]) -> Any:
     return client.rpc(name, params).execute().data
 
 
 def _require_fence(client: Any) -> None:
-    """Fail closed unless the durable-claim migration is installed (probe RPC absent = raises)."""
-    if _rpc(client, "pdf_orphan_fence_version", {}) != FENCE_VERSION:
+    """Fail closed unless the durable-claim v4+ migration is installed (absent/older = raises)."""
+    if client is None:
+        raise RuntimeError("PDF orphan fence migration is not installed; deletion refused")
+    version = _rpc(client, "pdf_orphan_fence_version", {})
+    if isinstance(version, bool) or not isinstance(version, int) or version < FENCE_VERSION:
         raise RuntimeError("PDF orphan fence migration is not installed; deletion refused")
 
 
@@ -166,11 +173,13 @@ def _claim(client: Any, tenant_id: str, sha: str) -> tuple[str, int | None]:
 
 
 def _release(client: Any, tenant_id: str, sha: str, generation: int) -> None:
-    _rpc(
+    ok = _rpc(
         client,
         "release_pdf_orphan_claim",
         {"p_tenant_id": tenant_id, "p_source_sha256": sha, "p_generation": generation},
     )
+    if ok is not True:
+        raise RuntimeError("PDF orphan claim release failed or generation changed")
 
 
 def _mark_deleted(
@@ -282,11 +291,13 @@ def collect_orphans(
 ) -> list[CollectionResult]:
     """Delete at most `batch_size` unregistered, aged objects; dry-run unless `apply`."""
     if apply and not deletion_enabled:
-        # Checked before the lock so a held safety hold touches no filesystem state at all.
+        # Checked before the lock so a held safety hold touches no DB or filesystem state.
         raise RuntimeError(
-            "PDF deletion disabled: pass deletion_enabled=True after the durable fence "
-            "migration is reviewed and applied"
+            "PDF deletion disabled: pass deletion_enabled=True after the durable v4 fence "
+            "migration is applied"
         )
+    if apply and client is None:
+        raise RuntimeError("PDF orphan fence migration is not installed; deletion refused")
     with _collector_lock(storage_dir, tenant_id) if apply else contextlib.nullcontext():
         return _collect_orphans(
             client,
@@ -305,11 +316,10 @@ def _collect_orphans(
     client, storage_dir, tenant_id, apply, deletion_enabled, grace_s, batch_size, max_scan, actor
 ) -> list[CollectionResult]:
     if apply:
-        # Safety hold: destructive runs are off unless explicitly lifted AND the DB fence exists.
         if not deletion_enabled:
             raise RuntimeError(
-                "PDF deletion disabled: pass deletion_enabled=True after the durable fence "
-                "migration is reviewed and applied"
+                "PDF deletion disabled: pass deletion_enabled=True after the durable v4 fence "
+                "migration is applied"
             )
         _require_fence(client)
     _check_tenant(tenant_id)
@@ -340,11 +350,12 @@ def _collect_orphans(
         try:
             size = _verify_and_unlink(storage_dir, tenant_id, sha, seen.identity)
         except BaseException:
-            _release(client, tenant_id, sha, generation)  # never leave a claim on a live object
+            # The unlink may have happened before an error or interruption surfaced.
+            # Preserve the claim for explicit, crash-safe recovery.
             raise
         if size is None:
-            _release(client, tenant_id, sha, generation)
-            results.append(CollectionResult(sha, "skipped:changed"))
+            # Missing or changed cannot prove whether an unlink occurred.
+            results.append(CollectionResult(sha, "left_claimed:changed_or_missing"))
             continue
         # A failure here raises: the claim stays (object is gone) and recovery finishes the audit.
         _mark_deleted(client, tenant_id, sha, generation, size, actor)
@@ -369,26 +380,46 @@ def recover_stale_claims(
     tenant_id: str,
     *,
     apply: bool = False,
+    recovery_enabled: bool = False,
     grace_s: float = MIN_GRACE_S,
     limit: int = 100,
     actor: str = "pdf_reconciliation:recovery",
 ) -> list[CollectionResult]:
     """Resolve claims left by a crashed collector.
 
-    A claim without a deletion is safe (registration stays refused). It is released only after
-    re-verifying the object is present, intact, aged and still unregistered; an object that is
-    gone means the crash happened after the unlink, so the tombstone is finalised instead.
-    Anything else (young, corrupt, registered) is left claimed: fail closed.
+    A claim without a deletion is safe (registration stays refused). It is released (preserving
+    the monotonic generation watermark) only after re-verifying the object is present, intact,
+    aged and still unregistered; an unregistered object that is gone means the crash happened
+    after the unlink, so the tombstone is finalised instead. Anything else (young, corrupt,
+    registered) is left claimed: fail closed.
     """
+    if apply and not recovery_enabled:
+        raise RuntimeError(
+            "PDF claim recovery disabled: pass recovery_enabled=True after the durable v4 fence "
+            "migration is applied"
+        )
+    if apply and client is None:
+        raise RuntimeError("PDF orphan fence migration is not installed; deletion refused")
     with _collector_lock(storage_dir, tenant_id) if apply else contextlib.nullcontext():
-        return _recover_stale_claims(client, storage_dir, tenant_id, apply, grace_s, limit, actor)
+        return _recover_stale_claims(
+            client, storage_dir, tenant_id, apply, recovery_enabled, grace_s, limit, actor
+        )
 
 
 def _recover_stale_claims(
-    client, storage_dir, tenant_id, apply, grace_s, limit, actor
+    client, storage_dir, tenant_id, apply, recovery_enabled, grace_s, limit, actor
 ) -> list[CollectionResult]:
     _check_tenant(tenant_id)
+    if not math.isfinite(grace_s) or grace_s < MIN_GRACE_S:
+        raise ValueError("grace_s must be finite and at least 24 hours")
+    if limit < 1:
+        raise ValueError("limit must be positive")
     if apply:
+        if not recovery_enabled:
+            raise RuntimeError(
+                "PDF claim recovery disabled: pass recovery_enabled=True after the durable v4 "
+                "fence migration is applied"
+            )
         _require_fence(client)
     rows = (
         client.table("pdf_orphan_deletions")
@@ -406,6 +437,9 @@ def _recover_stale_claims(
         sha, generation = row["source_sha256"], int(row["generation"])
         if not _claim_is_old_enough(row.get("claimed_at")):
             results.append(CollectionResult(sha, "left_claimed:young_claim"))
+            continue
+        if _is_registered(client, tenant_id, sha):
+            results.append(CollectionResult(sha, "left_claimed:registered"))
             continue
         status = inspect_pdf_object(client, storage_dir, tenant_id, sha, min_age_s=grace_s).status
         if status == "missing":

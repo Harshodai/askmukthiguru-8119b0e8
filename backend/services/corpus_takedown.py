@@ -4,7 +4,7 @@ Provides an atomic, fail-closed cross-store takedown operation across:
 1. Qdrant (quarantines matching points across active aliases & configured/governed collections).
 2. Redis (invalidates exact query caches and seen-clip sets with readback verification).
 3. Supabase / Postgres (marks paged, scope-filtered message_citations as withdrawn_by_source).
-4. Local & Persistent Audit Trail (durable fsync + readback verified JSONL receipt).
+4. Durable Audit Trail (governance_audit_ledger row, readback verified; JSONL only if a path is given).
 """
 
 from __future__ import annotations
@@ -16,17 +16,17 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any
 
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qmodels
 
+from services import governance_ledger
 from services.tenant_context import TenantScopeError
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_COLLECTIONS = ("first_person_v10", "chat_search")
-DEFAULT_AUDIT_LOG = Path("audits/evidence/corpus_takedowns.jsonl")
 _LOOKUP_FIELDS = ("video_id", "source_url", "source_identity", "url")
 _QDRANT_SCROLL_PAGE = 256
 _QDRANT_WRITE_BATCH = 500
@@ -54,17 +54,22 @@ class CorpusTakedownEngine:
 
     def __init__(
         self,
-        qdrant_client: Optional[QdrantClient] = None,
-        redis_client: Optional[Any] = None,
-        supabase_client: Optional[Any] = None,
-        audit_log_path: Path = DEFAULT_AUDIT_LOG,
+        qdrant_client: QdrantClient | None = None,
+        redis_client: Any | None = None,
+        supabase_client: Any | None = None,
+        audit_log_path: Path | None = None,
+        ledger_client: Any | None = None,
     ) -> None:
         self._qdrant = qdrant_client
         self._redis = redis_client
         self._supabase = supabase_client
+        # Receipt store (decision 2026-12-08): the durable Supabase governance_audit_ledger by
+        # default, since Railway wipes local disk on redeploy. A local JSONL file only when a
+        # caller passes audit_log_path explicitly (tests, offline drills).
         self._audit_log_path = audit_log_path
+        self._ledger_client = ledger_client
 
-    def _get_qdrant(self) -> Optional[QdrantClient]:
+    def _get_qdrant(self) -> QdrantClient | None:
         if self._qdrant is not None:
             return self._qdrant
         try:
@@ -76,7 +81,7 @@ class CorpusTakedownEngine:
             logger.warning(f"Could not initialize QdrantClientManager: {exc}")
             return None
 
-    def _get_redis(self) -> Optional[Any]:
+    def _get_redis(self) -> Any | None:
         if self._redis is not None:
             return self._redis
         try:
@@ -92,7 +97,7 @@ class CorpusTakedownEngine:
             logger.warning(f"Could not initialize Redis client: {exc}")
             return None
 
-    def _get_supabase(self) -> Optional[Any]:
+    def _get_supabase(self) -> Any | None:
         if self._supabase is not None:
             return self._supabase
         try:
@@ -107,11 +112,11 @@ class CorpusTakedownEngine:
     @staticmethod
     def _validate_scope(
         *,
-        tenant_id: Optional[str],
-        corpus_id: Optional[str],
-        require_explicit_scope: Optional[bool],
-        collections: Optional[tuple[str, ...]],
-    ) -> tuple[Optional[str], Optional[str], bool]:
+        tenant_id: str | None,
+        corpus_id: str | None,
+        require_explicit_scope: bool | None,
+        collections: tuple[str, ...] | None,
+    ) -> tuple[str | None, str | None, bool]:
         """Validate scope arguments and detect governed/enforced posture."""
         if tenant_id is not None and (not isinstance(tenant_id, str) or not tenant_id.strip()):
             raise TenantScopeError("tenant_id must be a non-empty string when provided")
@@ -162,8 +167,8 @@ class CorpusTakedownEngine:
 
     @classmethod
     def _collection_scope(
-        cls, collection: str, tenant_id: Optional[str], corpus_id: Optional[str]
-    ) -> tuple[Optional[str], Optional[str]]:
+        cls, collection: str, tenant_id: str | None, corpus_id: str | None
+    ) -> tuple[str | None, str | None]:
         """Scope to filter on for one collection.
 
         Frozen legacy collections carry no tenant_id/corpus_id payload, so a
@@ -187,7 +192,7 @@ class CorpusTakedownEngine:
     @staticmethod
     def _resolve_collections(
         qdrant: QdrantClient,
-        explicit_collections: Optional[tuple[str, ...]],
+        explicit_collections: tuple[str, ...] | None,
     ) -> tuple[str, ...]:
         """Resolve active collections from Qdrant aliases, governed registry, and config."""
         if explicit_collections is not None:
@@ -217,7 +222,7 @@ class CorpusTakedownEngine:
 
         ordered: list[str] = []
 
-        def _add(name: Optional[str]) -> None:
+        def _add(name: str | None) -> None:
             clean = (name or "").strip()
             if clean and clean not in ordered:
                 ordered.append(clean)
@@ -253,10 +258,10 @@ class CorpusTakedownEngine:
         reason: str,
         *,
         dry_run: bool = False,
-        collections: Optional[tuple[str, ...]] = None,
-        tenant_id: Optional[str] = None,
-        corpus_id: Optional[str] = None,
-        require_explicit_scope: Optional[bool] = None,
+        collections: tuple[str, ...] | None = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
+        require_explicit_scope: bool | None = None,
     ) -> dict[str, Any]:
         """Execute a fail-closed cross-store takedown for a video_id, source_url, or span_id."""
         if not isinstance(source_identity, str) or not source_identity.strip():
@@ -452,8 +457,8 @@ class CorpusTakedownEngine:
         collection: str,
         source_identity: str,
         *,
-        tenant_id: Optional[str] = None,
-        corpus_id: Optional[str] = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> list[str]:
         """Find all point IDs in Qdrant matching source_identity (paged across all fields)."""
         matched: set[str] = set()
@@ -511,7 +516,7 @@ class CorpusTakedownEngine:
         redis_cli: Any,
         source_identity: str,
         dry_run: bool = False,
-        tenant_id: Optional[str] = None,
+        tenant_id: str | None = None,
     ) -> list[str]:
         """Scan, remove, and readback-verify Redis cache and seen-set entries."""
         plain_keys: list[str] = []
@@ -623,7 +628,7 @@ class CorpusTakedownEngine:
                     msg_tenants[str(m["id"])] = tid
 
         span_ids = sorted({str(r["span_id"]) for r in rows if r.get("span_id")})
-        span_scopes: dict[str, tuple[Optional[str], Optional[str]]] = {}
+        span_scopes: dict[str, tuple[str | None, str | None]] = {}
         for batch in _batched(span_ids, _DB_WRITE_BATCH):
             ev_res = (
                 supabase.table("canonical_evidence")
@@ -676,8 +681,8 @@ class CorpusTakedownEngine:
         source_identity: str,
         dry_run: bool = False,
         *,
-        tenant_id: Optional[str] = None,
-        corpus_id: Optional[str] = None,
+        tenant_id: str | None = None,
+        corpus_id: str | None = None,
     ) -> dict[str, Any]:
         """Flag ``message_citations`` rows for the source as withdrawn (paged + verified)."""
         ids = [source_identity]
@@ -733,9 +738,21 @@ class CorpusTakedownEngine:
         return {"count": len(row_ids), "tables": ["message_citations"] if row_ids else []}
 
     def _persist_audit_entry(self, report: dict[str, Any]) -> None:
-        """Append takedown receipt to local audit ledger with fsync and readback verification."""
-        self._audit_log_path.parent.mkdir(parents=True, exist_ok=True)
+        """Append the takedown receipt durably and verify it by readback.
+
+        Default: one row in governance_audit_ledger (insert + readback by id). With an explicit
+        audit_log_path: a local JSONL line with fsync + readback.
+        """
         persisted_record = {**report, "audit_persisted": True}
+        if self._audit_log_path is None:
+            client = self._ledger_client or governance_ledger.default_client()
+            # JSON round-trip so the readback comparison sees exactly what the store keeps.
+            payload_obj = json.loads(json.dumps(persisted_record, ensure_ascii=False))
+            governance_ledger.append(
+                client, "corpus_takedown", str(report["source_identity"]), payload_obj
+            )
+            return
+        self._audit_log_path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(persisted_record, ensure_ascii=False)
         with open(self._audit_log_path, "a", encoding="utf-8") as f:
             f.write(payload + "\n")

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from functools import lru_cache
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 import redis
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -49,14 +49,14 @@ router = APIRouter(tags=["First-Person Verbatim Teachings"])
 
 class FirstPersonQueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000, description="The seeker question")
-    teacher_id: Optional[str] = Field(
+    teacher_id: str | None = Field(
         "both",
         description="Registered teacher ID from backend/config/gurus.yaml; 'both' disables teacher filtering.",
     )
     max_clips: int = Field(
         3, ge=1, le=5, description="Max verified clips to return (max 1 per video)"
     )
-    language: Optional[str] = Field(
+    language: str | None = Field(
         None,
         max_length=10,
         description=(
@@ -70,7 +70,7 @@ class FirstPersonQueryRequest(BaseModel):
         description="Evaluation control: skip the exact-answer cache read and write for "
         "this request (same meaning as ChatRequest.cache_bypass).",
     )
-    session_id: Optional[str] = Field(
+    session_id: str | None = Field(
         None,
         max_length=128,
         description="Anonymous session token from POST /api/auth/anon-session. "
@@ -85,25 +85,25 @@ class FirstPersonQueryResponse(BaseModel):
     is_direct_answer: bool
     latency_ms: float
     cached: bool = False
-    error: Optional[str] = None
+    error: str | None = None
     # Phase 2 answerability gate verdict: 'yes' | 'no' | 'indeterminate';
     # None when the gate did not run (flag off, weak match, zero-clip abstention).
-    answerability: Optional[str] = None
-    audio_playback_clip: Optional[dict[str, Any]] = None
+    answerability: str | None = None
+    audio_playback_clip: dict[str, Any] | None = None
     audio_playback_clips: list[dict[str, Any]] = Field(default_factory=list)
     detected_concepts: list[str] = Field(default_factory=list)
-    atma_vichara_inquiry: Optional[str] = None
+    atma_vichara_inquiry: str | None = None
     # Invariant 1: the "related clips" pointer is a UI affordance carried beside
     # the answer, never prepended to the verbatim quote.
-    related_clips_heading: Optional[str] = None
+    related_clips_heading: str | None = None
     related_clips: list[dict[str, Any]] = Field(default_factory=list)
-    practice_recommendation: Optional[dict[str, Any]] = None
+    practice_recommendation: dict[str, Any] | None = None
     stage_timings: dict[str, float] = Field(default_factory=dict)
-    editorial_set: Optional[dict[str, Any]] = None
-    epistemic_category: Optional[str] = None
+    editorial_set: dict[str, Any] | None = None
+    epistemic_category: str | None = None
 
 
-def _build_redis_client() -> Optional[redis.Redis]:
+def _build_redis_client() -> redis.Redis | None:
     """Build the exact-cache Redis client from the same settings.redis_url the
     rest of the backend uses (see services/cache/redis_adapter.py).
 
@@ -294,7 +294,7 @@ async def _english_query(query: str, container: ServiceContainer) -> str:
 async def query_first_person_teaching(
     req: FirstPersonQueryRequest,
     request: Request,
-    user: Optional[dict] = Depends(get_optional_user),
+    user: dict | None = Depends(get_optional_user),
     container: ServiceContainer = Depends(get_container_async),
 ) -> FirstPersonQueryResponse | JSONResponse:
     """
@@ -359,22 +359,79 @@ async def query_first_person_teaching(
 
     from services.chat_evidence import (
         citations_current,
+        filter_current_verbatim_clips,
         serve_first_person_with_current_evidence,
     )
-    from services.tenant_context import TenantContext, get_tenant_id_from_user
+    from services.tenant_context import (
+        TenantContext,
+        TenantScopeError,
+        get_corpus_id_from_user,
+        get_tenant_id_from_user,
+        resolve_corpus_scope,
+    )
 
-    fp_acc = TokenAccumulator()
-    fp_acc_token = token_accumulator_var.set(fp_acc)
-    fp_tenant_id = get_tenant_id_from_user(user)
+    guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+    require_explicit = guard_mode == "enforce"
+    try:
+        ctx_tenant = TenantContext.get().strip().lower() if TenantContext.is_explicit() else None
+        ctx_corpus = (
+            TenantContext.get_corpus().strip() if TenantContext.is_corpus_explicit() else None
+        )
+        has_user_tenant = isinstance(user, dict) and bool(
+            (isinstance(user.get("tenant_id"), str) and user["tenant_id"].strip())
+            or (
+                isinstance(user.get("app_metadata"), dict)
+                and isinstance(user["app_metadata"].get("tenant_id"), str)
+                and user["app_metadata"]["tenant_id"].strip()
+            )
+        )
+        has_user_corpus = isinstance(user, dict) and bool(
+            (isinstance(user.get("corpus_id"), str) and user["corpus_id"].strip())
+            or (
+                isinstance(user.get("app_metadata"), dict)
+                and isinstance(user["app_metadata"].get("corpus_id"), str)
+                and user["app_metadata"]["corpus_id"].strip()
+            )
+        )
+        eff_tenant_cand = (
+            get_tenant_id_from_user(user, require_explicit=True) if has_user_tenant else ctx_tenant
+        )
+        if has_user_tenant and ctx_tenant and eff_tenant_cand.strip().lower() != ctx_tenant:
+            raise TenantScopeError("User tenant_id contradicts active TenantContext")
+        eff_corpus_cand = (
+            get_corpus_id_from_user(user, require_explicit=True) if has_user_corpus else ctx_corpus
+        )
+        if has_user_corpus and ctx_corpus and eff_corpus_cand.strip() != ctx_corpus:
+            raise TenantScopeError("User corpus_id contradicts active TenantContext")
+        fp_tenant_id, fp_corpus_id = resolve_corpus_scope(
+            tenant_id=eff_tenant_cand,
+            corpus_id=eff_corpus_cand,
+            require_explicit=require_explicit,
+        )
+    except TenantScopeError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+
     default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+    default_corpus = (settings.default_corpus_id or "askmukthiguru").strip()
+    non_frozen_context = (
+        getattr(settings, "first_person_canonical_adapter_enabled", False) is True
+        and bool((getattr(settings, "first_person_context_collection", "") or "").strip())
+        and not str(getattr(settings, "first_person_context_collection", "") or "")
+        .strip()
+        .startswith("first_person")
+    )
     if (
-        fp_tenant_id.strip().lower() != default_tenant
+        (fp_tenant_id.strip().lower() != default_tenant or fp_corpus_id.strip() != default_corpus)
         and not (settings.canonical_evidence_collection or "").strip()
+        and not non_frozen_context
     ):
         raise HTTPException(
             status_code=403,
             detail="Frozen legacy first-person collection is restricted to default tenant",
         )
+
+    fp_acc = TokenAccumulator()
+    fp_acc_token = token_accumulator_var.set(fp_acc)
     try:
         retrieval_query = await _english_query(req.query, container)
 
@@ -429,7 +486,7 @@ async def query_first_person_teaching(
         )
 
         try:
-            with TenantContext.scope(fp_tenant_id):
+            with TenantContext.scope(fp_tenant_id, corpus_id=fp_corpus_id):
                 result = await serve_first_person_with_current_evidence(
                     serve_first_person,
                     pipeline,
@@ -441,6 +498,8 @@ async def query_first_person_teaching(
                     retrieval_query=retrieval_query,
                     language=req_lang,
                     cache_bypass=req.cache_bypass,
+                    tenant_id=fp_tenant_id,
+                    corpus_id=fp_corpus_id,
                 )
         except Exception as e:
             # Anything that escapes the pipeline's own try/except (e.g. a
@@ -468,8 +527,13 @@ async def query_first_person_teaching(
                 logger.error(
                     "[FirstPersonRoute] Refusing non-reconstructible first-person answer body"
                 )
-            with TenantContext.scope(fp_tenant_id):
-                current = reconstructible and await citations_current(citations, verbatim=True)
+            with TenantContext.scope(fp_tenant_id, corpus_id=fp_corpus_id):
+                current = reconstructible and await citations_current(
+                    citations,
+                    verbatim=True,
+                    tenant_id=fp_tenant_id,
+                    corpus_id=fp_corpus_id,
+                )
             # The rail still fails closed for a current and reconstructible clip.
             if not current or not await _output_rail_passes(container, result.answer_text):
                 payload = FirstPersonQueryResponse(
@@ -480,6 +544,15 @@ async def query_first_person_teaching(
                     latency_ms=result.latency_ms,
                     cached=result.cached,
                 ).model_dump()
+        elif payload.get("status") in {"success", "weak_match"}:
+            payload = FirstPersonQueryResponse(
+                answer_text=_UNVERIFIED_ABSTAIN_TEXT,
+                citations=[],
+                status="abstained",
+                is_direct_answer=False,
+                latency_ms=result.latency_ms,
+                cached=result.cached,
+            ).model_dump()
     finally:
         if fp_acc.tokens_in > 0 or fp_acc.tokens_out > 0:
             try:
@@ -509,17 +582,30 @@ async def query_first_person_teaching(
         excerpt = clip.get("verbatim_text") or clip.get("text_snippet")
         if isinstance(excerpt, str) and excerpt and await _output_rail_passes(container, excerpt):
             safe_related.append({**clip, "text_snippet": excerpt})
-    payload["related_clips"] = safe_related
+    with TenantContext.scope(fp_tenant_id, corpus_id=fp_corpus_id):
+        payload["related_clips"] = await filter_current_verbatim_clips(
+            safe_related, tenant_id=fp_tenant_id, corpus_id=fp_corpus_id
+        )
 
     # The output rail and usage recording can yield after the first evidence read.
     final_citations = payload.get("citations") or []
     final_related = payload.get("related_clips") or []
-    with TenantContext.scope(fp_tenant_id):
-        current = await citations_current(final_citations + final_related, verbatim=True)
+    with TenantContext.scope(fp_tenant_id, corpus_id=fp_corpus_id):
+        current = await citations_current(
+            final_citations + final_related,
+            verbatim=True,
+            tenant_id=fp_tenant_id,
+            corpus_id=fp_corpus_id,
+        )
         if not current and final_related:
             payload["related_clips"] = None
             payload["related_clips_heading"] = None
-            current = await citations_current(final_citations, verbatim=True)
+            current = await citations_current(
+                final_citations,
+                verbatim=True,
+                tenant_id=fp_tenant_id,
+                corpus_id=fp_corpus_id,
+            )
         if not current:
             payload = FirstPersonQueryResponse(
                 answer_text=_UNVERIFIED_ABSTAIN_TEXT,
@@ -566,7 +652,7 @@ async def query_first_person_teaching(
 _UNVERIFIED_ABSTAIN_TEXT = "No verified first-person discourse found for this question."
 
 
-async def _crisis_redirect_level(query: str, retrieval_query: str, container: Any) -> Optional[str]:
+async def _crisis_redirect_level(query: str, retrieval_query: str, container: Any) -> str | None:
     """The chat route's crisis checks, minus anything that can lower a level.
 
     Intake kernel, then assess_distress (seeker's words and English), then the
@@ -640,19 +726,19 @@ class FirstPersonIngestRequest(BaseModel):
     rights_cleared: bool = Field(
         ..., description="Explicit confirmation that this source is rights-cleared"
     )
-    collection: Optional[str] = Field(None, description="Target Qdrant collection")
+    collection: str | None = Field(None, description="Target Qdrant collection")
 
 
 class FirstPersonIngestStatusResponse(BaseModel):
     job_id: str
-    video_url: Optional[str] = None
+    video_url: str | None = None
     status: str
-    stage: Optional[str] = None
+    stage: str | None = None
     progress_pct: int = 0
     clips_indexed: int = 0
-    error_message: Optional[str] = None
-    created_at: Optional[str] = None
-    updated_at: Optional[str] = None
+    error_message: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 @router.post(

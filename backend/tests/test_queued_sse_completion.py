@@ -116,6 +116,7 @@ async def test_governed_queue_stream_checks_source_before_text(monkeypatch, resu
                 content_hash="test-sha",
                 speaker_verified=False,
                 teacher_id=None,
+                provenance={},
             )
         }
     )

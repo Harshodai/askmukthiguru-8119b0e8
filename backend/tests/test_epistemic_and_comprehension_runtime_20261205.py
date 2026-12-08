@@ -206,7 +206,7 @@ def test_orchestrator_stream_done_and_chat_engine_emit_epistemic_and_recovery(mo
     text = "Awareness ends division."
     cit = _clip_cit("ev-2", "vid33333333", text)
 
-    async def _resolve(ids, corpus_id=None):
+    async def _resolve(ids, corpus_id=None, **_scope):
         return {
             "ev-2": EvidenceCandidate(
                 evidence_id="ev-2",
@@ -445,7 +445,7 @@ def test_bridge_wires_comprehension_recovery_excludes_prior_and_preserves_verbat
         alt_text = "To observe anger without naming it is to watch a passing cloud in silence."
         alt_cit = _clip_cit("ev-alt-2", "vidalt00002", alt_text, concept="anger")
 
-        async def _resolve(ids, corpus_id=None):
+        async def _resolve(ids, corpus_id=None, **_scope):
             return {
                 "ev-alt-2": EvidenceCandidate(
                     evidence_id="ev-alt-2",

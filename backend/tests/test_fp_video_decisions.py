@@ -325,7 +325,7 @@ def test_pipeline_revalidates_admin_decision_on_every_serve(store):
             return not fvd.video_is_blocked(VID)
 
     pipe = object.__new__(FirstPersonPipeline)
-    pipe._get_context_store = lambda: Ctx()
+    pipe._get_context_store = lambda **_scope: Ctx()
     assert pipe._points_servable_cached(["pt1"], fp_context=True) is True
     assert pipe._points_servable_cached(["pt1"], fp_context=True) is True
     assert len(calls) == 2

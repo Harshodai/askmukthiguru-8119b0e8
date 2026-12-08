@@ -19,7 +19,9 @@ def main() -> None:
     ap.add_argument("--grace-hours", type=float, default=MIN_GRACE_S / 3600)
     ap.add_argument("--batch-size", type=int, default=100)
     ap.add_argument(
-        "--enable-deletion", action="store_true", help="lift the safety hold (needs --apply)"
+        "--enable-deletion",
+        action="store_true",
+        help="lift the safety hold for apply/recover (needs --apply)",
     )
     ap.add_argument(
         "--recover", action="store_true", help="resolve stale claims instead of collecting"
@@ -36,7 +38,9 @@ def main() -> None:
             settings.canonical_pdf_storage_dir,
             args.tenant,
             apply=args.apply,
+            recovery_enabled=args.enable_deletion,
             grace_s=args.grace_hours * 3600,
+            limit=args.batch_size,
         )
     else:
         results = collect_orphans(

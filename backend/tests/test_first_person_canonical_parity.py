@@ -314,7 +314,7 @@ def test_first_person_route_projects_current_related_clip_without_internal_field
     related["private_payload"] = "must not be exposed"
     active = {"ev-related-current": _candidate("ev-related-current", "vid-related-current", quote)}
     monkeypatch.setattr(
-        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_: active)
+        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_a, **_k: active)
     )
     screened = []
 
@@ -425,7 +425,7 @@ def test_first_person_route_withholds_clip_withdrawn_during_output_rail(
     clip = _clip_payload("ev-rail", "vid-rail", quote)
     active = {"ev-rail": _candidate("ev-rail", "vid-rail", quote)}
     monkeypatch.setattr(
-        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_: active)
+        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_a, **_k: active)
     )
 
     async def check_output(_text):
@@ -493,7 +493,7 @@ def test_first_person_route_rechecks_primary_and_related_after_output_rail(
         "ev-related": _candidate("ev-related", "vid-related", related_text),
     }
     monkeypatch.setattr(
-        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_: active)
+        chat_evidence, "resolve_active_candidates", AsyncMock(side_effect=lambda *_a, **_k: active)
     )
 
     async def check_output(_text):

@@ -8,5 +8,6 @@ trap cleanup EXIT INT TERM
 "${compose[@]}" up -d --wait memgraph
 "${compose[@]}" run --no-deps --rm -e TU_GRAPH_DISPOSABLE=1 tests \
   tests/integration/test_tu_graph_scope_disposable.py \
+  tests/integration/test_tu_builder_scope_disposable.py \
   tests/test_teaching_unit_graph_expansion.py \
   tests/test_antigravity_remediation_2026_11_24.py::TestMemgraphSyncDriverExpansion

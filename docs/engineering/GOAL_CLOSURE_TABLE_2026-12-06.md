@@ -280,8 +280,8 @@ Claude Code lanes on the uncommitted tree over `b7fe631ab`, reviewed by Claude O
 
 | Finding / row | Change | Evidence |
 |---|---|---|
-| Astra 3 (promotion) | Rollback without a packet only to the ledger's immediate predecessor with matching fingerprint and unmoved alias; otherwise the promotion packet is required | `tests/test_promotion_packet_gate.py`, `tests/test_qdrant_aliases.py` (35 passed); real Qdrant v1.20.0 `tests/integration/test_alias_rollback_disposable.py` (1 passed). Ledger is a local file |
-| Astra 6 (takedown) | Collections from aliases and registry; paged reads; readback per write; frozen legacy collections matched by default scope, foreign scope refused or skipped; unknown-scope citations withdrawn; success only with a persisted receipt | 19 unit passed; disposable Qdrant+Redis+Postgres runner passed (530 citation rows, 1,061 and 300 scope-less points). Receipt is a local JSONL file |
+| Astra 3 (promotion) | Rollback without a packet only to the ledger's immediate predecessor with matching fingerprint and unmoved alias; otherwise the promotion packet is required | `tests/test_promotion_packet_gate.py`, `tests/test_qdrant_aliases.py` (35 passed); real Qdrant v1.20.0 `tests/integration/test_alias_rollback_disposable.py` (1 passed). Ledger moved to a table in section L |
+| Astra 6 (takedown) | Collections from aliases and registry; paged reads; readback per write; frozen legacy collections matched by default scope, foreign scope refused or skipped; unknown-scope citations withdrawn; success only with a persisted receipt | 19 unit passed; disposable Qdrant+Redis+Postgres runner passed (530 citation rows, 1,061 and 300 scope-less points). Receipt moved to a table in section L |
 | Astra 7 (enqueue/supersede) | New unapplied migration `20261207180000`: locked, idempotent `enqueue_evidence_delivery_successor`; refuses withdrawn or unlicensed releases; link table SELECT/INSERT only | Disposable Postgres+PostgREST+Memgraph replay 6 of 6 (four concurrent callers give one successor; two claimers never share a lease) |
 | 26.4.5 | Rejection ledger in video, audio, re-ingest and pipeline artifact gates; write failure raises | `tests/test_gate_rejection_ledger.py` (mocked) |
 | 26.4.7 | `duration_ms` from the source recording or null, never clip length (both corpus-gap scripts) | `tests/test_ingest_corpus_gaps_v13_payload.py` |
@@ -289,8 +289,22 @@ Claude Code lanes on the uncommitted tree over `b7fe631ab`, reviewed by Claude O
 | Bulk dispatch | `watch?v=X&list=Y` is one video; only `/playlist?list=` fans out | `tests/test_ingest_dispatch_lane_8a.py`, `tests/test_bulk_ingest_stale_checkpoint.py` |
 | 26.3.6 | `/api/teachings` items carry `directness: related_not_direct`, `is_direct_answer: false` | `tests/test_teachings_epistemic_and_retrieval_span_20261207.py` |
 | X1 / X2 | Follow-ups erased on project, org (new unapplied migration `20261207182000`) and account deletion, not on memory erasure; learning-path progress already erased | Real-Postgres drill passed; Deno handler 13 passed |
-| 26.2.3 / 26.1.9 | Every graph walk checks tenant, corpus, rights and review on every node and edge; teaching-unit and OKF offsets match canonical spans | Disposable Memgraph 41 passed. Gap: the builder stamps no tenant/corpus on nodes, so scoped expansion of builder output returns nothing (owner design decision) |
+| 26.2.3 / 26.1.9 | Every graph walk checks tenant, corpus, rights and review on every node and edge; teaching-unit and OKF offsets match canonical spans | Disposable Memgraph 41 passed. Builder scope gap closed in section L |
 | OPEN-ENG-04 | Row text corrected: HTML isolation exists and is tested | Row above |
+
+## L. Remaining Astra findings and owner decisions (2026-12-08; no status promoted)
+
+Owner said on 2026-12-08: apply `20261207180000` and `20261207182000` to production, finish the other writer's findings 1, 2, 4 and 5, make TU topic and concept nodes per tenant, and move the alias ledger and takedown receipt into one table. Reviewed by Claude Opus (not Astra or Sol).
+
+| Finding / decision | Change | Evidence |
+|---|---|---|
+| Prod migrations | `20261207180000` (successor enqueue) and `20261207182000` (follow-up org cascade) applied to Supabase `ozmjeuqbholoxypfxixb` via MCP | Post-apply read: FK `ON DELETE CASCADE`; function and link table grants `service_role` only |
+| Astra 1, 2, 4 | Scope to final delivery, cache bypass with the canonical adapter on, breathing recheck after the output rail (other writer's code, finished and tested here) | 16 Codex-area test files: 406 passed, 2 skipped (8 failing fakes updated to the new scope arguments; no code defect found) |
+| Astra 5 (PDF fence) | The in-place edit of applied migration `20261207120000` was reverted; the change is the new forward migration `20261208070000_pdf_orphan_fence_v4.sql` (permanent watermarks, SECURITY DEFINER RPCs, no direct DML for `service_role`). Not applied to production | Disposable Postgres+PostgREST: 6 passed plus the SQL role probe, on HEAD `120000` followed by v4 |
+| Decision 1 (TU scope) | Builder requires `--tenant-id` and `--corpus-id`; every TU node and edge carries tenant, corpus and rights; topic, concept, guru, video and unit identity is per (tenant, corpus); a payload naming another scope is rejected | `tests/test_teaching_unit_graph_builder.py` 28 passed; disposable Memgraph 33 passed, including the real builder run for two tenants sharing a topic name |
+| Graph bugs found by the drill | `rag/nodes/tools.py` read child properties from a Bolt relationship stub (always empty); `rag/retrieval/federated_engine.py` passed `query=` into `Session.run` (always empty) | Same Memgraph run |
+| Review fixes (Opus BLOCK then fixed) | Stream, queued-job, orchestrator, engine and graph-stage final evidence checks now carry the user's corpus claim (the re-entered scope had reset to the default corpus); the resolver call passes scope directly instead of probing test-mock signatures; alias swap reads the ledger before moving the alias; one-off `import_legacy_ledger_file` copies the old file ledger; TU tenant lowercased | `tests/test_fp_scope_and_breath_race_20261207.py` 6 passed; resolver-related files 329 passed; drills rerun (8 and 33 passed) |
+| Decision 2 (durable ledger) | New table `governance_audit_ledger` (migration `20261208080000`, append-only, `service_role` SELECT/INSERT); alias ledger and takedown receipt write there by default with readback; a local file only when a path is passed. Not applied to production | Unit 55 passed; disposable Postgres+PostgREST 2 passed (append, readback, UPDATE/DELETE denied, a fresh manager sees the predecessor) |
 
 ## Counts
 

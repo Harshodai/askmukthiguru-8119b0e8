@@ -4,6 +4,7 @@ Unit tests for QdrantAliasManager.
 
 import hashlib
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,11 +24,55 @@ def _fake_fp(name: str) -> dict:
     }
 
 
+class _FakeLedgerTable:
+    """In-memory stand-in for the PostgREST chain on public.governance_audit_ledger."""
+
+    def __init__(self, store, op=None, row=None):
+        self.store, self.op, self.row, self.filters, self.rng = store, op, row, [], None
+
+    def insert(self, row):
+        return _FakeLedgerTable(self.store, "insert", row)
+
+    def select(self, _cols):
+        return _FakeLedgerTable(self.store, "select")
+
+    def eq(self, key, value):
+        self.filters.append((key, value))
+        return self
+
+    def order(self, _key):
+        return self
+
+    def range(self, start, end):
+        self.rng = (start, end)
+        return self
+
+    def execute(self):
+        if self.op == "insert":
+            row = {"id": len(self.store) + 1, **json.loads(json.dumps(self.row))}
+            self.store.append(row)
+            return SimpleNamespace(data=[row])
+        rows = [r for r in self.store if all(r.get(k) == v for k, v in self.filters)]
+        if self.rng:
+            rows = rows[self.rng[0] : self.rng[1] + 1]
+        return SimpleNamespace(data=rows)
+
+
+class _FakeLedgerClient:
+    def __init__(self):
+        self.store: list[dict] = []
+
+    def table(self, name):
+        assert name == "governance_audit_ledger"
+        return _FakeLedgerTable(self.store)
+
+
 @pytest.fixture(autouse=True)
-def _isolate_ledger(tmp_path, monkeypatch):
-    """Redirect the default ledger path to a temp file so tests cannot write
-    to or influence the operator's real ledger at _DEFAULT_LEDGER_PATH."""
-    monkeypatch.setattr(_qdrant_aliases_mod, "_DEFAULT_LEDGER_PATH", tmp_path / "test_ledger.json")
+def ledger_db(monkeypatch):
+    """Default ledger is the durable Supabase table (decision 2026-12-08); tests use a fake."""
+    fake = _FakeLedgerClient()
+    monkeypatch.setattr(_qdrant_aliases_mod.governance_ledger, "default_client", lambda: fake)
+    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -432,3 +477,58 @@ def test_cleanup_old_collections_protects_active_target(mock_qdrant_client):
     )
     assert deleted_live == deleted
     assert mock_qdrant_client.delete_collection.call_count == 3
+
+
+def test_swap_and_rollback_survive_in_durable_ledger(mock_qdrant_client, ledger_db):
+    """A fresh manager (as after a Railway redeploy wipes disk) still sees the bound predecessor."""
+    mock_qdrant_client.get_aliases.return_value = models.CollectionsAliasesResponse(
+        aliases=[models.AliasDescription(alias_name="fp", collection_name="fp_v1")]
+    )
+
+    def moved(**_kw):
+        mock_qdrant_client.get_aliases.return_value = models.CollectionsAliasesResponse(
+            aliases=[models.AliasDescription(alias_name="fp", collection_name="fp_v2")]
+        )
+        return True
+
+    mock_qdrant_client.update_collection_aliases.side_effect = moved
+    mgr = QdrantAliasManager(client=mock_qdrant_client)
+    mgr._swap_alias_unchecked("fp", "fp_v2")
+    assert [r["subject"] for r in ledger_db.store] == ["fp"]
+    assert ledger_db.store[0]["payload"]["from"] == "fp_v1"
+    assert ledger_db.store[0]["payload"]["to"] == "fp_v2"
+    fresh = QdrantAliasManager(client=mock_qdrant_client)
+    assert fresh._last_ledger_entry("fp")["from"] == "fp_v1"
+
+
+def test_swap_refused_before_alias_moves_when_ledger_unreachable(mock_qdrant_client, monkeypatch):
+    def unavailable():
+        raise _qdrant_aliases_mod.governance_ledger.GovernanceLedgerUnavailable("down")
+
+    monkeypatch.setattr(_qdrant_aliases_mod.governance_ledger, "default_client", unavailable)
+    mgr = QdrantAliasManager(client=mock_qdrant_client)
+    with pytest.raises(_qdrant_aliases_mod.governance_ledger.GovernanceLedgerUnavailable):
+        mgr._swap_alias_unchecked("fp", "fp_v2")
+    mock_qdrant_client.update_collection_aliases.assert_not_called()
+
+
+def test_rollback_refused_when_ledger_unreachable(mock_qdrant_client, monkeypatch):
+    def unavailable():
+        raise _qdrant_aliases_mod.governance_ledger.GovernanceLedgerUnavailable("down")
+
+    monkeypatch.setattr(_qdrant_aliases_mod.governance_ledger, "default_client", unavailable)
+    mgr = QdrantAliasManager(client=mock_qdrant_client)
+    with pytest.raises(_qdrant_aliases_mod.governance_ledger.GovernanceLedgerUnavailable):
+        mgr.rollback_alias("fp")
+    mock_qdrant_client.update_collection_aliases.assert_not_called()
+
+
+def test_legacy_ledger_file_import_is_idempotent(mock_qdrant_client, ledger_db, tmp_path):
+    legacy = tmp_path / "old.json"
+    legacy.write_text(
+        json.dumps([{"alias": "fp", "from": "fp_v0", "to": "fp_v1", "at": "2026-11-01T00:00:00"}])
+    )
+    mgr = QdrantAliasManager(client=mock_qdrant_client)
+    assert mgr.import_legacy_ledger_file(str(legacy)) == 1
+    assert mgr.import_legacy_ledger_file(str(legacy)) == 0
+    assert mgr._last_ledger_entry("fp")["from"] == "fp_v0"

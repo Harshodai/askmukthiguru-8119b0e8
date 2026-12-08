@@ -613,6 +613,9 @@ class GraphStage(Stage):
                 raise TimeoutError(
                     "Pipeline admission deadline expired before GraphStage execution"
                 )
+            from app.pipeline.stages.cache_stage import _cache_scope_from_ctx
+
+            _scope = _cache_scope_from_ctx(ctx)
             bypass_reuse = (
                 ctx.incognito is True
                 or ctx.cache_bypass is True
@@ -635,6 +638,9 @@ class GraphStage(Stage):
                         personalize_fp,
                     ),
                     run,
+                    # Same trusted scope the cache stage checks with (Astra finding 1).
+                    tenant_id=_scope[0],
+                    corpus_id=_scope[1],
                 )
             )
             result = await asyncio.wait_for(work, timeout=remaining_timeout)

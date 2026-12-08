@@ -85,11 +85,11 @@ class FederatedRetrievalEngine:
         )
         try:
             with self.memgraph_driver.session() as session:
+                # Parameters as a dict: Session.run's own first argument is named ``query``, so a
+                # ``query=`` keyword raised "multiple values" and the lane always came back empty.
                 result = session.run(
                     cypher_query,
-                    query=query,
-                    tenant_id=eff_tenant,
-                    corpus_id=eff_corpus,
+                    {"query": query, "tenant_id": eff_tenant, "corpus_id": eff_corpus},
                 )
                 return [dict(record) for record in result]
         except Exception as e:
