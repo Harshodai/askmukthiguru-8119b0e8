@@ -88,6 +88,15 @@ def ensure_cookies_file(force_refresh: bool = False) -> Optional[str]:
     if not force_refresh and os.path.exists(COOKIES_PATH) and os.path.getsize(COOKIES_PATH) > 1000:
         return COOKIES_PATH
 
+    # Reusing an existing file makes no network call (Opus review P3); only extraction
+    # is refused. Browser-cookie extraction runs host yt-dlp with no egress gateway, so it is
+    # a dev-host-only path: refuse in hosted or isolated-worker roles.
+    if settings.is_production or (settings.egress_role or "").strip():
+        raise RuntimeError(
+            "Cookie extraction refused: --cookies-from-browser is dev-host only "
+            "(hosted or egress-isolated roles must not run host yt-dlp)"
+        )
+
     logger.info(f"Generating/Refreshing cookies.txt (force_refresh={force_refresh})...")
 
     # First unlock the keychain so yt-dlp can access Chrome safe storage

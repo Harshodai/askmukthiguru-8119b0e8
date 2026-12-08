@@ -37,8 +37,13 @@ RETRYABLE_INGEST_ERRORS = (
 def _youtube_ingestion_refusal(job_id: str | None) -> dict[str, Any] | None:
     from ingest.youtube_loader import _require_youtube_egress
     from ingestion.web_ingest_pipeline import WebFetchEgressUnavailable
+    from services import egress_attestation
 
     try:
+        # Why: this is where every untrusted ingest task starts. The attestation is TTL-cached
+        # (60s), so a worker whose network changed after dispatch would still pass; drop the cache
+        # so the task re-probes gateway health and the direct-egress canaries now (fail closed).
+        egress_attestation.clear_cache()
         _require_youtube_egress()
     except WebFetchEgressUnavailable:
         if job_id:

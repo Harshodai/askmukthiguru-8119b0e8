@@ -452,7 +452,12 @@ class SearXNGProvider(SearchProvider):
         # see nothing but zero-result "successes".
         async with aiohttp.ClientSession() as session:
             async with session.get(
-                url, params=params, timeout=aiohttp.ClientTimeout(total=10)
+                url,
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=10),
+                # aiohttp follows redirects by default and has no SSRF transport;
+                # a redirect must never carry this request to another host.
+                allow_redirects=False,
             ) as resp:
                 resp.raise_for_status()
                 data = await resp.json()

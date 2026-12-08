@@ -241,6 +241,15 @@ class OCRService:
                         tmp_path = tmp.name
                         tmp.write(gw_resp.content)
                 else:
+                    # Hosted (IS_PRODUCTION, the secure default) must never fall back to
+                    # direct egress when EGRESS_ROLE/EGRESS_GATEWAY_URL are missing; the
+                    # SSRF transport alone is not an attested boundary. Dev keeps the
+                    # direct path.
+                    if settings.is_production:
+                        raise ValueError(
+                            "OCR image fetch refused: hosted environment requires "
+                            "EGRESS_ROLE/EGRESS_GATEWAY_URL; direct egress is not allowed"
+                        )
                     async with httpx.AsyncClient(
                         transport=SSRFBlockingTransport(), timeout=30.0
                     ) as client:

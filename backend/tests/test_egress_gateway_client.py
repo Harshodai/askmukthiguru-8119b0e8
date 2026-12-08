@@ -367,13 +367,14 @@ def test_global_concurrency_limit_and_healthz_exempt(monkeypatch):
             r, w = await asyncio.open_connection("127.0.0.1", port)
             w.write(raw)
             await w.drain()
-            data = await r.read()
+            # Why bounded: a gateway regression must fail this test fast, not hang CI.
+            data = await asyncio.wait_for(r.read(), 10)
             w.close()
             head, _, body = data.partition(b"\r\n\r\n")
             status = int(head.split(b" ", 2)[1])
             return status, body
 
-        async with srv:
+        try:
             body_bytes = json.dumps({"url": "https://up.test/"}).encode()
             fetch_req = (
                 b"POST /v1/fetch HTTP/1.1\r\nHost: localhost\r\n"
@@ -381,7 +382,7 @@ def test_global_concurrency_limit_and_healthz_exempt(monkeypatch):
                 + body_bytes
             )
             in_flight = asyncio.create_task(raw_req(fetch_req))
-            await entered.wait()
+            await asyncio.wait_for(entered.wait(), 10)
 
             # Saturated: second fetch and CONNECT both receive deterministic 503 immediately.
             st2, b2 = await raw_req(fetch_req)
@@ -407,6 +408,11 @@ def test_global_concurrency_limit_and_healthz_exempt(monkeypatch):
             # Slot released: next request succeeds.
             st3, _ = await raw_req(fetch_req)
             assert st3 == 200
+        finally:
+            # Why: on Python 3.12 ``async with srv`` waits for every client connection to close
+            # (Server.wait_closed); close explicitly and bound the wait instead of hanging on exit.
+            srv.close()
+            await asyncio.wait_for(srv.wait_closed(), 10)
 
     asyncio.run(_run())
 

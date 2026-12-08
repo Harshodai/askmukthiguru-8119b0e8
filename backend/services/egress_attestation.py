@@ -10,6 +10,9 @@ runtime attestation:
        - TCP connect to ``1.1.1.1:443``
        - UDP/DNS query to ``8.8.8.8:53``
        - TCP connect to metadata endpoints ``169.254.169.254:80`` and ``[fd00:ec2::254]:80``
+       - TCP connect to ``1.1.1.1:8443`` and ``9.9.9.9:443`` (partial public routes)
+     Probes run in parallel: worst case ``timeout_s + 1`` seconds (3s default), after the
+     gateway ``/healthz`` check (up to ``timeout_s``), so a full check is at most ~5s.
 
 Positive attestations are cached for ``EGRESS_ATTESTATION_TTL_S`` (default 60s) keyed
 on ``(role, gateway_url)``. Failures are never cached and always re-probed.
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import socket
 import threading
 import time
@@ -29,6 +33,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from services import egress_policy
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PROBE_TIMEOUT_S = 2.0
 DEFAULT_ATTESTATION_TTL_S = 60.0
@@ -121,15 +127,45 @@ def _probe_udp_dns_unreachable(host: str, port: int, timeout_s: float) -> bool:
 
 
 def probe_direct_egress_blocked(timeout_s: float = DEFAULT_PROBE_TIMEOUT_S) -> tuple[bool, str]:
-    """Verify direct TCP, UDP/DNS, and cloud-metadata paths are unreachable."""
-    if not _probe_tcp_unreachable("1.1.1.1", 443, timeout_s):
-        return False, "direct_tcp_allowed"
-    if not _probe_udp_dns_unreachable("8.8.8.8", 53, timeout_s):
-        return False, "direct_udp_dns_allowed"
-    if not _probe_tcp_unreachable("169.254.169.254", 80, timeout_s):
-        return False, "metadata_ipv4_reachable"
-    if not _probe_tcp_unreachable("fd00:ec2::254", 80, timeout_s, ipv6=True):
-        return False, "metadata_ipv6_reachable"
+    """Verify direct TCP, UDP/DNS and metadata paths are unreachable.
+
+    All canaries run in parallel so the whole probe is bounded by ``timeout_s`` plus a 1s grace
+    (worst case ``timeout_s + 1`` = 3s at the default), not ``n * timeout_s``. A probe that has not
+    finished by then (e.g. a hung ``getaddrinfo``) fails closed.
+    """
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    checks: list[tuple[str, Any]] = [
+        ("direct_tcp_allowed", lambda: _probe_tcp_unreachable("1.1.1.1", 443, timeout_s)),
+        # High port on a public IP and a second public IP catch a partial allow-list route.
+        ("direct_tcp_highport_allowed", lambda: _probe_tcp_unreachable("1.1.1.1", 8443, timeout_s)),
+        ("direct_tcp_second_ip_allowed", lambda: _probe_tcp_unreachable("9.9.9.9", 443, timeout_s)),
+        ("direct_udp_dns_allowed", lambda: _probe_udp_dns_unreachable("8.8.8.8", 53, timeout_s)),
+        (
+            "metadata_ipv4_reachable",
+            lambda: _probe_tcp_unreachable("169.254.169.254", 80, timeout_s),
+        ),
+        (
+            "metadata_ipv6_reachable",
+            lambda: _probe_tcp_unreachable("fd00:ec2::254", 80, timeout_s, ipv6=True),
+        ),
+    ]
+    # No internal-service canaries (Opus review P1, 2026-12-08): the isolated ingest worker
+    # legitimately reaches Redis, Qdrant, Memgraph and Supabase (docker-compose `core` network)
+    # to write what it ingests, so probing them would refuse every task. Isolation from the
+    # internet, not from its own stores, is what this gate attests.
+
+    pool = ThreadPoolExecutor(max_workers=len(checks))
+    try:
+        futures = [(reason, pool.submit(fn)) for reason, fn in checks]
+        wait([f for _, f in futures], timeout=timeout_s + 1.0)
+        for reason, fut in futures:
+            if not fut.done():
+                return False, f"{reason}:probe_hung"
+            if fut.exception() is not None or not fut.result():
+                return False, reason
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return True, "isolated"
 
 
@@ -225,6 +261,8 @@ def check(*, force: bool = False, timeout_s: float = DEFAULT_PROBE_TIMEOUT_S) ->
 
     net_ok, net_reason = probe_direct_egress_blocked(timeout_s=timeout_s)
     if not net_ok:
+        # Why: a worker whose network just changed must not stay attested for the rest of the TTL.
+        clear_cache()
         return AttestationResult(
             ok=False,
             role=role,
