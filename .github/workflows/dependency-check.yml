@@ -138,7 +138,7 @@ jobs:
       # risk permanently with a policy note.
       # NOT ignored (fix exists but is not taken; see lessons.md
       # L-DEPS-SECURITY-1): none as of 2026-10-15. The former entries were
-      # resolved, not suppressed: litellm 1.91.5, pytest 9.1.1,
+      # resolved, not suppressed: litellm 1.100.4, pytest 9.1.1,
       # sentence-transformers 6.1.0 and transformers 5.19.0 landed in the
       # 2026-10-13/14 bumps (a1701916, 5bb3ac21, aa7546b8); python-dotenv is
       # ignored via PYSEC-2026-2270 above. Last backend pip-audit runs on this
