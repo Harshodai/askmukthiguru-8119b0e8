@@ -29,20 +29,49 @@ from domain.first_person_context import (
     make_source_span_id,
 )
 from ingest.verbatim.asr_cleaner import asr_cleaner_flags
-from ingest.verbatim.boundaries import boundary_defects
+from ingest.verbatim.boundaries import TERMINAL, boundary_defects, terminal_tokens
 from services.guru_registry import shared_attribution
 from services.qdrant.indexer import resolve_source_rights_status
 from services.text_quality_filter import find_artifact
 
 CORPUS_VERSION = "fp-context-resegment-v2"
-CHUNKER_VERSION = "boundary_v1:sentence_closing_18-25s"
+# X40: ``chunker_version`` names the algorithm that built a point. Points already
+# stamped ``boundary_v1:sentence_closing_18-25s`` remain valid historical values --
+# never rewritten, never treated as invalid. Only new windows carry this string.
+CHUNKER_VERSION = "boundary_v1:sentence_closing_12-40s"
 SHARED_GURU_ID = shared_attribution()[0] or "shared"
 SHARED_SPEAKER_ID = "shared_unverified"
-MIN_WINDOW_MS = 18_000
-MAX_WINDOW_MS = 25_000
+# Measured on live first_person_v13_shadow (2026-12-09): 131 wpm, median 52 words
+# per span, MS MARCO passage average 56 words. An 18-25 s band rejects every
+# 12-17 s clean window; a 12 s floor recovers 28 of 66 all-windows-rejected videos
+# while the 40 s ceiling stays well inside a parent's 60 s budget.
+MIN_WINDOW_MS = 12_000
+MAX_WINDOW_MS = 40_000
 MAX_PARENT_DURATION_MS = 60_000
 MAX_PARENT_SPANS = 4
 MAX_PARENT_GAP_MS = 30_000
+# The ASR sentence splitter emits "…" as a terminal; the boundaries vocabulary is
+# ASCII + Indic danda, so it is carried here rather than silently rejecting a
+# window the splitter just closed.
+EXTRA_TERMINAL_TOKENS = ("…",)
+# Head defects a shrink-only repair may clear by dropping leading sentences.
+SHRINKABLE_HEAD_DEFECTS = frozenset(
+    {"head_lowercase", "head_fragment", "head_orphan_punctuation", "head_headless_predicate"}
+)
+# Payload marker for a span whose head was repaired by dropping leading sentences.
+WINDOW_SHRINK_TAG = "window_shrink_applied"
+WINDOW_SHRINK_DROPPED_TAG = "window_shrink_dropped_sentences"
+
+
+@dataclass(frozen=True)
+class WindowSentence:
+    """One ASR segment inside a window; the unit a head shrink may drop."""
+
+    start_ms: int
+    end_ms: int
+    text: str
+    word_start: int
+    word_end: int
 
 
 @dataclass(frozen=True)
@@ -52,10 +81,19 @@ class Window:
     text: str
     word_start: int
     word_end: int
+    sentences: tuple[WindowSentence, ...] = ()
+    shrink_applied: bool = False
+    shrink_dropped_sentences: int = 0
 
 
-def _ends_sentence(text: str) -> bool:
-    return text.rstrip().endswith((".", "?", "!", "…"))
+def _terminals(language: str) -> tuple[str, ...]:
+    """Terminal punctuation for a declared language, plus the ASR ellipsis."""
+    return terminal_tokens(language) + EXTRA_TERMINAL_TOKENS
+
+
+def _ends_sentence(text: str, terminals: tuple[str, ...] = TERMINAL) -> bool:
+    stripped = text.rstrip().rstrip("\"'”’)]")
+    return bool(stripped) and stripped.endswith(terminals)
 
 
 def build_sentence_closing_windows(
@@ -63,13 +101,16 @@ def build_sentence_closing_windows(
     *,
     min_window_ms: int = MIN_WINDOW_MS,
     max_window_ms: int = MAX_WINDOW_MS,
+    language: str = "en",
 ) -> list[Window]:
     """Merge timestamped ASR segments, closing at sentence boundaries when possible.
 
     Interval overlap is preserved, and absent word indexes are assigned from the
     deterministic flattened segment order. Incomplete tail windows are returned
-    for rejection/ledgering, never silently rounded up to a sentence.
+    for rejection/ledgering, never silently rounded up to a sentence. A declared
+    non-English ``language`` also accepts the Indic danda pair as a terminator.
     """
+    terminals = _terminals(language)
     normalized: list[dict[str, Any]] = []
     next_word = 0
     for segment in segments:
@@ -104,7 +145,11 @@ def build_sentence_closing_windows(
         current_start = current[0]["start_ms"]
         if proposed_end - current_start > max_window_ms:
             boundary = next(
-                (i for i in range(len(current) - 1, -1, -1) if _ends_sentence(current[i]["text"])),
+                (
+                    i
+                    for i in range(len(current) - 1, -1, -1)
+                    if _ends_sentence(current[i]["text"], terminals)
+                ),
                 None,
             )
             cut = boundary if boundary is not None else len(current) - 1
@@ -116,7 +161,9 @@ def build_sentence_closing_windows(
                 current.append(item)
             continue
         current.append(item)
-        if item["end_ms"] - current_start >= min_window_ms and _ends_sentence(item["text"]):
+        if item["end_ms"] - current_start >= min_window_ms and _ends_sentence(
+            item["text"], terminals
+        ):
             windows.append(_make_window(current))
             current = []
     if current:
@@ -125,13 +172,73 @@ def build_sentence_closing_windows(
 
 
 def _make_window(items: list[dict[str, Any]]) -> Window:
-    return Window(
-        start_ms=int(items[0]["start_ms"]),
-        end_ms=max(int(item["end_ms"]) for item in items),
-        text=" ".join(str(item["text"]).strip() for item in items).strip(),
-        word_start=min(int(item["word_start"]) for item in items),
-        word_end=max(int(item["word_end"]) for item in items),
+    sentences = tuple(
+        WindowSentence(
+            start_ms=int(item["start_ms"]),
+            end_ms=int(item["end_ms"]),
+            text=str(item["text"]).strip(),
+            word_start=int(item["word_start"]),
+            word_end=int(item["word_end"]),
+        )
+        for item in items
     )
+    return _window_from_sentences(sentences)
+
+
+def _window_from_sentences(
+    sentences: Iterable[WindowSentence], *, shrink_dropped_sentences: int = 0
+) -> Window:
+    parts = list(sentences)
+    if not parts:
+        raise ValueError("a window needs at least one sentence")
+    return Window(
+        start_ms=min(part.start_ms for part in parts),
+        end_ms=max(part.end_ms for part in parts),
+        text=" ".join(part.text for part in parts if part.text).strip(),
+        word_start=min(part.word_start for part in parts),
+        word_end=max(part.word_end for part in parts),
+        sentences=tuple(parts),
+        shrink_applied=shrink_dropped_sentences > 0,
+        shrink_dropped_sentences=shrink_dropped_sentences,
+    )
+
+
+def _shrinkable_head_defects(text: str) -> list[str]:
+    return [
+        defect for defect in boundary_defects(text.split()) if defect in SHRINKABLE_HEAD_DEFECTS
+    ]
+
+
+def shrink_window_head(
+    window: Window,
+    *,
+    min_window_ms: int = MIN_WINDOW_MS,
+    language: str = "en",
+) -> Window | None:
+    """Drop leading sentences until the head defects clear; None if it cannot be saved.
+
+    Shrink-only by construction: sentences are removed from the head, the tail and
+    every surviving word come from the build, so a repair can never extend the span
+    or cross into another window's words. ``None`` means the remaining span fell
+    under ``min_window_ms``, stopped ending on its terminator, or never cleared.
+    """
+    sentences = list(window.sentences)
+    if len(sentences) < 2:
+        return None
+    terminals = _terminals(language)
+    dropped = 0
+    while _shrinkable_head_defects(" ".join(part.text for part in sentences)):
+        if len(sentences) < 2:
+            return None
+        sentences.pop(0)
+        dropped += 1
+    if not dropped:
+        return None
+    if sentences[-1].end_ms - sentences[0].start_ms < min_window_ms:
+        return None
+    if not _ends_sentence(sentences[-1].text, terminals):
+        return None
+    return _window_from_sentences(sentences, shrink_dropped_sentences=dropped)
 
 
 def _group_windows(windows: list[Window]) -> list[list[Window]]:
@@ -213,10 +320,49 @@ def _persist_rejection(
             "matched_span": matched_span[:500],
             "point_id": point_id,
         }
-        client.table("corpus_gate_rejections").insert([row]).execute()
-        return True
+        for attempt in range(2):
+            try:
+                client.table("corpus_gate_rejections").insert([row]).execute()
+                return True
+            except Exception:
+                if attempt == 0:
+                    import time
+
+                    time.sleep(0.5)
+                    continue
+                return False
     except Exception:
         return False
+
+
+def _persist_rejection_or_raise(
+    persistor: Callable[..., bool],
+    *,
+    video_id: str,
+    canonical_url: str,
+    index: int,
+    reason: str,
+    matched_span: str,
+    coordinates: str,
+) -> None:
+    """Persist one rejection; a source that cannot record its refusal is not written.
+
+    X40: rejections must reach ``public.corpus_gate_rejections``. A persistor that
+    returns False (no client, failed insert) aborts the batch rather than reporting
+    an unpersisted refusal as clean.
+    """
+    if not persistor(
+        source_url=canonical_url,
+        reason=reason,
+        chunk_index=index,
+        matched_span=matched_span,
+        source_coordinates=coordinates,
+        point_id="",
+    ):
+        raise RuntimeError(
+            f"rejected source window {video_id}#{index} could not be persisted; "
+            "refusing Qdrant write"
+        )
 
 
 def build_context_records(
@@ -229,20 +375,63 @@ def build_context_records(
     asr_engine: str | None = None,
     asr_model_version: str | None = None,
     source_artifact_sha256: str | None = None,
+    language: str = "en",
+    speech_ratio: float | None = None,
     rights_resolver: Callable[..., str] = resolve_source_rights_status,
     rejection_persistor: Callable[..., bool] = _persist_rejection,
 ) -> tuple[list[ParentUnit], list[SourceSpan], int]:
-    """Build bounded parent groups and ordered, unverified child spans for a video."""
+    """Build bounded parent groups and ordered, unverified child spans for a video.
+
+    ``language`` widens sentence termination to the Indic danda pair for a declared
+    non-English transcript (an English-only vocabulary rejects 100% of Hindi and
+    Telugu windows as ``window_missing_sentence_terminator``). ``speech_ratio`` is
+    the measured pre-ASR speech fraction, recorded verbatim in the rejection reason
+    when the transcript carries no segments at all.
+    """
     if ingest_namespace is not None and not ingest_namespace.strip():
         raise ValueError("ingest_namespace must be non-empty when supplied")
     raw = [dict(segment) for segment in segments]
-    windows = build_sentence_closing_windows(raw)
     canonical_url = f"https://www.youtube.com/watch?v={video_id}"
     if source_url and source_url != canonical_url:
         canonical_url = f"https://www.youtube.com/watch?v={video_id}"
     rights = rights_resolver(source_url=canonical_url, video_id=video_id)
     if rights != "licensed":
         raise ValueError(f"source is not licensed in curated register: {video_id} ({rights})")
+
+    if not raw:
+        _persist_rejection_or_raise(
+            rejection_persistor,
+            video_id=video_id,
+            canonical_url=canonical_url,
+            index=0,
+            reason=f"no_speech_detected:{float(speech_ratio or 0.0):.4f}",
+            matched_span="",
+            coordinates="total_audio_ms=0",
+        )
+        raise ValueError(f"no_speech_detected:{float(speech_ratio or 0.0):.4f} for {video_id}")
+
+    total_ms = max(
+        int(round(float(seg.get("end_ms", float(seg.get("end", 0)) * 1000)))) for seg in raw
+    ) - min(
+        int(round(float(seg.get("start_ms", float(seg.get("start", 0)) * 1000)))) for seg in raw
+    )
+    if total_ms < MIN_WINDOW_MS:
+        # Distinct from a per-window defect: no window can ever be long enough.
+        _persist_rejection_or_raise(
+            rejection_persistor,
+            video_id=video_id,
+            canonical_url=canonical_url,
+            index=0,
+            reason=f"video_shorter_than_min_window:{total_ms}",
+            matched_span=" ".join(str(seg.get("text") or "").strip() for seg in raw).strip(),
+            coordinates=f"total_audio_ms={total_ms};min_window_ms={MIN_WINDOW_MS}",
+        )
+        raise ValueError(f"video_shorter_than_min_window:{total_ms} for {video_id}")
+
+    terminals = _terminals(language)
+    windows = build_sentence_closing_windows(
+        raw, min_window_ms=MIN_WINDOW_MS, max_window_ms=MAX_WINDOW_MS, language=language
+    )
     if not windows:
         raise ValueError(f"no usable sentence-closing windows for {video_id}")
 
@@ -250,12 +439,18 @@ def build_context_records(
     accepted: list[Window] = []
     rejected_count = 0
     for index, window in enumerate(windows):
+        original = window
         defects = boundary_defects(window.text.split())
+        if defects and any(defect in SHRINKABLE_HEAD_DEFECTS for defect in defects):
+            repaired = shrink_window_head(window, min_window_ms=MIN_WINDOW_MS, language=language)
+            if repaired is not None:
+                window = repaired
+                defects = boundary_defects(window.text.split())
         reasons: list[str] = []
         duration_ms = window.end_ms - window.start_ms
         if duration_ms < MIN_WINDOW_MS or duration_ms > MAX_WINDOW_MS:
             reasons.append(f"window_duration_out_of_range:{duration_ms}ms")
-        if not _ends_sentence(window.text):
+        if not _ends_sentence(window.text, terminals):
             reasons.append("window_missing_sentence_terminator")
         if defects:
             reasons.append("boundary_defects:" + ",".join(defects))
@@ -266,21 +461,20 @@ def build_context_records(
         if flags:
             reasons.append("asr_cleaner_flags:" + ",".join(flags))
         if reasons:
-            reason = ";".join(reasons)
-            if not rejection_persistor(
-                source_url=canonical_url,
-                reason=reason,
-                chunk_index=index,
-                matched_span=window.text,
-                source_coordinates=(
-                    f"start_ms={window.start_ms};end_ms={window.end_ms};"
-                    f"word_start={window.word_start};word_end={window.word_end}"
+            # A window that could not be shrunk into shape is rejected on its own
+            # original defects -- the repair attempt is never reported as a reason.
+            _persist_rejection_or_raise(
+                rejection_persistor,
+                video_id=video_id,
+                canonical_url=canonical_url,
+                index=index,
+                reason=";".join(reasons),
+                matched_span=original.text,
+                coordinates=(
+                    f"start_ms={original.start_ms};end_ms={original.end_ms};"
+                    f"word_start={original.word_start};word_end={original.word_end}"
                 ),
-                point_id="",
-            ):
-                raise RuntimeError(
-                    f"rejected source window {video_id}#{index} could not be persisted; refusing Qdrant write"
-                )
+            )
             rejected_count += 1
             continue
         accepted.append(window)
@@ -309,6 +503,12 @@ def build_context_records(
                 word_end=window.word_end,
                 transcript_hash=transcript_hash,
             )
+            shrink_tags: tuple[str, ...] = ()
+            if window.shrink_applied:
+                shrink_tags = (
+                    WINDOW_SHRINK_TAG,
+                    f"{WINDOW_SHRINK_DROPPED_TAG}={window.shrink_dropped_sentences}",
+                )
             group_spans.append(
                 SourceSpan(
                     corpus_version=corpus_version,
@@ -335,13 +535,18 @@ def build_context_records(
                     is_verbatim=True,
                     first_person_eligible=True,
                     chunker_version=CHUNKER_VERSION,
-                    boundary_status=BoundaryStatus.VERIFIED,
+                    boundary_status=(
+                        BoundaryStatus.REPAIRED
+                        if window.shrink_applied
+                        else BoundaryStatus.VERIFIED
+                    ),
                     completeness_status=CompletenessStatus.COMPLETE,
                     rights_cleared=True,
                     domain_rights_status=rights,
                     caption_status="auto_asr",
                     provenance_kind=ProvenanceKind.SPEECH_TURN_SPAN,
                     answer_role=AnswerRole.DIRECT,
+                    tags=shrink_tags,
                     source_url=canonical_url,
                     asr_engine=asr_engine,
                     asr_model_version=asr_model_version,
@@ -434,6 +639,8 @@ def upsert_video(
     asr_engine: str | None = None,
     asr_model_version: str | None = None,
     source_artifact_sha256: str | None = None,
+    language: str = "en",
+    speech_ratio: float | None = None,
     rights_resolver: Callable[..., str] = resolve_source_rights_status,
 ) -> dict[str, Any]:
     parents, spans, rejected_count = build_context_records(
@@ -444,6 +651,8 @@ def upsert_video(
         asr_engine=asr_engine,
         asr_model_version=asr_model_version,
         source_artifact_sha256=source_artifact_sha256,
+        language=language,
+        speech_ratio=speech_ratio,
         rights_resolver=rights_resolver,
     )
     vectors = encode_vectors(embedding_service, spans)
@@ -455,6 +664,7 @@ def upsert_video(
     for parent in parents:
         children = spans_by_parent[parent.parent_unit_id]
         written += store.upsert(parent, children, vectors)
+    shrunk_spans = [span for span in spans if WINDOW_SHRINK_TAG in span.tags]
     return {
         "status": "ok",
         "video_id": video_id,
@@ -462,5 +672,12 @@ def upsert_video(
         "spans_indexed": len(spans),
         "rejected_windows": rejected_count,
         "points_written": written,
+        "windows_shrunk": len(shrunk_spans),
+        "leading_sentences_dropped": sum(
+            1
+            for span in shrunk_spans
+            for tag in span.tags
+            if tag.startswith(f"{WINDOW_SHRINK_DROPPED_TAG}=")
+        ),
         "source_url": spans[0].source_url,
     }
