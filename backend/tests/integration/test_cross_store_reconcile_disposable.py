@@ -177,13 +177,16 @@ def test_admin_concept_graph_against_real_memgraph(monkeypatch):
             assert body["tenant_id"] == "oneness"
             node_ids = {n["id"] for n in body["nodes"]}
             assert node_ids == {"oneness-c-active", "oneness-tu-active"}
-            assert body["links"] == [
+            assert [
+                {k: link[k] for k in ("source", "target", "type")} for link in body["links"]
+            ] == [
                 {
                     "source": "oneness-c-active",
                     "target": "oneness-tu-active",
                     "type": "TU_HAS_CONCEPT",
                 }
             ]
+            assert body["links"][0]["provenance"]["evidence_id"] == "oneness-tu-active"
             serialized = json.dumps(body)
             for forbidden in (
                 "ForeignSecretConcept",
@@ -252,6 +255,16 @@ def test_reconcile_stores_real_three_stores_clean_and_drift(monkeypatch, capsys)
             .execute()
             .data
         )
+        db.table("teacher_registry").upsert(
+            {
+                "tenant_id": tenant,
+                "teacher_id": "preethaji",
+                "display_name": "Sri Preethaji",
+                "confirming_review_choice": "sri_preethaji",
+                "aliases": ["preethaji"],
+            },
+            on_conflict="tenant_id,teacher_id",
+        ).execute()
         db.table("evidence_speaker_reviews").insert(
             {
                 "evidence_id": evidence_id,

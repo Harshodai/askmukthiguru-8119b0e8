@@ -203,7 +203,7 @@ def test_evidence_pool_trust_flag_on_fact_check() -> None:
     assert svc is not None
     out = asyncio.run(
         editorial_api.fact_check_script(
-            editorial_api.FactCheckRequest(blocks=[], evidence_pool=[]),
+            editorial_api.FactCheckRequest(blocks=[]),
             _admin={},
             container=SimpleNamespace(embedding=None, memgraph_driver=None),  # type: ignore[arg-type]
         )

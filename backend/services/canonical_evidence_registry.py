@@ -40,6 +40,10 @@ class CanonicalEligibilityError(ValueError):
     """Raised when an evidence candidate fails authoritative canonical registry verification."""
 
 
+class CanonicalSourceReleaseNotFound(KeyError):
+    """Raised when a source has no registered release, so withdrawal must fail closed."""
+
+
 class CorpusSourceRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -92,19 +96,20 @@ class OutboxEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     event_id: str
-    target_store: Literal["qdrant", "memgraph", "okf"]
-    operation: Literal["upsert", "correct", "revoke"]
+    target_store: Literal["qdrant", "memgraph", "okf", "all"]
+    event_type: Literal["upsert_evidence", "revoke_source", "update_rights", "resegment"]
     source_id: str
     evidence_id: str | None = None
     target_version: str = "1"
     payload: dict[str, Any] = Field(default_factory=dict)
-    status: Literal["pending", "dispatched", "failed", "dead_letter"] = "pending"
+    status: Literal["pending", "processing", "completed", "dead_letter"] = "pending"
     retry_count: int = 0
     max_retries: int = 3
     last_error: str = ""
     idempotency_key: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    processed_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -380,9 +385,29 @@ class IngestionQualityValidator:
 
 
 class CanonicalEvidenceRegistry:
-    """Authoritative canonical evidence ledger, correction history, outbox & replay."""
+    """Quarantined in-memory test shim / governance adapter; production uses EvidenceGovernanceStore."""
 
-    def __init__(self, *, validator: IngestionQualityValidator | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        validator: IngestionQualityValidator | None = None,
+        governance_store: Any | None = None,
+        allow_in_memory: bool = False,
+    ) -> None:
+        if governance_store is None:
+            from app.config import settings
+
+            if getattr(settings, "is_production", False):
+                raise RuntimeError(
+                    "In-memory CanonicalEvidenceRegistry is forbidden in production; "
+                    "use EvidenceGovernanceStore."
+                )
+            if not allow_in_memory:
+                raise RuntimeError(
+                    "CanonicalEvidenceRegistry requires governance_store=... in runtime code, "
+                    "or explicit allow_in_memory=True for isolated unit tests."
+                )
+        self._governance_store = governance_store
         self._validator = validator or IngestionQualityValidator()
         self._sources: dict[str, CorpusSourceRecord] = {}
         self._records: dict[str, CanonicalEvidenceRecord] = {}
@@ -445,7 +470,7 @@ class CanonicalEvidenceRegistry:
             for store in ("qdrant", "memgraph", "okf"):
                 self._enqueue_outbox(
                     target_store=store,
-                    operation="upsert",
+                    event_type="upsert_evidence",
                     source_id=sid,
                     evidence_id=rec.evidence_id,
                     target_version=rec.source_version,
@@ -508,7 +533,7 @@ class CanonicalEvidenceRegistry:
         for store in ("qdrant", "memgraph", "okf"):
             self._enqueue_outbox(
                 target_store=store,
-                operation="correct",
+                event_type="upsert_evidence",
                 source_id=rec.source_id,
                 evidence_id=evidence_id,
                 target_version=next_version,
@@ -518,6 +543,14 @@ class CanonicalEvidenceRegistry:
 
     def withdraw_source(self, source_id: str, *, reason: str) -> int:
         """Mark a source withdrawn/revoked and queue store revocations across all dependent indexes."""
+        if self._governance_store is not None and source_id not in self._sources:
+            # withdraw_evidence_release takes a release UUID, not a source_id. Pass a source_id
+            # straight through and the RPC rejects the uuid cast, so the source is never
+            # withdrawn. Resolve the durable release(s) first, and fail closed when none exist.
+            release_ids = self._release_ids_for_source(source_id)
+            for release_id in release_ids:
+                self._governance_store.withdraw(release_id, reason=reason)
+            return len(release_ids)
         src = self._sources.get(source_id)
         if src is None:
             raise KeyError(f"Source not found: {source_id}")
@@ -538,7 +571,7 @@ class CanonicalEvidenceRegistry:
                 for store in ("qdrant", "memgraph", "okf"):
                     self._enqueue_outbox(
                         target_store=store,
-                        operation="revoke",
+                        event_type="revoke_source",
                         source_id=source_id,
                         evidence_id=eid,
                         target_version=rec.source_version,
@@ -646,16 +679,17 @@ class CanonicalEvidenceRegistry:
         *,
         include_failed: bool = True,
     ) -> dict[str, int]:
-        """Synchronize pending/failed outbox events idempotently with retry and DLQ isolation."""
-        stats = {"dispatched": 0, "skipped_idempotent": 0, "retried": 0, "dead_letter": 0}
+        """Synchronize pending outbox events idempotently with SQL-aligned statuses & DLQ."""
+        stats = {"completed": 0, "skipped_idempotent": 0, "retried": 0, "dead_letter": 0}
         for idx, ev in enumerate(self._outbox):
-            if ev.status == "dispatched" or ev.status == "dead_letter":
+            if ev.status in ("completed", "dead_letter"):
                 continue
-            if ev.status == "failed" and not include_failed:
+            if ev.retry_count > 0 and not include_failed:
                 continue
             if ev.idempotency_key in self._applied_idempotency_keys:
+                now = datetime.now(UTC)
                 self._outbox[idx] = ev.model_copy(
-                    update={"status": "dispatched", "updated_at": datetime.now(UTC)}
+                    update={"status": "completed", "processed_at": now, "updated_at": now}
                 )
                 stats["skipped_idempotent"] += 1
                 continue
@@ -666,13 +700,16 @@ class CanonicalEvidenceRegistry:
             try:
                 handler(ev)
                 self._applied_idempotency_keys.add(ev.idempotency_key)
+                now = datetime.now(UTC)
                 self._outbox[idx] = ev.model_copy(
-                    update={"status": "dispatched", "updated_at": datetime.now(UTC)}
+                    update={"status": "completed", "processed_at": now, "updated_at": now}
                 )
-                stats["dispatched"] += 1
+                stats["completed"] += 1
             except Exception as exc:
                 retries = ev.retry_count + 1
-                next_status = "dead_letter" if retries >= ev.max_retries else "failed"
+                next_status: Literal["pending", "dead_letter"] = (
+                    "dead_letter" if retries >= ev.max_retries else "pending"
+                )
                 self._outbox[idx] = ev.model_copy(
                     update={
                         "retry_count": retries,
@@ -748,7 +785,62 @@ class CanonicalEvidenceRegistry:
         return {"replay_timestamp": datetime.now(UTC).isoformat(), "items": items}
 
     def get_record(self, evidence_id: str) -> CanonicalEvidenceRecord | None:
+        """Read one canonical record. A durable store wins when the local shim has no copy."""
+        if self._governance_store is not None and evidence_id not in self._records:
+            row = self._governance_store.get_original(evidence_id)
+            if row is None:
+                return None
+            if not isinstance(row, dict):
+                raise RuntimeError("Malformed canonical evidence lookup response")
+            return self._record_from_original_row(row)
         return self._records.get(evidence_id)
+
+    def resolve(
+        self,
+        evidence_ids: list[str],
+        *,
+        corpus_id: str | None = None,
+        tenant_id: str | None = None,
+    ) -> dict[str, EvidenceCandidate]:
+        """Resolve canonical candidates through the durable store when one is injected.
+
+        The in-memory shim derives candidates from its own ledger and applies the same
+        active/licensed test, so it cannot hand back revoked or unlicensed evidence.
+        """
+        if self._governance_store is not None:
+            return self._governance_store.resolve(
+                evidence_ids, corpus_id=corpus_id, tenant_id=tenant_id
+            )
+        resolved: dict[str, EvidenceCandidate] = {}
+        for evidence_id in evidence_ids:
+            rec = self._records.get(evidence_id)
+            if rec is None:
+                continue
+            candidate = EvidenceCandidate(
+                evidence_id=rec.evidence_id,
+                source_id=rec.source_id,
+                source_type=rec.source_type.value,
+                source_title=rec.source_title,
+                source_url=rec.canonical_uri,
+                teacher_id=rec.teacher_id,
+                speaker_verified=rec.speaker_verified,
+                text=rec.corrected_text or rec.original_text,
+                start_time=rec.start_time_ms / 1000 if rec.start_time_ms is not None else None,
+                end_time=rec.end_time_ms / 1000 if rec.end_time_ms is not None else None,
+                page_number=rec.page_number,
+                chapter=rec.chapter,
+                language=rec.language,
+                retrieval_source="canonical_registry",
+                source_version=rec.source_version,
+                verification_status=rec.verification_status.value,
+                rights_status=rec.rights_status,
+                content_hash=rec.content_hash,
+                concepts=list(rec.concepts),
+            )
+            ok, _reason = self.is_candidate_active(candidate)
+            if ok:
+                resolved[evidence_id] = candidate
+        return resolved
 
     def get_corrections(self, evidence_id: str) -> list[EvidenceCorrection]:
         return list(self._corrections.get(evidence_id, []))
@@ -763,24 +855,105 @@ class CanonicalEvidenceRegistry:
             return list(self._outbox)
         return [e for e in self._outbox if e.status == status]
 
+    def _release_ids_for_source(self, source_id: str) -> list[str]:
+        """Resolve a source_id to the durable release UUIDs it was registered under.
+
+        ``source_releases`` is keyed by (corpus_id, source_identity), so a source_id cannot be
+        handed to ``withdraw_evidence_release`` directly. ``canonical_evidence.release_id`` is
+        the authoritative link; legacy rows registered before that column existed carry the
+        deterministic source id itself as ``source_identity``.
+        """
+        client = getattr(self._governance_store, "client", None)
+        if client is None:
+            raise RuntimeError(
+                "Cannot resolve a release UUID for a source without a governance store client"
+            )
+        release_ids = self._distinct_release_ids(
+            client.table("canonical_evidence")
+            .select("release_id")
+            .eq("source_id", source_id)
+            .execute()
+            .data,
+            "release_id",
+        )
+        if not release_ids:
+            release_ids = self._distinct_release_ids(
+                client.table("source_releases")
+                .select("id")
+                .eq("source_identity", source_id)
+                .execute()
+                .data,
+                "id",
+            )
+        if not release_ids:
+            raise CanonicalSourceReleaseNotFound(
+                f"No registered release exists for source {source_id!r}; withdrawal refused"
+            )
+        return release_ids
+
+    @staticmethod
+    def _distinct_release_ids(rows: Any, column: str) -> list[str]:
+        if not isinstance(rows, list):
+            raise RuntimeError("Malformed source release lookup response")
+        return sorted(
+            {
+                str(row[column])
+                for row in rows
+                if isinstance(row, dict) and isinstance(row.get(column), str) and row[column]
+            }
+        )
+
+    @staticmethod
+    def _record_from_original_row(row: dict[str, Any]) -> CanonicalEvidenceRecord:
+        """Build a canonical record from a ``canonical_evidence`` row without inventing fields."""
+        return CanonicalEvidenceRecord(
+            evidence_id=str(row["evidence_id"]),
+            source_id=str(row["source_id"]),
+            teacher_id=row.get("teacher_id"),
+            source_type=SourceType(str(row.get("source_type") or "video")),
+            source_title=str(row.get("source_title") or ""),
+            canonical_uri=str(row.get("canonical_uri") or ""),
+            original_text=str(row["original_text"]),
+            start_time_ms=row.get("start_time_ms"),
+            end_time_ms=row.get("end_time_ms"),
+            page_number=row.get("page_number"),
+            pdf_page_locator=row.get("pdf_page_locator"),
+            chapter=row.get("chapter"),
+            language=str(row.get("language") or "en"),
+            transcription_confidence=row.get("transcription_confidence"),
+            verification_status=VerificationStatus(
+                str(row.get("verification_status") or "unverified")
+            ),
+            rights_status=str(row.get("rights_status") or "unverified"),
+            # Fail closed: only a JSON boolean proves voice verification.
+            speaker_verified=row.get("speaker_verified") is True,
+            source_version=str(row.get("source_version") or "1"),
+            transcript_version=str(row.get("transcript_version") or "1"),
+            segment_version=str(row.get("segment_version") or "1"),
+            chunker_version=str(row.get("chunker_version") or "unknown_legacy"),
+            content_hash=str(row.get("content_hash") or ""),
+            ingestion_model_version=str(row.get("ingestion_model_version") or ""),
+            provenance=dict(row.get("provenance") or {}),
+        )
+
     def _enqueue_outbox(
         self,
         *,
-        target_store: Literal["qdrant", "memgraph", "okf"],
-        operation: Literal["upsert", "correct", "revoke"],
+        target_store: Literal["qdrant", "memgraph", "okf", "all"],
+        event_type: Literal["upsert_evidence", "revoke_source", "update_rights", "resegment"],
         source_id: str,
         evidence_id: str | None,
         target_version: str,
         payload: dict[str, Any],
     ) -> None:
         ikey = content_sha256(
-            f"{target_store}:{operation}:{source_id}:{evidence_id}:{target_version}:{sorted(payload.items())}"
+            f"{target_store}:{event_type}:{source_id}:{evidence_id}:{target_version}:{sorted(payload.items())}"
         )
         self._outbox.append(
             OutboxEvent(
                 event_id=str(uuid.uuid4()),
                 target_store=target_store,
-                operation=operation,
+                event_type=event_type,
                 source_id=source_id,
                 evidence_id=evidence_id,
                 target_version=target_version,

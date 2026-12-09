@@ -440,7 +440,6 @@ class EditorialIntelligenceService:
     def _check_blocks(
         self,
         blocks: list[ScriptBlock],
-        client_pool: list[EvidenceCandidate],
         *,
         expected_source_versions: dict[str, str] | None = None,
         resolved_records: dict[str, EvidenceCandidate] | None = None,
@@ -454,12 +453,7 @@ class EditorialIntelligenceService:
             for key in wanted
             if key in records and records[key].evidence_id == key
         }
-        conflicts = {
-            item.evidence_id
-            for item in client_pool
-            if item.evidence_id in by_id and item.text != by_id[item.evidence_id].text
-        }
-        pool = [record for key, record in by_id.items() if key not in conflicts]
+        pool = list(by_id.values())
         claims = [
             ClaimEvidenceMapping(
                 claim_id=b.block_id,
@@ -477,18 +471,14 @@ class EditorialIntelligenceService:
         )
         for mapping in report.mappings:
             missing = set(mapping.evidence_ids) - by_id.keys()
-            mismatched = set(mapping.evidence_ids) & conflicts
-            if missing or mismatched:
+            if missing:
                 if mapping.verification_status != "unverifiable":
                     report.unsupported_count += 1
                 mapping.verification_status = "unverifiable"
                 mapping.supporting_source_ids = []
-                if missing:
-                    mapping.notes = "Referenced evidence is unavailable or inactive."
-                else:
-                    mapping.notes = "Client-supplied evidence does not match the server record."
+                mapping.notes = "Referenced evidence is unavailable or inactive."
                 report.passed = False
-                report.summary = "One or more claims reference unavailable or conflicting evidence."
+                report.summary = "One or more claims reference unavailable or inactive evidence."
         if not blocks or len({block.block_id for block in blocks}) != len(blocks):
             report.passed = False
             report.summary = "A script requires at least one block and unique block IDs."
@@ -510,13 +500,10 @@ class EditorialIntelligenceService:
     def fact_check_blocks(
         self,
         blocks: list[ScriptBlock],
-        evidence_pool: list[EvidenceCandidate] | None = None,
         *,
         expected_source_versions: dict[str, str] | None = None,
     ) -> ClaimVerificationReport:
-        report, _, _ = self._check_blocks(
-            blocks, evidence_pool or [], expected_source_versions=expected_source_versions
-        )
+        report, _, _ = self._check_blocks(blocks, expected_source_versions=expected_source_versions)
         return report
 
     def build_verified_script(
@@ -525,9 +512,8 @@ class EditorialIntelligenceService:
         title: str,
         topic: str,
         blocks: list[ScriptBlock],
-        evidence_pool: list[EvidenceCandidate] | None = None,
     ) -> EditorialScript:
-        report, digest, revision = self._check_blocks(blocks, evidence_pool or [])
+        report, digest, revision = self._check_blocks(blocks)
         return EditorialScript(
             script_id=str(uuid.uuid4()),
             title=title,
@@ -630,7 +616,7 @@ class EditorialIntelligenceService:
             return "ineligible"
         if not script.evidence_digest or records is None:
             return "unavailable"
-        report, digest, _ = self._check_blocks(script.blocks, [], resolved_records=records)
+        report, digest, _ = self._check_blocks(script.blocks, resolved_records=records)
         return "eligible" if report.passed and digest == script.evidence_digest else "ineligible"
 
     @staticmethod
@@ -834,7 +820,6 @@ class EditorialIntelligenceService:
         title: str,
         topic: str,
         blocks: list[ScriptBlock],
-        evidence_pool: list[EvidenceCandidate],
         actor_id: str,
         expected_script_id: str | None = None,
     ) -> EditorialProject:
@@ -843,16 +828,14 @@ class EditorialIntelligenceService:
             proj.script is None or proj.script.script_id != expected_script_id
         ):
             raise EditorialStoreConflict("The script has changed. Load the project again.")
-        script = self.build_verified_script(
-            title=title, topic=topic, blocks=blocks, evidence_pool=evidence_pool
-        )
+        script = self.build_verified_script(title=title, topic=topic, blocks=blocks)
         return self._commit_script(proj, script, actor_id)
 
     def attach_script(
         self, project_id: str, script: EditorialScript, *, actor_id: str | None = None
     ) -> EditorialProject:
         proj = self._require_project(project_id)
-        report, digest, revision = self._check_blocks(script.blocks, [])
+        report, digest, revision = self._check_blocks(script.blocks)
         if not script.verification.passed:
             report = script.verification
         script = script.model_copy(
@@ -918,7 +901,7 @@ class EditorialIntelligenceService:
                 "Approver must differ from the project's author and from anyone who attached "
                 "content to it; ask another reviewer to approve."
             )
-        report, digest, _ = self._check_blocks(proj.script.blocks, [])
+        report, digest, _ = self._check_blocks(proj.script.blocks)
         if not report.passed or digest != proj.script.evidence_digest:
             raise EditorialApprovalError(
                 "Evidence changed since attachment. Reattach the script for review."
@@ -953,7 +936,7 @@ class EditorialIntelligenceService:
             raise EditorialApprovalError(
                 "Publication blocked: human editorial approval is mandatory before publishing."
             )
-        report, digest, _ = self._check_blocks(proj.script.blocks, [])
+        report, digest, _ = self._check_blocks(proj.script.blocks)
         if not report.passed or digest != proj.script.evidence_digest:
             raise EditorialApprovalError("Publication blocked: evidence changed after approval.")
         return self._commit(

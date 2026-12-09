@@ -141,7 +141,7 @@ def test_inspect_source_refuses_withdrawn_source_release(monkeypatch, tmp_path):
 
 def test_inspect_source_refuses_withdrawn_in_canonical_registry(monkeypatch):
     url = "https://ekam.org/books/inner-peace"
-    reg = CanonicalEvidenceRegistry()
+    reg = CanonicalEvidenceRegistry(allow_in_memory=True)
     src, _ = reg.register_and_ingest(
         canonical_uri=url,
         source_type=SourceType.BOOK,
@@ -179,7 +179,7 @@ def test_inspect_source_checks_canonical_record_and_served_text(
 ):
     url = "https://www.youtube.com/watch?v=unverif1234"
     text = "A calm mind sees clearly without force or division."
-    reg = CanonicalEvidenceRegistry()
+    reg = CanonicalEvidenceRegistry(allow_in_memory=True)
     src, report = reg.register_and_ingest(
         canonical_uri=url,
         source_type=SourceType.VIDEO,

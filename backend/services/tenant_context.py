@@ -169,7 +169,7 @@ class TenantContext:
             next_corpus = clean_cid
             next_corpus_explicit = True
         else:
-            next_corpus = _LEGACY_CORPUS
+            next_corpus = settings.default_corpus_id
             next_corpus_explicit = False
         t_tok = _tenant_id_var.set(clean_tid)
         x_tok = _tenant_explicit_var.set(True)
@@ -276,7 +276,7 @@ def get_tenant_id_from_user(user: dict | None, *, require_explicit: bool = False
             return tenant_id.strip()
     if require_explicit:
         raise TenantScopeError("Authenticated user carries no explicit tenant_id claim")
-    return _LEGACY_TENANT
+    return settings.default_tenant_id
 
 
 def require_tenant_id_from_user(user: dict | None) -> str:
@@ -295,7 +295,7 @@ def get_corpus_id_from_user(user: dict | None, *, require_explicit: bool = False
             return corpus_id.strip()
     if require_explicit:
         raise TenantScopeError("Authenticated user carries no explicit corpus_id claim")
-    return _LEGACY_CORPUS
+    return settings.default_corpus_id
 
 
 def explicit_corpus_id_from_user(user: dict | None) -> str | None:

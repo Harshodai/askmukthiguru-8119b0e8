@@ -60,8 +60,7 @@ def test_matching_server_id_verifies() -> None:
 
 
 def test_fabricated_client_evidence_is_not_verified() -> None:
-    fake = _ev("fake", text="Invented words.")
-    r = _svc({}).fact_check_blocks([_quote(["fake"], text="Invented words.")], [fake])
+    r = _svc({}).fact_check_blocks([_quote(["fake"], text="Invented words.")])
     assert _status(r) == "unverifiable"
     assert not r.passed
 
@@ -71,18 +70,16 @@ def test_unknown_id_is_unverifiable() -> None:
     assert _status(r) == "unverifiable"
 
 
-def test_client_text_conflicting_with_server_record_is_rejected() -> None:
-    forged = _ev("e1", text="Something the teacher never said.")
+def test_altered_claim_text_against_server_record_is_rejected() -> None:
     r = _svc({"e1": _ev()}).fact_check_blocks(
-        [_quote(["e1"], text="Something the teacher never said.")], [forged]
+        [_quote(["e1"], text="Something the teacher never said.")]
     )
-    assert _status(r) == "unverifiable"
-    assert "does not match the server record" in r.mappings[0].notes
+    assert _status(r) == "quote_mismatch"
+    assert not r.passed
 
 
-def test_client_cannot_assert_speaker_verified() -> None:
-    claimed = _ev("e1", verified=True)
-    r = _svc({"e1": _ev(verified=False)}).fact_check_blocks([_quote(["e1"])], [claimed])
+def test_unverified_speaker_on_server_record_blocks_exact_quote() -> None:
+    r = _svc({"e1": _ev(verified=False)}).fact_check_blocks([_quote(["e1"])])
     assert _status(r) == "quote_mismatch"
 
 
@@ -183,21 +180,53 @@ def test_registry_unavailable_gives_503(
     assert response.status_code == 503
 
 
-def test_api_client_pool_with_altered_text_cannot_verify(
+def test_api_rejects_client_evidence_pool_and_verifies_ids_only(
     _fresh_singleton: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
     async def resolve(ids: list[str]) -> dict[str, EvidenceCandidate]:
         assert ids == ["e1"]
-        return {"e1": _ev().model_copy(update={"retrieval_source": "canonical"})}
+        return {
+            "e1": _ev().model_copy(
+                update={"retrieval_source": "canonical", "rights_status": "licensed"}
+            )
+        }
 
     monkeypatch.setattr(editorial_api, "resolve_active_candidates", resolve)
     altered = "Altered words the teacher never said."
-    req = editorial_api.FactCheckRequest(
-        blocks=[_quote(["e1"], text=altered)], evidence_pool=[_ev("e1", text=altered)]
+
+    app = FastAPI()
+    app.include_router(editorial_api.router)
+    app.dependency_overrides[editorial_api._require_admin] = lambda: {"sub": "editor"}
+    app.dependency_overrides[editorial_api.get_container_async] = lambda: _container(None)
+    client = TestClient(app)
+
+    forged_resp = client.post(
+        "/api/editorial/fact-check",
+        json={
+            "blocks": [_quote(["e1"], text=altered).model_dump()],
+            "evidence_pool": [_ev("e1", text=altered).model_dump()],
+        },
     )
+    assert forged_resp.status_code == 422
+
+    attach_forged = client.post(
+        "/api/editorial/projects/proj-1/script",
+        json={
+            "title": "Title",
+            "topic": "Stillness",
+            "blocks": [_quote(["e1"], text=altered).model_dump()],
+            "evidence_pool": [_ev("e1", text=altered).model_dump()],
+        },
+    )
+    assert attach_forged.status_code == 422
+
+    req = editorial_api.FactCheckRequest(blocks=[_quote(["e1"], text=altered)])
     out = asyncio.run(editorial_api.fact_check_script(req, _admin={}, container=_container(None)))
     assert out["passed"] is False
-    assert out["mappings"][0]["verification_status"] == "unverifiable"
+    assert out["mappings"][0]["verification_status"] == "quote_mismatch"
     assert out["evidence_pool_trust"] == "server"
 
 

@@ -11,7 +11,7 @@ import hashlib
 import logging
 import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Protocol, runtime_checkable
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -30,7 +30,6 @@ from domain.evidence_contract import (
     make_source_id,
 )
 from services.auth_service import get_optional_user, resolve_anon_identity
-from services.canonical_evidence_registry import CanonicalEvidenceRegistry
 from services.chat_evidence import citations_current
 from services.first_person_rights import source_is_authoritatively_licensed
 from services.qdrant.source_policy import is_blocked_source
@@ -130,12 +129,21 @@ def _fetch_table_matches(
     return rows
 
 
+@runtime_checkable
+class _CanonicalRegistryHook(Protocol):
+    """Structural protocol for injected test governance registries; production uses Supabase."""
+
+    _sources: dict[str, Any]
+
+    def verify_authoritative_eligibility(self, cand: EvidenceCandidate) -> tuple[bool, str]: ...
+
+
 def _enforce_canonical_source_active(
     clean_url: str,
     video_id: Optional[str],
     canonical_source_id: str,
     container: ServiceContainer,
-) -> Optional[CanonicalEvidenceRegistry]:
+) -> Optional[_CanonicalRegistryHook]:
     """Refuse display when a source is withdrawn or inactive in canonical stores."""
     url_candidates = [clean_url]
     if video_id:
@@ -149,7 +157,7 @@ def _enforce_canonical_source_active(
     registry = getattr(container, "canonical_registry", None) or getattr(
         container, "evidence_registry", None
     )
-    if isinstance(registry, CanonicalEvidenceRegistry):
+    if isinstance(registry, _CanonicalRegistryHook):
         src = registry._sources.get(canonical_source_id)
         if src is None:
             for candidate_src in registry._sources.values():
@@ -222,7 +230,7 @@ def _enforce_canonical_source_active(
                 detail="Source governance check unavailable",
             ) from None
 
-    return registry if isinstance(registry, CanonicalEvidenceRegistry) else None
+    return registry if isinstance(registry, _CanonicalRegistryHook) else None
 
 
 @router.get("/inspect-source")

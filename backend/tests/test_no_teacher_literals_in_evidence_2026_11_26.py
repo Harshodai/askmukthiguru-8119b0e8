@@ -85,7 +85,7 @@ def test_non_teacher_role_still_rejected_when_registry_is_unavailable(monkeypatc
     from domain.evidence_contract import SourceType
 
     monkeypatch.setattr(cer, "founder_ids", lambda: frozenset())
-    reg = cer.CanonicalEvidenceRegistry()
+    reg = cer.CanonicalEvidenceRegistry(allow_in_memory=True)
     _, report = reg.register_and_ingest(
         canonical_uri="https://www.youtube.com/watch?v=abc12345678",
         source_type=SourceType.VIDEO,

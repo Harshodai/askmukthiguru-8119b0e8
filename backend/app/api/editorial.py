@@ -12,7 +12,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app import telemetry_db
 from app.api.admin import _require_admin
@@ -400,16 +400,17 @@ class ProjectCreateRequest(BaseModel):
 
 
 class FactCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     blocks: list[ScriptBlock] = Field(max_length=32)
-    # Deprecated: ignored as a source of truth. Only compared to the server record of the same id.
-    evidence_pool: list[EvidenceCandidate] = Field(default_factory=list)
 
 
 class ScriptAttachRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: str = Field(min_length=2, max_length=200)
     topic: str = Field(min_length=2, max_length=300)
     blocks: list[ScriptBlock] = Field(max_length=32)
-    evidence_pool: list[EvidenceCandidate] = Field(default_factory=list)
     expected_script_id: str | None = Field(default=None, min_length=1, max_length=80)
 
 
@@ -453,7 +454,7 @@ async def fact_check_script(
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    report = await asyncio.to_thread(svc.fact_check_blocks, body.blocks, body.evidence_pool)
+    report = await asyncio.to_thread(svc.fact_check_blocks, body.blocks)
     return {**report.model_dump(mode="json"), "evidence_pool_trust": "server"}
 
 
@@ -598,7 +599,6 @@ async def attach_editorial_script(
             title=body.title,
             topic=body.topic,
             blocks=body.blocks,
-            evidence_pool=body.evidence_pool,
             actor_id=_actor(_admin),
             expected_script_id=body.expected_script_id,
         )
