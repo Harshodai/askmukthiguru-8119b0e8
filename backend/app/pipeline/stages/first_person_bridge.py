@@ -1381,9 +1381,7 @@ class FirstPersonBridgeStage(Stage):
             )
         routing_query = retrieval_query if qt_enabled else query
         safety_targets = (
-            (query, retrieval_query)
-            if (qt_enabled and retrieval_query != query)
-            else (query,)
+            (query, retrieval_query) if (qt_enabled and retrieval_query != query) else (query,)
         )
 
         # Guided practices (Soul Sync, Serene Mind) are step-by-step; one clip
@@ -1447,9 +1445,7 @@ class FirstPersonBridgeStage(Stage):
         needs_add = any(needs_addiction_support_boundary(candidate) for candidate in safety_targets)
         multipart_enabled = getattr(settings, "first_person_multipart_enabled", False)
         resolved_parts = (
-            await _resolve_question_parts(ctx.container, routing_query)
-            if multipart_enabled
-            else []
+            await _resolve_question_parts(ctx.container, routing_query) if multipart_enabled else []
         )
         has_multipart = len(resolved_parts) >= 2
         if (
@@ -1462,7 +1458,9 @@ class FirstPersonBridgeStage(Stage):
                     "[FirstPersonBridge] Difference/comparative synthesis inquiry; GraphStage runs."
                 )
                 return None
-        if (_SYNTHESIS_SHAPE_RE.search(routing_query) or needs_rel or needs_add) and not has_multipart:
+        if (
+            _SYNTHESIS_SHAPE_RE.search(routing_query) or needs_rel or needs_add
+        ) and not has_multipart:
             if not fp_only:
                 logger.info(
                     "[FirstPersonBridge] Question needs synthesis, not one clip; GraphStage runs."
@@ -1484,7 +1482,10 @@ class FirstPersonBridgeStage(Stage):
         _llm_check_unavailable = LLM_STAGE2_UNAVAILABLE_SIGNAL in [
             sig for sig in _signals if isinstance(sig, str)
         ]
-        if any(_QUESTION_SELF_HARM_CUE_RE.search(c) for c in safety_targets) or _llm_check_unavailable:
+        if (
+            any(_QUESTION_SELF_HARM_CUE_RE.search(c) for c in safety_targets)
+            or _llm_check_unavailable
+        ):
             # Notice only: the pattern distress engine rates these questions NONE
             # ("a bottle of sleeping pills ... I keep staring at it", a parent describing a
             # teen cutting), so no lane changes, but the human support line must still travel
