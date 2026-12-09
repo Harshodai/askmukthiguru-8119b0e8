@@ -19023,8 +19023,8 @@
     "channel_metadata": {
       "authority": "ingest_time_metadata_only",
       "paths": [
-        "/Users/harshodaikolluru/mukthiguru_attribution_data/v9_full_apply_20261018/channels.json",
-        "/Users/harshodaikolluru/mukthiguru_attribution_data/full_corpus_inventory/channels.json"
+        "mukthiguru_attribution_data/v9_full_apply_20261018/channels.json",
+        "mukthiguru_attribution_data/full_corpus_inventory/channels.json"
       ]
     },
     "engineering_allowlist": {
