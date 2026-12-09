@@ -663,7 +663,7 @@ def upsert_video(
     written = 0
     for parent in parents:
         children = spans_by_parent[parent.parent_unit_id]
-        written += store.upsert(parent, children, vectors)
+        written += store.upsert(parent, children, vectors)  # fp-write-ok
     shrunk_spans = [span for span in spans if WINDOW_SHRINK_TAG in span.tags]
     return {
         "status": "ok",

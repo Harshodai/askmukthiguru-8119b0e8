@@ -2980,6 +2980,7 @@
     "voiceHint_shubh": "Clear, default"
   },
   "voice": {
+    "end": "End voice chat",
     "errorMessage": "Unable to receive teaching right now. Please try again.",
     "guruWisdom": "Guru Teaching",
     "hearingYou": "Hearing your prayer...",
