@@ -370,9 +370,22 @@ def certify_video_spans(
         second_score = max((means[g] for g in guru_ids if g != best_guru), default=0.0)
         is_verified = (verdicts[best_guru] == "verified") or (best_score >= cosine_floor)
 
+        raw_tags = [
+            t.get("id") or t.get("name") if isinstance(t, dict) else t
+            for t in (extract_tags(text) or [])
+        ]
+        raw_entities = [
+            e.get("id") or e.get("name") if isinstance(e, dict) else e
+            for e in (extract_entities(text) or [])
+        ]
         patch: dict[str, Any] = {
-            "topic_ids": sorted(set(pl.get("topic_ids") or []) | set(extract_tags(text))),
-            "entity_ids": sorted(set(pl.get("entity_ids") or []) | set(extract_entities(text))),
+            "topic_ids": sorted(
+                {str(x) for x in (pl.get("topic_ids") or []) if x} | {str(x) for x in raw_tags if x}
+            ),
+            "entity_ids": sorted(
+                {str(x) for x in (pl.get("entity_ids") or []) if x}
+                | {str(x) for x in raw_entities if x}
+            ),
         }
         if is_verified:
             patch.update(
