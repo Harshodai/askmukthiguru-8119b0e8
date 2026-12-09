@@ -32,7 +32,8 @@ def test_default_flag_is_enabled():
 
 @pytest.mark.asyncio
 async def test_flag_off_is_byte_identical_no_extra_translation_or_policy_change(
-    monkeypatch, fp_pipeline  # noqa: F811
+    monkeypatch,
+    fp_pipeline,  # noqa: F811
 ):
     monkeypatch.setattr(settings, "first_person_query_translation_enabled", False)
     pipeline = FirstPersonPipeline(store=MagicMock(), redis_client=None)
@@ -68,7 +69,8 @@ def test_flag_on_changes_serving_policy_components(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_flag_on_translates_raw_hindi_via_llm_fallback_and_preserves_query(
-    monkeypatch, fp_pipeline  # noqa: F811
+    monkeypatch,
+    fp_pipeline,  # noqa: F811
 ):
     monkeypatch.setattr(settings, "first_person_query_translation_enabled", True)
     container = _container()
@@ -95,7 +97,8 @@ async def test_flag_on_translates_raw_hindi_via_llm_fallback_and_preserves_query
 
 @pytest.mark.asyncio
 async def test_flag_on_translates_telugu_via_translation_provider_when_healthy(
-    monkeypatch, fp_pipeline  # noqa: F811
+    monkeypatch,
+    fp_pipeline,  # noqa: F811
 ):
     monkeypatch.setattr(settings, "first_person_query_translation_enabled", True)
     container = _container()
@@ -115,7 +118,8 @@ async def test_flag_on_translates_telugu_via_translation_provider_when_healthy(
 
 @pytest.mark.asyncio
 async def test_flag_on_falls_back_to_llm_when_translation_provider_returns_noop(
-    monkeypatch, fp_pipeline  # noqa: F811
+    monkeypatch,
+    fp_pipeline,  # noqa: F811
 ):
     monkeypatch.setattr(settings, "first_person_query_translation_enabled", True)
     container = _container()
@@ -145,7 +149,10 @@ async def test_flag_on_falls_back_to_llm_when_translation_provider_returns_noop(
     ],
 )
 async def test_flag_on_translates_romanized_indic_without_wordlists(
-    monkeypatch, fp_pipeline, raw_msg, expected_en  # noqa: F811
+    monkeypatch,
+    fp_pipeline,  # noqa: F811
+    raw_msg,
+    expected_en,
 ):
     monkeypatch.setattr(settings, "first_person_query_translation_enabled", True)
     container = _container()
@@ -165,7 +172,8 @@ async def test_flag_on_translates_romanized_indic_without_wordlists(
 
 @pytest.mark.asyncio
 async def test_flag_on_unchanged_sentinel_keeps_rare_english_verbatim(
-    monkeypatch, fp_pipeline  # noqa: F811
+    monkeypatch,
+    fp_pipeline,  # noqa: F811
 ):
     monkeypatch.setattr(settings, "first_person_query_translation_enabled", True)
     rare_en = "Why do I feel unworthiness?"
@@ -184,7 +192,8 @@ async def test_flag_on_unchanged_sentinel_keeps_rare_english_verbatim(
 
 @pytest.mark.asyncio
 async def test_flag_on_makes_zero_calls_for_english_even_in_hindi_ui(
-    monkeypatch, fp_pipeline  # noqa: F811
+    monkeypatch,
+    fp_pipeline,  # noqa: F811
 ):
     monkeypatch.setattr(settings, "first_person_query_translation_enabled", True)
     container = _container()
@@ -204,7 +213,8 @@ async def test_flag_on_makes_zero_calls_for_english_even_in_hindi_ui(
 
 @pytest.mark.asyncio
 async def test_flag_on_timeout_and_invalid_output_fail_open(
-    monkeypatch, fp_pipeline  # noqa: F811
+    monkeypatch,
+    fp_pipeline,  # noqa: F811
 ):
     monkeypatch.setattr(settings, "first_person_query_translation_enabled", True)
     monkeypatch.setattr(settings, "first_person_translation_timeout_s", 0.05)

@@ -9,6 +9,7 @@ import logging
 import re
 import time
 from collections import OrderedDict
+from functools import lru_cache
 from typing import Any
 
 from app.config import settings
@@ -31,31 +32,46 @@ _EKAM_LATIN_TERMS = frozenset(
         "mukthi",
         "mukti",
         "ekam",
-        "preethaji",
-        "krishnaji",
         "deeksha",
         "satsang",
         "karma",
         "dhyana",
         "oneness",
         "bhagavan",
-        "sri",
-        "krishna",
-        "preetha",
         "soulsync",
         "serenemind",
     }
 )
 _CONTRACTION_SUFFIXES = frozenset({"s", "t", "m", "d", "ll", "ve", "re"})
 _EN_COMMON_ZIPF_MIN = 3.2
-_RETRIEVAL_TRANSLATION_SYSTEM_PROMPT = (
-    "You normalize and translate seeker questions into concise, faithful English for "
-    "spiritual teaching retrieval. If the question is already natural English, output "
-    "UNCHANGED. Otherwise preserve Ekam terms and names verbatim (Mukthi, Ekam, Sri "
-    "Preethaji, Sri Krishnaji, Beautiful State, Soul Sync, Serene Mind, Deeksha, "
-    "Oneness Blessing, Four Sacred Secrets, satsang, karma) and output ONLY the English "
-    "question or phrase — no quotes, no preamble, no answer."
-)
+
+
+@lru_cache(maxsize=1)
+def _domain_latin_terms() -> frozenset[str]:
+    from services.guru_registry import get_gurus
+
+    terms = set(_EKAM_LATIN_TERMS)
+    for guru in get_gurus():
+        terms.update(w.lower() for w in _ALPHA_WORD_RE.findall(guru.label))
+        terms.update(w.lower() for w in _ALPHA_WORD_RE.findall(guru.id))
+        for alias in guru.aliases:
+            terms.update(w.lower() for w in _ALPHA_WORD_RE.findall(alias) if len(w) >= 3)
+    return frozenset(terms)
+
+
+@lru_cache(maxsize=1)
+def _translation_system_prompt() -> str:
+    from services.guru_registry import get_gurus
+
+    labels = ", ".join(guru.label for guru in get_gurus()) or "the teachers"
+    return (
+        "You normalize and translate seeker questions into concise, faithful English for "
+        "spiritual teaching retrieval. If the question is already natural English, output "
+        f"UNCHANGED. Otherwise preserve domain terms and teacher names verbatim (Mukthi, Ekam, "
+        f"{labels}, Beautiful State, Soul Sync, Serene Mind, Deeksha, Oneness Blessing, "
+        "Four Sacred Secrets, satsang, karma) and output ONLY the English question or "
+        "phrase — no quotes, no preamble, no answer."
+    )
 
 
 def is_latin_retrieval_query(text: str) -> bool:
@@ -73,8 +89,9 @@ def _has_non_english_latin_tokens(text: str) -> bool:
         return False
     from wordfreq import zipf_frequency
 
+    domain_terms = _domain_latin_terms()
     return any(
-        w not in _EKAM_LATIN_TERMS
+        w not in domain_terms
         and w not in _CONTRACTION_SUFFIXES
         and zipf_frequency(w, "en") < _EN_COMMON_ZIPF_MIN
         for w in words
@@ -160,12 +177,15 @@ def _resolve_translation_llm(container: Any) -> Any:
     return None
 
 
-async def _translate_with_llm(llm_svc: Any, text: str, source_lang: str, timeout_s: float) -> str | None:
+async def _translate_with_llm(
+    llm_svc: Any, text: str, source_lang: str, timeout_s: float
+) -> str | None:
     user_prompt = f"Source language hint: {source_lang or 'auto'}\nQuestion: {text}"
+    system_prompt = _translation_system_prompt()
     fast_call = getattr(llm_svc, "_generate_fast", None)
     if fast_call is not None and not type(fast_call).__name__.endswith("Mock"):
         res = fast_call(
-            system_prompt=_RETRIEVAL_TRANSLATION_SYSTEM_PROMPT,
+            system_prompt=system_prompt,
             user_prompt=user_prompt,
             temperature=0.0,
             max_tokens=192,
@@ -173,7 +193,7 @@ async def _translate_with_llm(llm_svc: Any, text: str, source_lang: str, timeout
         )
     elif hasattr(llm_svc, "generate"):
         res = llm_svc.generate(
-            system_prompt=_RETRIEVAL_TRANSLATION_SYSTEM_PROMPT,
+            system_prompt=system_prompt,
             user_prompt=user_prompt,
             temperature=0.0,
             max_tokens=192,
@@ -181,7 +201,7 @@ async def _translate_with_llm(llm_svc: Any, text: str, source_lang: str, timeout
     elif hasattr(llm_svc, "generate_raw"):
         model = getattr(llm_svc, "_cls_model", None) or getattr(llm_svc, "model", "")
         res = llm_svc.generate_raw(
-            system_prompt=_RETRIEVAL_TRANSLATION_SYSTEM_PROMPT,
+            system_prompt=system_prompt,
             user_prompt=user_prompt,
             model=str(model),
             temperature=0.0,
