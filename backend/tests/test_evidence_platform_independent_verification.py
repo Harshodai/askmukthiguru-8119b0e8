@@ -370,7 +370,9 @@ def test_editorial_consumer_rejects_unlicensed_paraphrase_and_tracks_sources():
     )
     svc = EditorialIntelligenceService(
         search_fn=lambda *_args: [unlicensed],
-        evidence_resolver=lambda ids: {"ev-unlicensed": unlicensed} if "ev-unlicensed" in ids else {},
+        evidence_resolver=lambda ids: (
+            {"ev-unlicensed": unlicensed} if "ev-unlicensed" in ids else {}
+        ),
     )
     report = svc.fact_check_blocks(
         [

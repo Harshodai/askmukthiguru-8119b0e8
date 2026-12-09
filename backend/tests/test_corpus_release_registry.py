@@ -310,9 +310,7 @@ def test_admin_reactivate_and_withdraw_endpoints(monkeypatch):
     assert rollback_resp.json()["id"] == first.id
     assert rollback_resp.json()["status"] == "active"
 
-    empty_withdraw = client.post(
-        f"/source-releases/{first.id}/withdraw", json={"reason": "   "}
-    )
+    empty_withdraw = client.post(f"/source-releases/{first.id}/withdraw", json={"reason": "   "})
     assert empty_withdraw.status_code == 422
 
     withdraw_resp = client.post(
