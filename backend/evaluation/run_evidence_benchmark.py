@@ -13,6 +13,7 @@ from typing import Any
 from neo4j import GraphDatabase
 from qdrant_client import QdrantClient
 
+from evaluation.governed_retrieval import evaluate_vector_vs_graph_ablation
 from evaluation.retrieval_optimizer import ControlledRetrievalOptimizer, RetrievalCandidateConfig
 from services.embedding_service import EmbeddingService
 from services.evidence_adapters import (
@@ -157,13 +158,23 @@ def run_live_benchmark(dataset_path: Path | None = None) -> dict[str, Any]:
                 }
             )
 
+        ablation_report = evaluate_vector_vs_graph_ablation(
+            items,
+            lambda q: list(vec_map[q][0]),
+            guard_harness,
+            include_semantic_off_arm=True,
+        )
+
         return {
+            "human_labeled_quality_status": "UNVERIFIED",
             "baseline": vars(decision.baseline),
             "candidate": vars(decision.candidate),
             "promoted": decision.promoted,
             "decision_reason": decision.reason,
             "per_query_baseline": per_query_outcomes,
             "guard_outcomes": guard_outcomes,
+            "ablation_metrics": ablation_report.get("metrics", {}),
+            "ablation_summary": ablation_report.get("summary", {}),
         }
     finally:
         driver.close()

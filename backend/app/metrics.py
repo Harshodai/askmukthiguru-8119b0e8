@@ -719,6 +719,12 @@ RETRIEVAL_CHANNEL_HITS_TOTAL = Counter(
     ["channel"],
 )
 
+RETRIEVAL_DEGRADED_TOTAL = Counter(
+    "retrieval_degraded_total",
+    "Total retrieval turns with degraded or unavailable evidence stores",
+    ["store"],
+)
+
 QDRANT_OPTIMIZER_STATUS = Gauge(
     "qdrant_optimizer_status",
     "Optimizer status 1=ok, 0=error",

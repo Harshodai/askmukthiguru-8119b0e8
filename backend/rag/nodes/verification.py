@@ -391,6 +391,23 @@ async def reflect_on_answer(state: GraphState, config: Optional[RunnableConfig] 
     verification = state.get("verification") or {}
     ver_method = verification.get("method") if isinstance(verification, dict) else None
     if (
+        state.get("route_decision") == "stores_unavailable"
+        or ver_method == "stores_unavailable"
+        or (state.get("stores_unavailable") and not state.get("relevant_docs"))
+    ):
+        return {
+            "is_valid": False,
+            "is_faithful": False,
+            "needs_correction": False,
+            "grounding_state": "system_error",
+            "verification": {
+                "passed": False,
+                "method": "stores_unavailable",
+                "abstain_cause": "system_unavailable",
+                "citations_verified": False,
+            },
+        }
+    if (
         state.get("route_decision") == "no_context_short_circuit"
         or (state.get("evaluation_trace") or {}).get("route_decision") == "no_context_short_circuit"
         or ver_method == "no_context_short_circuit"
@@ -579,6 +596,23 @@ async def verify_answer(state: GraphState, config: Optional[RunnableConfig] = No
     """
     verification = state.get("verification") or {}
     ver_method = verification.get("method") if isinstance(verification, dict) else None
+    if (
+        state.get("route_decision") == "stores_unavailable"
+        or ver_method == "stores_unavailable"
+        or (state.get("stores_unavailable") and not state.get("relevant_docs"))
+    ):
+        return {
+            "is_valid": False,
+            "is_faithful": False,
+            "needs_correction": False,
+            "grounding_state": "system_error",
+            "verification": {
+                "passed": False,
+                "method": "stores_unavailable",
+                "abstain_cause": "system_unavailable",
+                "citations_verified": False,
+            },
+        }
     if (
         state.get("route_decision") == "no_context_short_circuit"
         or (state.get("evaluation_trace") or {}).get("route_decision") == "no_context_short_circuit"
@@ -946,6 +980,23 @@ async def combined_grade_and_verify(
     """
     verification = state.get("verification") or {}
     ver_method = verification.get("method") if isinstance(verification, dict) else None
+    if (
+        state.get("route_decision") == "stores_unavailable"
+        or ver_method == "stores_unavailable"
+        or (state.get("stores_unavailable") and not state.get("relevant_docs"))
+    ):
+        return {
+            "is_valid": False,
+            "is_faithful": False,
+            "needs_correction": False,
+            "grounding_state": "system_error",
+            "verification": {
+                "passed": False,
+                "method": "stores_unavailable",
+                "abstain_cause": "system_unavailable",
+                "citations_verified": False,
+            },
+        }
     if (
         state.get("route_decision") == "no_context_short_circuit"
         or (state.get("evaluation_trace") or {}).get("route_decision") == "no_context_short_circuit"

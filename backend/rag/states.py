@@ -346,6 +346,10 @@ class GraphState(TypedDict):
     lane_budget_ms: Annotated[Optional[int], keep_latest]
     lane_budget_consumed_ms: Annotated[Optional[float], keep_latest]
     retrieval_stage_times: Annotated[Optional[dict], keep_latest]
+    # Honest degradation propagation from UnifiedEvidenceHarness (Section 6.3 / 26.3)
+    degraded_stores: Annotated[list[str], keep_latest]
+    retrieval_abstain_reason: Annotated[Optional[str], keep_latest]
+    stores_unavailable: Annotated[bool, keep_latest]
 
     # User Profile personalization fields (read from UserProfile, written back after graph)
     persisted_spiritual_level: Optional[str]

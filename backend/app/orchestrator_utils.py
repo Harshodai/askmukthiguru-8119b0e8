@@ -358,7 +358,39 @@ async def select_graph_for_query(
             logger.debug("[telemetry task] suppressed non-critical error: %s", _e)
         return "fast"
 
-    # 2. Semantic router (embedding-based, sub-100 ms, zero LLM call)
+    # 2. SemanticUnderstandingEngine (flag-gated pre-graph strategy override)
+    if getattr(settings, "semantic_engine_routing_enabled", False) and detected_intent not in (
+        "CASUAL",
+        "GREETING",
+        "DISTRESS",
+        "MEDITATION",
+    ):
+        try:
+            from services.semantic_routing_bridge import assess_pregraph_semantics
+
+            sem_pair = await assess_pregraph_semantics(query, container=container)
+            if sem_pair is not None:
+                sem_interp, sem_plan = sem_pair
+                if not sem_interp.uncertain and sem_plan.budget_mode == "thinking":
+                    try:
+                        _t = asyncio.create_task(
+                            log_router_decision(
+                                query=query,
+                                tier="deep",
+                                confidence=float(sem_interp.confidence),
+                                method="semantic_engine",
+                            )
+                        )
+                        _t.add_done_callback(_observe_background_task_error)
+                    except Exception as _e:
+                        logger.debug("[telemetry task] suppressed non-critical error: %s", _e)
+                    return "deep"
+        except Exception as exc:
+            logger.debug(
+                "SemanticUnderstandingEngine graph selection fallback: %s", type(exc).__name__
+            )
+
+    # 2b. Semantic router (embedding-based, sub-100 ms, zero LLM call)
     semantic_tier: str | None = None
     semantic_confidence: float = 0.0
     if container and hasattr(container, "semantic_router"):

@@ -2387,6 +2387,9 @@ class Settings(BaseSettings):
     intent_router_ambiguous_domain_enabled: bool = False
     intent_router_ambiguous_domain_timeout_s: float = Field(default=0.45, gt=0, le=1.5)
     off_topic_domain_boundary_enabled: bool = True
+    semantic_engine_routing_shadow_enabled: bool = True
+    semantic_engine_routing_enabled: bool = False
+    semantic_engine_routing_timeout_s: float = Field(default=0.15, gt=0.0, le=5.0)
 
     # --- Thresholds (P1 — de-hardcoded magic numbers) ---
     lettuce_detect_threshold: float = 0.25

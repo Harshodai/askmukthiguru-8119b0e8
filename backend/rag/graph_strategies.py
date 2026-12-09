@@ -233,8 +233,9 @@ async def resolve_parallel(state: GraphState, config: Optional[RunnableConfig] =
 def route_after_formatting(state: GraphState) -> str:
     if (
         state.get("route_decision") == "no_context_short_circuit"
+        or state.get("route_decision") == "stores_unavailable"
         or (state.get("evaluation_trace") or {}).get("route_decision") == "no_context_short_circuit"
-        or state.get("grounding_state") == "abstained"
+        or state.get("grounding_state") in ("abstained", "system_error")
     ):
         return "end"
     if state.get("_needs_retry", False) and state.get("retry_count", 0) < 2:

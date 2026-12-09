@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+import threading
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, TypeVar
 from urllib.parse import parse_qs, urlsplit
@@ -541,16 +543,24 @@ async def filter_current_verbatim_clips(
             # Still fail closed (nothing is served); the caller labels the outage.
             raise CanonicalRegistryUnavailable("canonical registry unavailable") from None
         return []
+    from services.governed_evidence_policy import verify_candidate_governance
+
     kept: list[dict] = []
     for clip in clips:
         if not isinstance(clip, dict):
             continue
         eid = clip.get("evidence_id")
+        record = records.get(eid) if isinstance(eid, str) else None
         if (
-            isinstance(eid, str)
-            and eid in records
-            and _record_matches_scope(records[eid], tenant_id=eff_tenant, corpus_id=eff_corpus)
-            and _current(clip, records[eid], verbatim=True)
+            record is not None
+            and verify_candidate_governance(
+                record,
+                record,
+                require_licensed=True,
+                require_speaker_verified=True,
+            )[0]
+            and _record_matches_scope(record, tenant_id=eff_tenant, corpus_id=eff_corpus)
+            and _current(clip, record, verbatim=True)
         ):
             kept.append(clip)
     return kept
@@ -828,6 +838,9 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
                 if t
             )
         )
+    embed_fn = getattr(getattr(container, "embedding", None), "encode", None)
+    if not callable(embed_fn):
+        embed_fn = None
     harness = harness_module.build_governed_evidence_harness(
         qdrant_client=client,
         memgraph_driver=driver,
@@ -846,15 +859,31 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
             != default_tenant,
         ),
         include_okf_projection=include_okf,
+        embed_fn=embed_fn,
     )
+    cancel_event = threading.Event()
+    call_kwargs: dict[str, Any] = {
+        "query": question,
+        "query_dense": dense,
+        "query_sparse": sparse,
+        "teacher_scope": scope.teacher_id,
+    }
+    try:
+        sig = inspect.signature(harness.retrieve_and_verify)
+        if "cancel_event" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            call_kwargs["cancel_event"] = cancel_event
+    except (TypeError, ValueError):
+        pass
     with TenantContext.scope(scope.tenant_id, corpus_id=scope.corpus_id):
-        package = await asyncio.to_thread(
-            harness.retrieve_and_verify,
-            query=question,
-            query_dense=dense,
-            query_sparse=sparse,
-            teacher_scope=scope.teacher_id,
-        )
+        try:
+            package = await asyncio.to_thread(harness.retrieve_and_verify, **call_kwargs)
+        except (asyncio.CancelledError, TimeoutError):
+            cancel_event.set()
+            raise
+        finally:
+            cancel_event.set()
     requested = {tag.lower().strip() for tag in knowledge_tags if isinstance(tag, str)}
     documents = []
     for item in package.evidence_items:
@@ -903,10 +932,28 @@ async def retrieve_teaching_documents(question, scope, knowledge_tags, *, budget
     retrieval_cfg = (
         retrieval_meta.get("retrieval_config", {}) if isinstance(retrieval_meta, dict) else {}
     )
+    combined_degraded = degraded + package.degraded_stores
+    unconfigured: set[str] = set()
+    if driver is None:
+        unconfigured.add("memgraph:unavailable")
+    if not include_okf:
+        unconfigured.add("okf:unavailable")
+    if not collection:
+        unconfigured.add("qdrant:unconfigured")
+    hard_degraded = [entry for entry in combined_degraded if entry not in unconfigured]
+    stores_unavailable = bool(
+        package.abstain_reason == "stores_unavailable"
+        or (not documents and (bool(degraded) or bool(hard_degraded)))
+    )
     trace = {
         "retrieval_strategy": package.retrieval_strategy,
-        "degraded_stores": degraded + package.degraded_stores,
-        "abstain_reason": package.abstain_reason,
+        "degraded_stores": combined_degraded,
+        "abstain_reason": (
+            "stores_unavailable"
+            if stores_unavailable and package.abstain_reason != "stores_unavailable"
+            else package.abstain_reason
+        ),
+        "stores_unavailable": stores_unavailable,
         "retrieved_count": len(documents),
         "potential_source_conflicts": conflicts,
         "qdrant_retrieval_mode": retrieval_cfg.get("qdrant_retrieval_mode"),

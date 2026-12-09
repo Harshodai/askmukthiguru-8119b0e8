@@ -636,6 +636,13 @@ class CacheUpdateStage(Stage):
         # ctx.state would carry no verdict at all. When no verdict was written
         # (non-RAG / no-context / fallback paths), keep the legacy behavior.
         graph_result = ctx.graph_result or {}
+        if (
+            graph_result.get("grounding_state") == "system_error"
+            or graph_result.get("route_decision") == "stores_unavailable"
+            or (graph_result.get("verification") or {}).get("method") == "stores_unavailable"
+        ):
+            logger.info("Skipping cache update: response reflects stores_unavailable/system_error.")
+            return None
         verification = graph_result.get("verification") or {}
         partial_evidence = (
             verification.get("method") == "grounded_partial_evidence"

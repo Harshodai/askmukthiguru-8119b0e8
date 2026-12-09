@@ -3344,10 +3344,26 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             tenant_id=tenant_id,
             corpus_id=corpus_id,
         )
+        from services.governed_evidence_policy import verify_candidate_governance  # noqa: PLC0415
+
         by_evidence = {a.evidence_id: a for a in adapted}
         out: list[SourceSpan] = []
         for original in spans:
             mapped = by_evidence.get(original.evidence_id)
+            active_record = active.get(original.evidence_id) if isinstance(active, dict) else None
+            if active_record is not None:
+                gov_ok, gov_reason = verify_candidate_governance(
+                    active_record,
+                    active_record,
+                    require_licensed=True,
+                    require_speaker_verified=bool(
+                        getattr(settings, "first_person_require_speaker_verified", False)
+                    ),
+                )
+                if not gov_ok:
+                    raise CanonicalFirstPersonMappingError(
+                        f"canonical governance refused span: {gov_reason}"
+                    )
             # The adapter output must be the very span retrieval returned; a
             # registry/Qdrant drift is a refusal, not a silent swap of quote text.
             if (

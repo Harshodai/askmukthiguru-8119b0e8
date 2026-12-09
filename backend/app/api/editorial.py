@@ -60,6 +60,7 @@ from services.evidence_governance import (
     resolve_active_candidates,
 )
 from services.organization_access import require_organization_permission
+from services.semantic_understanding import get_shared_semantic_engine
 from services.tenant_context import TenantContext, get_tenant_id_from_user, resolve_corpus_scope
 from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
@@ -307,6 +308,7 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
                 return asyncio.run(fn(ids, tenant_id=tenant_id, corpus_id=corpus_id))
             return asyncio.run(fn(ids))
 
+        embed_fn = getattr(embedding, "encode", None)
         harness = UnifiedEvidenceHarness(
             qdrant_adapter=QdrantEvidenceAdapter(
                 qdrant, collection, tenant_id=tenant_id, corpus_id=corpus_id
@@ -320,6 +322,9 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
             else None,
             okf_adapter=okf,
             resolve_candidates=_resolve_harness_candidates,
+            semantic_engine=get_shared_semantic_engine(
+                embed_fn=embed_fn if callable(embed_fn) else None
+            ),
             config=HarnessConfig(allowed_teachers=allowed_teachers),
         )
         package = harness.retrieve_and_verify(
