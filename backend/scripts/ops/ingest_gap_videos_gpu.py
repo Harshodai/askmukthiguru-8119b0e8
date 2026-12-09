@@ -421,7 +421,9 @@ def certify_video_spans(
                     "speaker_id": "shared_unverified",
                 }
             )
-        client.set_payload(collection_name=collection, payload=patch, points=[pt.id], wait=True)  # fp-write-ok
+        client.set_payload(  # fp-write-ok
+            collection_name=collection, payload=patch, points=[pt.id], wait=True
+        )
     return len(pts), verified
 
 
