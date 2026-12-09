@@ -1,5 +1,35 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 9, 2026 — first-person query translation (PR #140), local DB drift, and tooling invariants
+
+### L-TRANSLATE-CACHE-NEVER-POISONS-WITH-RAW-1. Never cache an unchanged non-Latin fallback from a failed translation call.
+- **What:** `OpenRouterService.translate_text` swallows provider errors and returns the input `text` unchanged; `_translate_cached` (`backend/app/orchestrator_utils.py`) then cached raw Devanagari/Telugu output under `target_lang="en"` for 900 s, turning one transient timeout/error into sustained untranslated retrieval collapse.
+- **Fix:** `_is_noop_translation` in `_translation_cache_put` refuses to cache unchanged non-Latin strings targeting English. Pin: `tests/test_first_person_query_translation.py`.
+
+### L-ROMANIZED-INDIC-USES-WORDFREQ-OVER-WORDLISTS-1. Gate Romanized Indic translation on English word frequency (`wordfreq`) and LLM normalization, not hardcoded Indic regexes.
+- **What:** `RequestStateStage` classifies language by script blocks, so Romanized Indic queries (`"Mukthi ante enti?"`, `"Mera mann shaant nahi rehta"`, `"Anxiety ni ela control cheyyali?"`) arrive as `language="en"` and skip translation; brittle regex wordlists miss unseen inflections and regional languages.
+- **Fix:** `backend/services/translation/query_translation.py` checks `wordfreq.zipf_frequency(w, "en") < 3.2` (skipping common English and Ekam domain terms in `< 0.1 ms`) and routes non-Latin or out-of-vocabulary Latin queries to a bounded LLM normalizer (with `"UNCHANGED"` pass-through for rare English terms). Lifted live Tenglish `fp_served` from `2/6` to `4/6` (`135-355 ms`, `$0.000007-$0.000008`/call).
+
+### L-FIRST-PERSON-BRIDGE-NO-DIRECT-GENERATE-1. Selection-only `first_person_bridge.py` must keep LLM translation helpers in `services/`, never inline `.generate(`.
+- **What:** `tests/test_first_person_bridge.py::test_stage_contains_no_text_generation_call` asserts neither `.generate(` nor `.weave(` appears in `app/pipeline/stages/first_person_bridge.py`, and `test_architecture_drift.py` forbids `services/` from importing `app.pipeline`.
+- **Fix:** isolated `translate_retrieval_query` in `backend/services/translation/query_translation.py` taking `(container, query, retrieval_query, preferred_lang)` instead of `PipelineContext`.
+
+### L-MAGICMOCK-CHILD-ATTRS-SHADOW-CONTAINER-LLM-1. Unconfigured `MagicMock` child attributes shadow `container.llm` if probed naively.
+- **What:** bridge test containers pass `MagicMock()` with only `container.llm.generate = AsyncMock(...)` configured, so `getattr(container, "openrouter", None)` returns a fresh unconfigured child `MagicMock`. Inspect `_mock_children` (`_is_unconfigured_mock`) before selecting a test provider.
+
+### L-LOCAL-DB-MIGRATION-DRIFT-FAILS-SOURCE-FENCE-1. Unapplied local Supabase migrations silently block every first-person clip with `canonical_evidence:1`.
+- **What:** local Docker Postgres lagged at migration `20261129040922`, missing `source_releases.tenant_id` (`20261206000000_multi_guru_evidence_isolation.sql`); `filter_current_verbatim_clips` raised `APIError` (`42703`) and abstained on every clip locally.
+- **Fix:** run `supabase migration up --local --include-all` and `NOTIFY pgrst, 'reload schema';` before local Docker serving evaluations.
+
+### L-HTTPX-SANDBOX-PROXY-403-AND-ANON-SESSION-1. Local Docker evals must bypass the shell HTTP proxy (`trust_env=False` / `--noproxy '*'`) and reuse a signed `anon-session` token.
+- **What:** the shell's `HTTP_PROXY`/`HTTPS_PROXY` returns `403 Port ... not allowed for HTTP` for `localhost:8000` and `localhost:6333`; `/api/auth/anon-session` rate-limits after 15 mints while `/api/chat` enforces `anon_quota_messages=25` per token (mint once every ~20 queries with `incognito=True`). For GitHub API calls behind the proxy CA, `curl`/`urllib` using `SSL_CERT_FILE` succeeds even when `gh` Go TLS rejects the proxy cert.
+
+### L-DOCKER-BACKEND-BIND-MOUNT-RECREATE-1. `mukthiguru-backend` bind-mounts `app/`, `services/`, `rag/`, and `tests/`, so `--force-recreate` picks up code/env edits without image rebuilds.
+- **What:** `docker compose up -d --build` fails behind the proxy on `docker.io/docker/dockerfile:1` `x509`; `docker compose up -d --no-deps --force-recreate backend` reloads bind-mounted code and `.env` cleanly in ~30 s.
+
+### L-REA-SIGNED-ASAR-NEEDS-RECORD-POLICY-1. Running `/reverse-engineer-anything` (`rea@7.0.0`) on signed macOS Electron ASARs requires Node `>=26.12.1` and `--integrity-policy record-and-continue`.
+- **What:** REA fails on Node `<26.12.1` and aborts on re-signed `.node` companion integrity mismatches without `--integrity-policy record-and-continue` (and keep `/opt/homebrew/opt/node@22/bin/node` untouched for CodeGraph). Desktop ASARs (`ChatGPT.app`, `Manus.app`) expose client workers (`chat-search-worker.js` `tokenizer`/`normalize`), while remote server-side translation/RAG pipelines remain outside client scope.
+
 ## Dec 8, 2026 — faculty-persona review of production
 
 ### L-A-USER-REVIEW-FINDS-WHAT-SUITES-MISS-1. Walk the live app as the real audience before calling it ready.
