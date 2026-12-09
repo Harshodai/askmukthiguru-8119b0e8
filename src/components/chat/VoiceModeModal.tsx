@@ -6,14 +6,11 @@ import {
   Mic,
   MicOff,
   Volume2,
-  Sprout,
   Send,
   Square,
   AlertCircle,
   RefreshCw,
   Globe,
-  User,
-  Quote,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -229,7 +226,7 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
               <div className="my-auto flex flex-col items-center justify-center w-full max-w-xl text-center">
                 {/* Celestial Voice Orb */}
                 <div className="relative mb-6 sm:mb-8">
-                  <VoiceOrb state={state} audioLevel={audioLevel} size={220} onClick={handleOrbClick} />
+                  <VoiceOrb state={state} audioLevel={audioLevel} size={240} onClick={handleOrbClick} />
                 </div>
 
                 {/* Status Subline */}
@@ -239,75 +236,47 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
                     initial={{ opacity: 0, y: 6 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.3 }}
-                    className="text-xs sm:text-sm font-medium text-muted-foreground mb-6 max-w-md px-4 leading-relaxed"
+                    className={`${state === "thinking" ? "thinking-shimmer" : "text-muted-foreground"} text-sm sm:text-base font-medium mb-6 max-w-md px-4 leading-relaxed`}
                   >
                     {statusInfo.subline}
                   </motion.p>
                 )}
 
-                {/* Live Seeker Transcript Bubble: Double-Bezel Card */}
-                {currentSeekerText && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 8, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    transition={{ duration: 0.25, ease: 'easeOut' }}
-                    className="w-full max-w-lg mb-4 p-4 sm:p-5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-left backdrop-blur-xl shadow-lg relative overflow-hidden"
-                    data-testid="voice-seeker-transcript"
-                  >
-                    <div className="absolute top-2 right-3 opacity-15 text-amber-500 pointer-events-none">
-                      <Quote className="w-12 h-12" />
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-500 dark:text-amber-400 mb-1.5">
-                      <User className="w-3.5 h-3.5" />
-                      <span>{t('voice.yourQuestion', 'Your Inquiry')}</span>
-                    </div>
-                    <p className="text-sm sm:text-base text-foreground font-serif leading-relaxed italic">
-                      "{currentSeekerText}"
-                    </p>
-                  </motion.div>
-                )}
-
-                {/* Guru Response Spoken Wisdom Bubble: Double-Bezel Sanctuary Card */}
-                {responseTranscript && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 12, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    transition={{ duration: 0.35, ease: 'easeOut' }}
-                    className="w-full max-w-lg p-5 sm:p-6 rounded-2xl bg-violet-950/20 dark:bg-violet-950/30 border border-violet-500/30 text-left backdrop-blur-xl shadow-2xl relative overflow-hidden"
-                    data-testid="voice-guru-response"
-                  >
-                    <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-violet-400 dark:text-violet-300 mb-2.5">
-                      <div className="flex items-center gap-1.5">
-                        <Sprout className="w-3.5 h-3.5 text-violet-400" />
-                        <span>{t('voice.guruWisdom', 'Guru Teaching')}</span>
-                      </div>
-                      {isSpeaking && (
-                        <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-500/30 text-[10px] text-violet-300">
-                          <Volume2 className="w-3 h-3 animate-pulse text-violet-300" />
-                          {t('voice.speakingLive', 'Speaking')}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm sm:text-base text-foreground font-serif leading-relaxed">
+                {/* Live captions, ChatGPT-style: quiet text, no cards */}
+                <div className="w-full max-w-lg min-h-[6rem] space-y-4 px-2" aria-live="polite">
+                  {currentSeekerText && !responseTranscript && (
+                    <motion.p
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="text-lg sm:text-xl text-foreground/90 leading-relaxed"
+                      data-testid="voice-seeker-transcript"
+                    >
+                      {currentSeekerText}
+                    </motion.p>
+                  )}
+                  {responseTranscript && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.3 }}
+                      className="max-h-[32vh] overflow-y-auto text-base sm:text-lg font-serif leading-relaxed text-muted-foreground"
+                      data-testid="voice-guru-response"
+                    >
+                      {currentSeekerText && <p className="mb-3 text-sm text-muted-foreground/70 line-clamp-2" data-testid="voice-seeker-transcript">"{currentSeekerText}"</p>}
                       {(() => {
-                        if (!currentSentence) return responseTranscript;
-                        const matchIndex = responseTranscript.indexOf(currentSentence);
-                        if (matchIndex !== -1) {
-                          return (
-                            <>
-                              <span>{responseTranscript.slice(0, matchIndex)}</span>
-                              <span className="bg-amber-400/20 text-amber-300 dark:text-amber-200 rounded px-1 py-0.5 shadow-sm transition-colors font-medium">
-                                {currentSentence}
-                              </span>
-                              <span>{responseTranscript.slice(matchIndex + currentSentence.length)}</span>
-                            </>
-                          );
-                        }
-                        return responseTranscript;
+                        const i = currentSentence ? responseTranscript.indexOf(currentSentence) : -1;
+                        if (i === -1) return <p className="text-foreground/90">{responseTranscript}</p>;
+                        return (
+                          <p>
+                            <span>{responseTranscript.slice(0, i)}</span>
+                            <span className="text-foreground transition-colors">{currentSentence}</span>
+                            <span>{responseTranscript.slice(i + currentSentence!.length)}</span>
+                          </p>
+                        );
                       })()}
-                    </p>
-                  </motion.div>
-                )}
+                    </motion.div>
+                  )}
+                </div>
 
                 {/* Error Banner with Retry */}
                 {error && (
@@ -332,14 +301,14 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
 
             {/* Bottom Controls Bar: Floating Frosted Glass Capsule */}
             <footer className="flex-none px-4 sm:px-8 py-3 sm:py-4 pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)]">
-              <div className="max-w-xl mx-auto flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl border border-white/15 dark:border-white/10 bg-card/75 backdrop-blur-2xl shadow-2xl">
+              <div className="max-w-xl mx-auto flex items-center justify-between gap-3 px-4 py-2.5 rounded-full border border-border/50 bg-card/70 backdrop-blur-2xl shadow-xl">
                 {/* Language Selector */}
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
                       variant="outline"
                       size="sm"
-                      className="h-11 px-3.5 min-h-[44px] rounded-xl border-border/60 bg-background/60 hover:bg-muted text-xs font-medium gap-1.5 transition-colors"
+                      className="h-11 px-3.5 min-h-[44px] rounded-full border-border/60 bg-background/60 hover:bg-muted text-xs font-medium gap-1.5 transition-colors"
                       data-testid="voice-language-selector"
                     >
                       <Globe className="w-4 h-4 text-muted-foreground" />
@@ -403,7 +372,7 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
                         className={`h-14 w-14 min-h-[44px] min-w-[44px] rounded-full p-0 shadow-2xl transition-all duration-300 ${
                           isMuted
                             ? 'bg-muted/80 text-muted-foreground hover:bg-muted border border-border'
-                            : 'bg-emerald-600 text-white hover:bg-emerald-500 shadow-emerald-500/30 ring-4 ring-emerald-500/20'
+                            : 'bg-primary text-primary-foreground hover:bg-primary/90 shadow-primary/30 ring-4 ring-primary/20'
                         }`}
                         aria-label={isMuted ? t('voice.unmute', 'Unmute microphone') : t('voice.mute', 'Mute microphone')}
                         data-testid="voice-mute-toggle-button"
@@ -420,7 +389,7 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
                     <Button
                       variant="outline"
                       size="sm"
-                      className="h-11 px-3.5 min-h-[44px] rounded-xl border-border/60 bg-background/60 hover:bg-muted text-xs font-medium gap-1.5 transition-colors"
+                      className="h-11 px-3.5 min-h-[44px] rounded-full border-border/60 bg-background/60 hover:bg-muted text-xs font-medium gap-1.5 transition-colors"
                       data-testid="voice-speaker-selector"
                     >
                       <Volume2 className="w-4 h-4 text-muted-foreground" />
@@ -442,6 +411,16 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
                     ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
+                <Button
+                  size="icon"
+                  variant="destructive"
+                  onClick={onClose}
+                  className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-full"
+                  aria-label={t('voice.end', 'End voice chat')}
+                  data-testid="voice-end-button"
+                >
+                  <X className="w-5 h-5" />
+                </Button>
               </div>
             </footer>
           </motion.div>

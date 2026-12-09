@@ -875,3 +875,18 @@ body {
     animation-iteration-count: 1 !important;
   }
 }
+
+@layer utilities {
+  .thinking-shimmer {
+    background: linear-gradient(90deg, hsl(var(--muted-foreground)) 0%, hsl(var(--muted-foreground)) 40%, hsl(var(--ojas-gold)) 50%, hsl(var(--muted-foreground)) 60%, hsl(var(--muted-foreground)) 100%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: thinking-shimmer 2.2s linear infinite;
+  }
+  @keyframes thinking-shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    .thinking-shimmer { animation: none; color: hsl(var(--muted-foreground)); background: none; }
+  }
+}

@@ -101,7 +101,7 @@ describe('VoiceModeModal', () => {
 
     const highlighted = screen.getByText('When you observe without judgment, clarity emerges.');
     expect(highlighted).toBeDefined();
-    expect(highlighted.className).toContain('bg-amber-400/20');
+    expect(highlighted.className).toContain('text-foreground');
   });
 
   it('wires VoiceOrb click to interrupt while speaking, toggle mute while listening, and retry on error without duplicate error text', () => {

@@ -10,7 +10,7 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.5"
+    PostgrestVersion: "17.1"
   }
   public: {
     Tables: {
@@ -427,6 +427,8 @@ export type Database = {
           normalized_text: string
           original_text: string
           page_number: number | null
+          pdf_extraction_provenance: Json | null
+          pdf_page_text_sha256: string | null
           provenance: NonNullable<Json>
           release_checksum: string | null
           release_id: string | null
@@ -458,6 +460,8 @@ export type Database = {
           normalized_text?: string
           original_text: string
           page_number?: number | null
+          pdf_extraction_provenance?: Json | null
+          pdf_page_text_sha256?: string | null
           provenance?: NonNullable<Json>
           release_checksum?: string | null
           release_id?: string | null
@@ -488,6 +492,8 @@ export type Database = {
           normalized_text?: string
           original_text?: string
           page_number?: number | null
+          pdf_extraction_provenance?: Json | null
+          pdf_page_text_sha256?: string | null
           provenance?: NonNullable<Json>
           release_checksum?: string | null
           release_id?: string | null
@@ -982,6 +988,8 @@ export type Database = {
           matched_span: string | null
           point_id: string | null
           reason: string
+          source_end_time_ms: number | null
+          source_start_time_ms: number | null
           source_url: string
         }
         ComputedFields: never
@@ -995,6 +1003,8 @@ export type Database = {
           matched_span?: string | null
           point_id?: string | null
           reason: string
+          source_end_time_ms?: number | null
+          source_start_time_ms?: number | null
           source_url: string
         }
         Update: {
@@ -1007,6 +1017,8 @@ export type Database = {
           matched_span?: string | null
           point_id?: string | null
           reason?: string
+          source_end_time_ms?: number | null
+          source_start_time_ms?: number | null
           source_url?: string
         }
         Relationships: []
@@ -1734,6 +1746,98 @@ export type Database = {
           },
         ]
       }
+      evidence_delivery_successor_links: {
+        Row: {
+          actor: string | null
+          created_at: string
+          dead_id: number
+          successor_id: number
+        }
+        ComputedFields: never
+        Insert: {
+          actor?: string | null
+          created_at?: string
+          dead_id: number
+          successor_id: number
+        }
+        Update: {
+          actor?: string | null
+          created_at?: string
+          dead_id?: number
+          successor_id?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "evidence_delivery_successor_links_dead_id_fkey"
+            columns: ["dead_id"]
+            isOneToOne: false
+            referencedRelation: "corpus_sync_outbox"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "evidence_delivery_successor_links_successor_id_fkey"
+            columns: ["successor_id"]
+            isOneToOne: true
+            referencedRelation: "corpus_sync_outbox"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      evidence_delivery_supersessions: {
+        Row: {
+          actor: string
+          created_at: string
+          evidence_id: string | null
+          id: number
+          reason: string
+          source_id: string
+          successor_id: number
+          superseded_error: string | null
+          superseded_id: number
+          target_store: string
+        }
+        ComputedFields: never
+        Insert: {
+          actor: string
+          created_at?: string
+          evidence_id?: string | null
+          id?: number
+          reason: string
+          source_id: string
+          successor_id: number
+          superseded_error?: string | null
+          superseded_id: number
+          target_store: string
+        }
+        Update: {
+          actor?: string
+          created_at?: string
+          evidence_id?: string | null
+          id?: number
+          reason?: string
+          source_id?: string
+          successor_id?: number
+          superseded_error?: string | null
+          superseded_id?: number
+          target_store?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "evidence_delivery_supersessions_successor_id_fkey"
+            columns: ["successor_id"]
+            isOneToOne: false
+            referencedRelation: "corpus_sync_outbox"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "evidence_delivery_supersessions_superseded_id_fkey"
+            columns: ["superseded_id"]
+            isOneToOne: true
+            referencedRelation: "corpus_sync_outbox"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       evidence_graph_reviews: {
         Row: {
           concept_id: string
@@ -1779,6 +1883,7 @@ export type Database = {
       evidence_okf_projection: {
         Row: {
           embedding: number[]
+          embedding_model: string | null
           evidence_id: string
           review_id: string
           revision_id: string
@@ -1786,12 +1891,14 @@ export type Database = {
         ComputedFields: never
         Insert: {
           embedding: number[]
+          embedding_model?: string | null
           evidence_id: string
           review_id: string
           revision_id: string
         }
         Update: {
           embedding?: number[]
+          embedding_model?: string | null
           evidence_id?: string
           review_id?: string
           revision_id?: string
@@ -1871,6 +1978,7 @@ export type Database = {
           reviewed_at: string
           reviewer_id: string
           teacher_id: string
+          tenant_id: string | null
         }
         ComputedFields: never
         Insert: {
@@ -1879,6 +1987,7 @@ export type Database = {
           reviewed_at?: string
           reviewer_id: string
           teacher_id: string
+          tenant_id?: string | null
         }
         Update: {
           evidence_id?: string
@@ -1886,6 +1995,7 @@ export type Database = {
           reviewed_at?: string
           reviewer_id?: string
           teacher_id?: string
+          tenant_id?: string | null
         }
         Relationships: [
           {
@@ -1927,6 +2037,67 @@ export type Database = {
           user_id?: string | null
         }
         Relationships: []
+      }
+      facilitator_followups: {
+        Row: {
+          action: string
+          completed_at: string | null
+          created_at: string
+          created_by: string
+          due_date: string | null
+          id: string
+          organization_id: string | null
+          project_id: string
+          session_id: string
+          status: string
+          tenant_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          action: string
+          completed_at?: string | null
+          created_at?: string
+          created_by: string
+          due_date?: string | null
+          id?: string
+          organization_id?: string | null
+          project_id: string
+          session_id: string
+          status?: string
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          action?: string
+          completed_at?: string | null
+          created_at?: string
+          created_by?: string
+          due_date?: string | null
+          id?: string
+          organization_id?: string | null
+          project_id?: string
+          session_id?: string
+          status?: string
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "facilitator_followups_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "facilitator_followups_project_id_tenant_id_fkey"
+            columns: ["project_id", "tenant_id"]
+            isOneToOne: false
+            referencedRelation: "editorial_projects"
+            referencedColumns: ["id", "tenant_id"]
+          },
+        ]
       }
       faculty_answer_labels: {
         Row: {
@@ -2051,35 +2222,32 @@ export type Database = {
         }
         Relationships: []
       }
-      guru_core_memory: {
+      governance_audit_ledger: {
         Row: {
-          content: string
           created_at: string
-          id: string
-          tenant_id: string
-          updated_at: string
-          user_id: string
+          id: number
+          kind: string
+          payload: NonNullable<Json>
+          subject: string
         }
         ComputedFields: never
         Insert: {
-          content: string
           created_at?: string
-          id?: string
-          tenant_id?: string
-          updated_at?: string
-          user_id?: string
+          id?: never
+          kind: string
+          payload: NonNullable<Json>
+          subject: string
         }
         Update: {
-          content?: string
           created_at?: string
-          id?: string
-          tenant_id?: string
-          updated_at?: string
-          user_id?: string
+          id?: never
+          kind?: string
+          payload?: NonNullable<Json>
+          subject?: string
         }
         Relationships: []
       }
-      guru_core_memory_dedup_archive_20261119: {
+      guru_core_memory: {
         Row: {
           content: string
           created_at: string
@@ -2484,6 +2652,134 @@ export type Database = {
         }
         Relationships: []
       }
+      learning_path_progress: {
+        Row: {
+          consent_receipt_id: string
+          created_at: string
+          event_sequence: number
+          event_type: string
+          evidence_id: string
+          id: string
+          revision_id: string
+          tenant_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          consent_receipt_id: string
+          created_at?: string
+          event_sequence?: never
+          event_type: string
+          evidence_id: string
+          id?: string
+          revision_id: string
+          tenant_id: string
+          user_id: string
+        }
+        Update: {
+          consent_receipt_id?: string
+          created_at?: string
+          event_sequence?: never
+          event_type?: string
+          evidence_id?: string
+          id?: string
+          revision_id?: string
+          tenant_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "learning_path_progress_consent_receipt_id_user_id_tenant_i_fkey"
+            columns: ["consent_receipt_id", "user_id", "tenant_id"]
+            isOneToOne: false
+            referencedRelation: "memory_consent_receipts"
+            referencedColumns: ["id", "user_id", "tenant_id"]
+          },
+          {
+            foreignKeyName: "learning_path_progress_revision_id_tenant_id_fkey"
+            columns: ["revision_id", "tenant_id"]
+            isOneToOne: false
+            referencedRelation: "learning_path_revisions"
+            referencedColumns: ["revision_id", "tenant_id"]
+          },
+        ]
+      }
+      learning_path_reviews: {
+        Row: {
+          created_at: string
+          decision: string
+          reviewer_id: string
+          revision_id: string
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          decision: string
+          reviewer_id: string
+          revision_id: string
+          tenant_id: string
+        }
+        Update: {
+          created_at?: string
+          decision?: string
+          reviewer_id?: string
+          revision_id?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "learning_path_reviews_revision_id_tenant_id_fkey"
+            columns: ["revision_id", "tenant_id"]
+            isOneToOne: false
+            referencedRelation: "learning_path_revisions"
+            referencedColumns: ["revision_id", "tenant_id"]
+          },
+        ]
+      }
+      learning_path_revisions: {
+        Row: {
+          author_id: string
+          corpus_id: string
+          created_at: string
+          evidence_ids: NonNullable<Json>
+          objectives: Json | null
+          prerequisites: NonNullable<Json>
+          revision_id: string
+          session_minutes: number | null
+          sessions_per_week: number | null
+          tenant_id: string
+          title: string
+        }
+        ComputedFields: never
+        Insert: {
+          author_id: string
+          corpus_id: string
+          created_at?: string
+          evidence_ids: NonNullable<Json>
+          objectives?: Json | null
+          prerequisites: NonNullable<Json>
+          revision_id: string
+          session_minutes?: number | null
+          sessions_per_week?: number | null
+          tenant_id: string
+          title: string
+        }
+        Update: {
+          author_id?: string
+          corpus_id?: string
+          created_at?: string
+          evidence_ids?: NonNullable<Json>
+          objectives?: Json | null
+          prerequisites?: NonNullable<Json>
+          revision_id?: string
+          session_minutes?: number | null
+          sessions_per_week?: number | null
+          tenant_id?: string
+          title?: string
+        }
+        Relationships: []
+      }
       meditation_sessions: {
         Row: {
           breath_cycles: number | null
@@ -2856,6 +3152,140 @@ export type Database = {
         }
         Relationships: []
       }
+      organization_memberships: {
+        Row: {
+          active: boolean
+          created_at: string
+          organization_id: string
+          permissions: string[]
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          active?: boolean
+          created_at?: string
+          organization_id: string
+          permissions?: string[]
+          user_id: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          organization_id?: string
+          permissions?: string[]
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "organization_memberships_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      organizations: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          name: string
+          tenant_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name: string
+          tenant_id?: never
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name?: string
+          tenant_id?: never
+        }
+        Relationships: []
+      }
+      pdf_orphan_deletions: {
+        Row: {
+          actor: string | null
+          byte_size: number | null
+          claimed_at: string
+          deleted_at: string | null
+          deleted_seq: number
+          generation: number
+          source_sha256: string
+          state: string
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          actor?: string | null
+          byte_size?: number | null
+          claimed_at?: string
+          deleted_at?: string | null
+          deleted_seq: number
+          generation?: number
+          source_sha256: string
+          state: string
+          tenant_id: string
+        }
+        Update: {
+          actor?: string | null
+          byte_size?: number | null
+          claimed_at?: string
+          deleted_at?: string | null
+          deleted_seq?: number
+          generation?: number
+          source_sha256?: string
+          state?: string
+          tenant_id?: string
+        }
+        Relationships: []
+      }
+      pdf_source_objects: {
+        Row: {
+          byte_size: number
+          corpus_id: string
+          created_at: string
+          release_id: string
+          source_sha256: string
+          storage_key: string
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          byte_size: number
+          corpus_id: string
+          created_at?: string
+          release_id: string
+          source_sha256: string
+          storage_key: string
+          tenant_id: string
+        }
+        Update: {
+          byte_size?: number
+          corpus_id?: string
+          created_at?: string
+          release_id?: string
+          source_sha256?: string
+          storage_key?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pdf_source_objects_release_id_fkey"
+            columns: ["release_id"]
+            isOneToOne: false
+            referencedRelation: "source_releases"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       pending_extractions: {
         Row: {
           attempts: number
@@ -3096,6 +3526,186 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      research_collection_items: {
+        Row: {
+          added_at: string
+          added_by: string
+          collection_id: string
+          evidence_id: string | null
+          id: string
+          kind: string
+          project_id: string | null
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          added_at?: string
+          added_by: string
+          collection_id: string
+          evidence_id?: string | null
+          id?: string
+          kind: string
+          project_id?: string | null
+          tenant_id: string
+        }
+        Update: {
+          added_at?: string
+          added_by?: string
+          collection_id?: string
+          evidence_id?: string | null
+          id?: string
+          kind?: string
+          project_id?: string | null
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_collection_items_collection_id_tenant_id_fkey"
+            columns: ["collection_id", "tenant_id"]
+            isOneToOne: false
+            referencedRelation: "research_collections"
+            referencedColumns: ["id", "tenant_id"]
+          },
+          {
+            foreignKeyName: "research_collection_items_project_id_tenant_id_fkey"
+            columns: ["project_id", "tenant_id"]
+            isOneToOne: false
+            referencedRelation: "editorial_projects"
+            referencedColumns: ["id", "tenant_id"]
+          },
+        ]
+      }
+      research_collections: {
+        Row: {
+          created_at: string
+          created_by: string
+          description: string
+          id: string
+          name: string
+          organization_id: string | null
+          tenant_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by: string
+          description?: string
+          id?: string
+          name: string
+          organization_id?: string | null
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string
+          description?: string
+          id?: string
+          name?: string
+          organization_id?: string | null
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_collections_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      restore_fence_mirror_receipts: {
+        Row: {
+          deleted_at: string
+          mirrored_at: string | null
+          receipt_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          deleted_at: string
+          mirrored_at?: string | null
+          receipt_id: string
+          user_id: string
+        }
+        Update: {
+          deleted_at?: string
+          mirrored_at?: string | null
+          receipt_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "restore_fence_mirror_receipts_receipt_id_fkey"
+            columns: ["receipt_id"]
+            isOneToOne: true
+            referencedRelation: "memory_deletion_receipts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      restore_replay_markers: {
+        Row: {
+          receipt_id: string
+          verification: NonNullable<Json>
+          verified_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          receipt_id: string
+          verification: NonNullable<Json>
+          verified_at?: string
+        }
+        Update: {
+          receipt_id?: string
+          verification?: NonNullable<Json>
+          verified_at?: string
+        }
+        Relationships: []
+      }
+      restore_serving_fence: {
+        Row: {
+          cleared_at: string | null
+          fenced_at: string | null
+          ledger_high_water: string | null
+          ledger_last_receipt_at: string | null
+          reason: string | null
+          receipt_inventory_sha256: string | null
+          singleton: boolean
+          snapshot_watermark: string | null
+          state: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          cleared_at?: string | null
+          fenced_at?: string | null
+          ledger_high_water?: string | null
+          ledger_last_receipt_at?: string | null
+          reason?: string | null
+          receipt_inventory_sha256?: string | null
+          singleton?: boolean
+          snapshot_watermark?: string | null
+          state: string
+          updated_at?: string
+        }
+        Update: {
+          cleared_at?: string | null
+          fenced_at?: string | null
+          ledger_high_water?: string | null
+          ledger_last_receipt_at?: string | null
+          reason?: string | null
+          receipt_inventory_sha256?: string | null
+          singleton?: boolean
+          snapshot_watermark?: string | null
+          state?: string
+          updated_at?: string
+        }
+        Relationships: []
       }
       retention_events: {
         Row: {
@@ -3347,13 +3957,17 @@ export type Database = {
           corpus_id: string
           created_at: string
           id: string
+          licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          rights_basis: Json | null
           rights_basis_ref: string | null
+          rights_holder: string | null
           rights_status: string
           source_identity: string
           source_url: string
           status: string
+          tenant_id: string | null
           withdrawal_reason: string | null
           withdrawn_at: string | null
         }
@@ -3366,13 +3980,17 @@ export type Database = {
           corpus_id: string
           created_at?: string
           id?: string
+          licensed_teacher_ids?: string[] | null
           notes?: string | null
           release_version: number
+          rights_basis?: Json | null
           rights_basis_ref?: string | null
+          rights_holder?: string | null
           rights_status?: string
           source_identity: string
           source_url: string
           status?: string
+          tenant_id?: string | null
           withdrawal_reason?: string | null
           withdrawn_at?: string | null
         }
@@ -3384,13 +4002,17 @@ export type Database = {
           corpus_id?: string
           created_at?: string
           id?: string
+          licensed_teacher_ids?: string[] | null
           notes?: string | null
           release_version?: number
+          rights_basis?: Json | null
           rights_basis_ref?: string | null
+          rights_holder?: string | null
           rights_status?: string
           source_identity?: string
           source_url?: string
           status?: string
+          tenant_id?: string | null
           withdrawal_reason?: string | null
           withdrawn_at?: string | null
         }
@@ -3504,6 +4126,37 @@ export type Database = {
           id?: string
           title?: string
           user_id?: string
+        }
+        Relationships: []
+      }
+      teacher_registry: {
+        Row: {
+          aliases: string[]
+          confirming_review_choice: string
+          created_at: string
+          display_name: string
+          status: string
+          teacher_id: string
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          aliases?: string[]
+          confirming_review_choice: string
+          created_at?: string
+          display_name: string
+          status?: string
+          teacher_id: string
+          tenant_id: string
+        }
+        Update: {
+          aliases?: string[]
+          confirming_review_choice?: string
+          created_at?: string
+          display_name?: string
+          status?: string
+          teacher_id?: string
+          tenant_id?: string
         }
         Relationships: []
       }
@@ -4494,13 +5147,17 @@ export type Database = {
           corpus_id: string
           created_at: string
           id: string
+          licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          rights_basis: Json | null
           rights_basis_ref: string | null
+          rights_holder: string | null
           rights_status: string
           source_identity: string
           source_url: string
           status: string
+          tenant_id: string | null
           withdrawal_reason: string | null
           withdrawn_at: string | null
         }
@@ -4534,13 +5191,17 @@ export type Database = {
           corpus_id: string
           created_at: string
           id: string
+          licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          rights_basis: Json | null
           rights_basis_ref: string | null
+          rights_holder: string | null
           rights_status: string
           source_identity: string
           source_url: string
           status: string
+          tenant_id: string | null
           withdrawal_reason: string | null
           withdrawn_at: string | null
         }
@@ -4550,6 +5211,10 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      begin_pdf_upload: {
+        Args: { p_source_sha256: string; p_tenant_id: string }
+        Returns: number
       }
       brain_touch: { Args: { p_id: string }; Returns: undefined }
       claim_editorial_render: {
@@ -4644,6 +5309,10 @@ export type Database = {
           isOneToOne: false
           isSetofReturn: true
         }
+      }
+      claim_pdf_orphan_deletion: {
+        Args: { p_source_sha256: string; p_tenant_id: string }
+        Returns: string
       }
       claim_pending_extractions: {
         Args: { p_limit?: number; p_worker_id: string }
@@ -4748,6 +5417,31 @@ export type Database = {
         }
         Returns: Json
       }
+      enqueue_evidence_delivery_successor: {
+        Args: { p_actor?: string; p_dead_id: number }
+        Returns: {
+          created_at: string
+          delivery_token: string | null
+          event_type: string
+          evidence_id: string | null
+          id: number
+          last_error: string | null
+          lease_until: string | null
+          payload: NonNullable<Json>
+          processed_at: string | null
+          release_id: string | null
+          retry_count: number
+          source_id: string
+          status: string
+          target_store: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "corpus_sync_outbox"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
       ensure_profile_and_role: {
         Args: Record<PropertyKey, never>
         Returns: Json
@@ -4760,6 +5454,12 @@ export type Database = {
       evidence_enqueue: {
         Args: { p_event: string; p_evidence: string; p_release: string }
         Returns: undefined
+      }
+      export_own_account_roles: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          role: Database["public"]["Enums"]["app_role"]
+        }[]
       }
       fail_evidence_delivery: {
         Args: { p_error: string; p_id: number; p_token: string }
@@ -4801,6 +5501,22 @@ export type Database = {
           id: string
         }[]
       }
+      list_user_organizations: {
+        Args: { p_user_id: string }
+        Returns: {
+          organizations: Json
+        }[]
+      }
+      mark_pdf_orphan_deleted: {
+        Args: {
+          p_actor: string
+          p_byte_size: number
+          p_generation: number
+          p_source_sha256: string
+          p_tenant_id: string
+        }
+        Returns: boolean
+      }
       match_user_memories: {
         Args: { p_k: number; p_min_sim: number; p_query_embedding: string }
         Returns: {
@@ -4822,6 +5538,15 @@ export type Database = {
           id: string
           similarity: number
         }[]
+      }
+      normalize_teacher_code: { Args: { p_value: string }; Returns: string }
+      pdf_orphan_fence_version: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      personal_data_serving_allowed: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
       }
       promote_admin_by_email: { Args: { _email: string }; Returns: Json }
       purge_expired_launch_subscribers: {
@@ -4928,6 +5653,18 @@ export type Database = {
         }
         Returns: string
       }
+      register_pdf_source: {
+        Args: {
+          p_byte_size: number
+          p_corpus_id: string
+          p_source_sha256: string
+          p_spans: Json
+          p_storage_key: string
+          p_tenant_id: string
+          p_upload_lease?: number
+        }
+        Returns: string
+      }
       register_source_release: {
         Args: {
           p_content_checksum: string
@@ -4944,13 +5681,17 @@ export type Database = {
           corpus_id: string
           created_at: string
           id: string
+          licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          rights_basis: Json | null
           rights_basis_ref: string | null
+          rights_holder: string | null
           rights_status: string
           source_identity: string
           source_url: string
           status: string
+          tenant_id: string | null
           withdrawal_reason: string | null
           withdrawn_at: string | null
         }
@@ -4971,13 +5712,17 @@ export type Database = {
           corpus_id: string
           created_at: string
           id: string
+          licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          rights_basis: Json | null
           rights_basis_ref: string | null
+          rights_holder: string | null
           rights_status: string
           source_identity: string
           source_url: string
           status: string
+          tenant_id: string | null
           withdrawal_reason: string | null
           withdrawn_at: string | null
         }
@@ -4987,6 +5732,22 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      release_pdf_orphan_claim: {
+        Args: {
+          p_generation: number
+          p_source_sha256: string
+          p_tenant_id: string
+        }
+        Returns: boolean
+      }
+      release_pdf_orphan_tombstone: {
+        Args: {
+          p_min_age_seconds: number
+          p_source_sha256: string
+          p_tenant_id: string
+        }
+        Returns: boolean
       }
       requeue_evidence_delivery: { Args: { p_id: number }; Returns: boolean }
       resolve_active_evidence: {
@@ -5024,9 +5785,17 @@ export type Database = {
         }
         Returns: Json
       }
+      resolve_organization_access: {
+        Args: { p_organization_id: string; p_user_id: string }
+        Returns: {
+          permissions: string[]
+          tenant_id: string
+        }[]
+      }
       search_evidence_okf_projection: {
         Args: {
           p_corpus_id: string
+          p_embedding_model?: string
           p_floor: number
           p_limit: number
           p_teacher_id: string
@@ -5045,6 +5814,15 @@ export type Database = {
       subscribe_launch_updates: {
         Args: { p_consent: boolean; p_email: string; p_source: string }
         Returns: string
+      }
+      supersede_evidence_delivery: {
+        Args: {
+          p_actor: string
+          p_dead_id: number
+          p_reason: string
+          p_successor_id: number
+        }
+        Returns: boolean
       }
       sync_whatsapp_turn: {
         Args: {
@@ -5072,6 +5850,10 @@ export type Database = {
           p_user_id: string
         }
         Returns: string
+      }
+      validate_first_person_speaker_provenance: {
+        Args: { p_provenance: Json }
+        Returns: undefined
       }
       whoami_diagnostics: { Args: Record<PropertyKey, never>; Returns: Json }
       withdraw_evidence_release: {

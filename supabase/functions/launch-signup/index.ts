@@ -38,7 +38,14 @@ Deno.serve(async (req) => {
       const { data, error } = await intake.rpc('subscribe_launch_updates', { p_email: email, p_consent: true, p_source: body.source });
       if (error || data !== 'accepted') return reply({ error: 'Could not save signup. Please try again.' }, 503);
     }
-    const claimed = await db.rpc('claim_launch_confirmations', { p_email: email, p_limit: retry ? 5 : 1 });
+    // Public signups may only trigger the first-ever send for a fresh queue row; retries are admin-only.
+    let fresh = retry;
+    if (!retry) {
+      const sub = await db.from('waitlist_entries').select('id').eq('email_key', email).maybeSingle();
+      const job = sub.data ? await db.from('launch_email_deliveries').select('attempts, state').eq('subscriber_id', sub.data.id).maybeSingle() : null;
+      fresh = Boolean(job?.data && job.data.attempts === 0 && job.data.state === 'queued');
+    }
+    const claimed = fresh ? await db.rpc('claim_launch_confirmations', { p_email: email, p_limit: retry ? 5 : 1 }) : { data: [], error: null };
     if (claimed.error) console.error('launch confirmation claim failed', claimed.error.code);
     for (const job of claimed.data ?? []) {
       try {

@@ -102,11 +102,15 @@ Deno.serve(async (req) => {
     });
   }
 
+  // Bound admin-supplied copy and only allow same-site image paths (no external tracking/phishing images).
+  const clean = (v: unknown, max: number, dflt: string) =>
+    typeof v === 'string' && v.trim() ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : dflt;
+  const image = typeof body.image === 'string' && /^\/[a-zA-Z0-9/_.-]{1,200}$/.test(body.image) ? body.image : undefined;
   const payload = JSON.stringify({
-    title: body.title ?? 'A teaching for you',
-    body: body.body ?? 'Open AskMukthiGuru for today’s message.',
+    title: clean(body.title, 80, 'A teaching for you'),
+    body: clean(body.body, 240, 'Open AskMukthiGuru for today’s message.'),
     url: sanitizeDeepLink(body.url),
-    ...(typeof body.image === 'string' ? { image: body.image } : {}),
+    ...(image ? { image } : {}),
   });
 
   let sent = 0;
