@@ -59,6 +59,10 @@ def test_cleanup_retention_data_task_invokes_both():
             return_value=42,
         ) as mock_telemetry,
         patch(
+            "scripts.ops.cleanup_inactive_user_data.cleanup_extended_telemetry_tables",
+            return_value=9,
+        ) as mock_extended,
+        patch(
             "scripts.ops.cleanup_inactive_user_data.cleanup_anonymous_session_summaries",
             return_value=3,
         ) as mock_anonymous,
@@ -77,6 +81,7 @@ def test_cleanup_retention_data_task_invokes_both():
     assert result["redis_keys_purged"] == 1
     assert result["qdrant_memory_vectors_purged"] == 2
     assert result["telemetry_purged"] == 42
+    assert result["extended_telemetry_purged"] == 9
     assert result["anonymous_session_summaries_purged"] == 3
     assert result["audit_files_purged"] == 5
     assert result["staging_purged"] == 6
@@ -84,6 +89,7 @@ def test_cleanup_retention_data_task_invokes_both():
     mock_redis.assert_called_once_with()
     mock_qdrant.assert_called_once_with(days_inactivity=365)
     mock_telemetry.assert_called_once_with(days_retention=90)
+    mock_extended.assert_called_once_with(days_retention=90)
     mock_anonymous.assert_called_once_with()
     mock_audit.assert_called_once_with(retention_days=90)
     mock_staging.assert_called_once_with(days_retention=90)

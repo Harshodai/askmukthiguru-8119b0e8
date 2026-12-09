@@ -1138,6 +1138,20 @@
 - Public guide headings need clearance below the floating navigation; inspect first-viewport screenshots, not only overflow and DOM assertions.
 
 
+## Dec 9, 2026 — Practice i18n arrays, telemetry rollups, 202 eval polling & follow-up gaps
+
+### L-I18N-FLATTEN-PRESERVES-ARRAYS-1. `flatten()` must walk arrays by numeric index instead of stringifying them.
+- **What:** `scripts/i18n/lib.mjs` coerced all 16 arrays in `en.json` via `String(value)` when syncing locales, so `useTranslation()` `pickList()` saw comma-joined strings instead of arrays (`practicePages.<slug>.howItWorks` / `benefits` / `landing.meetGurus.tags`) and fell back to English in Hindi mode. Separately, `PracticeDetailPage.tsx` split headings only on `': '` rather than `' — '`, `PracticesSection.tsx` hardcoded its `aria-label`, and `WisdomReflectionPractice.tsx` + `FlashcardPractice.tsx` bypassed `useTranslation()`.
+- **Fix:** flatten/unflatten/patch arrays with numeric index keys, handle `' — '` separators, wire `useTranslation()` into both meditation components, add an `AbortSignal.timeout(45_000)` + 2-attempt wrapper in `scripts/i18n_sync.mjs`, and pin `en.json` array fidelity via `npm run i18n:check`.
+
+### L-TELEMETRY-ROLLUP-BEFORE-PURGE-1. Preserve non-PII daily rollups and compressed diagnostic archives before 90-day raw purges.
+- **What:** Deleting >90-day rows in `cleanup_telemetry_logs` would erase historical KPI trends (`total_queries`, `p50`/`p95`/`p99`, costs, thumbs-up rate), while `telemetry_events`, `feedback_events`, and `chat_sessions` lacked any scheduled cleanup.
+- **Fix:** Added `telemetry_daily_rollups` (RLS `service_role` only, zero PII), `services/telemetry_rollup.py` (daily rollup merge + PII-stripped `zstd`/`gzip` archival), `cleanup_extended_telemetry_tables`, and `telemetry_db.py` rollup blending in `get_kpis` + `get_timeseries_data`.
+
+### L-EVAL-202-POLLING-AND-FOLLOWUP-DIAGNOSIS-1. Eval runners must poll HTTP 202 `/api/jobs/{job_id}`, and multi-turn Indic follow-ups must translate prior turns before prepending.
+- **What:** Four eval/benchmark scripts (`verify_multilingual.py`, `run_ragas_eval.py`, `production_end_to_end_benchmark.py`, `askmukthiguru_ruthless_benchmark.py`, plus `scripts/eval/run_ragas_eval.py`) treated HTTP `202` queued replies as errors or raw incomplete JSON, while the ~33% battery follow-up serve rate stems from `first_person_meta_followup_enabled=False`, `first_person_topic_shift_enabled=False`, `_hint_reads_calm` dropping MODERATE anger/anxiety Turn-1 hints (`level == 2`), and untranslated non-Latin `last_user` strings breaking `HyDE` Latin checks.
+- **Fix:** Added `/api/jobs/{job_id}` polling across all affected eval/benchmark scripts, translated non-Latin `last_user` prior turns inside `FirstPersonBridgeStage` when `first_person_query_translation_enabled=True`, and staged a read-only YouTube gap candidate manifest (`docs/corpus/youtube_gap_candidates_2026-12-09.json`) with zero Qdrant writes (AGENTS.md X6).
+
 > **Older lessons are archived** (2026-11-07, "lessons.md archive"): everything below this line was moved, unchanged, to `docs/agent/lessons-archive/lessons-archive-2026-11-07.md` (with Nov 12 entries archived in `docs/agent/lessons-archive/lessons-archive-2026-11-12.md` and `lessons-archive-2026-11-30.md`, and Nov 12–19 entries archived in `docs/agent/lessons-archive/lessons-archive-2026-12-05.md`). Look an ID up with
 > `grep -rn "### L-THE-ID" lessons.md docs/agent/lessons-archive/`. Numbered references such as "lessons.md #118" point
 > into the archive. `backend/tests/test_lessons_archive.py` fails if a cited `L-` ID is in neither file.

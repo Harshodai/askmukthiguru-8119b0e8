@@ -150,7 +150,10 @@ export const MeetTheGurusSection = () => {
 
                 {/* Key Teachings */}
                 <div className="flex flex-wrap gap-3 justify-center md:justify-start">
-                  {['Beautiful State', 'Consciousness', 'Inner Peace', 'Oneness'].map((tag) => (
+                  {(Array.isArray(t('landing.meetGurus.tags', { returnObjects: true }))
+                    ? (t('landing.meetGurus.tags', { returnObjects: true }) as string[])
+                    : ['Beautiful State', 'Consciousness', 'Inner Peace', 'Oneness']
+                  ).map((tag) => (
                     <span
                       key={tag}
                       className="px-3 py-1 rounded-full text-sm bg-ojas/10 text-ojas border border-ojas/20 font-medium"

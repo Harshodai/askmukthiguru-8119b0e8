@@ -1814,7 +1814,13 @@
       "shareFallbackDesc": "The practice guide and link were copied to your clipboard.",
       "shareUnavailableTitle": "Unable to share",
       "shareUnavailableDesc": "Please copy the link and practice steps manually.",
-      "openInChat": "Open in chat"
+      "openInChat": "Open in chat",
+      "playGuidedVideo": "Play {{title}} guided video",
+      "videoPreviewAlt": "{{title}} Preview",
+      "guidedVideoIframeTitle": "{{title}} — guided video",
+      "audioIframeTitle": "{{title}} — audio",
+      "addFavoriteAria": "Add {{title}} to favorites",
+      "removeFavoriteAria": "Remove {{title}} from favorites"
     },
     "dailyWisdom": {
       "title": "Today's Wisdom",
@@ -1831,7 +1837,60 @@
     "filterMedium": "5–10 min",
     "filterDeep": "15–20 min",
     "boundaryNoticeTitle": "What these practices are and are not",
-    "boundaryNoticeBody": "These guided meditations and breathing practices are contemplative spiritual exercises rooted in the wisdom of Sri Preethaji & Sri Krishnaji. They are designed for inner reflection and peaceful awareness, not as medical, clinical, psychiatric, or therapeutic treatments."
+    "boundaryNoticeBody": "These guided meditations and breathing practices are contemplative spiritual exercises rooted in the wisdom of Sri Preethaji & Sri Krishnaji. They are designed for inner reflection and peaceful awareness, not as medical, clinical, psychiatric, or therapeutic treatments.",
+    "wisdomReflectionWidget": {
+      "fallbackPrompt": "Take a quiet moment to notice what is present in you right now. Let one breath arrive and leave without needing to change anything.",
+      "sourceDaily": "Source: Daily Teaching — {{teachers}}",
+      "sourceFallback": "Source: Reflection prompt — shown because no active Daily Teaching is available",
+      "sourceTeaching": "Source teaching",
+      "loadingTeaching": "Loading today's teaching…",
+      "threeMinuteHeading": "Three-minute reflection",
+      "step1": "Read the teaching once, slowly.",
+      "step2": "Rest with one word or idea that feels alive for you.",
+      "step3": "Notice breath, body, and mind without trying to fix them.",
+      "timeRemaining": "{{time}} remaining",
+      "pause": "Pause",
+      "begin": "Begin",
+      "reset": "Reset",
+      "readyToCheckIn": "I'm ready to check in",
+      "reflectionComplete": "Reflection complete. You can check in when ready.",
+      "howAreYouNow": "How are you now?",
+      "postPracticeCheckIn": "Post-practice check-in",
+      "checkInOptions": {
+        "moreSettled": "More settled",
+        "aboutTheSame": "About the same",
+        "stillCarrying": "Still carrying a lot"
+      },
+      "thankYouNoticing": "Thank you for noticing. No answer needs to be different."
+    },
+    "flashcard": {
+      "loadError": "Could not load your reflection cards right now.",
+      "networkLoadError": "Could not reach the server. Please try again.",
+      "submitError": "Failed to submit review",
+      "networkSubmitError": "Network error — could not submit review",
+      "loading": "Recalling active reflection cards…",
+      "signInTitle": "Sign in to use active recall",
+      "unavailableTitle": "Practice unavailable",
+      "signInDesc": "Active recall saves your progress to your account. Your reflection above is still available without signing in.",
+      "loadErrorFallback": "Could not load your reflection cards.",
+      "caughtUpTitle": "All caught up!",
+      "caughtUpDesc": "You have no active recall cards due for review today. Check back as you add more notebook insights!",
+      "refresh": "Refresh",
+      "title": "Active Recall Practice",
+      "cardCounter": "Card {{current}} of {{total}}",
+      "questionLabel": "Question",
+      "answerLabel": "Answer",
+      "revealAnswer": "Reveal Answer",
+      "ratePrompt": "Rate your recollection difficulty to schedule the next review:",
+      "ratings": {
+        "forgot": "Forgot",
+        "hard": "Hard",
+        "decent": "Decent",
+        "good": "Good",
+        "easy": "Easy",
+        "perfect": "Perfect"
+      }
+    }
   },
   "seo": {
     "practicesTitle": "Daily Practices — Guided Meditations | AskMukthiGuru",

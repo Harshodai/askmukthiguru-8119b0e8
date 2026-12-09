@@ -411,8 +411,29 @@ async def query_backend(question: str) -> dict:
             "user_message": question,
             "session_id": token,
         }
-        resp = await client.post("/api/chat", json=payload, headers=headers)
+        req_headers = {**headers, "X-Session-Id": token}
+        resp = await client.post("/api/chat", json=payload, headers=req_headers)
         resp.raise_for_status()
+        if resp.status_code == 202:
+            import asyncio as _asyncio
+            import time as _time
+
+            job = resp.json()
+            poll_path = job.get("poll_url") or f"/api/jobs/{job['job_id']}"
+            deadline = _time.monotonic() + max(CHAT_TIMEOUT, 120.0)
+            while _time.monotonic() < deadline:
+                await _asyncio.sleep(1.5)
+                poll_resp = await client.get(poll_path, headers=req_headers)
+                if poll_resp.status_code == 200:
+                    job_body = poll_resp.json()
+                    state = job_body.get("status")
+                    if state not in ("queued", "pending", "running", "processing"):
+                        if state == "failed":
+                            raise RuntimeError(
+                                f"Chat job failed: {job_body.get('error', 'unknown')}"
+                            )
+                        return job_body.get("result") or {}
+            raise TimeoutError("HTTP 202 chat job poll timed out")
         return resp.json()
 
 

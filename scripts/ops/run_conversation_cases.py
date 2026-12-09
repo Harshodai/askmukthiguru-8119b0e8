@@ -213,14 +213,19 @@ def _ask_turn(client: Any, base: str, tokens: dict[str, Any], body_messages: lis
         headers=headers,
     )
     if r.status_code == 202:
-        job = r.json()["job_id"]
+        job_data = r.json()
+        poll_path = job_data.get("poll_url") or f"/api/jobs/{job_data['job_id']}"
         deadline = time.time() + 110
         while time.time() < deadline:
-            job_body = client.get(base + f"/api/jobs/{job}", headers=headers).json()
-            if job_body.get("status") in ("completed", "failed"):
-                return r.status_code, job_body.get("result") or {}, time.time() - started
+            poll_resp = client.get(base + poll_path, headers=headers)
+            if poll_resp.status_code == 200:
+                job_body = poll_resp.json()
+                state = job_body.get("status")
+                if state not in ("queued", "pending", "running", "processing"):
+                    http_status = 200 if state == "completed" else 500
+                    return http_status, job_body.get("result") or {}, time.time() - started
             time.sleep(1.0)
-        return r.status_code, {}, time.time() - started
+        return 504, {"route_decision": "timeout"}, time.time() - started
     return r.status_code, (r.json() if r.status_code == 200 else {}), time.time() - started
 
 

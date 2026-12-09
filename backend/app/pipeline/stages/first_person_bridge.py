@@ -1540,6 +1540,17 @@ class FirstPersonBridgeStage(Stage):
             and not names_new_topic(retrieval_query)
         ):
             last_user = _get_last_user_message(chat_history)
+            if last_user and qt_enabled and not _retrieval_query_is_latin(last_user):
+                from services.translation.query_translation import translate_retrieval_query
+
+                last_user = await translate_retrieval_query(
+                    ctx.container,
+                    query=last_user,
+                    retrieval_query=last_user,
+                    preferred_lang=str(
+                        getattr(ctx, "preferred_lang", "") or getattr(ctx, "language", "") or ""
+                    ),
+                )
             if last_user:
                 retrieval_query = f"{last_user} — {retrieval_query}"
                 followup_resolved = True

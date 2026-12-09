@@ -34,6 +34,19 @@ function flatten(obj: NestedDict, prefix = ''): FlatDict {
   return out;
 }
 
+function collectArrays(obj: unknown, prefix = '', out: Record<string, number> = {}): Record<string, number> {
+  if (Array.isArray(obj)) {
+    out[prefix] = obj.length;
+  } else if (obj && typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj)) {
+      collectArrays(v, prefix ? `${prefix}.${k}` : k, out);
+    }
+  }
+  return out;
+}
+
+const allEnArrays = collectArrays(en);
+
 const allEnKeys = Object.keys(flatten(en as NestedDict)).sort();
 
 const LOCALES: Record<string, NestedDict> = {
@@ -68,6 +81,14 @@ describe('i18n 100% parity across all supported languages', () => {
       ).toEqual([]);
 
       expect(keys.length).toBe(allEnKeys.length);
+
+      const localeArrays = collectArrays(localeObj);
+      for (const [arrKey, expectedLen] of Object.entries(allEnArrays)) {
+        expect(
+          localeArrays[arrKey],
+          `${langCode}.json array "${arrKey}" should have length ${expectedLen}`,
+        ).toBe(expectedLen);
+      }
     });
   }
 });

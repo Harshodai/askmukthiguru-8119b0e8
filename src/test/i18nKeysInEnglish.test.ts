@@ -12,6 +12,9 @@ const SRC = join(__dirname, '..');
 const flat = (o: Record<string, unknown>, p = '', out: Record<string, unknown> = {}) => {
   for (const [k, v] of Object.entries(o)) {
     const key = p ? `${p}.${k}` : k;
+    if (Array.isArray(v)) {
+      out[key] = v;
+    }
     if (v && typeof v === 'object') flat(v as Record<string, unknown>, key, out);
     else out[key] = v;
   }

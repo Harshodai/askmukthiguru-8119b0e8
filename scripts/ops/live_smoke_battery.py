@@ -160,11 +160,23 @@ class Client:
             return job  # answered inline (the crisis pre-check replies without a job)
         if status != 202:
             return {"http": status, **job}
+        poll_path = job.get("poll_url") or (
+            f"/api/jobs/{job['job_id']}" if job.get("job_id") else ""
+        )
+        if not poll_path:
+            return {"http": status, **job}
         deadline = time.time() + POLL_DEADLINE_S
         while time.time() < deadline:
             time.sleep(1.5)
-            _, _, res = self.call("GET", job["poll_url"], None, hdr)
-            if res.get("status") not in ("queued", "pending", "running", "processing"):
+            pstatus, _, res = self.call("GET", poll_path, None, hdr)
+            if pstatus == 200 and res.get("status") not in (
+                "queued",
+                "pending",
+                "running",
+                "processing",
+            ):
+                if res.get("status") == "failed":
+                    return {"http": 500, "route_decision": "job_failed", **res}
                 return res.get("result", res)
         return {"route_decision": "timeout"}
 

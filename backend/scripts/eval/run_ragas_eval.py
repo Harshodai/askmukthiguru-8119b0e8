@@ -177,15 +177,38 @@ async def run_evaluation(
                         "language": item.get("language", "en"),
                         "incognito": True,
                     },
+                    headers={"X-Session-Id": token},
                 )
                 status_code = resp.status_code
-                if status_code == 200:
+                data = None
+                if status_code == 202:
+                    job = resp.json()
+                    poll_path = job.get("poll_url") or f"/api/jobs/{job['job_id']}"
+                    deadline = time.time() + 180.0
+                    while time.time() < deadline:
+                        await asyncio.sleep(1.5)
+                        poll_resp = await client.get(poll_path, headers={"X-Session-Id": token})
+                        if poll_resp.status_code == 200:
+                            job_body = poll_resp.json()
+                            state = job_body.get("status")
+                            if state not in ("queued", "pending", "running", "processing"):
+                                if state == "failed":
+                                    error = f"Job failed: {job_body.get('error', 'unknown')}"
+                                else:
+                                    data = job_body.get("result") or {}
+                                    status_code = 200
+                                break
+                    else:
+                        error = "HTTP 202 job poll timed out"
+                elif status_code == 200:
                     data = resp.json()
+                else:
+                    error = f"HTTP {status_code}: {resp.text[:100]}"
+
+                if data is not None:
                     answer = data.get("response", "")
                     citations = data.get("citations", [])
                     faithfulness_score = data.get("faithfulness_score")
-                else:
-                    error = f"HTTP {status_code}: {resp.text[:100]}"
             except Exception as exc:
                 error = str(exc)
 

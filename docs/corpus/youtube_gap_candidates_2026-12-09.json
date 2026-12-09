@@ -1,0 +1,198 @@
+{
+  "generated_at": "2026-12-09",
+  "status": "staged_for_owner_approval",
+  "qdrant_write_executed": false,
+  "channel_id": "UCdvKxJ69nbOGNYPatfaMtpQ",
+  "collection_checked": "first_person_v13_shadow",
+  "note": "Read-only audit against Qdrant first_person_v13_shadow and channel UCdvKxJ69nbOGNYPatfaMtpQ. Do NOT write to Qdrant or change aliases without explicit owner request (AGENTS.md X6).",
+  "rights_gap_summary": {
+    "regular_videos_total": 1176,
+    "regular_videos_ingested": 511,
+    "regular_videos_uningested": 665,
+    "shorts_total": 225,
+    "shorts_uningested": 225,
+    "streams_total": 43,
+    "streams_uningested": 43,
+    "rights_approved_zero_point_assets": 145
+  },
+  "topics": {
+    "mystic_technologists_and_mysticism": {
+      "already_ingested": [
+        { "video_id": "-ZVixDMwT-s", "points": 1 },
+        { "video_id": "U23yKxWbIcI", "points": 44 }
+      ],
+      "external_rights_check_required": [
+        {
+          "video_id": "RAOQ3ZubQGM",
+          "channel": "TEDx Talks",
+          "note": "CONTENT-RIGHTS.md currently names only TqxxCYnAxo8 for TEDx; verify rights before ingesting"
+        }
+      ],
+      "uningested_zero_point_candidates": [
+        {
+          "video_id": "CnWVTNMbrFw",
+          "kind": "video",
+          "duration": "44:44",
+          "title": "Can Enlightenment Be Practical? The Spiritual Technology Changing Leaders’ Lives"
+        },
+        {
+          "video_id": "mYgiV5gceDo",
+          "kind": "video",
+          "duration": "2:35",
+          "title": "How do you define the Mystical ?"
+        },
+        {
+          "video_id": "QiNx8S4TE6o",
+          "kind": "video",
+          "duration": "5:30",
+          "title": "Manifest - a mystic process by Sri Preethaji"
+        },
+        {
+          "video_id": "afjea8R5iLg",
+          "kind": "video",
+          "duration": "2:08",
+          "title": "Mystic Power of Ekam"
+        },
+        {
+          "video_id": "Fn62UQTIMEk",
+          "kind": "video",
+          "duration": "1:10",
+          "title": "Access the mystical side of consciousness"
+        },
+        {
+          "video_id": "N0EoDEdWKA4",
+          "kind": "video",
+          "duration": "1:21",
+          "title": "Awaken The Mystic Fire – Kundalini"
+        },
+        {
+          "video_id": "EBBd2MOeOIU",
+          "kind": "video",
+          "duration": "0:47",
+          "title": "Awaken your mystical hidden KUNDALINI SHAKTI..."
+        },
+        {
+          "video_id": "dfn39IGdukI",
+          "kind": "video",
+          "duration": "0:27",
+          "title": "Experience The Mystic"
+        },
+        {
+          "video_id": "VGzy1xG_854",
+          "kind": "short",
+          "title": "Manifest - A mystic process by Sri Preethaji"
+        }
+      ]
+    },
+    "anger_at_work_and_work": {
+      "already_ingested": [
+        { "video_id": "l6svaRx35TI", "points": 9 },
+        { "video_id": "u3xrPJu51SM", "points": 5 },
+        { "video_id": "O1VkNuEChD4", "points": 7 }
+      ],
+      "uningested_zero_point_candidates": [
+        {
+          "video_id": "3Pg-w19rbSM",
+          "kind": "video",
+          "duration": "5:04",
+          "title": "How Can I Use Anger As A Strength?"
+        },
+        {
+          "video_id": "6rLvPzNyLRw",
+          "kind": "video",
+          "duration": "0:41",
+          "title": "ANXIETY ANGER"
+        },
+        {
+          "video_id": "Ez1157gXUgg",
+          "kind": "video",
+          "duration": "14:21",
+          "title": "What I Learned After a Lifetime of Living for Work"
+        },
+        {
+          "video_id": "y8pQNdcBpRE",
+          "kind": "video",
+          "duration": "1:23",
+          "title": "How to create a work life balance?"
+        },
+        {
+          "video_id": "s6z6ljs0KMg",
+          "kind": "video",
+          "duration": "5:05",
+          "title": "how to work on an arrogant attitude in ourselves?"
+        },
+        {
+          "video_id": "6g8mlhGaVPk",
+          "kind": "video",
+          "duration": "9:17",
+          "title": "Why Fighting Stress Makes It Worse"
+        },
+        {
+          "video_id": "UKYZ4NtUMTw",
+          "kind": "video",
+          "duration": "1:40",
+          "title": "A transformed leader; a peaceful leader"
+        },
+        {
+          "video_id": "A7-QP9gWbo8",
+          "kind": "short",
+          "title": "You Think Anger Protects You"
+        },
+        {
+          "video_id": "3RqURC_iVFk",
+          "kind": "short",
+          "title": "How long will YOU be angry?"
+        },
+        { "video_id": "WUs8YxpwGgg", "kind": "short" },
+        { "video_id": "UtwGO1xWg3w", "kind": "short" },
+        { "video_id": "tF9nRhfh2w8", "kind": "short" }
+      ]
+    },
+    "courage_and_fearlessness": {
+      "already_ingested": [
+        { "video_id": "8xJampnp9qc", "points": 51 },
+        { "video_id": "sMgbjxyrgqw", "points": 48 },
+        { "video_id": "zp2w7DTmOwc", "points": 12 },
+        { "video_id": "glXpHbwhQA4", "points": 6 },
+        { "video_id": "utRatnFr-S8", "points": 4 },
+        { "video_id": "dj9ymEytgS0", "points": 4 }
+      ],
+      "uningested_zero_point_candidates": [
+        {
+          "video_id": "kD9UY8fj_CM",
+          "kind": "video",
+          "duration": "0:57",
+          "title": "Vision for a fearless India"
+        },
+        {
+          "video_id": "I8fhhSn6cvE",
+          "kind": "video",
+          "duration": "1:29",
+          "title": "Embrace Freedom: Overcome Fear..."
+        },
+        {
+          "video_id": "P3Mih30cVJ4",
+          "kind": "video",
+          "duration": "8:37",
+          "title": "What Is Really Driving Your Success? Fear, Comparison or Love?"
+        },
+        {
+          "video_id": "1cs5nliQUSQ",
+          "kind": "video",
+          "duration": "1:05",
+          "title": "Enlightened leadership in Japan"
+        },
+        {
+          "video_id": "tFLezi522eY",
+          "kind": "short",
+          "title": "Fearless journey within"
+        },
+        {
+          "video_id": "m92CAYEIZY8",
+          "kind": "short",
+          "title": "Find out what fear is costing you"
+        }
+      ]
+    }
+  }
+}

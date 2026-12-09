@@ -224,10 +224,11 @@ def chat_case(base_url: str, case: dict[str, Any], timeout: float) -> dict[str, 
             "language": case.get("lang", "en"),
             "incognito": True,
         }
+        headers = {"X-Anonymous-Session": token, "X-Session-Id": token}
         response = session.post(
             f"{base_url}/api/chat",
             json=payload,
-            headers={"X-Anonymous-Session": token},
+            headers=headers,
             timeout=timeout,
         )
         record["status"] = response.status_code
@@ -235,6 +236,31 @@ def chat_case(base_url: str, case: dict[str, Any], timeout: float) -> dict[str, 
             body = response.json()
         except ValueError:
             body = {"raw_text": response.text[:2000]}
+        if (
+            response.status_code == 202
+            and isinstance(body, dict)
+            and (body.get("job_id") or body.get("poll_url"))
+        ):
+            poll_path = body.get("poll_url") or f"/api/jobs/{body['job_id']}"
+            deadline = time.perf_counter() + max(timeout, 120.0)
+            while time.perf_counter() < deadline:
+                time.sleep(1.5)
+                poll_resp = session.get(f"{base_url}{poll_path}", headers=headers, timeout=30.0)
+                if poll_resp.status_code == 200:
+                    job_body = poll_resp.json()
+                    state = job_body.get("status")
+                    if state not in ("queued", "pending", "running", "processing"):
+                        if state == "failed":
+                            record["status"] = 500
+                            record["error"] = str(job_body.get("error") or "async job failed")
+                            body = job_body
+                        else:
+                            record["status"] = 200
+                            body = job_body.get("result") or {}
+                        break
+            else:
+                record["status"] = 504
+                record["error"] = "async job poll timed out"
         record["response"] = body
         if isinstance(body, dict):
             record.update(extract_chat_metrics(body))

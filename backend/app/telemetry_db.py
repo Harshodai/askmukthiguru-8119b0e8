@@ -96,6 +96,48 @@ def _percentile(values: list[float], percentile: int) -> float:
     return ordered[lower] + (ordered[upper] - ordered[lower]) * weight
 
 
+def _fetch_daily_rollups(
+    client: Any, safe_from: str | None, safe_to: str | None
+) -> list[dict[str, Any]]:
+    """Fetch persisted daily rollups within [safe_from, safe_to], failing closed to []."""
+    try:
+        rq = client.table("telemetry_daily_rollups").select("*")
+        if safe_from:
+            rq = rq.gte("bucket_date", safe_from[:10])
+        if safe_to:
+            rq = rq.lte("bucket_date", safe_to[:10])
+        rows = rq.execute().data or []
+        if not isinstance(rows, list):
+            return []
+        return [
+            r
+            for r in rows
+            if isinstance(r, dict)
+            and isinstance(r.get("bucket_date"), str)
+            and isinstance(r.get("query_count"), (int, float))
+        ]
+    except Exception:
+        return []
+
+
+def _earliest_live_day(client: Any, safe_from: str | None, safe_to: str | None) -> str | None:
+    """Return YYYY-MM-DD of the earliest live chat_queries row in range, if any."""
+    try:
+        q = client.table("chat_queries").select("created_at")
+        if safe_from:
+            q = q.gte("created_at", safe_from)
+        if safe_to:
+            q = q.lte("created_at", safe_to)
+        rows = q.order("created_at", desc=False).limit(1).execute().data or []
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            ts = rows[0].get("created_at")
+            if isinstance(ts, str) and len(ts) >= 10:
+                return ts[:10]
+    except Exception:
+        return None
+    return None
+
+
 def _feedback_metadata(row: dict[str, Any]) -> dict[str, Any]:
     """Parse a feedback row's metadata_json (dict or JSON string) into a dict."""
     metadata = row.get("metadata_json") or {}
@@ -673,6 +715,94 @@ async def get_kpis(
             logger.error(f"Failed to fetch feedback_events in KPIs: {e}")
             thumbs_up_rate = 0.0
 
+        # 7. Merge historical pre-purge rollups for dates strictly older than live rows.
+        hist_rollups = _fetch_daily_rollups(client, safe_from, safe_to)
+        if hist_rollups and (total_queries > 0 or resps):
+            earliest_day = _earliest_live_day(client, safe_from, safe_to)
+            if earliest_day:
+                hist_rollups = [r for r in hist_rollups if r["bucket_date"] < earliest_day]
+
+        quality = _quality_snapshot(resps, feedback_rows)
+        if hist_rollups:
+            r_queries = sum(int(r.get("query_count") or 0) for r in hist_rollups)
+            r_errors = sum(int(r.get("error_count") or 0) for r in hist_rollups)
+            r_seekers = sum(int(r.get("unique_seekers_estimate") or 0) for r in hist_rollups)
+            r_triggers = sum(int(r.get("distress_trigger_count") or 0) for r in hist_rollups)
+            r_hallucinations = sum(int(r.get("hallucination_count") or 0) for r in hist_rollups)
+            r_refusals = sum(int(r.get("refusal_count") or 0) for r in hist_rollups)
+            r_up = sum(int(r.get("thumbs_up_count") or 0) for r in hist_rollups)
+            r_down = sum(int(r.get("thumbs_down_count") or 0) for r in hist_rollups)
+            r_tok_in = sum(int(r.get("total_tokens_in") or 0) for r in hist_rollups)
+            r_tok_out = sum(int(r.get("total_tokens_out") or 0) for r in hist_rollups)
+            r_cost = sum(float(r.get("estimated_cost_usd") or 0.0) for r in hist_rollups)
+
+            live_queries = total_queries
+            total_queries += r_queries
+            total_seekers += r_seekers
+            live_err_denom = len(metrics) if metrics else live_queries
+            total_err_denom = live_err_denom + r_queries
+            error_rate = (len(errors) + r_errors) / total_err_denom if total_err_denom > 0 else 0.0
+
+            live_resp_count = len(resps)
+            comb_resp_count = live_resp_count + r_queries
+            hallucination_rate = (
+                (len(hallucinations) + r_hallucinations) / comb_resp_count
+                if comb_resp_count > 0
+                else 0.0
+            )
+            total_triggers += r_triggers
+            trigger_rate = total_triggers / total_queries if total_queries > 0 else 0.0
+
+            total_tokens_in += r_tok_in
+            total_tokens_out += r_tok_out
+            total_tokens = total_tokens_in + total_tokens_out
+            estimated_cost_usd = round(float(estimated_cost_usd) + r_cost, 6)
+            estimated_cost_inr = round(estimated_cost_usd * 84.0, 4)
+
+            live_thumbs = [
+                f for f in feedback_rows if f.get("rating") is not None and not _is_clip_report(f)
+            ]
+            live_up = sum(1 for f in live_thumbs if f["rating"] > 0)
+            live_down = sum(1 for f in live_thumbs if f["rating"] <= 0)
+            comb_fb = len(live_thumbs) + r_up + r_down
+            thumbs_up_rate = (live_up + r_up) / comb_fb if comb_fb > 0 else thumbs_up_rate
+
+            r_lat_cnt = sum(int(r.get("latency_count") or 0) for r in hist_rollups)
+            if r_lat_cnt > 0:
+                live_lat_cnt = len(latencies)
+                tot_lat_cnt = live_lat_cnt + r_lat_cnt
+                p50 = (
+                    (p50 * live_lat_cnt)
+                    + sum(
+                        int(r.get("p50_latency_ms") or 0) * int(r.get("latency_count") or 0)
+                        for r in hist_rollups
+                    )
+                ) / tot_lat_cnt
+                p95 = (
+                    (p95 * live_lat_cnt)
+                    + sum(
+                        int(r.get("p95_latency_ms") or 0) * int(r.get("latency_count") or 0)
+                        for r in hist_rollups
+                    )
+                ) / tot_lat_cnt
+                p99 = (
+                    (p99 * live_lat_cnt)
+                    + sum(
+                        int(r.get("p99_latency_ms") or 0) * int(r.get("latency_count") or 0)
+                        for r in hist_rollups
+                    )
+                ) / tot_lat_cnt
+
+            live_answers = [
+                r.get("response_text") for r in resps if isinstance(r.get("response_text"), str)
+            ]
+            live_refusals = sum(1 for a in live_answers if _looks_like_refusal(a))
+            if comb_resp_count > 0:
+                quality["refusal_rate"] = (live_refusals + r_refusals) / comb_resp_count
+            if comb_fb > 0:
+                quality["feedback_count"] = comb_fb
+                quality["thumbs_down_rate"] = (live_down + r_down) / comb_fb
+
         return {
             "total_queries": total_queries,
             "total_seekers": total_seekers,
@@ -688,7 +818,7 @@ async def get_kpis(
             "estimated_cost_usd": estimated_cost_usd,
             "estimated_cost_inr": estimated_cost_inr,
             "error_rate": error_rate,
-            **_quality_snapshot(resps, feedback_rows),
+            **quality,
         }
     except Exception as e:
         logger.error(f"Failed to aggregate KPIs from Supabase: {e}")
@@ -854,8 +984,57 @@ async def get_timeseries_data(
             ).isoformat()
             buckets_data.append({"bucket": bucket_time, "value": 0, "count": 0})
 
-        if not data:
+        rollups = _fetch_daily_rollups(client, safe_from, safe_to)
+        live_days = [
+            str(item["created_at"])[:10]
+            for item in data
+            if isinstance(item, dict) and isinstance(item.get("created_at"), str)
+        ]
+        earliest_day = min(live_days) if live_days else None
+        hist_rollups = [
+            r for r in rollups if earliest_day is None or r["bucket_date"] < earliest_day
+        ]
+
+        if not data and not hist_rollups:
             return [{"bucket": b["bucket"], "value": 0} for b in buckets_data]
+
+        for r in hist_rollups:
+            r_time = datetime.fromisoformat(f"{r['bucket_date']}T12:00:00+00:00").timestamp()
+            if start_time <= r_time <= end_time:
+                b_idx = int((r_time - start_time) / bucket_size) if bucket_size > 0 else 0
+                b_idx = max(0, min(b_idx, buckets - 1))
+                q_cnt = int(r.get("query_count") or 0)
+                if metric == "queries":
+                    buckets_data[b_idx]["value"] += q_cnt
+                    buckets_data[b_idx]["count"] += q_cnt
+                elif metric == "cost_usd":
+                    buckets_data[b_idx]["value"] += float(r.get("estimated_cost_usd") or 0.0)
+                    buckets_data[b_idx]["count"] += q_cnt
+                elif metric == "p50_latency_ms" or metric == "p95_latency_ms":
+                    l_cnt = int(r.get("latency_count") or 0)
+                    lat_val = int(r.get(metric) or 0)
+                    if l_cnt > 0:
+                        buckets_data[b_idx]["rollup_lat_sum"] = (
+                            buckets_data[b_idx].get("rollup_lat_sum", 0) + lat_val * l_cnt
+                        )
+                        buckets_data[b_idx]["rollup_lat_cnt"] = (
+                            buckets_data[b_idx].get("rollup_lat_cnt", 0) + l_cnt
+                        )
+                        buckets_data[b_idx]["count"] += l_cnt
+                elif metric == "hallucination_rate" and q_cnt > 0:
+                    buckets_data[b_idx]["value"] += int(r.get("hallucination_count") or 0)
+                    buckets_data[b_idx]["count"] += q_cnt
+                elif metric == "retrieval_hit_rate" and q_cnt > 0:
+                    buckets_data[b_idx]["value"] += int(r.get("retrieval_hit_count") or 0)
+                    buckets_data[b_idx]["count"] += q_cnt
+                elif metric == "thumbs_up_rate":
+                    up = int(r.get("thumbs_up_count") or 0)
+                    down = int(r.get("thumbs_down_count") or 0)
+                    buckets_data[b_idx]["rollup_up"] = buckets_data[b_idx].get("rollup_up", 0) + up
+                    buckets_data[b_idx]["rollup_fb"] = (
+                        buckets_data[b_idx].get("rollup_fb", 0) + up + down
+                    )
+                    buckets_data[b_idx]["count"] += up + down
 
         # Process data points
         for item in data:
@@ -909,16 +1088,39 @@ async def get_timeseries_data(
                 bucket["value"] = 0
             elif metric == "p50_latency_ms":
                 latencies = sorted(bucket.get("latencies", []))
-                bucket["value"] = latencies[len(latencies) // 2] if latencies else 0
+                r_cnt = bucket.get("rollup_lat_cnt", 0)
+                if latencies and r_cnt:
+                    live_p50 = latencies[len(latencies) // 2]
+                    bucket["value"] = (live_p50 * len(latencies) + bucket["rollup_lat_sum"]) / (
+                        len(latencies) + r_cnt
+                    )
+                elif latencies:
+                    bucket["value"] = latencies[len(latencies) // 2]
+                elif r_cnt:
+                    bucket["value"] = bucket["rollup_lat_sum"] / r_cnt
+                else:
+                    bucket["value"] = 0
             elif metric == "p95_latency_ms":
                 latencies = sorted(bucket.get("latencies", []))
-                index = int(len(latencies) * 0.95)
-                bucket["value"] = latencies[index] if latencies else 0
+                r_cnt = bucket.get("rollup_lat_cnt", 0)
+                if latencies and r_cnt:
+                    live_p95 = latencies[int(len(latencies) * 0.95)]
+                    bucket["value"] = (live_p95 * len(latencies) + bucket["rollup_lat_sum"]) / (
+                        len(latencies) + r_cnt
+                    )
+                elif latencies:
+                    index = int(len(latencies) * 0.95)
+                    bucket["value"] = latencies[index]
+                elif r_cnt:
+                    bucket["value"] = bucket["rollup_lat_sum"] / r_cnt
+                else:
+                    bucket["value"] = 0
             elif metric in ["hallucination_rate", "thumbs_up_rate", "retrieval_hit_rate"]:
                 if metric == "thumbs_up_rate":
                     ratings = bucket.get("ratings", [])
-                    up = sum(1 for r in ratings if r > 0)
-                    bucket["value"] = up / len(ratings) if ratings else 0.0
+                    up = sum(1 for r in ratings if r > 0) + bucket.get("rollup_up", 0)
+                    tot_fb = len(ratings) + bucket.get("rollup_fb", 0)
+                    bucket["value"] = up / tot_fb if tot_fb else 0.0
                 else:
                     bucket["value"] = (
                         bucket["value"] / bucket["count"] if bucket["count"] > 0 else 0
@@ -928,6 +1130,10 @@ async def get_timeseries_data(
             # Remove temporary fields
             bucket.pop("latencies", None)
             bucket.pop("ratings", None)
+            bucket.pop("rollup_lat_sum", None)
+            bucket.pop("rollup_lat_cnt", None)
+            bucket.pop("rollup_up", None)
+            bucket.pop("rollup_fb", None)
             result.append({"bucket": bucket["bucket"], "value": bucket["value"]})
 
         return result
