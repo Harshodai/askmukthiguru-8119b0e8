@@ -815,6 +815,7 @@ const MediaTab = ({ mode, videoId, url, isGated, onComplete, isPrimary = false, 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      if (event.origin !== 'https://www.youtube-nocookie.com' && event.origin !== 'https://www.youtube.com') return;
       try {
         const data = JSON.parse(event.data);
         if (data.event === 'onStateChange') {
