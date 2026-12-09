@@ -62,6 +62,64 @@ def test_pipeline_failure_does_not_persist_partial_state():
     assert result == []
 
 
+def test_pipeline_marks_synthetic_communities_pending_unverified():
+    mock_driver = MagicMock()
+    mock_session = MagicMock()
+    mock_driver.session.return_value.__enter__.return_value = mock_session
+    executed_queries: list[tuple[str, dict]] = []
+
+    def _run(query, **kwargs):
+        executed_queries.append((query, kwargs))
+        m = MagicMock()
+        if "mg.procedures" in query:
+            m.single.return_value = {"cnt": 0}
+        elif "WHERE n.community_id IS NOT NULL" in query:
+            return [
+                {
+                    "cid": 7,
+                    "member_count": 2,
+                    "members": [
+                        {"entity_id": "karma", "name": "Karma", "degree": 4, "description": ""},
+                        {"entity_id": "dharma", "name": "Dharma", "degree": 3, "description": ""},
+                    ],
+                }
+            ]
+        return m
+
+    mock_session.run.side_effect = _run
+    mock_session.execute_write.side_effect = lambda fn, **kwargs: fn(mock_session, **kwargs)
+
+    svc = MemgraphCommunityService(mock_driver)
+    res = svc.compute_and_store_communities(min_community_size=2, tenant_id="t1", corpus_id="c1")
+    assert len(res) == 1
+    assert res[0]["provenance_kind"] == "louvain_synthetic_summary"
+    assert res[0]["source_entity_ids"] == ["dharma", "karma"]
+
+    persist_cypher, persist_params = next(
+        (q, p) for q, p in executed_queries if "MERGE (c:Community" in q
+    )
+    assert "c.rights_status = 'unverified'" in persist_cypher
+    assert "c.review_status = 'pending'" in persist_cypher
+    assert "c.release_status = 'draft'" in persist_cypher
+    assert "c.rights_status = 'licensed'" not in persist_cypher
+    assert "c.review_status = 'approved'" not in persist_cypher
+    assert persist_params["summaries"][0]["ontology_version"]
+
+
+def test_retrieve_community_summaries_requires_active_release_and_approval():
+    mock_driver = MagicMock()
+    mock_session = MagicMock()
+    mock_driver.session.return_value.__enter__.return_value = mock_session
+    mock_session.run.return_value = []
+
+    svc = MemgraphCommunityService(mock_driver)
+    svc.retrieve_community_summaries(["Karma"], tenant_id="t1", corpus_id="c1")
+    cypher, _ = mock_session.run.call_args
+    assert "c.release_status = 'active'" in cypher[0]
+    assert "c.rights_status = 'licensed'" in cypher[0]
+    assert "c.review_status = 'approved'" in cypher[0]
+
+
 if __name__ == "__main__":
     test_compute_and_store_uses_session_execute_write()
     test_pipeline_failure_does_not_persist_partial_state()

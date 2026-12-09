@@ -206,6 +206,36 @@ def test_ontology_version_scopes_queries_and_rejects_tenant_mismatch(monkeypatch
         assert "Quarantined" in cypher
 
 
+def test_default_graph_read_mode_rejects_legacy_null(monkeypatch):
+    from services.ontology_exporter import _resolve_graph_scope
+
+    monkeypatch.setattr(settings, "multitenancy_guard_mode", "log")
+    monkeypatch.setattr(settings, "canonical_evidence_collection", "")
+    monkeypatch.setattr(settings, "is_production", False)
+    if hasattr(settings, "graph_allow_legacy_null"):
+        monkeypatch.setattr(settings, "graph_allow_legacy_null", False)
+
+    resolved = _resolve_graph_scope()
+    assert resolved is not None
+    assert resolved[2] is False
+
+    driver = _RecordingDriver()
+    c = _setup_kg_client(
+        monkeypatch,
+        driver,
+        {"id": "admin-1", "is_superuser": True},
+    )
+    resp = c.get("/api/kg/subgraph?query=karma")
+    assert resp.status_code == 200
+    cypher, params = driver.session_obj.calls[0]
+    assert params["allow_legacy_null"] is False
+    assert "($allow_legacy_null AND r.tenant_id IS NULL)" in cypher
+    assert "($allow_legacy_null AND n.rights_status IS NULL)" in cypher
+    assert "($allow_legacy_null AND r.rights_status IS NULL)" in cypher
+    assert "($allow_legacy_null AND n.review_status IS NULL)" in cypher
+    assert "($allow_legacy_null AND r.review_status IS NULL)" in cypher
+
+
 # ---------------------------------------------------------------------------
 # 2. OntologyExporter direct fail-closed tests
 # ---------------------------------------------------------------------------

@@ -1905,6 +1905,8 @@ class Settings(BaseSettings):
     default_tenant_id: str = "oneness"
     # Gate 0.3: Multitenancy guard mode ("log" for dry-run auditing, "enforce" for strict raising, "disabled")
     multitenancy_guard_mode: str = "log"
+    # Legacy graph compatibility opt-in: must remain False in production and default governed deployments.
+    graph_allow_legacy_null: bool = False
     # Production retrieval requires an explicit licensed-domain payload stamp.
     # Disable only for isolated migration/test environments.
     require_licensed_domain_reads: bool = True

@@ -20,6 +20,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import sys
@@ -148,22 +149,117 @@ def _validate_payload_indexes(collection_name: str, col_info: Any) -> tuple[bool
     return (not missing), missing
 
 
+def _load_plan_checkpoint(
+    plan_checkpoint: dict[str, Any] | str | Path | None,
+) -> dict[str, Any] | None:
+    if plan_checkpoint is None:
+        return None
+    if isinstance(plan_checkpoint, dict):
+        return plan_checkpoint
+    raw = json.loads(Path(plan_checkpoint).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("plan_checkpoint JSON must be an object")
+    return raw
+
+
+def _sha256_json(value: Any) -> str:
+    """Hash exactly like plan_governed_qdrant_release._sha256_json."""
+    encoded = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _enum_value(value: Any) -> Any:
+    return getattr(value, "value", value)
+
+
+def _schema_plan_from_collection(col_info: Any) -> dict[str, Any]:
+    """Rebuild the physical schema plan from live collection metadata.
+
+    Mirrors the shape `plan_governed_qdrant_release.py` writes into
+    `qdrant_schema_plan`, so the live collection can be hashed and compared
+    against the plan checkpoint's `qdrant_schema_plan_sha256`.
+    """
+    params = getattr(getattr(col_info, "config", None), "params", None)
+    raw_vectors = getattr(params, "vectors", None)
+    vectors: dict[str, Any] = {}
+    if isinstance(raw_vectors, dict):
+        vectors = {
+            str(name): {
+                "size": int(getattr(cfg, "size", 0) or 0),
+                "distance": _enum_value(getattr(cfg, "distance", None)),
+            }
+            for name, cfg in raw_vectors.items()
+        }
+    payload_schema = getattr(col_info, "payload_schema", None) or {}
+    payload_indexes = {
+        str(name): _enum_value(getattr(info, "data_type", None))
+        for name, info in payload_schema.items()
+    }
+    return {"vectors": vectors, "payload_indexes": payload_indexes}
+
+
+_CHUNKER_VERSIONS = {"adaptive_v1", "semantic_v1", "unknown_legacy"}
+_CHUNKER_VERSION_PREFIXES = ("boundary_v1:", "recursive_v1:")
+
+
+def _valid_chunker_version(value: str) -> bool:
+    """Accept declared real chunkers and honest historical unknowns only."""
+    if value in _CHUNKER_VERSIONS:
+        return True
+    return any(
+        value.startswith(prefix) and len(value) > len(prefix)
+        for prefix in _CHUNKER_VERSION_PREFIXES
+    )
+
+
+def _validate_point_payload(record: Any, *, require_licensed: bool) -> list[str]:
+    payload = getattr(record, "payload", {}) or {}
+    issues: list[str] = []
+    chunker_version = get_chunker_version(payload)
+    raw_chunker = payload.get("chunker_version")
+    if raw_chunker is not None and not str(raw_chunker).strip():
+        issues.append(f"Point {record.id} has an empty chunker_version")
+    elif chunker_version == "proposition_v1":
+        issues.append(f"Point {record.id} uses retired chunker_version=proposition_v1")
+    elif not _valid_chunker_version(chunker_version):
+        issues.append(f"Point {record.id} has undeclared chunker_version={chunker_version!r}")
+    if not payload.get("text"):
+        issues.append(f"Point {record.id} missing text payload")
+    if str(payload.get("quality_status") or "").strip().lower() == "quarantined":
+        issues.append(f"Point {record.id} is quarantined")
+    raw_rights = (
+        str(payload.get("domain_rights_status") or payload.get("rights_status") or "")
+        .strip()
+        .lower()
+    )
+    if raw_rights in {"revoked", "quarantined"}:
+        issues.append(f"Point {record.id} has revoked/quarantined rights_status={raw_rights!r}")
+    elif require_licensed and raw_rights != "licensed":
+        issues.append(f"Point {record.id} is not licensed (rights={raw_rights!r})")
+    elif raw_rights and raw_rights not in {"licensed", "unverified"}:
+        issues.append(f"Point {record.id} has unexpected rights_status={raw_rights!r}")
+    return issues
+
+
 def validate_collection(
     collection_name: str,
     plan: dict[str, Any],
     client: Any = None,
     min_points: int = 0,
     baseline_points: int = 0,
+    plan_checkpoint: dict[str, Any] | str | Path | None = None,
 ) -> dict[str, Any]:
     """Validate the built collection's *live* state before any alias swap.
 
-    The old implementation compared `build_index_fingerprint(settings, ...)`
-    against `plan["expected_fingerprint"]`, which is the same pure-function
-    digest of the same settings and the same collection name — a tautology that
-    can never fail. The gates below inspect the actual collection instead:
-    named-vector shape, payload indexes, point count, and a floor derived from
-    the collection currently serving traffic.
+    Inspects named-vector shape, payload indexes, point count floor, payload
+    integrity (text, rights, quarantine status, chunker version), and—when a
+    ``plan_checkpoint`` from ``plan_governed_qdrant_release.py`` is supplied—gates
+    on exact point-count and ID-set fingerprint parity.
     """
+    from scripts.ops.collection_fingerprint import fingerprint_from_ids, fingerprint_from_points
+
     if client is None:
         client = QdrantClientManager().client
 
@@ -179,17 +275,32 @@ def validate_collection(
             "vectors_valid": False,
             "indexes_valid": False,
             "sample_eval_passed": False,
+            "checkpoint_matched": False if plan_checkpoint is not None else None,
         }
 
-    # A swap onto an empty (or smaller) collection silently degrades serving to
-    # "no results" for every query. Both floors must hold.
+    checkpoint = _load_plan_checkpoint(plan_checkpoint)
     floor = max(int(min_points or 0), int(baseline_points or 0))
+    if checkpoint is not None:
+        floor = max(floor, int(checkpoint.get("eligible_points") or 0))
     count_valid = points_count >= floor
 
     vectors_valid, vectors_error = _validate_vectors(collection_name, col_info)
     indexes_valid, missing_indexes = _validate_payload_indexes(collection_name, col_info)
 
-    # Informational only: this digest is config-vs-config and cannot fail.
+    schema_plan_matched: bool | None = None
+    schema_plan_error = ""
+    checkpoint_schema_sha = (checkpoint or {}).get("qdrant_schema_plan_sha256")
+    if checkpoint_schema_sha:
+        actual_plan = _schema_plan_from_collection(col_info)
+        actual_sha = _sha256_json(actual_plan)
+        expected_sha = str(checkpoint_schema_sha)
+        schema_plan_matched = actual_sha == expected_sha
+        if not schema_plan_matched:
+            schema_plan_error = (
+                f"collection schema plan sha256 {actual_sha} does not match plan checkpoint "
+                f"{expected_sha} (actual plan={json.dumps(actual_plan, sort_keys=True)})"
+            )
+
     current_fp = build_index_fingerprint(
         settings,
         collection=collection_name,
@@ -197,29 +308,65 @@ def validate_collection(
     )
     fp_valid = current_fp.digest == plan["expected_fingerprint"]
 
-    # Sample retrieval check (sample eval)
     sample_eval_passed = True
     sample_issues: list[str] = []
+    parent_id_schemes: set[str] = set()
+    live_fingerprint: dict[str, Any] | None = None
+    checkpoint_matched: bool | None = None if checkpoint is None else False
+
     if points_count > 0:
         try:
-            records, _ = client.scroll(
-                collection_name=collection_name,
-                limit=min(5, points_count),
-                with_payload=True,
-                with_vectors=False,
-            )
-            for r in records:
-                payload = getattr(r, "payload", {}) or {}
-                _c_ver = get_chunker_version(payload)
-                _p_scheme = get_parent_id_scheme(payload)
-                if not payload.get("text"):
-                    sample_issues.append(f"Point {r.id} missing text payload")
-                    sample_eval_passed = False
+            scrolled: list[Any] = []
+            offset: Any = None
+            page_limit = 256
+            while True:
+                batch, offset = client.scroll(
+                    collection_name=collection_name,
+                    limit=page_limit if checkpoint is not None else min(50, points_count),
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=checkpoint is not None,
+                )
+                scrolled.extend(batch)
+                if checkpoint is None or offset is None or not batch:
+                    break
+            for r in scrolled:
+                sample_issues.extend(
+                    _validate_point_payload(r, require_licensed=checkpoint is not None)
+                )
+                parent_id_schemes.add(get_parent_id_scheme(getattr(r, "payload", {}) or {}))
+            if len(parent_id_schemes) > 1:
+                sample_issues.append(
+                    f"Collection {collection_name} mixes parent_id_scheme values: "
+                    f"{sorted(parent_id_schemes)}"
+                )
+            if sample_issues:
+                sample_eval_passed = False
+
+            if checkpoint is not None:
+                if scrolled and all(getattr(r, "vector", None) is not None for r in scrolled):
+                    live_fingerprint = fingerprint_from_points(scrolled)
+                else:
+                    live_fingerprint = fingerprint_from_ids(r.id for r in scrolled)
+                checkpoint_matched = live_fingerprint.get("points") == checkpoint.get(
+                    "eligible_points"
+                ) and live_fingerprint.get("ids_sha256") == checkpoint.get(
+                    "expected_point_ids_sha256"
+                )
         except Exception as exc:
             sample_issues.append(f"Sample scroll failed: {exc}")
             sample_eval_passed = False
+    elif checkpoint is not None:
+        checkpoint_matched = False
 
-    is_valid = count_valid and vectors_valid and indexes_valid and sample_eval_passed
+    is_valid = (
+        count_valid
+        and vectors_valid
+        and indexes_valid
+        and sample_eval_passed
+        and (checkpoint_matched is not False)
+        and (schema_plan_matched is not False)
+    )
     return {
         "valid": is_valid,
         "collection": collection_name,
@@ -231,8 +378,11 @@ def validate_collection(
         "vectors_error": vectors_error,
         "indexes_valid": indexes_valid,
         "missing_indexes": missing_indexes,
-        # Config-vs-config digest, kept for the audit record; never a gate.
         "fingerprint_matched": fp_valid,
+        "live_fingerprint": live_fingerprint,
+        "checkpoint_matched": checkpoint_matched,
+        "schema_plan_matched": schema_plan_matched,
+        "schema_plan_error": schema_plan_error,
         "sample_eval_passed": sample_eval_passed,
         "sample_issues": sample_issues,
     }
@@ -277,6 +427,7 @@ def orchestrate_reindex(
     confirm: bool = False,
     client: Any = None,
     packet: str | Path | None = None,
+    plan_checkpoint: dict[str, Any] | str | Path | None = None,
 ) -> dict[str, Any]:
     """Execute the complete reindex orchestration lifecycle.
 
@@ -337,6 +488,7 @@ def orchestrate_reindex(
         client=client,
         min_points=min_points,
         baseline_points=baseline_points,
+        plan_checkpoint=plan_checkpoint,
     )
 
     if not validation["valid"]:
@@ -418,6 +570,12 @@ def main() -> int:
         default=None,
         help="verified retrieval review packet directory; required for the alias swap",
     )
+    parser.add_argument(
+        "--plan-checkpoint",
+        type=Path,
+        default=None,
+        help="read-only checkpoint JSON from plan_governed_qdrant_release.py to gate validation",
+    )
     args = parser.parse_args()
 
     result = orchestrate_reindex(
@@ -429,6 +587,7 @@ def main() -> int:
         dry_run=args.dry_run,
         confirm=args.confirm,
         packet=args.packet,
+        plan_checkpoint=args.plan_checkpoint,
     )
     print(json.dumps(result, indent=2))
     return (

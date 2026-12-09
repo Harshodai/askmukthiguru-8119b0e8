@@ -141,6 +141,13 @@ def test_concept_graph_cypher_excludes_personal_nodes_and_scopes_tenant(monkeypa
     assert "m.tenant_id = $tenant_id" in cypher
     assert "r.tenant_id = $tenant_id" in cypher
     assert "TUTeachingUnit" in cypher
+    assert params.get("allow_legacy_null") is False
+    assert "($allow_legacy_null AND n.rights_status IS NULL)" in cypher
+    assert "($allow_legacy_null AND r.review_status IS NULL)" in cypher
+    assert "($allow_legacy_null AND r.release_status IS NULL)" in cypher
+    assert "source_id" in cypher
+    assert "source_version" in cypher
+    assert "source_hash" in cypher
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +253,10 @@ def test_okf_lifecycle_states_and_revoke_quarantines_and_recompiles(tmp_path, mo
         entry = list_resp.json()["entries"][0]
         assert entry["lifecycle_state"] == "compiled"
         assert entry["review_id"] == "live_teaching.md"
+
+        # Publish requires compiled + approved/verified, otherwise 409
+        unapproved_pub = client.post("/api/admin/okf/review/live_teaching.md/publish")
+        assert unapproved_pub.status_code == 409
 
         review_pending = client.get("/api/admin/okf/review?status=pending")
         assert review_pending.status_code == 200
@@ -372,7 +383,7 @@ def _verified_segment_payload(source_url: str, text: str, teacher_id: str = "pre
 
 
 def test_canonical_registry_verify_and_assert_authoritative_eligibility():
-    reg = CanonicalEvidenceRegistry()
+    reg = CanonicalEvidenceRegistry(allow_in_memory=True)
     uri = "https://www.youtube.com/watch?v=trust123456"
     text = "Awareness dissolves inner conflict when observed without division."
     seg = _verified_segment_payload(uri, text)

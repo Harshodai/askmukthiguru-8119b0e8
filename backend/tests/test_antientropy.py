@@ -345,3 +345,66 @@ def test_reconcile_full_purge_requires_explicit_flag():
 
     assert report["full_purge"] is True
     client.delete.assert_not_called()
+
+
+def test_validate_collection_rejects_revoked_payload_and_checkpoint_mismatch():
+    from scripts.ops.collection_fingerprint import fingerprint_from_ids
+    from scripts.ops.reindex_corpus import validate_collection
+
+    client = MagicMock()
+    client.get_collection.return_value = _collection_info(2)
+    pt1 = SimpleNamespace(
+        id="p1",
+        payload={
+            "text": "Valid teaching",
+            "domain_rights_status": "licensed",
+            "tenant_id": "t1",
+            "corpus_id": "c1",
+        },
+        vector={"dense": [0.1, 0.2]},
+    )
+    pt_revoked = SimpleNamespace(
+        id="p2",
+        payload={
+            "text": "Revoked teaching",
+            "domain_rights_status": "revoked",
+            "tenant_id": "t1",
+            "corpus_id": "c1",
+        },
+        vector={"dense": [0.2, 0.3]},
+    )
+    client.scroll.return_value = ([pt1, pt_revoked], None)
+    plan = {"target_version": 2, "expected_fingerprint": "ignored"}
+
+    res = validate_collection("col_v2", plan, client=client, min_points=1)
+    assert res["valid"] is False
+    assert res["sample_eval_passed"] is False
+
+    pt2 = SimpleNamespace(
+        id="p2",
+        payload={
+            "text": "Licensed teaching",
+            "domain_rights_status": "licensed",
+            "tenant_id": "t1",
+            "corpus_id": "c1",
+        },
+        vector={"dense": [0.2, 0.3]},
+    )
+    client.scroll.return_value = ([pt1, pt2], None)
+    good_fp = fingerprint_from_ids(["p1", "p2"])
+    bad_checkpoint = {"eligible_points": 2, "expected_point_ids_sha256": "0" * 64}
+    bad_res = validate_collection(
+        "col_v2", plan, client=client, min_points=1, plan_checkpoint=bad_checkpoint
+    )
+    assert bad_res["valid"] is False
+    assert bad_res["checkpoint_matched"] is False
+
+    good_checkpoint = {
+        "eligible_points": 2,
+        "expected_point_ids_sha256": good_fp["ids_sha256"],
+    }
+    good_res = validate_collection(
+        "col_v2", plan, client=client, min_points=1, plan_checkpoint=good_checkpoint
+    )
+    assert good_res["valid"] is True
+    assert good_res["checkpoint_matched"] is True

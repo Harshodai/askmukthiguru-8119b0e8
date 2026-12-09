@@ -84,14 +84,22 @@ class OKFEvidenceAdapter:
         from app.config import settings
 
         default_tenant = (settings.default_tenant_id or "oneness").strip().lower()
+        guard_mode = (getattr(settings, "multitenancy_guard_mode", "log") or "log").strip().lower()
+        governed = guard_mode == "enforce" or bool(
+            (getattr(settings, "canonical_evidence_collection", None) or "").strip()
+        )
         req_tenant = (
             (tenant_id.strip().lower() if tenant_id and tenant_id.strip() else None)
             or self._tenant_id
-            or default_tenant
+            or (None if governed else default_tenant)
         )
+        if governed and not req_tenant:
+            return []
         req_corpus = (
             corpus_id.strip() if corpus_id and corpus_id.strip() else None
         ) or self._corpus_id
+        if governed and not req_corpus:
+            return []
 
         tid_raw = teacher_id.strip().lower() if teacher_id else None
         primary_shared, shared_ids = shared_attribution()
@@ -105,13 +113,26 @@ class OKFEvidenceAdapter:
             if not emb or len(emb) != len(query_dense):
                 continue
 
-            entry_tenant = str(entry.get("tenant_id") or default_tenant).strip().lower()
+            raw_entry_tenant = str(entry.get("tenant_id") or "").strip().lower()
+            if governed and not raw_entry_tenant:
+                continue
+            entry_tenant = raw_entry_tenant or default_tenant
             if entry_tenant != req_tenant:
                 continue
             if req_corpus is not None:
-                entry_corpus = str(entry.get("corpus_id") or settings.default_corpus_id).strip()
+                raw_entry_corpus = str(entry.get("corpus_id") or "").strip()
+                if governed and not raw_entry_corpus:
+                    continue
+                entry_corpus = raw_entry_corpus or settings.default_corpus_id
                 if entry_corpus != req_corpus:
                     continue
+            raw_rights = (
+                str(entry.get("domain_rights_status") or entry.get("rights_status") or "")
+                .strip()
+                .lower()
+            )
+            if governed and raw_rights != "licensed":
+                continue
 
             entry_teacher_raw = str(entry.get("teacher") or "").strip().lower()
             entry_canon = canonical_guru_id(entry_teacher_raw) or entry_teacher_raw
@@ -172,7 +193,7 @@ class OKFEvidenceAdapter:
                     retrieval_source="okf",
                     retrieval_score=sim,
                     verification_status="human_verified" if is_verified else "unverified",
-                    rights_status="licensed" if is_verified and resource else "unverified",
+                    rights_status=raw_rights if raw_rights else "unverified",
                     content_hash=content_sha256(text),
                     concepts=specific_tags,
                     provenance={

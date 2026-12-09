@@ -29,6 +29,11 @@ def test_compile_and_load_round_trip(monkeypatch, tmp_path):
             "tags": ["a"],
             "source": "test",
             "body": "body1",
+            "tenant_id": "oneness",
+            "corpus_id": "askmukthiguru",
+            "source_id": "src-1",
+            "rights_status": "licensed",
+            "lifecycle_state": "approved",
         },
         {
             "path": "/tmp/t2.md",
@@ -56,6 +61,10 @@ def test_compile_and_load_round_trip(monkeypatch, tmp_path):
     assert len(loaded) == 2
     by_title = {e["title"]: e for e in loaded}
     assert by_title["T1"]["type"] == "teaching"
+    assert by_title["T1"]["tenant_id"] == "oneness"
+    assert by_title["T1"]["corpus_id"] == "askmukthiguru"
+    assert by_title["T1"]["source_id"] == "src-1"
+    assert by_title["T1"]["rights_status"] == "licensed"
     assert by_title["T2"]["title"] == "T2"
     assert len(by_title["T1"]["embedding"]) == 3
 

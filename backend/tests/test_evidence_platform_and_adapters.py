@@ -188,6 +188,48 @@ def test_okf_adapter_quarantines_unverified_and_filters_generic_tags():
     assert len(results) == 1
     assert results[0].evidence_id == "ev-okf-1"
     assert results[0].concepts == ["beautiful state"]
+    # Missing rights_status must never be synthesized into "licensed".
+    assert results[0].rights_status == "unverified"
+
+
+def test_okf_adapter_governed_mode_rejects_unscoped_or_unlicensed_entries(monkeypatch):
+    from app.config import settings
+    from services.evidence_adapters.okf_adapter import OKFEvidenceAdapter
+
+    monkeypatch.setattr(settings, "multitenancy_guard_mode", "enforce")
+    entries = [
+        {
+            "title": "Unscoped Note",
+            "body": "Missing tenant/corpus.",
+            "verified": True,
+            "rights_status": "licensed",
+            "embedding": [1.0, 0.0],
+        },
+        {
+            "title": "Unlicensed Note",
+            "body": "Missing licensed rights.",
+            "verified": True,
+            "tenant_id": "oneness",
+            "corpus_id": "askmukthiguru",
+            "embedding": [1.0, 0.0],
+        },
+        {
+            "title": "Governed Note",
+            "body": "Explicitly scoped and licensed.",
+            "verified": True,
+            "tenant_id": "oneness",
+            "corpus_id": "askmukthiguru",
+            "rights_status": "licensed",
+            "source_span_id": "ev-okf-gov",
+            "embedding": [1.0, 0.0],
+        },
+    ]
+    adapter = OKFEvidenceAdapter(
+        compiled_entries=entries, tenant_id="oneness", corpus_id="askmukthiguru"
+    )
+    results = adapter.search(query_dense=[1.0, 0.0], min_similarity=0.4)
+    assert [r.evidence_id for r in results] == ["ev-okf-gov"]
+    assert results[0].rights_status == "licensed"
 
 
 def test_rrf_fusion_deduplicates_identical_evidence_across_three_stores():

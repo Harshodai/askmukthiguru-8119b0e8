@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, NoReturn, Optional, cast
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app import telemetry_db
 from app.admin_telemetry import operations_snapshot, trace_detail, trace_summary
@@ -1422,7 +1422,7 @@ def _resolve_okf_lifecycle_state(
         if meta.get("generated") or meta.get("extracted_at"):
             return "extracted"
         return "draft"
-    if is_compiled and is_verified:
+    if is_compiled and is_verified and (explicit == "published" or bool(meta.get("published_at"))):
         return "published"
     if is_compiled:
         return "compiled"
@@ -1677,6 +1677,106 @@ async def reject_ontology_relationship(
     return await _set_ontology_review_status(
         relationship_id,
         status="rejected",
+        user=user,
+        reviewer_notes=body.reviewer_notes,
+    )
+
+
+@admin_router.get("/ontology/communities")
+async def list_ontology_communities(
+    status: str = Query("all", pattern="^(pending|approved|rejected|all)$"),
+    limit: int = Query(100, ge=1, le=500),
+    tenant_id: Optional[str] = Query(None),
+    corpus_id: Optional[str] = Query(None),
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """List :Community summaries so an operator can find pending community_ids to review.
+
+    Fail-soft: an unavailable ontology graph returns an empty list plus
+    ``degraded=True`` rather than a 500.
+    """
+    from services.memgraph_community_service import MemgraphCommunityService
+
+    try:
+        driver = _ontology_driver_or_503()
+    except HTTPException:
+        return {"communities": [], "degraded": True, "reason": "ontology_graph_unavailable"}
+
+    svc = MemgraphCommunityService(driver)
+    try:
+        communities = await asyncio.to_thread(
+            svc.list_communities,
+            limit=limit,
+            review_status=None if status == "all" else status,
+            tenant_id=tenant_id,
+            corpus_id=corpus_id,
+        )
+    except Exception as exc:
+        logger.warning("Failed to list ontology communities: %s", exc)
+        return {"communities": [], "degraded": True, "reason": "ontology_graph_unavailable"}
+    return {"communities": communities, "degraded": False}
+
+
+async def _set_community_review_status_endpoint(
+    community_id: int,
+    *,
+    status: str,
+    tenant_id: Optional[str],
+    corpus_id: Optional[str],
+    user: dict,
+    reviewer_notes: Optional[str],
+) -> dict[str, Any]:
+    from services.memgraph_community_service import MemgraphCommunityService
+
+    driver = _ontology_driver_or_503()
+    svc = MemgraphCommunityService(driver)
+    result = await asyncio.to_thread(
+        svc.set_community_review_status,
+        community_id,
+        status=status,
+        reviewer_id=str(user.get("id") or ""),
+        tenant_id=tenant_id,
+        corpus_id=corpus_id,
+        reviewer_notes=reviewer_notes,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Ontology community not found")
+    return result
+
+
+@admin_router.post("/ontology/communities/{community_id}/approve")
+async def approve_ontology_community(
+    community_id: int,
+    tenant_id: Optional[str] = Query(None),
+    corpus_id: Optional[str] = Query(None),
+    body: OntologyReviewRequest = Body(default=OntologyReviewRequest()),
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Approve a pending :Community summary after human review (Admin only)."""
+    return await _set_community_review_status_endpoint(
+        community_id,
+        status="approved",
+        tenant_id=tenant_id,
+        corpus_id=corpus_id,
+        user=user,
+        reviewer_notes=body.reviewer_notes,
+    )
+
+
+@admin_router.post("/ontology/communities/{community_id}/reject")
+async def reject_ontology_community(
+    community_id: int,
+    tenant_id: Optional[str] = Query(None),
+    corpus_id: Optional[str] = Query(None),
+    body: OntologyReviewRequest = Body(default=OntologyReviewRequest()),
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Reject and withdraw a synthetic :Community summary from retrieval (Admin only)."""
+    return await _set_community_review_status_endpoint(
+        community_id,
+        status="rejected",
+        tenant_id=tenant_id,
+        corpus_id=corpus_id,
         user=user,
         reviewer_notes=body.reviewer_notes,
     )
@@ -2020,30 +2120,37 @@ async def approve_okf_entry(
     user: dict = Depends(_require_admin),
 ) -> dict[str, Any]:
     """Approve a staged OKF entry: move it from staging/ into the live bundle,
-    record the approval in okf_review_queue, and recompile the index (Admin only)."""
-    import shutil
+    stamp lifecycle_state='approved', and record the approval in okf_review_queue (Admin only).
+    Compilation and publication remain explicit separate gates (/okf/compile, /okf/review/{id}/publish)."""
+    import yaml
 
     from services.memory import compiler
     from services.memory.okf_store import OKF_DIR, STAGING_DIR, _parse_frontmatter
 
     filename = _safe_staging_filename(review_id)
-    # Whitelist match against actual files present in STAGING_DIR
     matched_entry = next((p for p in STAGING_DIR.glob("*.md") if p.name == filename), None)
     if matched_entry is None or not matched_entry.is_file():
         raise HTTPException(status_code=404, detail="Review entry not found")
 
     source_path = matched_entry
 
-    def _approve_and_compile() -> Path:
+    def _approve_only() -> Path:
         with compiler.lock_okf_lifecycle():
             if not source_path.is_file():
                 raise HTTPException(status_code=404, detail="Review entry not found")
             raw_text = source_path.read_text(encoding="utf-8")
             meta, body = _parse_frontmatter(raw_text)
+            meta["lifecycle_state"] = "approved"
+            meta["approved_by"] = user.get("id")
+            meta["approved_at"] = datetime.now(UTC).isoformat()
 
             OKF_DIR.mkdir(parents=True, exist_ok=True)
             target_file = OKF_DIR / source_path.name
-            shutil.move(str(source_path), str(target_file))
+            content = (
+                "---\n" + yaml.safe_dump(meta, default_flow_style=False) + "---\n\n" + body + "\n"
+            )
+            target_file.write_text(content, encoding="utf-8")
+            source_path.unlink()
 
             _record_okf_review_audit(
                 filename=source_path.name,
@@ -2053,12 +2160,10 @@ async def approve_okf_entry(
                 user=user,
                 reviewer_notes=meta.get("reviewer_notes"),
             )
-
-            compiler.compile_okf()
             return target_file
 
     try:
-        target_file = await asyncio.to_thread(_approve_and_compile)
+        target_file = await asyncio.to_thread(_approve_only)
 
         logger.info(
             "OKF entry approved by %s: %s -> %s",
@@ -2066,12 +2171,114 @@ async def approve_okf_entry(
             sanitize_log_input(source_path.name),
             sanitize_log_input(str(target_file)),
         )
-        return {"status": "success", "lifecycle_state": "published", "file": str(target_file)}
+        return {"status": "success", "lifecycle_state": "approved", "file": str(target_file)}
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to approve OKF entry: {e}")
         raise HTTPException(status_code=500, detail="Failed to approve entry. Please try again.")
+
+
+def _resolve_live_okf_entry_path(review_id: str) -> Path:
+    """Resolve a live OKF entry inside OKF_DIR with containment checks."""
+    from services.memory.okf_store import NON_CONCEPT_FILENAMES, OKF_DIR, RESERVED_FILENAMES
+
+    filename = _safe_staging_filename(review_id)
+    excluded = frozenset({"staging", "_scripts"})
+    okf_root = os.path.realpath(OKF_DIR)
+    direct_path = os.path.realpath(os.path.join(okf_root, filename))
+    if not direct_path.startswith(okf_root + os.sep):
+        raise HTTPException(status_code=400, detail="Invalid review id")
+    direct_candidate = Path(direct_path)
+    if direct_candidate.is_file() and filename not in (RESERVED_FILENAMES | NON_CONCEPT_FILENAMES):
+        return direct_candidate
+    matched_entry = next(
+        (
+            p
+            for p in sorted(OKF_DIR.rglob("*.md"))
+            if p.name == filename
+            and not any(part in p.parts for part in excluded)
+            and p.name not in RESERVED_FILENAMES
+            and p.name not in NON_CONCEPT_FILENAMES
+        ),
+        None,
+    )
+    if matched_entry is None or not matched_entry.is_file():
+        raise HTTPException(status_code=404, detail="Live OKF entry not found")
+    return matched_entry
+
+
+@admin_router.post("/okf/review/{review_id}/publish")
+async def publish_okf_entry(
+    review_id: str,
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Explicit publish gate: requires an approved AND compiled OKF entry (Admin only)."""
+    import yaml
+
+    from services.memory import compiler
+    from services.memory.okf_store import OKF_DIR, _parse_frontmatter
+
+    matched_entry = _resolve_live_okf_entry_path(review_id)
+
+    def _publish_verified() -> dict[str, Any]:
+        with compiler.lock_okf_lifecycle():
+            if not matched_entry.is_file():
+                raise HTTPException(status_code=404, detail="Live OKF entry not found")
+            raw_text = matched_entry.read_text(encoding="utf-8")
+            meta, body = _parse_frontmatter(raw_text)
+            title = str(meta.get("title") or matched_entry.stem).strip()
+            verified_titles = _load_approved_okf_review_titles()
+            compiled_titles = _load_compiled_okf_titles(OKF_DIR)
+            is_verified = bool(
+                title in verified_titles or meta.get("verified") is True or meta.get("approved_by")
+            )
+            is_compiled = title in compiled_titles
+            if not is_verified or not is_compiled:
+                raise HTTPException(
+                    status_code=409,
+                    detail="OKF entry must be both approved and compiled before publishing",
+                )
+            rights_status = str(
+                meta.get("rights_status") or meta.get("domain_rights_status") or ""
+            ).strip()
+            if rights_status.lower() != "licensed":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "OKF entry has no licensed rights clearance "
+                        f"(rights_status={rights_status or 'missing'}); refusing to publish"
+                    ),
+                )
+            meta["lifecycle_state"] = "published"
+            meta["published_by"] = user.get("id")
+            meta["published_at"] = datetime.now(UTC).isoformat()
+            content = (
+                "---\n" + yaml.safe_dump(meta, default_flow_style=False) + "---\n\n" + body + "\n"
+            )
+            matched_entry.write_text(content, encoding="utf-8")
+            _record_okf_review_audit(
+                filename=matched_entry.name,
+                meta=meta,
+                body=body,
+                status="published",
+                user=user,
+            )
+            return {
+                "status": "success",
+                "lifecycle_state": "published",
+                "review_id": matched_entry.name,
+                "file": str(matched_entry),
+                "published_at": meta["published_at"],
+            }
+
+    try:
+        return await asyncio.to_thread(_publish_verified)
+    except HTTPException:
+        raise
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        logger.error("Failed to publish OKF entry %s: %s", sanitize_log_input(review_id), exc)
+        raise HTTPException(status_code=500, detail="Failed to publish entry.") from exc
 
 
 @admin_router.post("/okf/review/{review_id}/reject")
@@ -2141,39 +2348,14 @@ async def revoke_okf_entry(
 
     from services.memory import compiler
     from services.memory.okf_store import (
-        NON_CONCEPT_FILENAMES,
         OKF_DIR,
-        RESERVED_FILENAMES,
         STAGING_DIR,
         _parse_frontmatter,
         invalidate_compiled_index_cache,
     )
 
-    filename = _safe_staging_filename(review_id)
-    excluded = frozenset({"staging", "_scripts"})
-    # Containment check on top of _safe_staging_filename (CodeQL py/path-injection): the
-    # resolved path must stay inside OKF_DIR.
-    okf_root = os.path.realpath(OKF_DIR)
-    direct_path = os.path.realpath(os.path.join(okf_root, filename))
-    if not direct_path.startswith(okf_root + os.sep):
-        raise HTTPException(status_code=400, detail="Invalid review id")
-    direct_candidate = Path(direct_path)
-    if direct_candidate.is_file() and filename not in (RESERVED_FILENAMES | NON_CONCEPT_FILENAMES):
-        matched_entry: Optional[Path] = direct_candidate
-    else:
-        matched_entry = next(
-            (
-                p
-                for p in sorted(OKF_DIR.rglob("*.md"))
-                if p.name == filename
-                and not any(part in p.parts for part in excluded)
-                and p.name not in RESERVED_FILENAMES
-                and p.name not in NON_CONCEPT_FILENAMES
-            ),
-            None,
-        )
-    if matched_entry is None or not matched_entry.is_file():
-        raise HTTPException(status_code=404, detail="Live OKF entry not found")
+    matched_entry = _resolve_live_okf_entry_path(review_id)
+    filename = matched_entry.name
 
     def _revoke_and_recompile() -> dict[str, Any]:
         with compiler.lock_okf_lifecycle():
@@ -3232,6 +3414,63 @@ async def activate_source_release(
         return _source_release_registry().activate_release(release_id).admin_dict()
     except Exception as exc:
         _raise_source_release_error(exc)
+
+
+class SourceReleaseWithdrawRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+
+@admin_router.post("/source-releases/{release_id}/reactivate")
+async def reactivate_source_release(
+    release_id: str,
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Explicitly roll back by re-approving and activating a superseded release."""
+    try:
+        release = _source_release_registry().reactivate_release(
+            release_id,
+            approved_by=str(user.get("id") or user.get("sub") or ""),
+        )
+        return release.admin_dict()
+    except Exception as exc:
+        _raise_source_release_error(exc)
+
+
+@admin_router.post("/source-releases/{release_id}/withdraw")
+async def withdraw_source_release(
+    release_id: str,
+    body: SourceReleaseWithdrawRequest,
+    user: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    """Withdraw an evidence release, revoke rights, and enqueue downstream revocation."""
+    from uuid import UUID
+
+    from services.evidence_governance import EvidenceGovernanceStore
+
+    try:
+        normalized_id = str(UUID(release_id))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=422, detail="release_id must be a valid UUID") from exc
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="withdrawal reason required")
+    client = telemetry_db._get_client()
+    if client is None:
+        raise HTTPException(status_code=503, detail="Governance store is unavailable")
+    try:
+        await asyncio.to_thread(EvidenceGovernanceStore(client).withdraw, normalized_id, reason)
+    except Exception as exc:
+        logger.warning(
+            "Source-release withdrawal failed for %s: %s", normalized_id, type(exc).__name__
+        )
+        raise HTTPException(status_code=409, detail="Source-release withdrawal failed") from exc
+    return {
+        "release_id": normalized_id,
+        "status": "withdrawn",
+        "actor": str(user.get("id") or user.get("sub") or ""),
+    }
 
 
 @admin_router.post("/source-releases/{release_id}/reject")

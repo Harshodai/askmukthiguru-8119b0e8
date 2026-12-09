@@ -1917,20 +1917,25 @@ WHERE NOT n:User
   AND n.tenant_id = $tenant_id
   AND m.tenant_id = $tenant_id
   AND r.tenant_id = $tenant_id
-  AND (n.rights_status IS NULL OR n.rights_status = 'licensed')
-  AND (m.rights_status IS NULL OR m.rights_status = 'licensed')
-  AND (r.rights_status IS NULL OR r.rights_status = 'licensed')
-  AND (n.review_status IS NULL OR n.review_status = 'approved')
-  AND (m.review_status IS NULL OR m.review_status = 'approved')
-  AND (r.review_status IS NULL OR r.review_status = 'approved')
-  AND (n.release_status IS NULL OR n.release_status = 'active')
-  AND (m.release_status IS NULL OR m.release_status = 'active')
-  AND (r.release_status IS NULL OR r.release_status = 'active')
+  AND (n.rights_status = 'licensed' OR ($allow_legacy_null AND n.rights_status IS NULL))
+  AND (m.rights_status = 'licensed' OR ($allow_legacy_null AND m.rights_status IS NULL))
+  AND (r.rights_status = 'licensed' OR ($allow_legacy_null AND r.rights_status IS NULL))
+  AND (n.review_status = 'approved' OR ($allow_legacy_null AND n.review_status IS NULL))
+  AND (m.review_status = 'approved' OR ($allow_legacy_null AND m.review_status IS NULL))
+  AND (r.review_status = 'approved' OR ($allow_legacy_null AND r.review_status IS NULL))
+  AND (n.release_status = 'active' OR ($allow_legacy_null AND n.release_status IS NULL))
+  AND (m.release_status = 'active' OR ($allow_legacy_null AND m.release_status IS NULL))
+  AND (r.release_status = 'active' OR ($allow_legacy_null AND r.release_status IS NULL))
 RETURN coalesce(n.entity_id, n.name, n.span_id, n.evidence_id, n.guru_id, n.video_id) AS source_name,
        labels(n)[0] AS source_label,
        type(r) AS rel_type,
        coalesce(m.entity_id, m.name, m.span_id, m.evidence_id, m.guru_id, m.video_id) AS target_name,
-       labels(m)[0] AS target_label
+       labels(m)[0] AS target_label,
+       coalesce(r.source_id, m.source_id, n.source_id) AS source_id,
+       coalesce(r.source_version, m.source_version, n.source_version) AS source_version,
+       coalesce(r.source_hash, m.source_hash, n.source_hash) AS source_hash,
+       coalesce(m.evidence_id, n.evidence_id) AS evidence_id,
+       r.provenance_kind AS provenance_kind
 LIMIT 100
 """
 
@@ -1981,13 +1986,20 @@ async def get_concept_graph(
     try:
 
         def _query_graph():
+            from services.ontology_exporter import _allow_legacy_null_reads
+
             driver = container.neo4j_driver
             if driver is None:
                 raise RuntimeError("graph_driver_unavailable")
+            allow_legacy_null = _allow_legacy_null_reads(effective_tenant_id)
             nodes = {}
             links = []
             with driver.session() as session:
-                result = session.run(_CONCEPT_GRAPH_CYPHER, tenant_id=effective_tenant_id)
+                result = session.run(
+                    _CONCEPT_GRAPH_CYPHER,
+                    tenant_id=effective_tenant_id,
+                    allow_legacy_null=allow_legacy_null,
+                )
                 for record in result:
                     src = record["source_name"]
                     tgt = record["target_name"]
@@ -1995,7 +2007,25 @@ async def get_concept_graph(
                         continue
                     nodes.setdefault(src, {"id": src, "group": record["source_label"] or "Concept"})
                     nodes.setdefault(tgt, {"id": tgt, "group": record["target_label"] or "Concept"})
-                    links.append({"source": src, "target": tgt, "type": record["rel_type"]})
+                    link: dict[str, Any] = {
+                        "source": src,
+                        "target": tgt,
+                        "type": record["rel_type"],
+                    }
+                    prov = {
+                        k: record.get(k)
+                        for k in (
+                            "source_id",
+                            "source_version",
+                            "source_hash",
+                            "evidence_id",
+                            "provenance_kind",
+                        )
+                        if record.get(k)
+                    }
+                    if prov:
+                        link["provenance"] = prov
+                    links.append(link)
             return {
                 "nodes": list(nodes.values()),
                 "links": links,

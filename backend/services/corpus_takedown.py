@@ -59,6 +59,8 @@ class CorpusTakedownEngine:
         supabase_client: Any | None = None,
         audit_log_path: Path | None = None,
         ledger_client: Any | None = None,
+        memgraph_driver: Any | None = None,
+        okf_dir: Path | None = None,
     ) -> None:
         self._qdrant = qdrant_client
         self._redis = redis_client
@@ -68,6 +70,8 @@ class CorpusTakedownEngine:
         # caller passes audit_log_path explicitly (tests, offline drills).
         self._audit_log_path = audit_log_path
         self._ledger_client = ledger_client
+        self._memgraph = memgraph_driver
+        self._okf_dir = okf_dir
 
     def _get_qdrant(self) -> QdrantClient | None:
         if self._qdrant is not None:
@@ -262,6 +266,7 @@ class CorpusTakedownEngine:
         tenant_id: str | None = None,
         corpus_id: str | None = None,
         require_explicit_scope: bool | None = None,
+        okf_quarantine: bool = False,
     ) -> dict[str, Any]:
         """Execute a fail-closed cross-store takedown for a video_id, source_url, or span_id."""
         if not isinstance(source_identity, str) or not source_identity.strip():
@@ -299,6 +304,8 @@ class CorpusTakedownEngine:
             },
             "redis": {"flushed_keys": 0, "keys": []},
             "database": {"marked_withdrawn": 0, "tables_affected": []},
+            "memgraph": {"quarantined_nodes": 0, "quarantined_edges": 0},
+            "okf": {"quarantined_entries": 0, "files": []},
             "audit_persisted": False,
             "success": True,
         }
@@ -437,6 +444,47 @@ class CorpusTakedownEngine:
                 logger.error(f"Error marking DB records withdrawn: {exc}")
                 report["success"] = False
                 report["database"]["error"] = type(exc).__name__
+
+        # 3b. Memgraph Graph Quarantine (when driver supplied)
+        if self._memgraph is not None:
+            try:
+                mg_res = self._quarantine_memgraph(
+                    self._memgraph,
+                    source_identity,
+                    reason=reason,
+                    now_iso=now_iso,
+                    dry_run=dry_run,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
+                )
+                report["memgraph"].update(mg_res)
+            except Exception as exc:
+                logger.error("Error executing Memgraph takedown: %s", exc)
+                report["success"] = False
+                report["memgraph"]["error"] = type(exc).__name__
+
+        # 3c. OKF Quarantine (when a directory is supplied, or explicitly requested)
+        okf_target_dir = self._okf_dir
+        if okf_target_dir is None and okf_quarantine:
+            from services.memory.okf_store import OKF_DIR
+
+            okf_target_dir = OKF_DIR
+        if okf_target_dir is not None:
+            try:
+                okf_res = self._quarantine_okf(
+                    okf_target_dir,
+                    source_identity,
+                    reason=reason,
+                    now_iso=now_iso,
+                    dry_run=dry_run,
+                    tenant_id=eff_tenant,
+                    corpus_id=eff_corpus,
+                )
+                report["okf"].update(okf_res)
+            except Exception as exc:
+                logger.error("Error executing OKF takedown: %s", exc)
+                report["success"] = False
+                report["okf"]["error"] = type(exc).__name__
 
         # 4. Immutable Audit Trail (fsync + readback verified)
         if not dry_run:
@@ -767,3 +815,214 @@ class CorpusTakedownEngine:
         lines = self._audit_log_path.read_text(encoding="utf-8").splitlines()
         if not lines or json.loads(lines[-1]) != persisted_record:
             raise RuntimeError("Takedown audit log readback verification failed")
+
+    @staticmethod
+    def _candidate_source_ids(source_identity: str) -> list[str]:
+        ids = [source_identity]
+        if "v=" in source_identity:
+            from urllib.parse import parse_qs, urlsplit
+
+            vid = (parse_qs(urlsplit(source_identity).query).get("v") or [""])[0]
+            if vid and vid not in ids:
+                ids.append(vid)
+        return ids
+
+    @classmethod
+    def _quarantine_memgraph(
+        cls,
+        driver: Any,
+        source_identity: str,
+        *,
+        reason: str,
+        now_iso: str,
+        dry_run: bool,
+        tenant_id: str | None,
+        corpus_id: str | None,
+    ) -> dict[str, int]:
+        """Quarantine matching nodes and edges in Memgraph with readback verification."""
+        ids = cls._candidate_source_ids(source_identity)
+        scope_n = (
+            "AND n.tenant_id = $tenant_id AND n.corpus_id = $corpus_id"
+            if tenant_id is not None and corpus_id is not None
+            else ""
+        )
+        scope_r = (
+            "AND r.tenant_id = $tenant_id AND r.corpus_id = $corpus_id"
+            if tenant_id is not None and corpus_id is not None
+            else ""
+        )
+        match_n = (
+            "MATCH (n) WHERE (n.video_id IN $ids OR n.source_id IN $ids "
+            "OR n.source_doc_id IN $ids OR n.evidence_id IN $ids OR n.span_id IN $ids) "
+            f"{scope_n}"
+        )
+        match_r = (
+            "MATCH ()-[r]->() WHERE (r.video_id IN $ids OR r.source_id IN $ids "
+            "OR r.source_doc_id IN $ids) "
+            f"{scope_r}"
+        )
+        params: dict[str, Any] = {
+            "ids": ids,
+            "reason": reason,
+            "takedown_at": now_iso,
+            "tenant_id": tenant_id,
+            "corpus_id": corpus_id,
+        }
+        with driver.session() as session:
+            if dry_run:
+                n_row = session.run(f"{match_n} RETURN count(n) AS cnt", **params).single()
+                r_row = session.run(f"{match_r} RETURN count(r) AS cnt", **params).single()
+                return {
+                    "quarantined_nodes": int((n_row or {}).get("cnt") or 0),
+                    "quarantined_edges": int((r_row or {}).get("cnt") or 0),
+                }
+            n_row = session.run(
+                f"{match_n} SET n:Quarantined, n.rights_status = 'revoked', "
+                "n.release_status = 'withdrawn', n.takedown_at = $takedown_at, "
+                "n.takedown_reason = $reason RETURN count(n) AS cnt",
+                **params,
+            ).single()
+            r_row = session.run(
+                f"{match_r} SET r.rights_status = 'revoked', r.release_status = 'withdrawn', "
+                "r.takedown_at = $takedown_at, r.takedown_reason = $reason RETURN count(r) AS cnt",
+                **params,
+            ).single()
+            verify_n = session.run(
+                f"{match_n} AND (NOT n:Quarantined OR coalesce(n.rights_status, '') <> 'revoked') "
+                "RETURN count(n) AS remaining",
+                **params,
+            ).single()
+            if int((verify_n or {}).get("remaining") or 0) != 0:
+                raise RuntimeError("Memgraph takedown readback verification failed")
+            return {
+                "quarantined_nodes": int((n_row or {}).get("cnt") or 0),
+                "quarantined_edges": int((r_row or {}).get("cnt") or 0),
+            }
+
+    @classmethod
+    def _quarantine_okf(
+        cls,
+        okf_dir: Path,
+        source_identity: str,
+        *,
+        reason: str,
+        now_iso: str,
+        dry_run: bool,
+        tenant_id: str | None,
+        corpus_id: str | None,
+    ) -> dict[str, Any]:
+        """Move matching live OKF markdown entries to staging/_revoked and clear compiled index."""
+        import yaml
+
+        from services.memory.okf_store import (
+            NON_CONCEPT_FILENAMES,
+            RESERVED_FILENAMES,
+            _parse_frontmatter,
+            _video_id_from_source,
+            invalidate_compiled_index_cache,
+        )
+
+        ids = set(cls._candidate_source_ids(source_identity))
+        excluded = frozenset({"staging", "_scripts"})
+        matched_paths: list[Path] = []
+        if okf_dir.exists():
+            for p in sorted(okf_dir.rglob("*.md")):
+                if any(part in p.parts for part in excluded):
+                    continue
+                if p.name in RESERVED_FILENAMES or p.name in NON_CONCEPT_FILENAMES:
+                    continue
+                meta, _body = _parse_frontmatter(p.read_text(encoding="utf-8"))
+                if tenant_id and meta.get("tenant_id") and str(meta.get("tenant_id")) != tenant_id:
+                    continue
+                if corpus_id and meta.get("corpus_id") and str(meta.get("corpus_id")) != corpus_id:
+                    continue
+                src_vals = {
+                    str(meta.get("source") or "").strip(),
+                    str(meta.get("resource") or "").strip(),
+                    str(meta.get("video_id") or "").strip(),
+                    str(meta.get("source_id") or "").strip(),
+                    str(meta.get("source_span_id") or "").strip(),
+                    str(_video_id_from_source(str(meta.get("source") or "")) or "").strip(),
+                    str(_video_id_from_source(str(meta.get("resource") or "")) or "").strip(),
+                }
+                if ids & {v for v in src_vals if v}:
+                    matched_paths.append(p)
+
+        if dry_run or not matched_paths:
+            return {
+                "quarantined_entries": len(matched_paths),
+                "files": [p.name for p in matched_paths],
+            }
+
+        revoked_dir = okf_dir / "staging" / "_revoked"
+        revoked_dir.mkdir(parents=True, exist_ok=True)
+        revoked_titles: set[str] = set()
+        for p in matched_paths:
+            meta, body = _parse_frontmatter(p.read_text(encoding="utf-8"))
+            meta["lifecycle_state"] = "revoked"
+            meta["status"] = "revoked"
+            meta["rights_status"] = "revoked"
+            meta["takedown_reason"] = reason
+            meta["takedown_at"] = now_iso
+            meta["original_relative_path"] = str(p.relative_to(okf_dir))
+            target = revoked_dir / p.name
+            target.write_text(
+                "---\n" + yaml.safe_dump(meta, default_flow_style=False) + "---\n\n" + body + "\n",
+                encoding="utf-8",
+            )
+            p.unlink()
+            if str(meta.get("title") or "").strip():
+                revoked_titles.add(str(meta["title"]).strip())
+
+        # memory/okf/compiled.json is a tracked runtime artifact (AGENTS.md X3): never
+        # unlink it. Rewrite it without the revoked entries and leave a `.revoked`
+        # marker beside it so the takedown stays visible and auditable.
+        compiled_path = okf_dir / "compiled.json"
+        revoked_filenames = {p.name for p in matched_paths}
+        if compiled_path.exists():
+            try:
+                raw = json.loads(compiled_path.read_text(encoding="utf-8"))
+                container = raw if isinstance(raw, dict) else None
+                entries = container.get("entries") if container is not None else raw
+                if isinstance(entries, list):
+                    kept = [
+                        e
+                        for e in entries
+                        if not (
+                            isinstance(e, dict)
+                            and (
+                                str(e.get("title") or "").strip() in revoked_titles
+                                or Path(str(e.get("path") or "")).name in revoked_filenames
+                            )
+                        )
+                    ]
+                    payload: Any = {**container, "entries": kept} if container is not None else kept
+                    temp_path = compiled_path.with_name(
+                        f".{compiled_path.name}.{uuid.uuid4().hex}.tmp"
+                    )
+                    temp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                    os.replace(temp_path, compiled_path)
+            except (OSError, ValueError, TypeError) as exc:
+                logger.warning("Could not rewrite compiled OKF index %s: %s", compiled_path, exc)
+
+        marker_path = compiled_path.with_name(f"{compiled_path.name}.revoked")
+        marker_path.write_text(
+            json.dumps(
+                {
+                    "revoked_at": now_iso,
+                    "reason": reason,
+                    "source_identity": source_identity,
+                    "tenant_id": tenant_id,
+                    "corpus_id": corpus_id,
+                    "files": sorted(revoked_filenames),
+                    "titles": sorted(revoked_titles),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        invalidate_compiled_index_cache()
+        return {
+            "quarantined_entries": len(matched_paths),
+            "files": [p.name for p in matched_paths],
+        }

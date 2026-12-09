@@ -13,7 +13,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Optional
+
+from domain.spiritual_ontology import ONTOLOGY_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +30,9 @@ class CommunityCluster:
     summary: str = ""
     keywords: list[str] = field(default_factory=list)
     central_entities: list[str] = field(default_factory=list)
+    source_entity_ids: list[str] = field(default_factory=list)
+    ontology_version: str = ONTOLOGY_VERSION
+    provenance_kind: str = "louvain_synthetic_summary"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -36,6 +42,9 @@ class CommunityCluster:
             "summary": self.summary,
             "keywords": self.keywords,
             "central_entities": self.central_entities,
+            "source_entity_ids": self.source_entity_ids,
+            "ontology_version": self.ontology_version,
+            "provenance_kind": self.provenance_kind,
             "members": self.members,
         }
 
@@ -158,7 +167,7 @@ class MemgraphCommunityService:
         # 3. Generate summaries (pure Python, no DB access)
         summarized_clusters = self.generate_community_summaries(raw_clusters)
 
-        # 4. Persist :Community nodes and member links
+        # 4. Persist :Community nodes and member links (quarantined pending human review)
         persist_query = f"""
         UNWIND $summaries AS s
         MERGE (c:Community {{community_id: s.community_id, tenant_id: $tenant_id, corpus_id: $corpus_id}})
@@ -167,8 +176,15 @@ class MemgraphCommunityService:
             c.keywords = s.keywords,
             c.member_count = s.member_count,
             c.central_entities = s.central_entities,
-            c.rights_status = 'licensed',
-            c.review_status = 'approved',
+            c.source_entity_ids = s.source_entity_ids,
+            c.ontology_version = s.ontology_version,
+            c.provenance_kind = s.provenance_kind,
+            c.rights_status = 'unverified',
+            c.review_status = 'pending',
+            c.release_status = 'draft',
+            c.reviewed = false,
+            c.reviewed_at = null,
+            c.reviewed_by = null,
             c.updated_at = datetime()
         WITH c, s
         UNWIND s.central_entities AS cent
@@ -285,6 +301,14 @@ class MemgraphCommunityService:
                 "and philosophical context within the lineage."
             )
 
+            source_entity_ids = sorted(
+                {
+                    str(m.get("entity_id") or m.get("name"))
+                    for m in members
+                    if (m.get("entity_id") or m.get("name"))
+                }
+            )
+
             results.append(
                 CommunityCluster(
                     community_id=cid,
@@ -294,6 +318,9 @@ class MemgraphCommunityService:
                     summary=summary,
                     keywords=central_entities,
                     central_entities=central_entities,
+                    source_entity_ids=source_entity_ids,
+                    ontology_version=ONTOLOGY_VERSION,
+                    provenance_kind="louvain_synthetic_summary",
                 )
             )
 
@@ -325,18 +352,27 @@ class MemgraphCommunityService:
 
         n_pred = _node_scope_predicate("n", has_corpus=True, allow_legacy_null=allow_legacy_null)
         c_pred = _node_scope_predicate("c", has_corpus=True, allow_legacy_null=allow_legacy_null)
+        release_clause = (
+            "(c.release_status = 'active' OR c.release_status IS NULL)"
+            if allow_legacy_null
+            else "c.release_status = 'active'"
+        )
         query = f"""
         MATCH (n:base)
         WHERE (n.entity_id IN $concepts OR n.name IN $concepts)
           AND {n_pred}
         MATCH (c:Community {{community_id: n.community_id}})
         WHERE {c_pred}
+          AND {release_clause}
         WITH c, count(DISTINCT n) AS matched_concepts, collect(DISTINCT n.name) AS overlap
         RETURN c.community_id AS community_id,
                c.title AS title,
                c.summary AS summary,
                c.keywords AS keywords,
                c.central_entities AS central_entities,
+               c.source_entity_ids AS source_entity_ids,
+               c.ontology_version AS ontology_version,
+               c.provenance_kind AS provenance_kind,
                c.member_count AS member_count,
                matched_concepts,
                overlap
@@ -373,3 +409,109 @@ class MemgraphCommunityService:
             tenant_id=tenant_id,
             corpus_id=corpus_id,
         )
+
+    def list_communities(
+        self,
+        *,
+        limit: int = 100,
+        review_status: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """List scoped :Community summaries for operator review; fail-soft to []."""
+        if self.driver is None:
+            return []
+        scope = self._resolve_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+        if scope is None:
+            logger.warning("list_communities: missing explicit scope; failing closed.")
+            return []
+        eff_tenant, eff_corpus, _ = scope
+
+        clauses = ["c.tenant_id = $tenant_id", "c.corpus_id = $corpus_id"]
+        params: dict[str, Any] = {
+            "tenant_id": eff_tenant,
+            "corpus_id": eff_corpus,
+            "limit": limit,
+        }
+        if review_status:
+            clauses.append("coalesce(c.review_status, 'pending') = $review_status")
+            params["review_status"] = review_status
+        query = f"""
+        MATCH (c:Community)
+        WHERE {" AND ".join(clauses)}
+        RETURN c.community_id AS community_id,
+               coalesce(c.review_status, 'pending') AS review_status,
+               coalesce(c.release_status, 'draft') AS release_status,
+               coalesce(c.rights_status, 'unverified') AS rights_status,
+               c.tenant_id AS tenant_id,
+               c.corpus_id AS corpus_id,
+               c.title AS title,
+               c.summary AS summary,
+               c.member_count AS member_count,
+               c.ontology_version AS ontology_version,
+               c.reviewed_at AS reviewed_at,
+               c.reviewed_by AS reviewed_by,
+               c.reviewer_notes AS reviewer_notes
+        ORDER BY c.community_id ASC
+        LIMIT $limit
+        """
+        try:
+            with self.driver.session() as session:
+                return [dict(r) for r in session.run(query, **params)]
+        except Exception as e:
+            logger.error(f"list_communities failed: {e}")
+            return []
+
+    def set_community_review_status(
+        self,
+        community_id: int,
+        *,
+        status: str,
+        reviewer_id: str,
+        tenant_id: Optional[str] = None,
+        corpus_id: Optional[str] = None,
+        reviewer_notes: Optional[str] = None,
+        rights_status: Optional[str] = None,
+    ) -> dict[str, Any] | None:
+        """Promote or reject a :Community summary through an explicit human gate."""
+        if self.driver is None or status not in {"approved", "rejected"}:
+            return None
+        scope = self._resolve_scope(tenant_id=tenant_id, corpus_id=corpus_id)
+        if scope is None:
+            return None
+        eff_tenant, eff_corpus, _ = scope
+        approved = status == "approved"
+        eff_rights = rights_status if rights_status else ("licensed" if approved else "unverified")
+        release_status = "active" if approved else "withdrawn"
+        with self.driver.session() as session:
+            record = session.run(
+                """
+                MATCH (c:Community {community_id: $community_id, tenant_id: $tenant_id, corpus_id: $corpus_id})
+                SET c.reviewed = $reviewed,
+                    c.review_status = $review_status,
+                    c.rights_status = $rights_status,
+                    c.release_status = $release_status,
+                    c.reviewed_at = $reviewed_at,
+                    c.reviewed_by = $reviewed_by,
+                    c.reviewer_notes = $reviewer_notes
+                RETURN c.community_id AS community_id,
+                       c.tenant_id AS tenant_id,
+                       c.corpus_id AS corpus_id,
+                       c.review_status AS review_status,
+                       c.rights_status AS rights_status,
+                       c.release_status AS release_status,
+                       c.reviewed_at AS reviewed_at,
+                       c.reviewed_by AS reviewed_by
+                """,
+                community_id=community_id,
+                tenant_id=eff_tenant,
+                corpus_id=eff_corpus,
+                reviewed=approved,
+                review_status=status,
+                rights_status=eff_rights,
+                release_status=release_status,
+                reviewed_at=datetime.now(UTC).isoformat(),
+                reviewed_by=reviewer_id,
+                reviewer_notes=reviewer_notes,
+            ).single()
+            return dict(record) if record else None

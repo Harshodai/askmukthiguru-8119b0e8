@@ -641,6 +641,8 @@ async def kg_subgraph(
     eff_corpus = clean_req_corpus or default_corpus
     allow_legacy_null = (
         not _kg_governed_or_enforced()
+        and not bool(getattr(settings, "is_production", False))
+        and bool(getattr(settings, "graph_allow_legacy_null", False))
         and eff_tenant == default_tenant
         and eff_corpus == default_corpus
     )
@@ -670,8 +672,8 @@ async def kg_subgraph(
               AND NOT n:Quarantined
               AND (n.tenant_id = $tenant_id OR ($allow_legacy_null AND n.tenant_id IS NULL))
               AND (n.corpus_id = $corpus_id OR ($allow_legacy_null AND n.corpus_id IS NULL))
-              AND (n.rights_status = 'licensed' OR n.rights_status IS NULL)
-              AND (n.review_status = 'approved' OR n.review_status IS NULL)
+              AND (n.rights_status = 'licensed' OR ($allow_legacy_null AND n.rights_status IS NULL))
+              AND (n.review_status = 'approved' OR ($allow_legacy_null AND n.review_status IS NULL))
               AND toLower(n.entity_id) CONTAINS $q
             WITH n LIMIT $cap
             CALL {
@@ -682,12 +684,12 @@ async def kg_subgraph(
                   AND NOT m:Quarantined
                   AND (m.tenant_id = $tenant_id OR ($allow_legacy_null AND m.tenant_id IS NULL))
                   AND (m.corpus_id = $corpus_id OR ($allow_legacy_null AND m.corpus_id IS NULL))
-                  AND (m.rights_status = 'licensed' OR m.rights_status IS NULL)
-                  AND (m.review_status = 'approved' OR m.review_status IS NULL)
-                  AND (r IS NULL OR r.tenant_id = $tenant_id OR r.tenant_id IS NULL)
+                  AND (m.rights_status = 'licensed' OR ($allow_legacy_null AND m.rights_status IS NULL))
+                  AND (m.review_status = 'approved' OR ($allow_legacy_null AND m.review_status IS NULL))
+                  AND (r IS NULL OR r.tenant_id = $tenant_id OR ($allow_legacy_null AND r.tenant_id IS NULL))
                   AND (r IS NULL OR r.corpus_id = $corpus_id OR ($allow_legacy_null AND r.corpus_id IS NULL))
-                  AND (r IS NULL OR r.rights_status = 'licensed' OR r.rights_status IS NULL)
-                  AND (r IS NULL OR r.review_status = 'approved' OR r.review_status IS NULL)
+                  AND (r IS NULL OR r.rights_status = 'licensed' OR ($allow_legacy_null AND r.rights_status IS NULL))
+                  AND (r IS NULL OR r.review_status = 'approved' OR ($allow_legacy_null AND r.review_status IS NULL))
                 WITH r, m
                 LIMIT $edge_cap
                 RETURN r, m
@@ -882,6 +884,8 @@ async def ontology_version(
     eff_tenant = clean_claim or clean_req_tenant or claim_or_default_tenant or default_tenant
     allow_legacy_null = (
         not _kg_governed_or_enforced()
+        and not bool(getattr(settings, "is_production", False))
+        and bool(getattr(settings, "graph_allow_legacy_null", False))
         and eff_tenant == default_tenant
         and (clean_req_corpus is None or clean_req_corpus == default_corpus)
     )
