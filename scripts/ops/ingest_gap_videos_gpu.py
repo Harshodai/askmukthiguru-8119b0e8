@@ -335,7 +335,12 @@ def certify_video_spans(
         if offset is None:
             break
 
-    guru_ids = [gid for gid in get_gurus() if gid in references]
+    guru_ids = [
+        gid
+        for g in get_gurus()
+        for gid in [g.get("guru_id") or g.get("id") if isinstance(g, dict) else str(g)]
+        if gid and gid in references
+    ]
     if not guru_ids:
         guru_ids = sorted(references)
     shared_guru_id, _ = shared_attribution()
