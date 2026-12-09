@@ -179,13 +179,16 @@ export const ThinkingPills = ({
         type="button"
         onClick={() => hasSteps && setExpanded((v) => !v)}
         disabled={!hasSteps}
-        className={`group inline-flex items-center gap-2.5 min-h-[36px] px-3.5 py-1.5 rounded-full bg-card/85 dark:bg-card/60 backdrop-blur-xl border border-white/20 dark:border-white/10 shadow-[0_2px_14px_rgba(245,158,11,0.1)] text-[14px] leading-5 font-sans font-medium text-muted-foreground transition-all duration-200 ${
-          hasSteps ? 'cursor-pointer hover:bg-card/95 hover:border-ojas/40 hover:text-foreground hover:shadow-md' : 'cursor-default'
+        className={`group inline-flex items-center gap-2.5 min-h-[36px] px-3.5 py-1.5 rounded-full bg-transparent border border-transparent text-[14px] leading-5 font-sans font-medium text-muted-foreground transition-all duration-200 ${
+          hasSteps ? 'cursor-pointer hover:bg-muted/50 hover:text-foreground' : 'cursor-default'
         }`}
         aria-expanded={expanded}
         aria-label={t('chat.toggleThinking', 'Toggle thinking details')}
       >
-        <Loader2 className="w-3.5 h-3.5 text-ojas animate-spin flex-shrink-0" />
+        <span className="relative flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+          <span className="absolute inset-0 rounded-full bg-ojas/30 motion-safe:animate-ping" />
+          <span className="relative h-2.5 w-2.5 rounded-full bg-gradient-to-br from-ojas to-primary shadow-[0_0_10px_hsl(var(--ojas-gold)/0.7)] motion-safe:animate-pulse" />
+        </span>
 
         <AnimatePresence mode="wait">
           <motion.span
@@ -194,7 +197,7 @@ export const ThinkingPills = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -3 }}
             transition={{ duration: 0.25 }}
-            className="text-[15px] leading-5 truncate max-w-[240px] sm:max-w-[460px]"
+            className="thinking-shimmer text-[15px] leading-5 truncate max-w-[240px] sm:max-w-[460px]"
           >
             {subLabel}
           </motion.span>
