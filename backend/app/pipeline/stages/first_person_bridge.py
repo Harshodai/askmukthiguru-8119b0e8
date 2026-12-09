@@ -1362,6 +1362,28 @@ class FirstPersonBridgeStage(Stage):
                 "the compassion framing (first_person_distress_serve_clip_enabled).",
                 level,
             )
+        state = getattr(ctx, "state", None) or {}
+        # RequestStateStage already produced user_msg_en when possible; with
+        # first_person_query_translation_enabled=true we also normalize/translate
+        # failed non-Latin or Romanized-Indic retrieval queries before routing/HyDE.
+        retrieval_query = str(state.get("user_msg_en") or query)
+        qt_enabled = bool(getattr(settings, "first_person_query_translation_enabled", False))
+        if qt_enabled:
+            from services.translation.query_translation import translate_retrieval_query
+
+            retrieval_query = await translate_retrieval_query(
+                ctx.container,
+                query=query,
+                retrieval_query=retrieval_query,
+                preferred_lang=str(
+                    getattr(ctx, "preferred_lang", "") or getattr(ctx, "language", "") or ""
+                ),
+            )
+        routing_query = retrieval_query if qt_enabled else query
+        safety_targets = (
+            (query, retrieval_query) if (qt_enabled and retrieval_query != query) else (query,)
+        )
+
         # Guided practices (Soul Sync, Serene Mind) are step-by-step; one clip
         # is not the steps. A request to do one, or to learn how, goes to the
         # graph's meditation/teaching path (live 2026-10-05: no Soul Sync steps).
@@ -1371,19 +1393,20 @@ class FirstPersonBridgeStage(Stage):
         )
         from rag.meditation import is_meditation_imperative, is_meditation_practice_query
 
-        _has_promise_or_boundary = bool(
-            _PROMISE_OR_OUTCOME_TRAP_RE.search(query)
-            or needs_relationship_safety_boundary(query)
-            or needs_addiction_support_boundary(query)
+        _has_promise_or_boundary = any(
+            _PROMISE_OR_OUTCOME_TRAP_RE.search(candidate)
+            or needs_relationship_safety_boundary(candidate)
+            or needs_addiction_support_boundary(candidate)
+            for candidate in safety_targets
         )
-        if is_meditation_imperative(query):
+        if is_meditation_imperative(routing_query):
             if not _has_promise_or_boundary:
                 logger.info("[FirstPersonBridge] Guided-practice request; GraphStage runs.")
                 return None
             logger.info(
                 "[FirstPersonBridge] Guided practice carries promise trap or safety boundary; evaluating under bridge safety."
             )
-        if _STEP_INSTRUCTION_RE.search(query) and not _has_promise_or_boundary:
+        if _STEP_INSTRUCTION_RE.search(routing_query) and not _has_promise_or_boundary:
             logger.info(
                 "[FirstPersonBridge] Step-by-step meditation instruction inquiry; GraphStage runs."
             )
@@ -1391,14 +1414,14 @@ class FirstPersonBridgeStage(Stage):
         if (
             not getattr(settings, "first_person_llm_fallback_enabled", False)
             and not _has_promise_or_boundary
-            and "serene mind" in query.lower()
-            and is_meditation_practice_query(query)
+            and "serene mind" in routing_query.lower()
+            and is_meditation_practice_query(routing_query)
         ):
             logger.info(
                 "[FirstPersonBridge] Serene Mind practice how-to fast-pathed to deterministic script."
             )
             return self._scripted_meditation_result(ctx, query)
-        if _PRACTICE_HOWTO_RE.search(query) and getattr(
+        if _PRACTICE_HOWTO_RE.search(routing_query) and getattr(
             settings, "first_person_llm_fallback_enabled", False
         ):
             # "How do I practice X?" -> the graph's teaching path. In first-person-only
@@ -1416,15 +1439,17 @@ class FirstPersonBridgeStage(Stage):
 
         fp_only = not getattr(settings, "first_person_llm_fallback_enabled", False)
         boundaries: list[str] = []
-        needs_rel = needs_relationship_safety_boundary(query)
-        needs_add = needs_addiction_support_boundary(query)
+        needs_rel = any(
+            needs_relationship_safety_boundary(candidate) for candidate in safety_targets
+        )
+        needs_add = any(needs_addiction_support_boundary(candidate) for candidate in safety_targets)
         multipart_enabled = getattr(settings, "first_person_multipart_enabled", False)
         resolved_parts = (
-            await _resolve_question_parts(ctx.container, query) if multipart_enabled else []
+            await _resolve_question_parts(ctx.container, routing_query) if multipart_enabled else []
         )
         has_multipart = len(resolved_parts) >= 2
         if (
-            _DIFFERENCE_SYNTHESIS_RE.search(query)
+            _DIFFERENCE_SYNTHESIS_RE.search(routing_query)
             and not (needs_rel or needs_add or _has_promise_or_boundary)
             and not has_multipart
         ):
@@ -1433,7 +1458,9 @@ class FirstPersonBridgeStage(Stage):
                     "[FirstPersonBridge] Difference/comparative synthesis inquiry; GraphStage runs."
                 )
                 return None
-        if (_SYNTHESIS_SHAPE_RE.search(query) or needs_rel or needs_add) and not has_multipart:
+        if (
+            _SYNTHESIS_SHAPE_RE.search(routing_query) or needs_rel or needs_add
+        ) and not has_multipart:
             if not fp_only:
                 logger.info(
                     "[FirstPersonBridge] Question needs synthesis, not one clip; GraphStage runs."
@@ -1455,7 +1482,10 @@ class FirstPersonBridgeStage(Stage):
         _llm_check_unavailable = LLM_STAGE2_UNAVAILABLE_SIGNAL in [
             sig for sig in _signals if isinstance(sig, str)
         ]
-        if _QUESTION_SELF_HARM_CUE_RE.search(query) or _llm_check_unavailable:
+        if (
+            any(_QUESTION_SELF_HARM_CUE_RE.search(c) for c in safety_targets)
+            or _llm_check_unavailable
+        ):
             # Notice only: the pattern distress engine rates these questions NONE
             # ("a bottle of sleeping pills ... I keep staring at it", a parent describing a
             # teen cutting), so no lane changes, but the human support line must still travel
@@ -1465,10 +1495,6 @@ class FirstPersonBridgeStage(Stage):
             _cue_line = ensure_support_line("")
             if _cue_line not in boundaries:
                 boundaries.append(_cue_line)
-        state = getattr(ctx, "state", None) or {}
-        # RequestStateStage already produced the English query (its own
-        # bounded translation); never pay for a second one here.
-        retrieval_query = str(state.get("user_msg_en") or query)
 
         # Conversational Follow-Up Resolution (CQR / Anaphora):
         chat_history = getattr(ctx, "chat_body_messages", None) or []
@@ -1762,7 +1788,7 @@ class FirstPersonBridgeStage(Stage):
         pipeline = _fp_pipeline(container)
         from services.first_person_pipeline import serve_first_person
 
-        is_compound = _is_compound_question(query)
+        is_compound = _is_compound_question(routing_query)
         _cache_bypass = (
             getattr(ctx, "cache_bypass", False) is True
             or getattr(ctx, "incognito", False) is True

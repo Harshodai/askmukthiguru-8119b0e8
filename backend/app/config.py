@@ -506,6 +506,11 @@ class Settings(BaseSettings):
     # before embedding, and each served quote gets an optional gloss in the
     # seeker's language. The verbatim text itself is never replaced.
     first_person_translation_timeout_s: float = 8.0
+    # When true, FirstPersonBridgeStage normalizes non-English / non-Latin
+    # (and Indic/mixed-script Latin) retrieval queries to English before first-person
+    # retrieval/HyDE/relevance scoring if upstream translation left them raw.
+    # Enabled by default; set FIRST_PERSON_QUERY_TRANSLATION_ENABLED=false to roll back.
+    first_person_query_translation_enabled: bool = True
     # Kill-switch for the chat-side verbatim bridge
     # (app/pipeline/stages/first_person_bridge.py). When true,
     # build_default_pipeline() registers FirstPersonBridgeStage between

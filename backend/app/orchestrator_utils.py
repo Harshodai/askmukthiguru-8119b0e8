@@ -69,8 +69,24 @@ def _translation_cache_get(text: str, source_lang: str, target_lang: str) -> str
     return value
 
 
+_NON_LATIN_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u0900-\u0DFF]")
+
+
+def _is_noop_translation(text: str, source_lang: str, target_lang: str, value: str) -> bool:
+    """True when translating non-Latin text to English returned the unchanged input."""
+    src = str(source_lang or "").strip().lower()
+    tgt = str(target_lang or "").strip().lower()
+    if not tgt.startswith("en") or src.startswith("en"):
+        return False
+    if value.strip() != str(text or "").strip():
+        return False
+    return bool(_NON_LATIN_SCRIPT_RE.search(text or ""))
+
+
 def _translation_cache_put(text: str, source_lang: str, target_lang: str, value: str) -> None:
     if not isinstance(value, str) or not value.strip():
+        return
+    if _is_noop_translation(text, source_lang, target_lang, value):
         return
     key = _translation_cache_key(text, source_lang, target_lang)
     _TRANSLATION_CACHE[key] = (time.monotonic() + _TRANSLATION_CACHE_TTL_SECONDS, value)

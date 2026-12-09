@@ -4647,6 +4647,11 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                     if getattr(settings, "first_person_joint_sufficiency_enabled", False)
                     else {}
                 ),
+                **(
+                    {"query_translation": "v1"}
+                    if getattr(settings, "first_person_query_translation_enabled", False)
+                    else {}
+                ),
                 # Added only when a gate pin is set (it can change a score), so the key
                 # stays byte-identical with every pin unset.
                 **(
@@ -6204,7 +6209,10 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                         getattr(settings, "first_person_context_selector_enabled", False)
                     ):
                         selected_span_ids = await _acall(
-                            select_span_ids, query, ctx.spans, llm_service=self._llm_service
+                            select_span_ids,
+                            retrieval_query or query,
+                            ctx.spans,
+                            llm_service=self._llm_service,
                         )
 
                     decision = harness.decide(
@@ -6865,7 +6873,9 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
                             if context_result is not None
                         ]
                         if _editorial_pairs:
-                            _active_facets = editorial_facets or get_default_planner().plan(query)
+                            _active_facets = editorial_facets or get_default_planner().plan(
+                                retrieval_query or query
+                            )
                             _editorial_res = await self._evaluate_editorial_join_async(
                                 retrieval_query or query,
                                 self._build_editorial_set_result(
