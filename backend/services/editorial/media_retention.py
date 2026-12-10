@@ -394,3 +394,108 @@ def run_editorial_media_retention(
         "bytes_reclaimed": bytes_reclaimed,
         "decisions": decisions,
     }
+
+
+def run_editorial_media_retention_s3(
+    store: Any,
+    artifacts: Any,
+    *,
+    policy: EditorialMediaRetentionPolicy | None = None,
+    dry_run: bool = True,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Same decisions as the local pass, applied to bucket objects under `artifacts/`.
+
+    Why a separate pass: with the s3 store the worker drops its local copy after upload, so the
+    disk scan above sees nothing. Classification reuses `_classify_artifact_file` (age comes from
+    the object's LastModified), the same disabled-by-default policy gate and the same
+    re-check-before-delete. Only `artifacts/<job-uuid>/<token>.(mp4|vtt|captions.json)` keys are
+    ever eligible: `sources/` and anything unrecognised is kept, as is any job with no DB record.
+    """
+    active = policy or EditorialMediaRetentionPolicy.from_settings()
+    current = now or datetime.now(UTC)
+    objects = artifacts.list_objects("artifacts/")
+    decisions: list[dict[str, Any]] = []
+    candidates: list[tuple[str, str, str, float, dict[str, Any]]] = []
+    parsed: list[tuple[str, str, str, int, float]] = []
+    for key, size, modified in objects:
+        parts = key.split("/")
+        match = _ARTIFACT_FILE_RE.fullmatch(parts[-1]) if len(parts) == 3 else None
+        job_id = _canonical_uuid(parts[1]) if len(parts) == 3 else None
+        if not match or not job_id:
+            decisions.append(
+                {"path": key, "job_id": None, "job_state": None, "action": "keep",
+                 "reason": "unrelated_entry", "size_bytes": size}
+            )  # fmt: skip
+            continue
+        parsed.append((job_id, key, match.group(1).lower(), size, modified.timestamp()))
+    states = store.retention_states(sorted({p[0] for p in parsed})) if parsed else {}
+    now_ts = current.timestamp()
+    for job_id, key, token, size, mtime in parsed:
+        state = states.get(job_id)
+        decision = {
+            "path": key,
+            "job_id": job_id,
+            "job_state": state.get("state") if state else None,
+            "action": "keep",
+            "reason": "unmanaged_no_job_record",
+            "size_bytes": size,
+        }
+        decisions.append(decision)
+        if state is None:
+            continue
+        eligible, reason = _classify_artifact_file(
+            token=token, age_s=max(0.0, now_ts - mtime), job_state=state, policy=active
+        )
+        decision["reason"] = reason
+        if eligible:
+            decision["action"] = "would_delete"
+            candidates.append((job_id, key, token, max(0.0, now_ts - mtime), decision))
+
+    def result(status: str, deleted: int, reclaimed: int) -> dict[str, Any]:
+        return {
+            "status": status,
+            "dry_run": dry_run,
+            "executed_at": current.isoformat(),
+            "policy": active.to_dict(),
+            "counts": {
+                "scanned": len(decisions),
+                "eligible": len(candidates),
+                "deleted": deleted,
+                "kept": sum(1 for d in decisions if d["action"] == "keep"),
+            },
+            "bytes_reclaimed": reclaimed,
+            "decisions": decisions,
+        }
+
+    if dry_run:
+        return result("ok", 0, 0)
+    if not active.enabled:
+        for *_, decision in candidates:
+            decision["action"] = "keep"
+            decision["reason"] = f"policy_disabled:{decision['reason']}"
+        return result("disabled", 0, 0)
+    deleted = reclaimed = 0
+    fresh = store.retention_states(sorted({c[0] for c in candidates})) if candidates else {}
+    for job_id, key, token, age, decision in candidates:
+        state = fresh.get(job_id)
+        if state is None:
+            decision["action"], decision["reason"] = "keep", "missing_job_on_recheck"
+            continue
+        # Age is unchanged since the scan; only the DB state can have moved.
+        eligible, reason = _classify_artifact_file(
+            token=token, age_s=age, job_state=state, policy=active
+        )
+        if not eligible:
+            decision["action"], decision["reason"] = "keep", f"{reason}_on_recheck"
+            continue
+        try:
+            artifacts.remove(key)
+        except OSError as exc:
+            logger.warning("Failed to remove one bucket object: %s", type(exc).__name__)
+            decision["action"], decision["reason"] = "error", f"delete_failed:{type(exc).__name__}"
+            continue
+        decision["action"] = "deleted"
+        deleted += 1
+        reclaimed += int(decision["size_bytes"])
+    return result("ok", deleted, reclaimed)

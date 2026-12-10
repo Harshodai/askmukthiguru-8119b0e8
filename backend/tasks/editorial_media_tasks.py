@@ -74,9 +74,17 @@ def cleanup_editorial_media_artifacts(*, dry_run: bool = True) -> dict[str, Any]
     )
 
     policy = EditorialMediaRetentionPolicy.from_settings()
-    return run_editorial_media_retention(
-        EditorialMediaStore(_get_client()),
-        editorial_media_root(),
-        policy=policy,
-        dry_run=dry_run,
+    media_store = EditorialMediaStore(_get_client())
+    result = run_editorial_media_retention(
+        media_store, editorial_media_root(), policy=policy, dry_run=dry_run
     )
+    if settings.editorial_artifact_store == "s3":
+        # Rendered files live in the bucket, so expired artifacts are removed there too, under
+        # the same enabled flag / dry-run default (the local pass above only sees staging).
+        from services.editorial.artifact_store import get_artifact_store
+        from services.editorial.media_retention import run_editorial_media_retention_s3
+
+        result["bucket"] = run_editorial_media_retention_s3(
+            media_store, get_artifact_store(), policy=policy, dry_run=dry_run
+        )
+    return result
