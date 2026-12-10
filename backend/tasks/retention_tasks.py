@@ -40,6 +40,7 @@ def cleanup_retention_data(days_retention: int = 90, days_inactivity: int = 365)
     """
     from scripts.ops.cleanup_inactive_user_data import (
         cleanup_anonymous_session_summaries,
+        cleanup_extended_telemetry_tables,
         cleanup_redis_keys,
         cleanup_staging_quality_queue,
         cleanup_stale_qdrant_memories,
@@ -63,6 +64,11 @@ def cleanup_retention_data(days_retention: int = 90, days_inactivity: int = 365)
         days_inactivity=days_inactivity,
     )
     run_surface("telemetry_purged", cleanup_telemetry_logs, days_retention=days_retention)
+    run_surface(
+        "extended_telemetry_purged",
+        cleanup_extended_telemetry_tables,
+        days_retention=days_retention,
+    )
     run_surface(
         "anonymous_session_summaries_purged",
         cleanup_anonymous_session_summaries,

@@ -1,7 +1,9 @@
 """
 Federated Multi-DataSource Ingestion Engine (Phase 7)
 - Pluggable SourceAdapters: YouTubeAdapter, PDFDoctrineAdapter, AudioArchiveAdapter, WhatsAppReflectionAdapter, OKFStagingAdapter.
-- Invariant X40 rights stamping: domain_rights_status='licensed', chunker_version.
+- Invariant X40 rights stamping: domain_rights_status comes from the curated rights
+  register (``resolve_source_rights_status``); an unmapped source is ``unverified``,
+  never ``licensed``. ``chunker_version`` names the adapter's real output.
 - Atomic Dual-Write Coordinator: Qdrant (dense/sparse vectors) + Memgraph (relational ontology, Zero Neo4j!).
 """
 
@@ -13,8 +15,37 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 from app.config import settings
+from ingest.connector_contract import UNSUPPORTED, assert_connector_contract
 
 logger = logging.getLogger(__name__)
+
+# X40: rights status is a register lookup, never an adapter constant. ``unverified`` is
+# a legal ingest stamp (retrieval excludes it); ``revoked``/missing is refused pre-write.
+_INGESTIBLE_RIGHTS = frozenset({"licensed", "unverified"})
+
+
+def _resolved_domain_rights(item: dict[str, Any], **kwargs: Any) -> str:
+    """Stamp the curated-rights status for one raw item (X40).
+
+    ``redis``/``postgres`` are not sources of truth here: the status comes from the
+    rights register via :func:`resolve_source_rights_status`. A source with no
+    register identity resolves to ``unverified``.
+    """
+    from services.qdrant.indexer import resolve_source_rights_status
+
+    source_url = str(item.get("source_url") or kwargs.get("source_url") or "").strip()
+    video_id = str(item.get("video_id") or kwargs.get("video_id") or "").strip()
+    return resolve_source_rights_status(source_url, video_id or None)
+
+
+def assert_chunks_ingestible(chunks: list[dict[str, Any]]) -> None:
+    """X40 pre-write quality/rights gate: a real raise (an assert is stripped under -O)."""
+    for c in chunks:
+        status = (c.get("metadata") or {}).get("domain_rights_status")
+        if status not in _INGESTIBLE_RIGHTS:
+            raise ValueError(
+                f"Invariant X40 rights stamping violated: {status!r} is not ingestible"
+            )
 
 
 class SourceAdapter(ABC):
@@ -31,6 +62,43 @@ class SourceAdapter(ABC):
     ) -> list[dict[str, Any]]:
         """Parse raw items into normalized chunks adhering to chunker grammar."""
         pass
+
+    def lifecycle_contract(self) -> dict[str, Any]:
+        """Declare every connector lifecycle step (ingest/connector_contract.py).
+
+        Why declared, not inferred: the audit found steps scattered across the engine and
+        indexer; each is either mapped to the real callable or explicitly UNSUPPORTED.
+        Subclasses override only where they genuinely differ.
+        """
+        return {
+            "discover": UNSUPPORTED(
+                "adapters take an explicit source_ref; discovery is the read-only "
+                "scripts/ops inventory tooling"
+            ),
+            "authorize": UNSUPPORTED(
+                "no per-source authz here; gated by the engine's canonical-intake refusal "
+                "and the X40 rights stamp"
+            ),
+            "identity": _resolved_domain_rights,  # register identity (source_url/video_id)
+            "acquire": self.fetch,
+            "metadata_version": self.parse_and_chunk,  # stamps source_type, chunker_version
+            "hash": UNSUPPORTED(
+                "adapters compute no content hash; transcript_hash/source_text_hash belong "
+                "to the verbatim/indexer lane"
+            ),
+            "normalize": self.parse_and_chunk,
+            "segment": self.parse_and_chunk,  # 1 raw item -> 1 chunk; no sentence segmenter
+            "quality": assert_chunks_ingestible,  # X40 pre-write gate
+            "register": UNSUPPORTED(
+                "writes are engine-owned (FederatedDataSourceIngestionEngine.ingest_source)"
+            ),
+            "project": UNSUPPORTED(
+                "Memgraph projection is engine-owned (ingest_source dual-write)"
+            ),
+            "failure": UNSUPPORTED(
+                "adapters raise; no retry/dead-letter. The engine surfaces failures loudly"
+            ),
+        }
 
 
 class YouTubeAdapter(SourceAdapter):
@@ -57,13 +125,18 @@ class YouTubeAdapter(SourceAdapter):
                         "source_type": "youtube",
                         "title": title,
                         "source_url": item.get("source_url", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "video",
                     },
                 }
             )
         return chunks
+
+    def lifecycle_contract(self) -> dict[str, Any]:
+        c = super().lifecycle_contract()
+        c["authorize"] = UNSUPPORTED("fetch disabled pending isolated egress (SSRF policy)")
+        return c
 
 
 class PDFDoctrineAdapter(SourceAdapter):
@@ -87,7 +160,7 @@ class PDFDoctrineAdapter(SourceAdapter):
                     "metadata": {
                         "source_type": "pdf_doctrine",
                         "source_ref": item.get("source_ref", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "text",
                     },
@@ -120,7 +193,7 @@ class AudioArchiveAdapter(SourceAdapter):
                     "metadata": {
                         "source_type": "audio_archive",
                         "source_ref": item.get("source_ref", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "audio",
                         "diarization": "ecapa",
@@ -154,7 +227,7 @@ class WhatsAppReflectionAdapter(SourceAdapter):
                     "metadata": {
                         "source_type": "whatsapp_reflection",
                         "source_ref": item.get("source_ref", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "voice_note",
                         "sadhana_journal": True,
@@ -186,7 +259,7 @@ class OKFStagingAdapter(SourceAdapter):
                     "metadata": {
                         "source_type": "okf_staging",
                         "source_ref": item.get("source_ref", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "markdown",
                     },
@@ -214,11 +287,18 @@ class FederatedDataSourceIngestionEngine:
             "whatsapp_reflection": WhatsAppReflectionAdapter(),
             "okf_staging": OKFStagingAdapter(),
         }
+        for adapter in self.adapters.values():
+            assert_connector_contract(adapter)  # fail at construction, not at first ingest
         self.qdrant_service = qdrant_service
         self.memgraph_driver = memgraph_driver
         # Why: QdrantService.upsert_chunks takes precomputed vectors, so the engine
         # needs something with encode(texts) -> list[vector] (e.g. EmbeddingService).
         self.embedder = embedder
+
+    def register_adapter(self, source_type: str, adapter: SourceAdapter) -> None:
+        """Register an adapter only if it declares the full lifecycle contract."""
+        assert_connector_contract(adapter)
+        self.adapters[source_type] = adapter
 
     def ingest_source(self, source_type: str, source_ref: str, **kwargs: Any) -> dict[str, Any]:
         if (
@@ -247,9 +327,9 @@ class FederatedDataSourceIngestionEngine:
 
         # Rights gate: a real check that raises (an assert is stripped under python -O).
         # Runs before any write so a bad chunk cannot leave a partial dual-write.
-        for c in chunks:
-            if (c.get("metadata") or {}).get("domain_rights_status") != "licensed":
-                raise ValueError("Invariant X40 rights stamping violated")
+        # X40: an unmapped source is stamped ``unverified`` and may be written (retrieval
+        # excludes it); only revoked/unlicensed/missing stamps are refused.
+        assert_chunks_ingestible(chunks)
 
         # 3. Dual-write (NOT atomic: Qdrant is written first, then Memgraph; a Memgraph
         # failure leaves the Qdrant points in place. Known limit, see lessons.md.)

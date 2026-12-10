@@ -21,6 +21,7 @@ from app.pipeline.stages.distress_stage import has_crisis_keywords
 from app.release_manifest import get_release_manifest
 from app.route_taxonomy import RoutingProvenance, record_routing_decision
 from app.routing_primitives import is_deterministic_greeting
+from services.cache.version_scope import release_version_scope
 from services.chat_evidence import citations_current, response_evidence_current
 from services.hot_cache import hot_cache
 from services.seeker.consent import requires_current_learning_state
@@ -528,6 +529,12 @@ class CacheCheckStage(Stage):
                     )
                     cached = None
 
+            # Semantic tier is keyed by embedding similarity, not the composite
+            # key: an entry stamped under another release/ontology/collection
+            # (or an unstamped legacy one) must not be served.
+            if cached is not None and cached.get("version_scope") != release_version_scope():
+                cached = None
+
         if cached is not None:
             cached_route = cached.get("route_metadata") or {}
             if not isinstance(cached_route, dict):
@@ -636,6 +643,13 @@ class CacheUpdateStage(Stage):
         # ctx.state would carry no verdict at all. When no verdict was written
         # (non-RAG / no-context / fallback paths), keep the legacy behavior.
         graph_result = ctx.graph_result or {}
+        if (
+            graph_result.get("grounding_state") == "system_error"
+            or graph_result.get("route_decision") == "stores_unavailable"
+            or (graph_result.get("verification") or {}).get("method") == "stores_unavailable"
+        ):
+            logger.info("Skipping cache update: response reflects stores_unavailable/system_error.")
+            return None
         verification = graph_result.get("verification") or {}
         partial_evidence = (
             verification.get("method") == "grounded_partial_evidence"
@@ -860,6 +874,7 @@ class CacheUpdateStage(Stage):
                             intent=intent,
                             citations=citations,
                             meditation_step=med_step,
+                            version_scope=release_version_scope(),
                         )
 
                 # Update local vector cache (P90 fast path). Previously this stage
@@ -896,6 +911,7 @@ class CacheUpdateStage(Stage):
                                     "intent": intent,
                                     "meditation_step": med_step,
                                     "cache_key": cache_key,
+                                    "version_scope": release_version_scope(),
                                 },
                             )
                     except Exception as e:

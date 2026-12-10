@@ -75,6 +75,8 @@ def _make_valid_payload(span_id: str = "span_001", **overrides) -> dict:
         "source_span_id": span_id,
         "video_id": "vid_abc",
         "guru_id": "krishnaji",
+        "tenant_id": "t1",
+        "corpus_id": "c1",
         "parent_unit_id": "parent_001",
         "corpus_version": "fp-context-transcript-v2",
         "rights_status": "licensed",
@@ -326,10 +328,37 @@ class TestBuildScope:
                 builder.build_graph(dry_run=True, tenant_id=tenant, corpus_id=corpus)
 
     def test_payload_naming_other_scope_rejected(self, builder):
-        assert builder._check_scope({}, "t1", "c1") == []
+        assert builder._check_scope({}, "t1", "c1") == [
+            "scope:missing_tenant_id",
+            "scope:missing_corpus_id",
+        ]
+        assert builder._check_scope({}, "t1", "c1", allow_legacy_unscoped=True) == []
         assert builder._check_scope({"tenant_id": "t1", "corpus_id": "c1"}, "t1", "c1") == []
-        assert builder._check_scope({"tenant_id": "t2"}, "t1", "c1") == ["scope:tenant_id"]
-        assert builder._check_scope({"corpus_id": "c2"}, "t1", "c1") == ["scope:corpus_id"]
+        assert builder._check_scope({"tenant_id": "t2", "corpus_id": "c1"}, "t1", "c1") == [
+            "scope:tenant_id"
+        ]
+        assert builder._check_scope({"tenant_id": "t1", "corpus_id": "c2"}, "t1", "c1") == [
+            "scope:corpus_id"
+        ]
+
+    def test_missing_or_unlicensed_rights_rejected(self, builder, monkeypatch, tmp_path):
+        monkeypatch.setattr(builder, "_MANIFEST_PATH", tmp_path / "manifest.json")
+        no_rights = _make_valid_payload("span_no_rights")
+        del no_rights["rights_status"]
+        unlicensed = _make_valid_payload("span_unlicensed", rights_status="unverified")
+        assert builder._check_rights(no_rights) == ["rights:missing"]
+        assert builder._check_rights(unlicensed) == ["rights:not_licensed"]
+
+        monkeypatch.setattr(builder, "_scroll_qdrant", lambda *a, **kw: [no_rights, unlicensed])
+        mock_client = MagicMock()
+        mock_client.get_collection.return_value = MagicMock(points_count=2)
+        with patch("qdrant_client.QdrantClient", return_value=mock_client):
+            manifest = builder.build_graph(
+                tenant_id="t1", corpus_id="c1", dry_run=True, qdrant_url="http://q"
+            )
+        assert manifest.node_count == 0
+        assert manifest.rejection_count == 2
+        assert set(manifest.rejected_span_ids) == {"span_no_rights", "span_unlicensed"}
 
     def test_every_write_query_is_scoped(self):
         queries = json.loads(
@@ -369,6 +398,48 @@ class TestBuildScope:
         for params in writes:
             assert (params["tenant_id"], params["corpus_id"]) == ("t1", "c1")
             assert params["rights_status"] == "licensed"
+
+    def test_live_build_propagates_canonical_provenance_when_present(
+        self, builder, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(builder, "_MANIFEST_PATH", tmp_path / "manifest.json")
+        payload = _make_valid_payload(
+            "span_prov",
+            evidence_id="ev-123",
+            source_id="src-1",
+            source_version="v2",
+            source_hash="sha256:abc",
+            review_status="approved",
+            release_status="active",
+        )
+        monkeypatch.setattr(builder, "_scroll_qdrant", lambda *a, **kw: [payload])
+        writes: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            builder, "_merge_node", lambda _d, c, params: writes.append((c, params))
+        )
+        monkeypatch.setattr(
+            builder, "_merge_edge", lambda _d, c, params: writes.append((c, params))
+        )
+        monkeypatch.setattr(builder, "_apply_constraints_and_indexes", lambda *_a: None)
+        driver = MagicMock()
+        mock_client = MagicMock()
+        mock_client.get_collection.return_value = MagicMock(points_count=1)
+        with (
+            patch("qdrant_client.QdrantClient", return_value=mock_client),
+            patch("neo4j.GraphDatabase.driver", return_value=driver),
+        ):
+            builder.build_graph(tenant_id="t1", corpus_id="c1", qdrant_url="http://q")
+        prov_writes = [p for c, p in writes if "provenance" in p]
+        assert len(prov_writes) == 1
+        assert prov_writes[0]["provenance"] == {
+            "evidence_id": "ev-123",
+            "source_id": "src-1",
+            "source_version": "v2",
+            "source_hash": "sha256:abc",
+            "review_status": "approved",
+            "release_status": "active",
+            "provenance_kind": "tu_graph_projection",
+        }
 
 
 class TestManifestWrite:

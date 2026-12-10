@@ -61,6 +61,7 @@ def source_is_authoritatively_licensed(
             from app.metrics import CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL
 
             CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL.labels(site="rights_resolver").inc()
-        except Exception:  # noqa: BLE001 - telemetry must never change the fail-closed result
+        # Metric import or label errors only; the fail-closed result below never depends on it.
+        except (ImportError, AttributeError, ValueError):
             logger.debug("rights-resolver outage counter unavailable")
         return False

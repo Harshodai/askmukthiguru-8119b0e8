@@ -143,6 +143,30 @@ describe('KGConceptMap', () => {
     );
   });
 
+  // Why: the backend used to return the same empty body for "no graph yet" and "graph service
+  // down", so an outage rendered as a clean empty map. degraded=true must show the outage state.
+  it('shows the degraded state, not the empty map, when the backend reports degraded', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ nodes: [], edges: [], query: '', count: 0, degraded: true, degraded_reason: 'timeout' }),
+    })));
+    renderWithI18n(<KGConceptMap scope="personal" />);
+    expect(await screen.findByTestId('kg-degraded')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveAttribute('data-degraded-reason', 'timeout');
+  });
+
+  it('keeps a genuinely empty personal graph out of the degraded state', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ nodes: [], edges: [], query: '', count: 0, degraded: false }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    renderWithI18n(<KGConceptMap scope="personal" />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByTestId('kg-degraded')).not.toBeInTheDocument());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('passes the focused search query to the personal endpoint', async () => {
     const fetchMock = vi.fn((..._args: any[]) =>
       Promise.resolve({

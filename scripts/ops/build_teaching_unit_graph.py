@@ -153,18 +153,67 @@ def _require_scope(tenant_id: str | None, corpus_id: str | None) -> tuple[str, s
     return tenant, corpus
 
 
-def _check_scope(payload: dict[str, Any], tenant_id: str, corpus_id: str) -> list[str]:
-    """Reject a payload whose own scope names a different tenant or corpus.
+def _check_scope(
+    payload: dict[str, Any],
+    tenant_id: str,
+    corpus_id: str,
+    *,
+    allow_legacy_unscoped: bool = False,
+) -> list[str]:
+    """Reject payloads with missing or mismatched tenant/corpus scope.
 
-    A payload with no scope (frozen legacy collections) takes the operator's build scope; one
-    that names another tenant/corpus is never re-stamped into this one.
+    Unscoped legacy payloads are rejected by default unless ``allow_legacy_unscoped=True``
+    is explicitly opted into for non-production frozen collections.
     """
-    bad = []
-    if payload.get("tenant_id") not in (None, "", tenant_id):
+    bad: list[str] = []
+    raw_tenant = payload.get("tenant_id")
+    raw_corpus = payload.get("corpus_id")
+    if raw_tenant in (None, ""):
+        if not allow_legacy_unscoped:
+            bad.append("scope:missing_tenant_id")
+    elif raw_tenant != tenant_id:
         bad.append("scope:tenant_id")
-    if payload.get("corpus_id") not in (None, "", corpus_id):
+    if raw_corpus in (None, ""):
+        if not allow_legacy_unscoped:
+            bad.append("scope:missing_corpus_id")
+    elif raw_corpus != corpus_id:
         bad.append("scope:corpus_id")
     return bad
+
+
+def _check_rights(payload: dict[str, Any]) -> list[str]:
+    """Reject payloads with missing or non-licensed rights status (never default to licensed)."""
+    raw_rights = (
+        str(payload.get("domain_rights_status") or payload.get("rights_status") or "")
+        .strip()
+        .lower()
+    )
+    if not raw_rights:
+        return ["rights:missing"]
+    if raw_rights != _RIGHTS_FILTER_VALUE:
+        return ["rights:not_licensed"]
+    return []
+
+
+def _provenance_params(payload: dict[str, Any]) -> dict[str, str]:
+    """Extract canonical provenance fields when present on the source payload."""
+    prov: dict[str, str] = {}
+    for key in (
+        "evidence_id",
+        "source_id",
+        "source_version",
+        "source_hash",
+        "review_status",
+        "release_status",
+    ):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            prov[key] = val.strip()
+    if prov:
+        prov["provenance_kind"] = str(
+            payload.get("provenance_kind") or "tu_graph_projection"
+        ).strip()
+    return prov
 
 
 def _check_required(payload: dict[str, Any]) -> list[str]:
@@ -271,6 +320,7 @@ def build_graph(
     qdrant_url: str = "http://localhost:6333",
     tenant_id: str | None = None,
     corpus_id: str | None = None,
+    allow_legacy_unscoped: bool = False,
 ) -> GraphBuildManifest:  # noqa: F821 — imported lazily below
     """Build (or rebuild) the TeachingUnit graph projection.
 
@@ -309,8 +359,14 @@ def build_graph(
     for payload in all_payloads:
         missing = (
             _check_required(payload)
+            + _check_rights(payload)
             + [f"offsets:{b}" for b in _check_offsets(payload)]
-            + _check_scope(payload, tenant_id, corpus_id)
+            + _check_scope(
+                payload,
+                tenant_id,
+                corpus_id,
+                allow_legacy_unscoped=allow_legacy_unscoped,
+            )
         )
         if missing:
             span_hint = payload.get("source_span_id") or payload.get("_qdrant_id", "unknown")
@@ -451,10 +507,12 @@ def build_graph(
             parent_id: str = payload.get("parent_unit_id") or ""
             corpus_version = payload.get("corpus_version") or "unknown"
             rights_status: str = (
-                payload.get("domain_rights_status")
-                or payload.get("rights_status")
-                or _RIGHTS_FILTER_VALUE
+                str(payload.get("domain_rights_status") or payload.get("rights_status") or "")
+                .strip()
+                .lower()
             )
+            if rights_status != _RIGHTS_FILTER_VALUE:
+                raise RuntimeError(f"Unlicensed payload {span_id} escaped validation")
             topics: list[str] = list(payload.get("topics") or payload.get("topic_ids") or [])
             concepts: list[str] = list(payload.get("concepts") or payload.get("entity_ids") or [])
             # Scope + rights travel on every node and edge this unit writes (graph walks check all).
@@ -477,6 +535,18 @@ def build_graph(
                     **_offset_params(payload),
                 ),
             )
+            prov = _provenance_params(payload)
+            if prov and "stamp_teaching_unit_provenance" in queries:
+                _merge_node(
+                    driver,
+                    queries["stamp_teaching_unit_provenance"],
+                    dict(
+                        span_id=span_id,
+                        tenant_id=tenant_id,
+                        corpus_id=corpus_id,
+                        provenance=prov,
+                    ),
+                )
 
             # VideoSource node + TU_FROM_VIDEO edge
             _merge_node(
@@ -664,6 +734,11 @@ def _parse_args() -> argparse.Namespace:
         default=os.environ.get("QDRANT_URL", "http://localhost:6333"),
         help="Qdrant base URL",
     )
+    parser.add_argument(
+        "--allow-legacy-unscoped",
+        action="store_true",
+        help="Allow payloads missing tenant_id/corpus_id in non-production frozen collections",
+    )
     return parser.parse_args()
 
 
@@ -678,6 +753,7 @@ if __name__ == "__main__":
             qdrant_url=args.qdrant_url,
             tenant_id=args.tenant_id,
             corpus_id=args.corpus_id,
+            allow_legacy_unscoped=args.allow_legacy_unscoped,
         )
         print(
             f"Done. nodes={manifest.node_count}, edges={manifest.edge_count}, "

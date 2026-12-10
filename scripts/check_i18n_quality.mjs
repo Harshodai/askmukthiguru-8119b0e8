@@ -24,7 +24,7 @@ import { LOCALES, IDENTICAL_VALUE_ALLOWLIST } from './i18n/lib.mjs';
 const read = (lng) => JSON.parse(readFileSync(join(LOCALES_DIR, `${lng}.json`), 'utf8'));
 
 const flattenLeaves = (value, prefix = '', out = {}) => {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
+  if (value && typeof value === 'object') {
     for (const [key, child] of Object.entries(value)) {
       flattenLeaves(child, prefix ? `${prefix}.${key}` : key, out);
     }

@@ -530,3 +530,22 @@ def test_enqueue_successor_is_one_atomic_rpc_returning_only_inserted_rows():
     client.rpc.return_value.execute.return_value.data = None
     with pytest.raises(EvidenceGovernanceUnavailable):
         store.enqueue_successor(5)
+
+
+def test_user_scope_helpers_honor_runtime_default_corpus_and_tenant(monkeypatch):
+    from app.config import settings
+    from services.tenant_context import (
+        TenantContext,
+        get_corpus_id_from_user,
+        get_tenant_id_from_user,
+        resolve_corpus_scope,
+    )
+
+    monkeypatch.setattr(settings, "default_tenant_id", "runtime-tenant")
+    monkeypatch.setattr(settings, "default_corpus_id", "runtime-corpus")
+
+    assert get_tenant_id_from_user({}) == "runtime-tenant"
+    assert get_corpus_id_from_user({}) == "runtime-corpus"
+    with TenantContext.scope("runtime-tenant"):
+        assert TenantContext.get_corpus() == "runtime-corpus"
+        assert resolve_corpus_scope() == ("runtime-tenant", "runtime-corpus")

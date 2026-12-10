@@ -159,18 +159,67 @@ async def _fire_query(
     total: int,
 ) -> Result:
     url = f"{base_url}/api/chat"
+    session_id = f"{SESSION_PREFIX}-{category}-{index}"
     payload = {
         "user_message": query,
         "messages": [],
-        "session_id": f"{SESSION_PREFIX}-{category}-{index}",
+        "session_id": session_id,
         "language": "en",
     }
+    headers = {**HEADERS, "X-Session-Id": session_id}
     start = time.perf_counter()
     try:
-        resp = await client.post(url, json=payload, headers=HEADERS, timeout=300.0)
-        latency = (time.perf_counter() - start) * 1000
-        if resp.status_code == 200:
+        resp = await client.post(url, json=payload, headers=headers, timeout=300.0)
+        if resp.status_code == 202:
+            job = resp.json()
+            poll_path = job.get("poll_url") or f"/api/jobs/{job['job_id']}"
+            deadline = time.perf_counter() + 180.0
+            data: dict | None = None
+            while time.perf_counter() < deadline:
+                await asyncio.sleep(1.5)
+                poll_resp = await client.get(
+                    f"{base_url}{poll_path}", headers=headers, timeout=30.0
+                )
+                if poll_resp.status_code == 200:
+                    job_body = poll_resp.json()
+                    if job_body.get("status") not in ("queued", "pending", "running", "processing"):
+                        if job_body.get("status") == "failed":
+                            return Result(
+                                key=key,
+                                query=query,
+                                status="err-job-failed",
+                                latency_ms=round((time.perf_counter() - start) * 1000, 1),
+                                cache_hit=False,
+                                route="error",
+                                intent="",
+                                model_used="",
+                                blocked=False,
+                                block_reason=str(job_body.get("error") or "job failed")[:200],
+                                response_len=0,
+                            )
+                        data = job_body.get("result") or {}
+                        break
+            if data is None:
+                return Result(
+                    key=key,
+                    query=query,
+                    status="err-poll-timeout",
+                    latency_ms=round((time.perf_counter() - start) * 1000, 1),
+                    cache_hit=False,
+                    route="timeout",
+                    intent="",
+                    model_used="",
+                    blocked=False,
+                    block_reason="202 job poll timed out",
+                    response_len=0,
+                )
+        elif resp.status_code == 200:
             data = resp.json()
+        else:
+            data = None
+
+        latency = (time.perf_counter() - start) * 1000
+        if data is not None:
             return Result(
                 key=key,
                 query=query,

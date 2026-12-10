@@ -108,7 +108,8 @@ def _config_fingerprint() -> str | None:
         from app.runtime_budget import runtime_config_fingerprint
 
         return runtime_config_fingerprint(settings)
-    except Exception:  # noqa: BLE001 - telemetry must not raise
+    # Import, settings access and repr/hash are the whole surface; telemetry must not raise.
+    except (ImportError, AttributeError, TypeError, ValueError):
         return None
 
 

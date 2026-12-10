@@ -933,6 +933,62 @@ def _trace_update(state: GraphState, **updates) -> dict:
     return trace
 
 
+def is_stores_unavailable_state(state: GraphState | dict[str, Any]) -> bool:
+    """Return True when retrieval reported store/embedding outage with no usable docs."""
+    if not isinstance(state, dict) or state.get("general_knowledge_mode"):
+        return False
+    verification = state.get("verification") or {}
+    ver_method = verification.get("method") if isinstance(verification, dict) else None
+    trace = state.get("evaluation_trace") or {}
+    return bool(
+        state.get("stores_unavailable")
+        or state.get("route_decision") == "stores_unavailable"
+        or state.get("retrieval_abstain_reason") == "stores_unavailable"
+        or ver_method == "stores_unavailable"
+        or (isinstance(trace, dict) and trace.get("abstain_reason") == "stores_unavailable")
+    )
+
+
+def stores_unavailable_payload(
+    state: GraphState | dict[str, Any], *, final: bool = False
+) -> dict[str, Any]:
+    """Build a canonical non-faithful system_error payload for store outages."""
+    from app.constants import PROVIDER_UNAVAILABLE_ANSWER
+
+    degraded = list(state.get("degraded_stores") or [])
+    payload: dict[str, Any] = {
+        "citations": [],
+        "route_decision": "stores_unavailable",
+        "is_faithful": False,
+        "confidence_score": 0.0,
+        "faithfulness_score": 0.0,
+        "grounding_state": "system_error",
+        "verification": {
+            "passed": False,
+            "method": "stores_unavailable",
+            "abstain_cause": "system_unavailable",
+            "citations_verified": False,
+            "degraded_stores": degraded,
+        },
+        "evaluation_trace": _trace_update(
+            state,  # type: ignore[arg-type]
+            route_decision="stores_unavailable",
+            degraded_stores=degraded,
+            verification_passed=False,
+        ),
+    }
+    if final:
+        payload["final_answer"] = PROVIDER_UNAVAILABLE_ANSWER
+        payload["intent"] = state.get("intent") or "QUERY"
+        payload["_needs_retry"] = False
+        payload["citations_verified"] = False
+        payload["orphan_citations_stripped"] = False
+    else:
+        payload["answer"] = PROVIDER_UNAVAILABLE_ANSWER
+        payload["citation_reasoning"] = {}
+    return payload
+
+
 async def _llm_retrieval_expansions(state: GraphState) -> list[str]:
     """Ask SpiritualConceptExpansion to propose dynamic retrieval-only reformulations."""
     if state.get("query_tier") in ("fast", "tier2_simple"):

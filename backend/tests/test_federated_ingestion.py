@@ -2,7 +2,7 @@
 Tests for Phase 7 Unified Multi-DataSource Ingestion Engine
 - YouTube subtitle rolling-window mantra preservation & timestamp coordinate parsing.
 - Federated ingestion connector routing (YouTube, PDF, Audio, WhatsApp, OKF Staging).
-- Invariant X40 rights stamping (domain_rights_status='licensed', chunker_version).
+- Invariant X40 rights stamping (domain_rights_status from the curated register, chunker_version).
 """
 
 from __future__ import annotations
@@ -110,8 +110,12 @@ def test_federated_ingestion_connector_routing():
         Path(tmp_path).unlink(missing_ok=True)
 
 
-def test_invariant_x40_rights_stamping():
-    """Verify that Invariant X40 rights stamping (domain_rights_status='licensed') is enforced on ingestion."""
+def test_invariant_x40_rights_stamping(monkeypatch):
+    """X40: rights come from the curated register, never an adapter constant.
+
+    An unmapped source is stamped ``unverified`` (retrieval excludes it); a source the
+    register clears is stamped ``licensed``. Nothing is hard-coded.
+    """
     engine = FederatedDataSourceIngestionEngine()
 
     adapter = OKFStagingAdapter()
@@ -120,8 +124,18 @@ def test_invariant_x40_rights_stamping():
 
     assert len(chunks) == 1
     meta = chunks[0]["metadata"]
-    assert meta["domain_rights_status"] == "licensed"
+    assert meta["domain_rights_status"] == "unverified"
     assert meta["chunker_version"] == "v2.4-adaptive"
+
+    monkeypatch.setattr(
+        "services.qdrant.indexer.resolve_source_rights_status",
+        lambda source_url, video_id=None: "licensed",
+    )
+    licensed_chunks = adapter.parse_and_chunk(
+        [{"content": "Registered teaching", "source_url": "https://example.invalid/cleared"}],
+        chunker_version="v2.4-adaptive",
+    )
+    assert licensed_chunks[0]["metadata"]["domain_rights_status"] == "licensed"
 
     mock_qdrant = MagicMock()
     mock_qdrant.upsert_chunks.return_value = 1

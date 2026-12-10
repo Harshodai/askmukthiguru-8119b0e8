@@ -1201,9 +1201,12 @@ async def chat(
     test_key: str = None,
     timeout: float = 120.0,
 ) -> dict:
-    headers = {"X-Test-Key": test_key} if test_key else {}
     if "session_id" not in payload:
         payload["session_id"] = str(uuid.uuid4())
+    headers = {
+        **({"X-Test-Key": test_key} if test_key else {}),
+        "X-Session-Id": str(payload["session_id"]),
+    }
 
     chat_url = f"{url}/api/chat"
 
@@ -1211,7 +1214,41 @@ async def chat(
     for attempt in range(1, max_retries + 1):
         try:
             r = await client.post(chat_url, json=payload, headers=headers, timeout=timeout)
-            if r.status_code == 200:
+            if r.status_code == 202:
+                job = r.json()
+                poll_path = job.get("poll_url") or f"/api/jobs/{job['job_id']}"
+                deadline = time.monotonic() + max(timeout, 120.0)
+                while time.monotonic() < deadline:
+                    await asyncio.sleep(1.5)
+                    pr = await client.get(f"{url}{poll_path}", headers=headers, timeout=30.0)
+                    if pr.status_code == 200:
+                        jb = pr.json()
+                        state = jb.get("status")
+                        if state not in ("queued", "pending", "running", "processing"):
+                            if state == "failed":
+                                return {
+                                    "ok": False,
+                                    "status": 500,
+                                    "data": jb,
+                                    "intent": "UNKNOWN",
+                                    "error": str(jb.get("error") or "async job failed"),
+                                }
+                            data = jb.get("result") or {}
+                            return {
+                                "ok": True,
+                                "status": 200,
+                                "data": data,
+                                "intent": data.get("intent", "UNKNOWN"),
+                                "error": "",
+                            }
+                return {
+                    "ok": False,
+                    "status": 504,
+                    "data": {},
+                    "intent": "UNKNOWN",
+                    "error": "HTTP 202 job poll timed out",
+                }
+            elif r.status_code == 200:
                 data = r.json()
                 return {
                     "ok": True,
@@ -2705,7 +2742,7 @@ async def run_preflight_checks(url: str, test_key: str = None) -> dict:
                 raise PreFlightError(
                     "Chat endpoint returns 401. Pass a valid --test-key or configure TestAuthStrategy."
                 )
-            elif res.status_code in (200, 422):
+            elif res.status_code in (200, 202, 422):
                 print(f"       ✅ Chat endpoint accessible (HTTP {res.status_code})")
                 results["auth"] = True
             else:

@@ -1,13 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Sprout, Compass, BookOpen, ShieldCheck, ChevronDown, Activity } from 'lucide-react';
+import { Compass, ChevronDown, Activity } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-
-export type ThoughtStage =
-  | 'connecting'     // Connecting to sacred scriptures
-  | 'synthesizing'   // Synthesizing discourse teachings
-  | 'attributing'    // Finding sources
-  | 'composing';     // Composing compassionate guidance
 
 interface StreamingStatusPillProps {
   visible: boolean;
@@ -18,47 +12,35 @@ interface StreamingStatusPillProps {
   retrievedCount?: number;
 }
 
-const STAGES: { id: ThoughtStage; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'connecting', label: 'Connecting to sacred scriptures…', icon: Compass },
-  { id: 'synthesizing', label: 'Synthesizing discourse teachings…', icon: Sprout },
-  { id: 'attributing', label: 'Finding sources…', icon: ShieldCheck },
-  { id: 'composing', label: 'Composing compassionate guidance…', icon: BookOpen },
-];
-
 export const StreamingStatusPill: React.FC<StreamingStatusPillProps> = ({
   visible,
   statusText,
   heartbeat,
   latencyMs,
-  modelUsed = 'GraphRAG Dual-Level',
-  retrievedCount = 3,
+  modelUsed,
+  retrievedCount,
 }) => {
   const { t } = useTranslation();
-  const [currentStageIdx, setCurrentStageIdx] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [showInspector, setShowInspector] = useState(false);
 
   useEffect(() => {
     if (!visible) {
       setElapsed(0);
-      setCurrentStageIdx(0);
       return;
     }
     const timer = setInterval(() => setElapsed((prev) => prev + 1), 1000);
-    const stageTimer = setInterval(() => {
-      setCurrentStageIdx((prev) => (prev < STAGES.length - 1 ? prev + 1 : prev));
-    }, 2800);
 
     return () => {
       clearInterval(timer);
-      clearInterval(stageTimer);
     };
   }, [visible]);
 
   if (!visible) return null;
 
-  const currentStage = STAGES[currentStageIdx];
-  const Icon = currentStage.icon;
+  // Why: no timer-driven "stages". Only backend-reported statusText is shown;
+  // otherwise a neutral label that claims no retrieval step happened (spec 11.1).
+  const Icon = Compass;
 
   return (
     <motion.div
@@ -82,14 +64,14 @@ export const StreamingStatusPill: React.FC<StreamingStatusPillProps> = ({
 
           <AnimatePresence mode="wait">
             <motion.span
-              key={currentStage.id}
+              key={statusText || 'working'}
               initial={{ opacity: 0, y: 3 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -3 }}
               transition={{ duration: 0.2 }}
               className="font-serif text-xs font-medium tracking-wide text-foreground"
             >
-              {statusText || currentStage.label}
+              {statusText || t('common.loading', 'Loading...')}
             </motion.span>
           </AnimatePresence>
 
@@ -126,11 +108,11 @@ export const StreamingStatusPill: React.FC<StreamingStatusPillProps> = ({
               <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
                 <div className="rounded-lg bg-background/50 p-2">
                   <span className="text-muted-foreground">{t('chat.streaming.retrievalEngine')}</span>
-                  <p className="font-semibold text-foreground">{modelUsed}</p>
+                  <p className="font-semibold text-foreground">{modelUsed ?? '—'}</p>
                 </div>
                 <div className="rounded-lg bg-background/50 p-2">
                   <span className="text-muted-foreground">{t('chat.streaming.discourseSources')}</span>
-                  <p className="font-semibold text-foreground">{retrievedCount} retrieved chunks</p>
+                  <p className="font-semibold text-foreground">{retrievedCount != null ? `${retrievedCount} retrieved chunks` : '—'}</p>
                 </div>
               </div>
             </div>

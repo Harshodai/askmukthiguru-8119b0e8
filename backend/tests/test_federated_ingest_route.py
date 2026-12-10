@@ -101,7 +101,8 @@ def test_rights_gate_raises_not_asserts():
             return [{"content": "t"}]
 
         def parse_and_chunk(self, raw, **k):
-            return [{"text": "t", "metadata": {"domain_rights_status": "unverified"}}]
+            # X40: ``unverified`` is a legal ingest stamp; ``revoked`` is not.
+            return [{"text": "t", "metadata": {"domain_rights_status": "revoked"}}]
 
     engine.adapters["okf_staging"] = Bad()
     with pytest.raises(ValueError, match="X40"):

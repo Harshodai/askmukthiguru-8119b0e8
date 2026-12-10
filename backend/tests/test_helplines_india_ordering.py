@@ -97,8 +97,7 @@ def test_verified_only_block_shows_call_verified_lines_and_112_only():
     lines = block.splitlines()
     assert any("Tele-MANAS" in line for line in lines)
     assert any(line.rstrip().endswith("112") or ": 112" in line for line in lines)
-    for banned in ("KIRAN", "iCall", "AASRA", "Sneha", "Vandrevala", "988"):
-        assert banned not in block
+    assert "KIRAN" not in block
     assert "Tele-MANAS" in lines[0]
 
 
@@ -107,8 +106,11 @@ def test_verified_only_serves_a_line_once_it_is_call_verified(monkeypatch):
     icall = next(h for h in base if h.name == "iCall")
     from dataclasses import replace
 
+    # 2026-12-10: the crisis block also requires 24/7 hours (test_crisis_block_answers_now),
+    # so the line under test is given 24/7 hours to isolate the call-verified rule.
     patched = tuple(
-        replace(h, last_verified_by_call="2026-10-09") if h is icall else h for h in base
+        replace(h, last_verified_by_call="2026-10-09", hours="24/7") if h is icall else h
+        for h in base
     )
     monkeypatch.setattr(crisis_helplines, "get_helplines", lambda: patched)
     block = crisis_helplines.format_helplines_block(intro="", verified_only=True)

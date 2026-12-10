@@ -23,7 +23,6 @@ import { VoiceOrb } from './VoiceOrb';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { LANGUAGES } from './LanguageSelector';
 import type { VoiceConversationState } from '@/hooks/useVoiceConversation';
-import { TEACHERS_DISPLAY_NAME } from '@/lib/greetingConstants';
 
 export interface VoiceModeModalProps {
   isOpen: boolean;
@@ -105,21 +104,21 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
         return {
           label: t('voice.statusListening', 'Listening...'),
           subline: currentSeekerText
-            ? t('voice.hearingYou', 'Hearing your prayer...')
-            : t('voice.speakPrompt', 'Speak freely from your heart. The Guru is listening.'),
+            ? t('voice.hearingYou', 'Hearing you...')
+            : t('voice.speakPrompt', 'Speak your question, then pause. Your words are sent when you stop.'),
           color: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 dark:text-emerald-300',
           dotColor: 'bg-emerald-400 animate-ping',
         };
       case 'thinking':
         return {
-          label: t('voice.statusThinking', 'Contemplating...'),
-          subline: t('voice.thinkingSub', 'Aligning with the sacred teachings...'),
+          label: t('voice.statusThinking', 'Working on your question...'),
+          subline: t('voice.thinkingSub', 'Preparing your answer'),
           color: 'border-amber-500/40 bg-amber-500/10 text-amber-400 dark:text-amber-300',
           dotColor: 'bg-amber-400 animate-pulse',
         };
       case 'speaking':
         return {
-          label: t('voice.statusSpeaking', 'Imparting Wisdom...'),
+          label: t('voice.statusSpeaking', 'Reading the answer aloud...'),
           subline: t('voice.speakingSub', 'Listen with an open heart'),
           color: 'border-violet-500/40 bg-violet-500/10 text-violet-400 dark:text-violet-300',
           dotColor: 'bg-violet-400 animate-pulse',
@@ -191,7 +190,7 @@ export const VoiceModeModal: React.FC<VoiceModeModalProps> = ({
                     {t('voice.title', 'Sacred Voice Conversation')}
                   </h2>
                   <p className="text-[11px] text-muted-foreground hidden sm:block">
-                    {t('voice.subtitle', `Direct verbal communion with ${TEACHERS_DISPLAY_NAME} teachings`)}
+                    {t('voice.subtitle', 'Turn-based voice: you speak, then the answer is shown and can be read aloud')}
                   </p>
                 </div>
               </div>

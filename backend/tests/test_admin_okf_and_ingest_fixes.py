@@ -161,7 +161,9 @@ def test_okf_review_includes_metadata_and_approve_reject_write_audit(
 
     with (
         patch("app.telemetry_db._get_client", return_value=mock_client),
-        patch("services.memory.compiler.compile_okf", return_value=tmp_path / "compiled.json"),
+        patch(
+            "services.memory.compiler.compile_okf", return_value=tmp_path / "compiled.json"
+        ) as mock_compile,
     ):
         approve_resp = client.post("/api/admin/okf/review/entry_approve.md/approve")
         reject_resp = client.post(
@@ -170,6 +172,8 @@ def test_okf_review_includes_metadata_and_approve_reject_write_audit(
         )
 
     assert approve_resp.status_code == 200
+    assert approve_resp.json()["lifecycle_state"] == "approved"
+    assert not mock_compile.called
     assert (okf_dir / "entry_approve.md").exists()
     assert reject_resp.status_code == 200
     assert (staging / "_rejected" / "entry_reject.md").exists()

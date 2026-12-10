@@ -23,7 +23,7 @@
     {
       "id": "telemetry",
       "store": "supabase",
-      "scope": "chat_queries, chat_responses, retrieval_events, trace_spans, trigger_events, safety_events, app_logs, token_usage, router_decisions",
+      "scope": "chat_queries, chat_responses, retrieval_events, trace_spans, trigger_events, safety_events, app_logs, token_usage, router_decisions, telemetry_events, feedback_events, chat_sessions (rolled up to telemetry_daily_rollups before purge)",
       "retention_days": 90,
       "condition": "created_at older than telemetry cutoff",
       "executor": "scripts.ops.cleanup_inactive_user_data.cleanup_telemetry_logs",

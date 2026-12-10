@@ -45,6 +45,26 @@ def _is_governed_or_enforced() -> bool:
     return guard_mode == "enforce" or bool(governed_col)
 
 
+def _allow_legacy_null_reads(
+    active_tenant: str,
+    explicit_corpus: str | None = None,
+) -> bool:
+    """Permit NULL graph governance fields only under explicit non-prod legacy opt-in."""
+    from app.config import settings
+
+    if _is_governed_or_enforced() or bool(getattr(settings, "is_production", False)):
+        return False
+    if not bool(getattr(settings, "graph_allow_legacy_null", False)):
+        return False
+    default_tenant = (getattr(settings, "default_tenant_id", "oneness") or "oneness").strip()
+    default_corpus = (
+        getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
+    ).strip()
+    return active_tenant == default_tenant and (
+        explicit_corpus is None or explicit_corpus == default_corpus
+    )
+
+
 def _resolve_graph_scope(
     tenant_id: str | None = None,
     corpus_id: str | None = None,
@@ -56,9 +76,6 @@ def _resolve_graph_scope(
     from services.tenant_context import TenantContext, TenantScopeError
 
     default_tenant = (getattr(settings, "default_tenant_id", "oneness") or "oneness").strip()
-    default_corpus = (
-        getattr(settings, "default_corpus_id", "askmukthiguru") or "askmukthiguru"
-    ).strip()
 
     explicit_tenant = (
         tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
@@ -80,9 +97,7 @@ def _resolve_graph_scope(
 
     ambient_tenant = (TenantContext.get() or "").strip()
     active_tenant = explicit_tenant or ambient_tenant or default_tenant
-    allow_legacy_null = active_tenant == default_tenant and (
-        explicit_corpus is None or explicit_corpus == default_corpus
-    )
+    allow_legacy_null = _allow_legacy_null_reads(active_tenant, explicit_corpus)
     return active_tenant, explicit_corpus, allow_legacy_null
 
 

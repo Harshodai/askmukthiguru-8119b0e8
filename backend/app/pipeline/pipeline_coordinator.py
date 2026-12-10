@@ -47,6 +47,7 @@ from app.routing_primitives import is_deterministic_greeting
 from app.sanitization import pseudonymize_identity, sanitize_log_input
 from app.turn_trace import TurnTrace, turn_note, turn_trace_var
 from rag.memory import normalize_session_id
+from services.cache.version_scope import release_version_scope
 from services.health_monitor import HealthMonitor
 from services.tenant_context import TenantContext
 from services.turboquant_cache import TurboQuantCache, get_shared_vector_cache
@@ -707,6 +708,10 @@ class PipelineCoordinator:
 
         best = results[0]
         meta = best["metadata"]
+        # Similarity search ignores the composite key, so enforce the
+        # release/ontology/collection stamp here; unstamped legacy entries miss.
+        if meta.get("version_scope") != release_version_scope():
+            return None
         score = best["score"]
         SEARCH_LATENCY_MS.labels(path="p90").observe(float(score))
         return (
@@ -746,7 +751,6 @@ class PipelineCoordinator:
         unchanged.
         """
         tenant = TenantContext.get() or "default"
-        manifest = get_release_manifest()
         persona = ""
         if assistant_slug or assistant_system_prompt or assistant_knowledge_tags:
             config_text = "|".join(
@@ -769,31 +773,7 @@ class PipelineCoordinator:
         # personalize_cache_scope — never clip text). Absent turns keep the
         # legacy key unchanged.
         personalize_scope = personalize_scope or ""
-        collection = (
-            getattr(settings, "first_person_collection", "")
-            or getattr(settings, "qdrant_collection", "")
-            or getattr(manifest, "corpus_version", "")
-            or "v10"
-        )
-        prompt_version = getattr(settings, "prompt_version", "v1")
-        cache_version = getattr(settings, "cache_key_version", "v2")
-        ontology_version = getattr(settings, "ontology_version", "v1")
-        version_scope_str = (
-            f":rel:{manifest.release_id}:pol:{manifest.policy_version}"
-            f":col:{collection}:ont:{ontology_version}:pv:{prompt_version}:cv:{cache_version}"
-        )
-        if (
-            ":" in manifest.release_id
-            or ":" in manifest.policy_version
-            or ":" in collection
-            or ":" in ontology_version
-            or ":" in prompt_version
-            or ":" in cache_version
-        ):
-            scope_digest = hashlib.sha256(version_scope_str.encode()).hexdigest()[:16]
-            release_scope = f":rel:{scope_digest}"
-        else:
-            release_scope = version_scope_str
+        release_scope = release_version_scope()
         base_key = f"tenant:{tenant}{release_scope}{persona}{preference_scope}{personalize_scope}:{cache_language_key(user_msg, preferred_lang)}"
 
         is_standalone = self._is_standalone_question(user_msg)

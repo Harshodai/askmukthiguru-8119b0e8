@@ -288,6 +288,10 @@ def create_initial_state(
         provenance_context=None,
         provenance_evidence_count=0,
         provenance_entities_touched=[],
+        # Degraded retrieval propagation
+        degraded_stores=[],
+        retrieval_abstain_reason=None,
+        stores_unavailable=False,
     )
 
 

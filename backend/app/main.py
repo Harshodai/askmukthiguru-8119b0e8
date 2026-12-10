@@ -1148,6 +1148,16 @@ async def lifespan(app: FastAPI):
     log_runtime_budget(logger, settings)
     # T-E2: say the spend-cap state at boot, so a refusal is never a mystery.
     await log_budget_headroom(logger, settings)
+    # X41: the governed chat evidence harness can refuse every turn by having no store
+    # adapter, and the retrieval node returns its result directly (no fall-through to the
+    # legacy lane), so say which adapters it actually has before the first question.
+    try:
+        from services.evidence_harness_diagnostics import log_evidence_harness_state
+
+        log_evidence_harness_state(logger, settings)
+    # Callees only import and read settings; a wider error is a real bug, so it propagates.
+    except (ImportError, AttributeError) as harness_boot_exc:  # a status line never fails boot
+        logger.warning("Evidence harness state unavailable at boot: %s", harness_boot_exc)
     # X41: the in-ingest speaker gate can refuse to verify. Say whether it is armed, in
     # its own units, before the first ingest asks it for a verdict.
     try:
@@ -1156,6 +1166,13 @@ async def lifespan(app: FastAPI):
         speaker_gate.log_status(logger, settings)
     except Exception as gate_boot_exc:  # boot must never fail on a status line
         logger.warning("Speaker gate status unavailable at boot: %s", gate_boot_exc)
+    try:
+        from services.editorial.artifact_store import log_status as log_artifact_store
+
+        log_artifact_store(logger, settings)
+    # Callees only import and read settings; a wider error is a real bug, so it propagates.
+    except (ImportError, AttributeError) as artifact_boot_exc:  # a status line never fails boot
+        logger.warning("Editorial artifact store status unavailable at boot: %s", artifact_boot_exc)
     logger.info("=== Server accepting requests ===")
     warm_task = None
     if settings.warm_cache_on_start:
@@ -1883,10 +1900,12 @@ from app.api.first_person import router as first_person_router
 # itself refuses to run unless FIRST_PERSON_LOCAL_REVIEW_ENABLED=true and
 # IS_PRODUCTION is false, so including it here exposes nothing by default.
 from app.api.first_person_local_review import router as first_person_local_review_router
+from app.api.governance_archive import router as governance_archive_router
 
 app.include_router(first_person_router, prefix="/api")
 app.include_router(first_person_local_review_router, prefix="/api")
 app.include_router(editorial_router)
+app.include_router(governance_archive_router)
 app.include_router(whatsapp_router, prefix="/api/whatsapp")
 
 

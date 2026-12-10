@@ -9,6 +9,8 @@ import math
 import os
 import re
 import subprocess
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -18,6 +20,12 @@ from uuid import UUID
 from postgrest.exceptions import APIError
 
 from app.workflow_telemetry import record_event, workflow_span
+from services.editorial.artifact_store import (
+    ArtifactStoreError,
+    artifact_store_problem,
+    get_artifact_store,
+    release_fetched,
+)
 from services.editorial.media_captions import (
     build_caption_bundle,
     verify_caption_manifest,
@@ -43,6 +51,7 @@ _PUBLIC_JOB_FIELDS = (
     "failure_code",
     "caption_status",
     "caption_cue_count",
+    "stage",
 )
 
 
@@ -62,6 +71,26 @@ def editorial_media_root() -> Path:
     if not configured or not root.is_absolute() or not root.is_dir():
         raise MediaRenderUnavailable("Editorial media storage is unavailable.")
     return root
+
+
+def editorial_serving_root() -> Path:
+    """Root the API passes to the store. Local needs the real media dir; with the s3 store the
+    API holds no media (artifacts are fetched by key), so only the bucket must be configured."""
+    from app.config import settings
+
+    if settings.editorial_artifact_store == "s3":
+        if artifact_store_problem(settings):
+            raise MediaRenderUnavailable("Editorial media storage is unavailable.")
+        return Path(tempfile.gettempdir())  # never read: S3 fetch ignores root
+    return editorial_media_root()
+
+
+def _fetch(root: Path, path: Path) -> Path:
+    """Local: the path itself. S3: a verified-by-caller temp download of the same relative key."""
+    try:
+        return get_artifact_store().fetch(root, path.relative_to(root).as_posix())
+    except ArtifactStoreError as exc:
+        raise MediaRenderUnavailable("The stored video could not be verified.") from exc
 
 
 def _sha256(path: Path) -> str:
@@ -262,6 +291,31 @@ class EditorialMediaStore:
             )
         )
 
+    def cancel(self, *, project: str, tenant: str, job: str, actor: str) -> bool:
+        """Cancel a queued/rendering job (spec 12.3). The SQL clears the lease so a running
+        worker's next stage probe and its finish() both fail closed."""
+        return (
+            self._execute(
+                self._client.rpc(
+                    "cancel_editorial_render",
+                    {"p_project": project, "p_tenant": tenant, "p_job": job, "p_actor": actor},
+                )
+            )
+            is True
+        )
+
+    def set_stage(self, job: dict[str, Any], stage: str) -> bool:
+        """Record the lifecycle stage; False means the lease is gone (cancelled/reclaimed)."""
+        return (
+            self._execute(
+                self._client.rpc(
+                    "set_editorial_render_stage",
+                    {"p_job": job["id"], "p_token": job["delivery_token"], "p_stage": stage},
+                )
+            )
+            is True
+        )
+
     def claim(self) -> dict[str, Any] | None:
         rows = self._execute(self._client.rpc("claim_editorial_render", {}))
         return rows[0] if rows else None
@@ -306,12 +360,13 @@ class EditorialMediaStore:
         self, job: dict[str, Any], root: Path
     ) -> tuple[dict[str, Any], Path]:
         source = self.authorize_preview_policy(job)
-        path = _artifact_path(root, job, job["artifact_token"])
+        path = _fetch(root, _artifact_path(root, job, job["artifact_token"]))
         try:
             available = _sha256(path) == job["artifact_sha256"]
         except OSError:
             available = False
         if not available:
+            release_fetched(path)
             raise MediaRenderUnavailable("The stored video could not be verified.")
         return source, path
 
@@ -339,20 +394,29 @@ class EditorialMediaStore:
         return path
 
     def authorized_captions(self, job: dict[str, Any], root: Path) -> tuple[Path, dict[str, Any]]:
-        source, _ = self._authorize_preview(job, root)
-        vtt_path = _caption_vtt_path(root, job, job["artifact_token"])
-        manifest_path = _caption_manifest_path(root, job, job["artifact_token"])
+        source, video = self._authorize_preview(job, root)
+        release_fetched(video)  # only the grant check is needed here, not the video bytes
+        token = job["artifact_token"]
+        vtt_path = _fetch(root, _caption_vtt_path(root, job, token))
+        manifest_path: Path | None = None
         try:
+            manifest_path = _fetch(root, _caption_manifest_path(root, job, token))
             vtt_sha = _sha256(vtt_path)
             if job.get("caption_sha256") and vtt_sha != job["caption_sha256"]:
                 raise MediaRenderUnavailable("The stored captions could not be verified.")
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+            if not isinstance(manifest, dict) or not verify_caption_manifest(manifest, job, source):
+                raise MediaRenderUnavailable("The stored captions could not be verified.")
+            if manifest.get("vtt_sha256") != vtt_sha:
+                raise MediaRenderUnavailable("The stored captions could not be verified.")
+        except (OSError, ValueError, MediaRenderUnavailable) as exc:
+            release_fetched(vtt_path)
+            if isinstance(exc, MediaRenderUnavailable):
+                raise
             raise MediaRenderUnavailable("The stored captions could not be verified.") from exc
-        if not isinstance(manifest, dict) or not verify_caption_manifest(manifest, job, source):
-            raise MediaRenderUnavailable("The stored captions could not be verified.")
-        if manifest.get("vtt_sha256") != vtt_sha:
-            raise MediaRenderUnavailable("The stored captions could not be verified.")
+        finally:
+            if manifest_path is not None:
+                release_fetched(manifest_path)
         return vtt_path, manifest
 
     def retention_states(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -438,8 +502,21 @@ def _snapshot_verified_source(
     return snapshot
 
 
+class RenderCancelled(RuntimeError):
+    """The job lease vanished (cancelled or re-claimed) mid-render."""
+
+
+def _no_checkpoint(_stage: str) -> None:
+    return None
+
+
 def _render_segments(
-    segments: list[MediaSegment], build: Path, artifact: Path, job_id: str, title: str
+    segments: list[MediaSegment],
+    build: Path,
+    artifact: Path,
+    job_id: str,
+    title: str,
+    checkpoint: Callable[[str], None] = _no_checkpoint,
 ) -> str:
     manifest = CompositionManifest(
         composition_id=job_id,
@@ -461,7 +538,9 @@ def _render_segments(
         "1",
     ]
     cmd[-1:-1] = ["-threads", "2", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+    checkpoint("rendering")
     subprocess.run(cmd, check=True, capture_output=True, timeout=175)
+    checkpoint("quality_check")
     expected_seconds = sum(seg.duration_ms for seg in segments) / 1000.0
     _validate_render(output, expected_seconds, sequence=len(segments) > 1)
     with output.open("rb") as handle:
@@ -476,10 +555,17 @@ def _render_segments(
     return digest
 
 
-def _render_clip(source: dict[str, Any], media_root: Path, artifact: Path, job_id: str) -> str:
+def _render_clip(
+    source: dict[str, Any],
+    media_root: Path,
+    artifact: Path,
+    job_id: str,
+    checkpoint: Callable[[str], None] = _no_checkpoint,
+) -> str:
     artifact.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=f"render-{artifact.stem}-", dir=artifact.parent) as build_dir:
         build = Path(build_dir)
+        checkpoint("materializing")
         snapshot = _snapshot_verified_source(
             source["asset_sha256"],
             int(source["byte_size"]),
@@ -502,11 +588,15 @@ def _render_clip(source: dict[str, Any], media_root: Path, artifact: Path, job_i
             rights_cleared=True,
             guru_id=source["teacher_id"],
         )
-        return _render_segments([segment], build, artifact, job_id, "Editorial clip")
+        return _render_segments([segment], build, artifact, job_id, "Editorial clip", checkpoint)
 
 
 def _render_sequence(
-    sequence: dict[str, Any], media_root: Path, artifact: Path, job_id: str
+    sequence: dict[str, Any],
+    media_root: Path,
+    artifact: Path,
+    job_id: str,
+    checkpoint: Callable[[str], None] = _no_checkpoint,
 ) -> str:
     raw_segments = sequence.get("segments") or []
     if not 2 <= len(raw_segments) <= 16:
@@ -521,6 +611,7 @@ def _render_sequence(
         cache: dict[str, Path] = {}
         segments: list[MediaSegment] = []
         for idx, item in enumerate(raw_segments):
+            checkpoint("materializing")  # cancel is honoured between segment stagings
             snapshot = _snapshot_verified_source(
                 item["asset_sha256"],
                 int(item["byte_size"]),
@@ -543,7 +634,7 @@ def _render_sequence(
                     guru_id=item["teacher_id"],
                 )
             )
-        return _render_segments(segments, build, artifact, job_id, "Editorial sequence")
+        return _render_segments(segments, build, artifact, job_id, "Editorial sequence", checkpoint)
 
 
 def run_one_render(store: EditorialMediaStore, root: Path) -> str:
@@ -566,21 +657,37 @@ def run_one_render(store: EditorialMediaStore, root: Path) -> str:
         artifact = _artifact_path(root, job, job["delivery_token"])
         vtt_path = _caption_vtt_path(root, job, job["delivery_token"])
         manifest_path = _caption_manifest_path(root, job, job["delivery_token"])
+
+    keys = [p.relative_to(root).as_posix() for p in (artifact, vtt_path, manifest_path)]
+    artifacts = get_artifact_store()
+
+    def checkpoint(stage: str) -> None:
+        # False = lease cleared by cancel (or re-claimed): stop before spending more work.
+        if not store.set_stage(job, stage):
+            raise RenderCancelled(stage)
+
     try:
         with workflow_span("editorial_render.render", kind="sequence" if is_sequence else "clip"):
             digest = (
-                _render_sequence(source, root, artifact, job["id"])
+                _render_sequence(source, root, artifact, job["id"], checkpoint)
                 if is_sequence
-                else _render_clip(source, root, artifact, job["id"])
+                else _render_clip(source, root, artifact, job["id"], checkpoint)
             )
         with workflow_span("editorial_render.caption"):
             caption_bundle = build_caption_bundle(job, source)
             caption_digest = write_caption_artifacts(caption_bundle, vtt_path, manifest_path)
+        # local: no-op. s3: upload all three files, then drop the staging copies; an upload
+        # failure is an ArtifactStoreError (OSError) so the branch below fails the job.
+        # (No own span: the published span list is pinned by test_editorial_render_observability.)
+        artifacts.publish(root, keys)
+    except RenderCancelled:
+        # Reported as "invalidated" (the existing bounded telemetry outcome); the SQL state
+        # is 'cancelled' and the history table records the real transition.
+        artifacts.discard(root, keys)
+        return "invalidated"
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         logger.warning("Editorial render %s failed: %s", job["id"], type(exc).__name__)
-        artifact.unlink(missing_ok=True)
-        vtt_path.unlink(missing_ok=True)
-        manifest_path.unlink(missing_ok=True)
+        artifacts.discard(root, keys)
         store.finish(job, failure="artifact_validation_failed")
         return "retry_or_failed"
 
@@ -596,7 +703,5 @@ def run_one_render(store: EditorialMediaStore, root: Path) -> str:
         )
     if finished:
         return "completed"
-    artifact.unlink(missing_ok=True)
-    vtt_path.unlink(missing_ok=True)
-    manifest_path.unlink(missing_ok=True)
+    artifacts.discard(root, keys)
     return "invalidated"

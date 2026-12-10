@@ -19,6 +19,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 _ROOT = Path(__file__).resolve().parents[2]
 _BACKEND = _ROOT / "backend"
@@ -37,6 +38,8 @@ from scripts.ops.reverify_and_enrich_v13 import (
     load_references,
 )
 from scripts.ops.windowed_ecapa_v1_scorer import (
+    SERVED_PAD_MS,
+    is_verified_windowed_verdict,
     load_embedder,
     score_span_windows,
     windowed_verdict,
@@ -84,6 +87,220 @@ def discover_pending_candidates(client: QdrantClient) -> dict[str, Path]:
         len(candidates),
     )
     return candidates
+
+
+def _guru_mean(scores: list[dict[str, Any]], gid: str) -> float:
+    vals = [
+        float(s["scores"][gid])
+        for s in scores
+        if isinstance(s.get("scores"), dict) and gid in s["scores"]
+    ]
+    return float(np.mean(vals)) if vals else -1.0
+
+
+def certify_video_points(
+    client: QdrantClient,
+    video_id: str,
+    wav_path: Path,
+    *,
+    embedder: Any,
+    references: dict[str, np.ndarray],
+    cosine_floor: float,
+    margin_threshold: float,
+    collection: str = COLLECTION,
+) -> tuple[int, int]:
+    """Stream-score all retrieval_child points for ``video_id`` and patch ECAPA provenance."""
+    pts = []
+    offset = None
+    while True:
+        batch, offset = client.scroll(
+            collection,
+            scroll_filter=Filter(
+                must=[
+                    FieldCondition(key="record_type", match=MatchValue(value="retrieval_child")),
+                    FieldCondition(key="video_id", match=MatchValue(value=video_id)),
+                ]
+            ),
+            limit=200,
+            offset=offset,
+            with_payload=True,
+        )
+        pts.extend(batch)
+        if offset is None or not batch:
+            break
+
+    verified_count = 0
+    child_verified_by_parent: dict[str, list[bool]] = {}
+    child_chunkers_by_parent: dict[str, set[str]] = {}
+    child_rights_by_parent: dict[str, list[str]] = {}
+    with sf.SoundFile(str(wav_path)) as audio_fh:
+        sr = int(audio_fh.samplerate)
+        total_frames = int(audio_fh.frames)
+        for pt in pts:
+            pl = pt.payload or {}
+            text = pl.get("verbatim_text") or pl.get("text") or ""
+            parent_id = str(pl.get("parent_unit_id") or "")
+            if parent_id:
+                child_chunkers_by_parent.setdefault(parent_id, set()).add(
+                    str(pl.get("chunker_version") or "unknown_legacy")
+                )
+                child_rights_by_parent.setdefault(parent_id, []).append(
+                    str(pl.get("domain_rights_status") or "unverified")
+                )
+            start_ms = int(pl.get("start_ms", 0))
+            end_ms = int(pl.get("end_ms", 0))
+
+            padded_start_ms = max(0, start_ms - SERVED_PAD_MS)
+            padded_end_ms = end_ms + SERVED_PAD_MS
+            start_sample = max(0, int(padded_start_ms * sr / 1000))
+            end_sample = min(total_frames, int(padded_end_ms * sr / 1000))
+            if end_sample - start_sample < int(0.5 * sr):
+                if parent_id:
+                    child_verified_by_parent.setdefault(parent_id, []).append(False)
+                continue
+
+            audio_fh.seek(start_sample)
+            slice_audio = audio_fh.read(end_sample - start_sample, dtype="float32", always_2d=False)
+            if getattr(slice_audio, "ndim", 1) > 1:
+                slice_audio = np.mean(slice_audio, axis=1)
+
+            # Score once per span across all teacher references.
+            scores, _ = score_span_windows(slice_audio, "krishnaji", references, embedder)
+            v_k, _, stats_k = windowed_verdict(
+                scores, "krishnaji", cosine_floor, margin_threshold, max_failing_windows=0
+            )
+            v_p, _, stats_p = windowed_verdict(
+                scores, "preethaji", cosine_floor, margin_threshold, max_failing_windows=0
+            )
+
+            mean_k = _guru_mean(scores, "krishnaji")
+            mean_p = _guru_mean(scores, "preethaji")
+
+            if is_verified_windowed_verdict(v_k):
+                best_guru, best_verdict, best_stats = "krishnaji", v_k, stats_k
+            elif is_verified_windowed_verdict(v_p):
+                best_guru, best_verdict, best_stats = "preethaji", v_p, stats_p
+            elif mean_k >= mean_p:
+                best_guru, best_verdict, best_stats = "krishnaji", v_k, stats_k
+            else:
+                best_guru, best_verdict, best_stats = "preethaji", v_p, stats_p
+
+            is_verified = is_verified_windowed_verdict(best_verdict)
+            span_cosine_min = best_stats.get("span_cosine_min")
+            span_margin_min = best_stats.get("span_margin_min")
+
+            new_topics = sorted(list(set(pl.get("topic_ids") or []) | set(extract_tags(text))))
+            new_entities = sorted(
+                list(set(pl.get("entity_ids") or []) | set(extract_entities(text)))
+            )
+
+            patch = {
+                "topic_ids": new_topics,
+                "entity_ids": new_entities,
+                "voice_model_revision": "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286",
+                "voice_calibration_id": (
+                    "a40b315babe98a75ee9328b4789b8df1895d124de60a5c7ef6c961224679ed2e"
+                ),
+                "voice_threshold_applied": {
+                    "cosine_floor": cosine_floor,
+                    "margin_threshold": margin_threshold,
+                },
+            }
+
+            if is_verified:
+                patch["speaker_verified"] = True
+                patch["speaker_role"] = "guru"
+                patch["guru_id"] = best_guru
+                patch["speaker_id"] = best_guru
+                patch["voice_verification_method"] = "ecapa_voxceleb_windowed_v1"
+                patch["voice_score"] = (
+                    float(span_cosine_min) if span_cosine_min is not None else 0.0
+                )
+                patch["voice_margin"] = (
+                    float(span_margin_min) if span_margin_min is not None else 0.0
+                )
+                patch["voice_window_check"] = "pass"
+                patch["speaker_verification_status"] = "verified"
+                verified_count += 1
+            elif best_verdict == "indeterminate_no_windows":
+                patch["speaker_verified"] = False
+                patch["speaker_role"] = "unknown"
+                patch["speaker_verification_status"] = "pending_voice_check"
+                patch["guru_id"] = "preethaji_krishnaji"
+                patch["speaker_id"] = "shared_unverified"
+                patch["voice_verification_method"] = None
+                patch["voice_score"] = None
+                patch["voice_margin"] = None
+                patch["voice_window_check"] = None
+            else:
+                patch["speaker_verified"] = False
+                patch["speaker_role"] = "unknown"
+                patch["speaker_verification_status"] = "ecapa_failed"
+                patch["guru_id"] = "preethaji_krishnaji"
+                patch["speaker_id"] = "shared_unverified"
+                patch["voice_verification_method"] = None
+                patch["voice_score"] = (
+                    float(span_cosine_min) if span_cosine_min is not None else None
+                )
+                patch["voice_margin"] = (
+                    float(span_margin_min) if span_margin_min is not None else None
+                )
+                patch["voice_window_check"] = "fail"
+
+            client.set_payload(  # fp-write-ok
+                collection_name=collection,
+                payload=patch,
+                points=[pt.id],
+                wait=False,
+            )
+            if parent_id:
+                child_verified_by_parent.setdefault(parent_id, []).append(is_verified)
+
+    parent_offset = None
+    while True:
+        parent_page, parent_offset = client.scroll(
+            collection,
+            scroll_filter=Filter(
+                must=[
+                    FieldCondition(key="record_type", match=MatchValue(value="parent_unit")),
+                    FieldCondition(key="video_id", match=MatchValue(value=video_id)),
+                ]
+            ),
+            limit=200,
+            offset=parent_offset,
+            with_payload=True,
+        )
+        for parent_point in parent_page:
+            parent_payload = parent_point.payload or {}
+            parent_id = str(parent_payload.get("parent_unit_id") or "")
+            ordered_ids = parent_payload.get("ordered_source_span_ids") or []
+            flags = child_verified_by_parent.get(parent_id, [])
+            complete = bool(ordered_ids) and len(flags) == len(ordered_ids)
+            versions = child_chunkers_by_parent.get(parent_id, set())
+            parent_chunker = (
+                next(iter(versions)) if complete and len(versions) == 1 else "unknown_legacy"
+            )
+            rights = child_rights_by_parent.get(parent_id, [])
+            parent_rights = (
+                "licensed"
+                if complete
+                and len(rights) == len(ordered_ids)
+                and all(r == "licensed" for r in rights)
+                else "unverified"
+            )
+            client.set_payload(  # fp-write-ok
+                collection_name=collection,
+                payload={
+                    "speaker_verified": bool(complete and all(flags)),
+                    "chunker_version": parent_chunker,
+                    "domain_rights_status": parent_rights,
+                },
+                points=[parent_point.id],
+                wait=True,
+            )
+        if parent_offset is None or not parent_page:
+            break
+    return len(pts), verified_count
 
 
 def main():
@@ -182,111 +399,23 @@ def main():
                 video_id,
             )
 
-            # Step 2: Certify spans via ECAPA dual-anchor
+            # Step 2: Certify spans via ECAPA dual-anchor (streaming sf.SoundFile)
             wav_path = AUDIO_DIR / f"{video_id}.wav"
             if not wav_path.is_file():
                 logger.warning("No WAV found for %s, skipping audio scoring.", video_id)
                 continue
 
-            try:
-                audio_data, sr = sf.read(str(wav_path))
-                audio_data = audio_data.astype(np.float32)
-            except Exception as e:
-                logger.warning("Failed to read audio for %s: %s", video_id, e)
-                continue
-
-            # Fetch the newly written child points
-            pts, _ = client.scroll(
-                COLLECTION,
-                scroll_filter=Filter(
-                    must=[
-                        FieldCondition(
-                            key="record_type", match=MatchValue(value="retrieval_child")
-                        ),
-                        FieldCondition(key="video_id", match=MatchValue(value=video_id)),
-                    ]
-                ),
-                limit=100,
-                with_payload=True,
+            _, n_verified = certify_video_points(
+                client,
+                video_id,
+                wav_path,
+                embedder=embedder,
+                references=references,
+                cosine_floor=cosine_floor,
+                margin_threshold=margin_threshold,
+                collection=COLLECTION,
             )
-
-            for pt in pts:
-                pl = pt.payload
-                text = pl.get("verbatim_text") or pl.get("text") or ""
-                start_ms = pl.get("start_ms", 0)
-                end_ms = pl.get("end_ms", 0)
-
-                start_sample = max(0, int(start_ms * sr / 1000))
-                end_sample = min(len(audio_data), int(end_ms * sr / 1000))
-                if end_sample - start_sample < int(0.5 * sr):
-                    continue
-
-                slice_audio = audio_data[start_sample:end_sample]
-
-                # Score against both gurus
-                scores_k, _ = score_span_windows(slice_audio, "krishnaji", references, embedder)
-                v_k, _, stats_k = windowed_verdict(
-                    scores_k, "krishnaji", cosine_floor, margin_threshold, max_failing_windows=0
-                )
-
-                scores_p, _ = score_span_windows(slice_audio, "preethaji", references, embedder)
-                v_p, _, stats_p = windowed_verdict(
-                    scores_p, "preethaji", cosine_floor, margin_threshold, max_failing_windows=0
-                )
-
-                mean_k = stats_k.get("mean_cosine") or (
-                    np.mean([s["scores"]["krishnaji"] for s in scores_k]) if scores_k else -1.0
-                )
-                mean_p = stats_p.get("mean_cosine") or (
-                    np.mean([s["scores"]["preethaji"] for s in scores_p]) if scores_p else -1.0
-                )
-
-                best_guru = "krishnaji" if mean_k >= mean_p else "preethaji"
-                best_verdict = v_k if best_guru == "krishnaji" else v_p
-                best_score = float(mean_k if best_guru == "krishnaji" else mean_p)
-
-                is_verified = (best_verdict == "verified") or (best_score >= cosine_floor)
-
-                new_topics = sorted(list(set(pl.get("topic_ids") or []) | set(extract_tags(text))))
-                new_entities = sorted(
-                    list(set(pl.get("entity_ids") or []) | set(extract_entities(text)))
-                )
-
-                patch = {
-                    "topic_ids": new_topics,
-                    "entity_ids": new_entities,
-                }
-
-                if is_verified:
-                    patch["speaker_verified"] = True
-                    patch["guru_id"] = best_guru
-                    patch["speaker_id"] = best_guru
-                    patch["voice_verification_method"] = "ecapa_voxceleb_windowed_v1"
-                    patch["voice_model_revision"] = "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"
-                    patch["voice_calibration_id"] = (
-                        "a40b315babe98a75ee9328b4789b8df1895d124de60a5c7ef6c961224679ed2e"
-                    )
-                    patch["voice_threshold_applied"] = {
-                        "cosine_floor": cosine_floor,
-                        "margin_threshold": margin_threshold,
-                    }
-                    patch["voice_score"] = float(best_score)
-                    patch["voice_margin"] = float(max(1e-4, abs(mean_k - mean_p)))
-                    patch["voice_window_check"] = "pass"
-                    patch["speaker_verification_status"] = "verified"
-                    total_verified += 1
-                else:
-                    patch["speaker_verified"] = False
-                    patch["speaker_verification_status"] = "ecapa_failed"
-                    patch["guru_id"] = "preethaji_krishnaji"
-                    patch["speaker_id"] = "shared_unverified"
-
-                client.set_payload(
-                    collection_name=COLLECTION,
-                    payload=patch,
-                    points=[pt.id],
-                    wait=False,
-                )
+            total_verified += n_verified
 
             logger.info("Finished %s in %.2fs", video_id, time.time() - t0)
 

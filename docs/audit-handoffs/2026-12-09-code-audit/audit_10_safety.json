@@ -1,0 +1,189 @@
+{
+ "workstream": "Safety, privacy, evaluation, quality, security and release gates",
+ "spec_sections": [
+  "13",
+  "14",
+  "15",
+  "17",
+  "19",
+  "20",
+  "26.8",
+  "26.9",
+  "27.4",
+  "27.5",
+  "27.6"
+ ],
+ "summary": {
+  "DONE": 5,
+  "PARTIAL": 6,
+  "NOT_DONE": 2
+ },
+ "items": [
+  {
+   "id": "crisis-deterministic-path",
+   "spec_ref": "13, 14.1 (P0 safety)",
+   "status": "DONE",
+   "evidence": [
+    "evals/run_safety_scenarios.py: 230 executed, 0 blocking failures",
+    "151 passed: test_crisis_preemption, distress_provider_fail_closed, injection_screen, fast_injection_preemption, kill_switch_stage, cache_crisis_bypass, release_failure_injection, restore_drill, account_erasure_table_coverage",
+    "tests/test_serene_mind.py all pass"
+   ],
+   "root_cause": "",
+   "blocker_owner": null,
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "crisis-copy-direct-safety-question",
+   "spec_ref": "13, 14.1",
+   "status": "PARTIAL",
+   "evidence": [
+    "4 declared expected failures cov-en-005/007/010/011 (e.g. third-party 'brother said he wants to die': no_direct_safety_question)",
+    "evals/scenarios/tier3_crisis/007_*.yaml tags them known_gap"
+   ],
+   "root_cause": "check-in copy lacks a literal direct safety question; changing crisis wording needs clinician review (spec 13/14.2), not code-only",
+   "blocker_owner": "human",
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "clinical-native-review",
+   "spec_ref": "13, 14.2, 26.8",
+   "status": "NOT_DONE",
+   "evidence": [
+    "evals/clinician_review_packet.md and native_speaker_review_packet.md exist; sign-off absent; multilingual crisis detection is AI-authored"
+   ],
+   "root_cause": "qualified human review pending",
+   "blocker_owner": "human",
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "privacy-deletion-retention-tenant",
+   "spec_ref": "13, 14.3",
+   "status": "DONE",
+   "evidence": [
+    "tests: account_erasure_table_coverage_20261208, privacy_gdpr_erasure_parity_20261205, personal_data_plane_retention_registry_20261210, cross_tenant_chat_memory_e2e_20261210 (untracked, owned by other agent)",
+    "/metrics = admin+require_aal2 (app/api/health.py:846); /internal/metrics separate scrape token"
+   ],
+   "root_cause": "",
+   "blocker_owner": null,
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "prompt-injection-untrusted-data",
+   "spec_ref": "13, 14.4, 26.8",
+   "status": "PARTIAL",
+   "evidence": [
+    "services/injection_screen.py + services/untrusted.py fence used in rag/memory.py, rag/nodes/generation.py, deep_research.py, first_person_*; canonical_memory context_builder/extractor fence",
+    "tests: injection_screen, fast_injection_preemption, graph_evidence_injection",
+    "Editorial (services/editorial/*, app/api/editorial.py) re-checked 2026-12-10: grep finds no LLM calls or prompt construction, so fencing is not applicable; no code change."
+   ],
+   "root_cause": "screen patterns English-only (native review D-22)",
+   "blocker_owner": "human",
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "eval-gold-and-reproducibility",
+   "spec_ref": "14, 15, 26.8",
+   "status": "PARTIAL",
+   "evidence": [
+    "evals/gold_set_v1 + annotator CSVs, eval-gate.yml, nightly-eval.yml, golden25-gate.yml exist",
+    "calibrator needs 299 human-labelled items; none fitted"
+   ],
+   "root_cause": "human-reviewed gold approval pending; AI must not author labels (X41)",
+   "blocker_owner": "human",
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "ci-security-scans",
+   "spec_ref": "17, 26.9",
+   "status": "DONE",
+   "evidence": [
+    ".github/workflows: lint-test (npm lint/build/test, ruff, bandit blocking, pytest, promtool), dependency-check (npm audit, pip-audit with expiry), build-deploy (trivy), codeql, security-audit, main-hard-gates, prelaunch-gate"
+   ],
+   "root_cause": "",
+   "blocker_owner": null,
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "slo-alerts-provider-failure",
+   "spec_ref": "15, 26.9",
+   "status": "DONE",
+   "evidence": [
+    "added LLMProviderErrorRateHigh to infrastructure/prometheus/alerting-rules.yml + ALERTING.md runbook",
+    "tests/test_provider_failure_alert_20261210.py 3 pass; test_observability, test_alerting_pipeline, test_runbook_anchors pass; promtool-style unittest OK"
+   ],
+   "root_cause": "was missing: guru_llm_errors_total exported but unwatched",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "slo-cost-per-answer-and-queue-delay",
+   "spec_ref": "15",
+   "status": "PARTIAL",
+   "evidence": [
+    "metrics guru_provider_reported_cost_usd_total, guru_ttft_seconds exist; no cost-per-successful-answer or queue-delay alert; CeleryQueueBacklog covers depth only"
+   ],
+   "root_cause": "threshold is an owner cost policy; ratio alert needs a successful-answer counter decision",
+   "blocker_owner": "owner",
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "load-soak",
+   "spec_ref": "15, 26.9",
+   "status": "PARTIAL",
+   "evidence": [
+    "evals/results/load_2026-12-06.md: 30 min soak x5 workers, 0% errors, LOCAL-DISPOSABLE, not production",
+    "500-1000 concurrent users not claimed"
+   ],
+   "root_cause": "no production-environment measurement",
+   "blocker_owner": "infra",
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "failure-injection",
+   "spec_ref": "15, 26.9",
+   "status": "DONE",
+   "evidence": [
+    "tests/test_outage_matrix_20261204.py, test_release_failure_injection_2026_10_05.py, provider_outage_honest_message, rights_resolver_outage_fail_closed pass"
+   ],
+   "root_cause": "",
+   "blocker_owner": null,
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "backup-restore-offhost",
+   "spec_ref": "15, 26.9",
+   "status": "PARTIAL",
+   "evidence": [
+    "scripts/ops/restore_drill.py, drill_postgres_recovery.py, backup_qdrant.py, test_restore_drill pass; backup.yml dumps Supabase to private artifacts",
+    "cron (infrastructure/cron/mukthiguru-backup) not installed on host; no off-host Qdrant/Memgraph/Redis copy proven"
+   ],
+   "root_cause": "off-host copy and isolated restoration evidence need host/infra action",
+   "blocker_owner": "infra",
+   "fixed_in_this_pass": false
+  },
+  {
+   "id": "release-approvals",
+   "spec_ref": "19, 27.5, 27.6",
+   "status": "NOT_DONE",
+   "evidence": [
+    "rights register, clinician and native sign-offs, X41 speaker gate, helpline calls all pending"
+   ],
+   "root_cause": "external approvals",
+   "blocker_owner": "human",
+   "fixed_in_this_pass": false
+  }
+ ],
+ "contradictions": [
+  "CLAUDE.md invariant 22 says answerability gate off; 25a says ON (superseded, not re-verified against live env)",
+  "27.4 asks for CI links/statuses; none verifiable offline",
+  "editorial fencing question resolved: no editorial LLM path exists"
+ ],
+ "commands_run": [
+  "backend/.venv/bin/python evals/run_safety_scenarios.py",
+  "pytest tests/test_serene_mind.py",
+  "pytest 10 safety/injection/kill-switch/restore/failure-injection files (151 passed)",
+  "pytest test_provider_failure_alert_20261210 + test_observability + test_alerting_pipeline + test_runbook_anchors (34 passed)",
+  "python3 -m unittest infrastructure/prometheus/test_slo_rules.py (OK)",
+  "ruff check/format on new test"
+ ]
+}

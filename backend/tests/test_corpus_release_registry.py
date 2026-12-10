@@ -269,3 +269,56 @@ def test_explicit_reactivation_restores_a_superseded_release_without_cross_scope
         )
         == 1
     )
+
+
+def test_admin_reactivate_and_withdraw_endpoints(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app import telemetry_db
+    from app.api import admin as admin_api
+
+    store = Store()
+    reg = registry(store)
+    first = candidate(reg, "a" * 64)
+    reg.approve_release(first.id, approved_by="admin-a")
+    reg.activate_release(first.id)
+    second = candidate(reg, "b" * 64)
+    reg.approve_release(second.id, approved_by="admin-b")
+    reg.activate_release(second.id)
+
+    withdrawn_calls: list[tuple[str, dict]] = []
+
+    class _WithdrawClient:
+        def rpc(self, name, payload):
+            withdrawn_calls.append((name, payload))
+            return self
+
+        def execute(self):
+            return Response(None)
+
+    monkeypatch.setattr(admin_api, "_source_release_registry", lambda: reg)
+    monkeypatch.setattr(telemetry_db, "_get_client", lambda: _WithdrawClient())
+
+    app = FastAPI()
+    app.include_router(admin_api.admin_router)
+    app.dependency_overrides[admin_api._require_admin] = lambda: {"id": "admin-rollback"}
+    client = TestClient(app)
+
+    rollback_resp = client.post(f"/source-releases/{first.id}/reactivate")
+    assert rollback_resp.status_code == 200
+    assert rollback_resp.json()["id"] == first.id
+    assert rollback_resp.json()["status"] == "active"
+
+    empty_withdraw = client.post(f"/source-releases/{first.id}/withdraw", json={"reason": "   "})
+    assert empty_withdraw.status_code == 422
+
+    withdraw_resp = client.post(
+        f"/source-releases/{first.id}/withdraw",
+        json={"reason": "rights expired"},
+    )
+    assert withdraw_resp.status_code == 200
+    assert withdraw_resp.json()["status"] == "withdrawn"
+    assert withdrawn_calls == [
+        ("withdraw_evidence_release", {"p_release_id": first.id, "p_reason": "rights expired"})
+    ]

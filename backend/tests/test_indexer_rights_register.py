@@ -42,3 +42,66 @@ def test_cache_follows_manifest_mtime(monkeypatch, tmp_path):
     st = manifest.stat()
     os.utime(manifest, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
     assert indexer.resolve_source_rights_status("", "vid1") == "licensed"
+
+
+def test_supplemental_manifest_composes_with_pinned_register(monkeypatch, tmp_path):
+    manifest = _point_loader_at(
+        monkeypatch,
+        tmp_path,
+        json.dumps(
+            {"assets": [{"video_id": "pinned_1", "rights_status": "confirmed_channel_owner"}]}
+        ),
+    )
+    sup = manifest.parent / "supplemental_youtube_rights_manifest_2026-12-09.json"
+    sup.write_text(
+        json.dumps(
+            {
+                "schema": "first-person-supplemental-rights-manifest-v1",
+                "base_manifest": "audits/evidence/public_release_phase4_rights_manifest_2026-10-22.json",
+                "source_signoff_csv": "docs/reviews/2026-12-09-new-youtube-rights-signoff.csv",
+                "asset_count": 2,
+                "assets": [
+                    {
+                        "video_id": "sup_approved",
+                        "rights_status": "confirmed_channel_owner",
+                        "owner_review_status": "owner_confirmed_2026_12_09",
+                    },
+                    {
+                        "video_id": "sup_pending",
+                        "rights_status": "unverified",
+                        "owner_review_status": "pending_owner_review",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert indexer.resolve_source_rights_status("", "pinned_1") == "licensed"
+    assert indexer.resolve_source_rights_status("", "sup_approved") == "licensed"
+    assert indexer.resolve_source_rights_status("", "sup_pending") == "unverified"
+
+
+def test_unapproved_adjacent_manifest_cannot_grant_rights(monkeypatch, tmp_path):
+    _point_loader_at(
+        monkeypatch,
+        tmp_path,
+        json.dumps({"assets": []}),
+    )
+    rogue = tmp_path / "audits" / "evidence" / "supplemental_rogue_rights_manifest.json"
+    rogue.write_text(
+        json.dumps({"assets": [{"video_id": "rogue", "rights_status": "cleared"}]}),
+        encoding="utf-8",
+    )
+    assert indexer.resolve_source_rights_status("", "rogue") == "unverified"
+
+
+def test_supplemental_manifest_provenance_is_required(monkeypatch, tmp_path):
+    manifest = _point_loader_at(
+        monkeypatch,
+        tmp_path,
+        json.dumps({"assets": []}),
+    )
+    sup = manifest.parent / "supplemental_youtube_rights_manifest_2026-12-09.json"
+    sup.write_text(json.dumps({"assets": []}), encoding="utf-8")
+    with pytest.raises(indexer.RightsRegisterUnavailable):
+        indexer.resolve_source_rights_status("", "any_video")

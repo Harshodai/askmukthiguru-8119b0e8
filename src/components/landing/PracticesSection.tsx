@@ -54,7 +54,17 @@ export const PracticesSection = () => {
               >
                 <button
                   type="button"
-                  aria-label={fav ? `Remove ${p.title} from favorites` : `Add ${p.title} to favorites`}
+                  aria-label={
+                    fav
+                      ? t('practices.detail.removeFavoriteAria', {
+                          title: p.title,
+                          defaultValue: `Remove ${p.title} from favorites`,
+                        })
+                      : t('practices.detail.addFavoriteAria', {
+                          title: p.title,
+                          defaultValue: `Add ${p.title} to favorites`,
+                        })
+                  }
                   aria-pressed={fav}
                   title={fav ? t('common.removeFavorites') : t('common.addFavorites')}
                   onClick={(e) => {

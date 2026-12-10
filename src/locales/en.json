@@ -1407,6 +1407,8 @@
   },
   "kg": {
     "title": "Wisdom Map",
+    "degraded": "We could not load your wisdom map right now.",
+    "degradedHint": "The wisdom map needs the graph service, which did not respond. Nothing was lost — try again in a moment.",
     "searchPlaceholder": "Search concepts...",
     "searchPlaceholderDetailed": "Search a concept — e.g. suffering, deeksha, serene mind…",
     "noResults": "No concepts found",
@@ -1814,7 +1816,13 @@
       "shareFallbackDesc": "The practice guide and link were copied to your clipboard.",
       "shareUnavailableTitle": "Unable to share",
       "shareUnavailableDesc": "Please copy the link and practice steps manually.",
-      "openInChat": "Open in chat"
+      "openInChat": "Open in chat",
+      "playGuidedVideo": "Play {{title}} guided video",
+      "videoPreviewAlt": "{{title}} Preview",
+      "guidedVideoIframeTitle": "{{title}} — guided video",
+      "audioIframeTitle": "{{title}} — audio",
+      "addFavoriteAria": "Add {{title}} to favorites",
+      "removeFavoriteAria": "Remove {{title}} from favorites"
     },
     "dailyWisdom": {
       "title": "Today's Wisdom",
@@ -1831,7 +1839,60 @@
     "filterMedium": "5–10 min",
     "filterDeep": "15–20 min",
     "boundaryNoticeTitle": "What these practices are and are not",
-    "boundaryNoticeBody": "These guided meditations and breathing practices are contemplative spiritual exercises rooted in the wisdom of Sri Preethaji & Sri Krishnaji. They are designed for inner reflection and peaceful awareness, not as medical, clinical, psychiatric, or therapeutic treatments."
+    "boundaryNoticeBody": "These guided meditations and breathing practices are contemplative spiritual exercises rooted in the wisdom of Sri Preethaji & Sri Krishnaji. They are designed for inner reflection and peaceful awareness, not as medical, clinical, psychiatric, or therapeutic treatments.",
+    "wisdomReflectionWidget": {
+      "fallbackPrompt": "Take a quiet moment to notice what is present in you right now. Let one breath arrive and leave without needing to change anything.",
+      "sourceDaily": "Source: Daily Teaching — {{teachers}}",
+      "sourceFallback": "Source: Reflection prompt — shown because no active Daily Teaching is available",
+      "sourceTeaching": "Source teaching",
+      "loadingTeaching": "Loading today's teaching…",
+      "threeMinuteHeading": "Three-minute reflection",
+      "step1": "Read the teaching once, slowly.",
+      "step2": "Rest with one word or idea that feels alive for you.",
+      "step3": "Notice breath, body, and mind without trying to fix them.",
+      "timeRemaining": "{{time}} remaining",
+      "pause": "Pause",
+      "begin": "Begin",
+      "reset": "Reset",
+      "readyToCheckIn": "I'm ready to check in",
+      "reflectionComplete": "Reflection complete. You can check in when ready.",
+      "howAreYouNow": "How are you now?",
+      "postPracticeCheckIn": "Post-practice check-in",
+      "checkInOptions": {
+        "moreSettled": "More settled",
+        "aboutTheSame": "About the same",
+        "stillCarrying": "Still carrying a lot"
+      },
+      "thankYouNoticing": "Thank you for noticing. No answer needs to be different."
+    },
+    "flashcard": {
+      "loadError": "Could not load your reflection cards right now.",
+      "networkLoadError": "Could not reach the server. Please try again.",
+      "submitError": "Failed to submit review",
+      "networkSubmitError": "Network error — could not submit review",
+      "loading": "Recalling active reflection cards…",
+      "signInTitle": "Sign in to use active recall",
+      "unavailableTitle": "Practice unavailable",
+      "signInDesc": "Active recall saves your progress to your account. Your reflection above is still available without signing in.",
+      "loadErrorFallback": "Could not load your reflection cards.",
+      "caughtUpTitle": "All caught up!",
+      "caughtUpDesc": "You have no active recall cards due for review today. Check back as you add more notebook insights!",
+      "refresh": "Refresh",
+      "title": "Active Recall Practice",
+      "cardCounter": "Card {{current}} of {{total}}",
+      "questionLabel": "Question",
+      "answerLabel": "Answer",
+      "revealAnswer": "Reveal Answer",
+      "ratePrompt": "Rate your recollection difficulty to schedule the next review:",
+      "ratings": {
+        "forgot": "Forgot",
+        "hard": "Hard",
+        "decent": "Decent",
+        "good": "Good",
+        "easy": "Easy",
+        "perfect": "Perfect"
+      }
+    }
   },
   "seo": {
     "practicesTitle": "Daily Practices — Guided Meditations | AskMukthiGuru",
@@ -2226,7 +2287,11 @@
       "learningPathsDesc": "Explore reviewed teachings in a thoughtful sequence.",
       "moreToExplore": "Milestones, guidance & exploration",
       "practiceSummary": "Practice summary",
-      "privacySummary": "Preferences and practice history stay on this device; signed-in memories and notes save to your cloud account and can be paused or deleted anytime. Personalization only shapes assistant framing — recorded teacher quotes remain word-for-word and source-linked."
+      "privacySummary": "Preferences and practice history stay on this device; signed-in memories and notes save to your cloud account and can be paused or deleted anytime. Personalization only shapes assistant framing — recorded teacher quotes remain word-for-word and source-linked.",
+      "askAboutTeaching": "Explore in Chat",
+      "deepDive": "Deep dive",
+      "deepDiveDesc": "Go further: guided paths, the map of teachings, and the source.",
+      "teachingFallback": "Ask a question in Chat to hear a recorded teaching from Sri Preethaji & Sri Krishnaji."
     },
     "tone": {
       "gentle": "Gentle",
@@ -2920,15 +2985,28 @@
     "voiceHint_mani": "Deep, composed",
     "voiceHint_shubh": "Clear, default"
   },
+  "provenanceStrip": {
+    "safetyTitle": "Safety support",
+    "safetyBody": "Safety guidance is shown instead of doctrine attribution.",
+    "generalTitle": "General answer",
+    "generalBody": "This answer is not drawn from the teachers' recorded words and was not verified against them.",
+    "errorTitle": "Verification unavailable",
+    "errorBody": "The response could not be verified. Please retry before relying on it.",
+    "unverifiedTitle": "Unverified attribution",
+    "unverifiedBody": "This answer quotes a teacher without a linked source — treat the wording as paraphrase, not a verified quotation.",
+    "reflectiveTitle": "Reflective guidance",
+    "reflectiveBody": "No grounded teaching was found for this response; treat it as reflective guidance."
+  },
   "voice": {
+    "end": "End voice chat",
     "errorMessage": "Unable to receive teaching right now. Please try again.",
     "guruWisdom": "Guru Teaching",
-    "hearingYou": "Hearing your prayer...",
+    "hearingYou": "Hearing you...",
     "interrupt": "Interrupt & Speak",
     "mute": "Mute microphone",
     "readySub": "Tap microphone to speak",
     "sendNow": "Send inquiry now",
-    "speakPrompt": "Speak freely from your heart. The Guru is listening.",
+    "speakPrompt": "Speak your question, then pause. Your words are sent when you stop.",
     "speakingLive": "Speaking",
     "speakingSub": "Listen with an open heart",
     "statusError": "Attention Needed",
@@ -2936,10 +3014,10 @@
     "statusMuted": "Microphone Muted",
     "statusMutedSub": "Tap microphone below to resume",
     "statusReady": "Ready",
-    "statusSpeaking": "Imparting Wisdom...",
-    "statusThinking": "Contemplating...",
-    "subtitle": "Direct verbal communion with Sri Preethaji & Sri Krishnaji teachings",
-    "thinkingSub": "Aligning with the sacred teachings...",
+    "statusSpeaking": "Reading the answer aloud...",
+    "statusThinking": "Working on your question...",
+    "subtitle": "Turn-based voice: you speak, then the answer is shown and can be read aloud",
+    "thinkingSub": "Preparing your answer",
     "title": "Sacred Voice Conversation",
     "unmute": "Unmute microphone",
     "yourQuestion": "Your Inquiry"

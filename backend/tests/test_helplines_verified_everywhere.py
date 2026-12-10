@@ -33,9 +33,13 @@ def _unverified_contacts() -> set[str]:
     return {h.contact.strip() for h in ch.get_helplines() if not ch._is_call_verified_and_fresh(h)}
 
 
-def _assert_verified_block(text: str) -> None:
+def _assert_verified_block(text: str, anchor: str = TELE_MANAS) -> None:
     assert text.strip(), "a crisis block must never be empty"
-    assert TELE_MANAS in text
+    # The region's own call-verified line must be present. Since the owner recorded live call
+    # dates for every crisis line on 2026-11-15 (docs/reviews/2026-11-14-human-gates/
+    # 03-helplines.csv), a US/UK block shows its own verified lines rather than falling back
+    # to Tele-MANAS; the unverified-number check below is the invariant that never relaxes.
+    assert anchor in text
     for contact in _unverified_contacts():
         assert contact not in text, f"unverified number shown: {contact}"
 
@@ -66,11 +70,20 @@ def test_every_production_call_passes_verified_only():
     assert not offenders, f"format_helplines_block without verified_only=True: {offenders}"
 
 
-@pytest.mark.parametrize("region_key", ["global", "india", "us", "uk", "unknown-region"])
-def test_serene_mind_crisis_resource_is_verified_and_never_empty(region_key):
+@pytest.mark.parametrize(
+    ("region_key", "anchor"),
+    [
+        ("global", TELE_MANAS),
+        ("india", TELE_MANAS),
+        ("us", "988"),
+        ("uk", "116 123"),
+        ("unknown-region", TELE_MANAS),
+    ],
+)
+def test_serene_mind_crisis_resource_is_verified_and_never_empty(region_key, anchor):
     from services.serene_mind_engine import get_crisis_resource
 
-    _assert_verified_block(get_crisis_resource(region_key))
+    _assert_verified_block(get_crisis_resource(region_key), anchor)
 
 
 def test_system_prompt_distress_block_is_verified():

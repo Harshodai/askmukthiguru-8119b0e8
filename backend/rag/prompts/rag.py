@@ -95,10 +95,12 @@ Return ONLY the rewritten query, nothing else."""
 # === QUERY DECOMPOSITION PROMPT (system instructions — data formatted in ollama_service) ===
 DECOMPOSE_QUERY_PROMPT = """You are a query decomposer for a spiritual teachings search.
 
-The user asked a complex question. Break it into 2-3 simpler, independent sub-questions that together answer the original.
+If the user asks one cohesive question about a single relationship or comparison (even phrased with multiple clauses), keep it as a single item.
+Only split when the user genuinely asks distinct, separable questions. Break it into 2-3 simpler, completely self-contained sub-questions:
+- Every sub-question MUST repeat the explicit subjects/nouns from the original question; NEVER use unresolved pronouns or demonstratives ("it", "they", "them", "this", "that", "these two concepts", "those", "both").
 
 Format: Return each sub-question on a new line, prefixed with '- '.
-If the question is already simple, return it unchanged as a single item."""
+If the question is already simple or cohesive, return it unchanged as a single item."""
 
 
 # === HINT EXTRACTION PROMPT (system instructions — data formatted in ollama_service) ===

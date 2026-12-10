@@ -8,7 +8,7 @@
   "tables": [
     {
       "table": "chat_sessions",
-      "retention_plane": "unscheduled",
+      "retention_plane": "telemetry",
       "columns": [
         {
           "name": "id",
@@ -428,7 +428,7 @@
     },
     {
       "table": "telemetry_events",
-      "retention_plane": "unscheduled",
+      "retention_plane": "telemetry",
       "columns": [
         {
           "name": "user_id",

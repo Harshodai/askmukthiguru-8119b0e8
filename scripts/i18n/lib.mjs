@@ -23,6 +23,7 @@ export const IDENTICAL_VALUE_ALLOWLIST = new Set([
   'profile.support.emailPlaceholder',
   'nav.appName',
   'practices.detail.youtubeShort',
+  'landing.meetGurus.tags.3',
 ]);
 
 // Teacher content shown in the UI (curated quotes). English is authoritative:
@@ -35,13 +36,15 @@ export const PROTECTED_KEY_RE = /(^|\.)quote$/;
 export const SAFETY_KEY_RE = /crisis|helpline|suicid|self.?harm|emergency|distress|safety/i;
 
 export const flatten = (value, prefix = '', out = {}) => {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
+  if (value && typeof value === 'object') {
     for (const [k, v] of Object.entries(value)) flatten(v, prefix ? `${prefix}.${k}` : k, out);
   } else {
     out[prefix] = String(value ?? '');
   }
   return out;
 };
+
+const isArrayIndex = (s) => /^(0|[1-9]\d*)$/.test(s);
 
 /** Rebuild a nested object whose key order follows `orderedKeys` (en order). */
 export const unflatten = (flat, orderedKeys) => {
@@ -50,8 +53,14 @@ export const unflatten = (flat, orderedKeys) => {
     if (!(key in flat)) continue;
     const parts = key.split('.');
     let node = root;
-    for (let i = 0; i < parts.length - 1; i++) node = node[parts[i]] ??= {};
-    node[parts[parts.length - 1]] = flat[key];
+    for (let i = 0; i < parts.length - 1; i++) {
+      const p = parts[i];
+      const nextIsIdx = isArrayIndex(parts[i + 1]);
+      if (!node[p] || typeof node[p] !== 'object') node[p] = nextIsIdx ? [] : {};
+      node = node[p];
+    }
+    const leaf = parts.at(-1);
+    node[Array.isArray(node) && isArrayIndex(leaf) ? Number(leaf) : leaf] = flat[key];
   }
   return root;
 };
@@ -144,21 +153,58 @@ export function buildPrompt(localeCode, items) {
  * object IN PLACE, keeping each file's existing key order so diffs stay tiny.
  * New keys are appended where they first appear in `enOrder`.
  */
-export function patchNested(nested, updates, removals = []) {
+export function patchNested(nested, updates, removals = [], template = null) {
   for (const key of removals) {
     const parts = key.split('.');
     const trail = [nested];
-    for (const p of parts.slice(0, -1)) { if (!trail.at(-1)?.[p]) break; trail.push(trail.at(-1)[p]); }
+    for (const p of parts.slice(0, -1)) {
+      const cur = trail.at(-1);
+      const next = Array.isArray(cur) && isArrayIndex(p) ? cur[Number(p)] : cur?.[p];
+      if (!next || typeof next !== 'object') break;
+      trail.push(next);
+    }
     if (trail.length === parts.length) {
-      delete trail.at(-1)[parts.at(-1)];
-      for (let i = trail.length - 1; i > 0; i--) if (!Object.keys(trail[i]).length) delete trail[i - 1][parts[i - 1]];
+      const parent = trail.at(-1);
+      const leaf = parts.at(-1);
+      if (Array.isArray(parent) && isArrayIndex(leaf)) {
+        parent[Number(leaf)] = undefined;
+      } else {
+        delete parent[leaf];
+      }
+      for (let i = trail.length - 1; i > 0; i--) {
+        const container = trail[i];
+        if (Array.isArray(container)) {
+          while (container.length && container.at(-1) === undefined) container.pop();
+          if (!container.length) delete trail[i - 1][parts[i - 1]];
+        } else if (!Object.keys(container).length) {
+          delete trail[i - 1][parts[i - 1]];
+        }
+      }
     }
   }
   for (const [key, value] of Object.entries(updates)) {
     const parts = key.split('.');
     let node = nested;
-    for (const p of parts.slice(0, -1)) node = (node[p] && typeof node[p] === 'object') ? node[p] : (node[p] = {});
-    node[parts.at(-1)] = value;
+    let tpl = template;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const p = parts[i];
+      const tplChild = tpl && typeof tpl === 'object' ? tpl[p] : undefined;
+      const shouldBeArray = Array.isArray(tplChild) || (Array.isArray(node[p]) && isArrayIndex(parts[i + 1])) || (!node[p] && isArrayIndex(parts[i + 1]));
+      if (shouldBeArray) {
+        if (!Array.isArray(node[p])) node[p] = [];
+      } else if (!node[p] || typeof node[p] !== 'object' || Array.isArray(node[p])) {
+        node[p] = {};
+      }
+      node = node[p];
+      tpl = tplChild;
+    }
+    const leaf = parts.at(-1);
+    if (Array.isArray(node) && isArrayIndex(leaf)) {
+      node[Number(leaf)] = value;
+      if (Array.isArray(tpl) && node.length > tpl.length) node.length = tpl.length;
+    } else {
+      node[leaf] = value;
+    }
   }
   return nested;
 }

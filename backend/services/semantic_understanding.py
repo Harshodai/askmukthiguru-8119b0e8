@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -185,24 +186,28 @@ class SemanticUnderstandingEngine:
         self._ambiguity_margin = ambiguity_margin
         self._low_confidence_threshold = low_confidence_threshold
         self._prototype_vectors: dict[IntentDomain, list[list[float]]] | None = None
+        self._proto_lock = threading.Lock()
 
     def _ensure_prototypes(self) -> dict[IntentDomain, list[list[float]]]:
         if self._prototype_vectors is not None:
             return self._prototype_vectors
         if self._embed_fn is None:
             return {}
-        flat_texts: list[str] = []
-        offsets: list[tuple[IntentDomain, int, int]] = []
-        for intent, examples in DEFAULT_INTENT_PROTOTYPES.items():
-            start = len(flat_texts)
-            flat_texts.extend(examples)
-            offsets.append((intent, start, len(flat_texts)))
-        vecs = self._embed_fn(flat_texts)
-        proto: dict[IntentDomain, list[list[float]]] = {}
-        for intent, s, e in offsets:
-            proto[intent] = [list(v) for v in vecs[s:e]]
-        self._prototype_vectors = proto
-        return proto
+        with self._proto_lock:
+            if self._prototype_vectors is not None:
+                return self._prototype_vectors
+            flat_texts: list[str] = []
+            offsets: list[tuple[IntentDomain, int, int]] = []
+            for intent, examples in DEFAULT_INTENT_PROTOTYPES.items():
+                start = len(flat_texts)
+                flat_texts.extend(examples)
+                offsets.append((intent, start, len(flat_texts)))
+            vecs = self._embed_fn(flat_texts)
+            proto: dict[IntentDomain, list[list[float]]] = {}
+            for intent, s, e in offsets:
+                proto[intent] = [list(v) for v in vecs[s:e]]
+            self._prototype_vectors = proto
+            return proto
 
     @staticmethod
     def _detect_teacher_scope(text: str) -> tuple[str | None, bool]:
@@ -220,6 +225,7 @@ class SemanticUnderstandingEngine:
         query: str,
         *,
         conversation_history: list[dict[str, str]] | None = None,
+        query_dense: list[float] | None = None,
     ) -> SemanticInterpretation:
         cleaned = (query or "").strip()
         teacher_scope, both_teachers = self._detect_teacher_scope(cleaned)
@@ -242,12 +248,23 @@ class SemanticUnderstandingEngine:
         # 2. Embedding semantic matching (handles indirect expressions, paraphrases, code-switching)
         scores: dict[str, float] = {}
         if self._embed_fn is not None and cleaned:
-            protos = self._ensure_prototypes()
-            if protos:
-                q_vec = self._embed_fn([cleaned])[0]
-                for intent, vecs in protos.items():
-                    if vecs:
-                        scores[intent] = round(max(_cosine(q_vec, pv) for pv in vecs), 4)
+            try:
+                protos = self._ensure_prototypes()
+                if protos:
+                    first_proto_dim = next((len(vecs[0]) for vecs in protos.values() if vecs), 0)
+                    if query_dense and first_proto_dim > 0 and len(query_dense) == first_proto_dim:
+                        q_vec = list(query_dense)
+                    else:
+                        q_vec = self._embed_fn([cleaned])[0]
+                    for intent, vecs in protos.items():
+                        if vecs:
+                            scores[intent] = round(max(_cosine(q_vec, pv) for pv in vecs), 4)
+            except Exception as exc:
+                logger.warning(
+                    "SemanticUnderstandingEngine embedding match failed (%s); using lexical fallback",
+                    type(exc).__name__,
+                )
+                scores = {}
 
         if scores:
             ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
@@ -375,7 +392,45 @@ class SemanticUnderstandingEngine:
             return "source_lookup"
         if any(p in low for p in ("steps of", "how do i practice", "soul sync", "serene mind")):
             return "practice_howto"
+        if not both_teachers and any(
+            p in low
+            for p in ("python function", "sort a dictionary", "stock price", "weather forecast")
+        ):
+            return "out_of_scope"
         return "spiritual_teaching"
+
+
+_ENGINE_CACHE_LOCK = threading.Lock()
+_ENGINE_CACHE: dict[tuple[Any, Any], SemanticUnderstandingEngine] = {}
+
+
+def get_shared_semantic_engine(
+    embed_fn: Callable[[list[str]], list[list[float]]] | None = None,
+    llm_classifier_fn: Callable[[str, dict[str, float]], dict[str, Any] | None] | None = None,
+) -> SemanticUnderstandingEngine:
+    """Return a cached SemanticUnderstandingEngine keyed by callable identity."""
+    if embed_fn is None and llm_classifier_fn is None:
+        return SemanticUnderstandingEngine()
+    try:
+        key = (embed_fn, llm_classifier_fn)
+        hash(key)
+    except TypeError:
+        return SemanticUnderstandingEngine(
+            embed_fn=embed_fn,
+            llm_classifier_fn=llm_classifier_fn,
+        )
+    with _ENGINE_CACHE_LOCK:
+        cached = _ENGINE_CACHE.get(key)
+        if cached is not None:
+            return cached
+        if len(_ENGINE_CACHE) >= 8:
+            _ENGINE_CACHE.pop(next(iter(_ENGINE_CACHE)))
+        engine = SemanticUnderstandingEngine(
+            embed_fn=embed_fn,
+            llm_classifier_fn=llm_classifier_fn,
+        )
+        _ENGINE_CACHE[key] = engine
+        return engine
 
 
 def plan_retrieval(interp: SemanticInterpretation) -> RetrievalPlan:

@@ -189,6 +189,18 @@ def _load_okf_entries() -> list[dict[str, Any]]:
             "generated": e.generated,
             "verified": e.verified,
             "sources": e.sources,
+            **{
+                k: e.meta.get(k)
+                for k in (
+                    "tenant_id",
+                    "corpus_id",
+                    "source_id",
+                    "rights_status",
+                    "domain_rights_status",
+                    "lifecycle_state",
+                )
+                if e.meta.get(k) is not None
+            },
             **{k: getattr(e, k) for k in _OFFSET_FIELDS if getattr(e, k) is not None},
         }
         for e in store.list_entries()
@@ -359,6 +371,16 @@ def _compile_okf_unlocked() -> Path:
             "updated": e.get("updated", ""),
             "updated_source": e.get("updated_source", "build_default"),
         }
+        for key in (
+            "tenant_id",
+            "corpus_id",
+            "source_id",
+            "rights_status",
+            "domain_rights_status",
+            "lifecycle_state",
+        ):
+            if e.get(key) is not None:
+                item[key] = e[key]
         for key in _OFFSET_FIELDS:
             offset_val = _optional_offset(e.get(key))
             if offset_val is not None:

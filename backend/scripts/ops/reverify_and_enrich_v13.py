@@ -16,6 +16,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 _BACKEND = Path(__file__).resolve().parents[2]
 if str(_BACKEND) not in sys.path:
@@ -33,6 +34,7 @@ from scripts.ops.windowed_ecapa_v1_scorer import (
     score_span_windows,
     windowed_verdict,
 )
+from services.guru_registry import shared_attribution
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("reverify_v13")
@@ -96,6 +98,113 @@ def extract_entities(text: str) -> list[str]:
     return entities
 
 
+def score_and_build_span_patch(
+    pl: dict[str, Any],
+    slice_audio: np.ndarray,
+    *,
+    embedder: Any,
+    references: dict[str, np.ndarray],
+    cosine_floor: float,
+    margin_threshold: float,
+) -> tuple[dict[str, Any], bool, bool]:
+    """Score one span once against all references and build a SourceSpan-compliant patch.
+
+    Returns ``(patch, is_verified, is_pending)``.
+    """
+    text = pl.get("verbatim_text") or pl.get("text") or ""
+    start_ms = pl.get("start_ms", 0)
+    end_ms = pl.get("end_ms", 0)
+
+    # Call score_span_windows once per span: scores every window against all references.
+    scores, _ = score_span_windows(slice_audio, "krishnaji", references, embedder)
+    v_k, _, stats_k = windowed_verdict(
+        scores, "krishnaji", cosine_floor, margin_threshold, max_failing_windows=0
+    )
+    v_p, _, stats_p = windowed_verdict(
+        scores, "preethaji", cosine_floor, margin_threshold, max_failing_windows=0
+    )
+
+    def _guru_mean(gid: str) -> float:
+        vals = [
+            float(s["scores"][gid])
+            for s in scores
+            if isinstance(s.get("scores"), dict) and gid in s["scores"]
+        ]
+        return float(np.mean(vals)) if vals else -1.0
+
+    mean_k = _guru_mean("krishnaji")
+    mean_p = _guru_mean("preethaji")
+
+    if is_verified_windowed_verdict(v_k):
+        best_guru, best_verdict, best_stats = "krishnaji", v_k, stats_k
+    elif is_verified_windowed_verdict(v_p):
+        best_guru, best_verdict, best_stats = "preethaji", v_p, stats_p
+    elif mean_k >= mean_p:
+        best_guru, best_verdict, best_stats = "krishnaji", v_k, stats_k
+    else:
+        best_guru, best_verdict, best_stats = "preethaji", v_p, stats_p
+
+    span_cosine_min = best_stats.get("span_cosine_min")
+    span_margin_min = best_stats.get("span_margin_min")
+    best_score = (
+        float(span_cosine_min)
+        if span_cosine_min is not None
+        else float(mean_k if best_guru == "krishnaji" else mean_p)
+    )
+
+    # The calibrated window-level verdict is authoritative. A mean cosine
+    # must never override a failed window, host mismatch, or margin failure.
+    is_verified = is_verified_windowed_verdict(best_verdict)
+    is_pending = best_verdict == "indeterminate_no_windows"
+
+    new_topics = sorted(list(set(pl.get("topic_ids") or []) | set(extract_tags(text))))
+    new_entities = sorted(list(set(pl.get("entity_ids") or []) | set(extract_entities(text))))
+
+    patch: dict[str, Any] = {
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "topic_ids": new_topics,
+        "entity_ids": new_entities,
+        "voice_model_revision": "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286",
+        "voice_calibration_id": (
+            "a40b315babe98a75ee9328b4789b8df1895d124de60a5c7ef6c961224679ed2e"
+        ),
+        "voice_threshold_applied": {
+            "cosine_floor": cosine_floor,
+            "margin_threshold": margin_threshold,
+        },
+    }
+
+    if is_verified:
+        patch["speaker_verified"] = True
+        patch["guru_id"] = best_guru
+        patch["speaker_id"] = best_guru
+        patch["voice_verification_method"] = "ecapa_voxceleb_windowed_v1"
+        patch["voice_score"] = float(best_score)
+        patch["voice_margin"] = float(span_margin_min) if span_margin_min is not None else 0.0
+        patch["voice_window_check"] = "pass"
+        patch["speaker_verification_status"] = "verified"
+    else:
+        # Reverification is also allowed to revoke a stale positive. Never
+        # preserve an old speaker attribution after the calibrated gate fails.
+        patch["speaker_verified"] = False
+        patch["guru_id"] = shared_attribution()[0] or "shared"
+        patch["speaker_id"] = "shared_unverified"
+        patch["speaker_verification_status"] = (
+            "pending_voice_check" if is_pending else "ecapa_failed"
+        )
+        patch["voice_verification_method"] = None
+        patch["voice_score"] = None if is_pending else float(best_score)
+        patch["voice_margin"] = (
+            None
+            if is_pending
+            else (float(span_margin_min) if span_margin_min is not None else None)
+        )
+        patch["voice_window_check"] = None if is_pending else "fail"
+
+    return patch, is_verified, is_pending
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Write changes to Qdrant")
@@ -148,13 +257,19 @@ def main():
 
     def mark_pending_voice_check(pt, reason: str) -> None:
         nonlocal pending_count, updated_points
-        patch = pending_voice_check_patch(
+        raw_patch = pending_voice_check_patch(
             cosine_floor,
             margin_threshold,
             reason=reason,
         )
+        raw_patch.pop("voice_pending_reason", None)
+        patch = {
+            **raw_patch,
+            "voice_verification_method": None,
+            "voice_window_check": None,
+        }
         if args.apply:
-            client.set_payload(
+            client.set_payload(  # fp-write-ok
                 collection_name=COLLECTION,
                 payload=patch,
                 points=[pt.id],
@@ -213,93 +328,21 @@ def main():
             continue
 
         slice_audio = audio_data[start_sample:end_sample]
-
-        # Score against both gurus
-        scores_k, sil_k = score_span_windows(slice_audio, "krishnaji", references, embedder)
-        v_k, _, stats_k = windowed_verdict(
-            scores_k, "krishnaji", cosine_floor, margin_threshold, max_failing_windows=0
+        patch, is_verified, is_pending = score_and_build_span_patch(
+            pl,
+            slice_audio,
+            embedder=embedder,
+            references=references,
+            cosine_floor=cosine_floor,
+            margin_threshold=margin_threshold,
         )
-
-        scores_p, sil_p = score_span_windows(slice_audio, "preethaji", references, embedder)
-        v_p, _, stats_p = windowed_verdict(
-            scores_p, "preethaji", cosine_floor, margin_threshold, max_failing_windows=0
-        )
-
-        # Check who won
-        mean_k = stats_k.get("span_cosine_mean")
-        if mean_k is None:
-            mean_k = float(np.mean([s.get("cosine", -1.0) for s in scores_k])) if scores_k else -1.0
-        mean_p = stats_p.get("span_cosine_mean")
-        if mean_p is None:
-            mean_p = float(np.mean([s.get("cosine", -1.0) for s in scores_p])) if scores_p else -1.0
-
-        best_guru = "krishnaji" if mean_k >= mean_p else "preethaji"
-        best_verdict = v_k if best_guru == "krishnaji" else v_p
-        best_stats = stats_k if best_guru == "krishnaji" else stats_p
-        best_score = float(mean_k if best_guru == "krishnaji" else mean_p)
-
-        # The calibrated window-level verdict is authoritative. A mean cosine
-        # must never override a failed window, host mismatch, or margin failure.
-        is_verified = is_verified_windowed_verdict(best_verdict)
-        best_margin = float(best_stats.get("span_margin_min") or 0.0)
-
-        # Enrich tags & entities
-        new_topics = sorted(list(set(pl.get("topic_ids") or []) | set(extract_tags(text))))
-        new_entities = sorted(list(set(pl.get("entity_ids") or []) | set(extract_entities(text))))
-
-        patch = {
-            "start_ms": start_ms,
-            "end_ms": end_ms,
-            "topic_ids": new_topics,
-            "entity_ids": new_entities,
-        }
-
         if is_verified:
-            patch["speaker_verified"] = True
-            patch["guru_id"] = best_guru
-            patch["speaker_id"] = best_guru
-            patch["voice_verification_method"] = "ecapa_voxceleb_windowed_v1"
-            patch["voice_model_revision"] = "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"
-            patch["voice_calibration_id"] = (
-                "a40b315babe98a75ee9328b4789b8df1895d124de60a5c7ef6c961224679ed2e"
-            )
-            patch["voice_threshold_applied"] = {
-                "cosine_floor": cosine_floor,
-                "margin_threshold": margin_threshold,
-            }
-            patch["voice_score"] = float(best_score)
-            patch["voice_margin"] = best_margin
-            patch["voice_window_check"] = "pass"
-            patch["speaker_verification_status"] = "verified"
             verified_count += 1
-        else:
-            # Reverification is also allowed to revoke a stale positive. Never
-            # preserve an old speaker_verified=True after the calibrated gate fails.
-            patch["speaker_verified"] = False
-            patch["speaker_verification_status"] = (
-                "pending_voice_check"
-                if best_verdict == "indeterminate_no_windows"
-                else "ecapa_failed"
-            )
-            if best_verdict == "indeterminate_no_windows":
-                pending_count += 1
-            patch["voice_verification_method"] = "ecapa_voxceleb_windowed_v1"
-            patch["voice_model_revision"] = "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"
-            patch["voice_calibration_id"] = (
-                "a40b315babe98a75ee9328b4789b8df1895d124de60a5c7ef6c961224679ed2e"
-            )
-            patch["voice_threshold_applied"] = {
-                "cosine_floor": cosine_floor,
-                "margin_threshold": margin_threshold,
-            }
-            patch["voice_score"] = float(best_score)
-            patch["voice_margin"] = best_margin
-            patch["voice_window_check"] = (
-                "indeterminate" if best_verdict == "indeterminate_no_windows" else "fail"
-            )
+        elif is_pending:
+            pending_count += 1
 
         if args.apply:
-            client.set_payload(
+            client.set_payload(  # fp-write-ok
                 collection_name=COLLECTION,
                 payload=patch,
                 points=[pt.id],

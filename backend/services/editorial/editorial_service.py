@@ -42,14 +42,34 @@ EditorialStage = Literal[
     "idea",
     "research",
     "evidence_collection",
+    "coverage_analysis",
+    "editorial_frame",
     "brief",
+    "teaching_sequence",
     "outline",
     "script",
+    "fact_check",
     "review",
     "approved",
+    "production",
     "published",
+    "feedback",
     "archived",
 ]
+
+_PLANNING_STAGES: tuple[EditorialStage, ...] = (
+    "idea",
+    "research",
+    "evidence_collection",
+    "coverage_analysis",
+    "editorial_frame",
+    "brief",
+    "teaching_sequence",
+    "outline",
+    "script",
+    "fact_check",
+)
+_PLANNING_RANK: dict[str, int] = {stage: idx for idx, stage in enumerate(_PLANNING_STAGES)}
 
 ScriptBlockType = Literal[
     "exact_quote",
@@ -82,6 +102,13 @@ class ClipRecommendation(BaseModel):
     excerpt: str
     retrieval_lanes: list[str] = Field(default_factory=list)
     corroborating_sources: list[str] = Field(default_factory=list)
+    chapter: str | None = None
+    # Spec 9.2: every included source needs an explainable reason. Default "" keeps snapshots
+    # saved before this field existed valid under extra="forbid".
+    inclusion_reason: str = ""
+    speaker_verified: bool | None = None
+    retrieval_score: float | None = None
+    rerank_score: float | None = None
 
 
 class LaneResults(list):  # type: ignore[type-arg]
@@ -112,6 +139,7 @@ class EditorialDossier(BaseModel):
     evidence_items: list[EvidenceCandidate]
     clip_recommendations: list[ClipRecommendation]
     concept_connections: list[dict[str, Any]] = Field(default_factory=list)
+    repeated_concepts: list[dict[str, Any]] = Field(default_factory=list)
     potential_conflicts: list[dict[str, str]] = Field(default_factory=list)
     existing_coverage_count: int = 0
     teacher_coverage: dict[str, int] = Field(default_factory=dict)
@@ -134,7 +162,8 @@ class ContentOpportunity(BaseModel):
         "single_source_depth",
     ]
     seeker_query_count: int = 0
-    abstain_rate: float = 0.0
+    # None = telemetry has no per-topic abstain signal; never a fabricated 0.0.
+    abstain_rate: float | None = None
     indexed_evidence_count: int = 0
     ingestion_completeness_note: str
     rationale: str
@@ -240,6 +269,17 @@ class ProgramEvidenceError(ValueError):
     """A program referenced evidence that is not currently available to this tenant."""
 
 
+class TeachingSequenceStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    evidence_id: str
+    role: str
+    why: str
+    excerpt: str = ""
+    source_url: str = ""
+    teacher_id: str | None = None
+
+
 class EditorialProject(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -253,7 +293,11 @@ class EditorialProject(BaseModel):
     dossier: EditorialDossier | None = None
     brief: EditorialBrief | None = None
     outline: EditorialOutline | None = None
+    teaching_sequence: list[TeachingSequenceStep] = Field(default_factory=list)
     script: EditorialScript | None = None
+    # Every attached revision, oldest first (spec 9.4 "persist every revision"). Stored in the
+    # snapshot; default [] keeps older snapshots valid.
+    script_revisions: list[EditorialScript] = Field(default_factory=list)
     # Default None keeps every snapshot written before programs existed valid under extra="forbid".
     program: ProgramPlan | None = None
     author_id: str | None = None
@@ -313,12 +357,14 @@ class EditorialIntelligenceService:
         teacher_counts: dict[str, int] = {}
         type_counts: dict[str, int] = {}
         concepts: list[str] = []
+        concept_counts: dict[str, int] = {}
 
         for ev in evidence:
             tid = ev.teacher_id or "unattributed"
             teacher_counts[tid] = teacher_counts.get(tid, 0) + 1
             type_counts[ev.source_type] = type_counts.get(ev.source_type, 0) + 1
             for c in ev.concepts:
+                concept_counts[c] = concept_counts.get(c, 0) + 1
                 if c not in concepts:
                     concepts.append(c)
             clips.append(
@@ -334,6 +380,15 @@ class EditorialIntelligenceService:
                     excerpt=ev.text[:400],
                     retrieval_lanes=ev.retrieval_lanes,
                     corroborating_sources=ev.corroborating_sources,
+                    chapter=ev.chapter,
+                    inclusion_reason=(
+                        f"Matched '{topic}' via {', '.join(ev.retrieval_lanes) or 'retrieval'} "
+                        f"in {ev.source_type} source; teacher: {tid}; "
+                        f"{len(ev.corroborating_sources)} corroborating source(s)."
+                    ),
+                    speaker_verified=ev.speaker_verified,
+                    retrieval_score=ev.retrieval_score,
+                    rerank_score=ev.rerank_score,
                 )
             )
 
@@ -356,6 +411,12 @@ class EditorialIntelligenceService:
                 f"Explore {len(graph_edges)} connected ontology relationships across related concepts."
             )
 
+        repeated = [
+            {"concept": name, "count": count}
+            for name, count in sorted(concept_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            if count >= 2
+        ]
+
         return EditorialDossier(
             dossier_id=str(uuid.uuid4()),
             topic=topic,
@@ -363,6 +424,7 @@ class EditorialIntelligenceService:
             evidence_items=evidence,
             clip_recommendations=clips,
             concept_connections=graph_edges,
+            repeated_concepts=repeated,
             potential_conflicts=list(getattr(evidence, "potential_conflicts", [])),
             existing_coverage_count=len({ev.source_id for ev in evidence}),
             teacher_coverage=teacher_counts,
@@ -372,8 +434,206 @@ class EditorialIntelligenceService:
             lane_errors=lane_errors,
         )
 
+    def discover_opportunities_report(self, *, limit: int = 10) -> dict[str, Any]:
+        """Discover content opportunities and surface why demand data may be empty."""
+        if self._seeker_demand_fn is None:
+            return {"opportunities": [], "demand_status": "not_configured"}
+        demand_rows = self._seeker_demand_fn()
+        unavailable_fn = getattr(self._seeker_demand_fn, "is_unavailable", None)
+        if not demand_rows and callable(unavailable_fn) and unavailable_fn():
+            return {"opportunities": [], "demand_status": "unavailable"}
+        return {
+            "opportunities": self._build_opportunities(demand_rows, limit=limit),
+            "demand_status": "ok",
+        }
+
     def discover_opportunities(self, *, limit: int = 10) -> list[ContentOpportunity]:
         demand_rows = self._seeker_demand_fn() if self._seeker_demand_fn else []
+        return self._build_opportunities(demand_rows, limit=limit)
+
+    def _governed_candidates(
+        self, topic: str, teacher_scope: str | None, limit: int
+    ) -> tuple[list[EvidenceCandidate], list[dict[str, str]]]:
+        """Search, then re-resolve every hit through the governance resolver.
+
+        Why: the resolver is the licensed-rights gate. Whatever it will not return is excluded and
+        reported; the text served is the resolver's stored text, never the search snippet.
+        An unavailable resolver raises (route -> 503) instead of serving ungoverned evidence.
+        """
+        if self._evidence_resolver is None:
+            raise EvidenceGovernanceUnavailable("Evidence verification unavailable")
+        hits = list(self._search_fn(topic, teacher_scope, limit))
+        resolved = self._evidence_resolver([h.evidence_id for h in hits])
+        kept: list[EvidenceCandidate] = []
+        excluded: list[dict[str, str]] = []
+        for hit in hits:
+            stored = resolved.get(hit.evidence_id)
+            if stored is None or stored.rights_status != "licensed":
+                excluded.append(
+                    {"evidence_id": hit.evidence_id, "reason": "not_resolvable_or_not_licensed"}
+                )
+                continue
+            # Keep search-lane scores/lanes (the resolver row has none); text/rights come from store.
+            kept.append(
+                stored.model_copy(
+                    update={
+                        "retrieval_score": hit.retrieval_score,
+                        "rerank_score": hit.rerank_score,
+                        "retrieval_lanes": hit.retrieval_lanes,
+                        "concepts": stored.concepts or hit.concepts,
+                    }
+                )
+            )
+        return kept, excluded
+
+    def discover_clips(
+        self, *, question: str, teacher_scope: str | None = None, limit: int = 10
+    ) -> dict[str, Any]:
+        """V1: question -> governed candidate clips (read-only; feeds sequence-plan by id)."""
+        from services.first_person_pipeline import CITATION_PLAYBACK_PAD_S
+
+        pad_ms = int(round(CITATION_PLAYBACK_PAD_S * 1000))
+        kept, excluded = self._governed_candidates(question, teacher_scope, limit)
+        clips: list[dict[str, Any]] = []
+        for ev in kept:
+            start_ms = round(ev.start_time * 1000) if ev.start_time is not None else None
+            end_ms = round(ev.end_time * 1000) if ev.end_time is not None else None
+            clips.append(
+                {
+                    "evidence_id": ev.evidence_id,
+                    "source_id": ev.source_id,
+                    "source_type": ev.source_type,
+                    "source_title": ev.source_title,
+                    "source_url": ev.source_url,
+                    "verbatim_text": ev.text,
+                    "teacher_id": ev.teacher_id,
+                    "speaker_label": ev.speaker_label,
+                    "speaker_verified": ev.speaker_verified,
+                    "speaker_evidence_ref": ev.provenance.get("speaker_evidence_ref"),
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                    # +/-0.25 s only; the end is not capped because duration is not stored here.
+                    "playback_start_ms": max(0, start_ms - pad_ms)
+                    if start_ms is not None
+                    else None,
+                    "playback_end_ms": end_ms + pad_ms if end_ms is not None else None,
+                    "rights_status": ev.rights_status,
+                    "retrieval_score": ev.retrieval_score,
+                    "rerank_score": ev.rerank_score,
+                    "retrieval_lanes": ev.retrieval_lanes,
+                    "concepts": ev.concepts,
+                    "page_number": ev.page_number,
+                    # sequence-plan drops unverified speakers; flag so the editor sees why.
+                    "eligible_for_sequence": ev.speaker_verified is True
+                    and ev.rights_status == "licensed",
+                }
+            )
+        return {
+            "question": question,
+            "clips": clips,
+            "excluded": excluded,
+            "evidence_ids": [c["evidence_id"] for c in clips if c["eligible_for_sequence"]],
+            "null_reasons": {
+                "speaker_evidence_ref": "Not carried on search/resolver candidates unless stored in provenance.",
+                "relevance_explanation": "Only numeric retrieval/rerank scores exist; no authored explanation (no LLM prose).",
+                "playback_end_cap": "Source duration is not stored on the clip, so the end pad is not capped.",
+            },
+        }
+
+    def compare_book_and_video(self, topic: str, *, limit: int = 40) -> dict[str, Any]:
+        """ED-12a: side-by-side verbatim evidence per concept tag. No generated comparison text."""
+        kept, excluded = self._governed_candidates(topic, None, limit)
+
+        def _item(ev: EvidenceCandidate) -> dict[str, Any]:
+            return {
+                "evidence_id": ev.evidence_id,
+                "verbatim_text": ev.text,
+                "teacher_id": ev.teacher_id,
+                "source_title": ev.source_title,
+                "source_url": ev.source_url,
+                "source_type": ev.source_type,
+                "page_number": ev.page_number,
+                "start_time": ev.start_time,
+            }
+
+        by_concept: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        untagged: list[str] = []
+        for ev in kept:
+            if not ev.concepts:
+                untagged.append(ev.evidence_id)
+            side = "book" if ev.source_type == "book" else "video"
+            for c in ev.concepts:
+                by_concept.setdefault(c, {"book": [], "video": []})[side].append(_item(ev))
+        rows = [{"concept": c, **v} for c, v in sorted(by_concept.items())]
+        return {
+            "topic": topic,
+            "concepts": rows,
+            "agreement": [r["concept"] for r in rows if r["book"] and r["video"]],
+            "only_in_book": [r["concept"] for r in rows if r["book"] and not r["video"]],
+            "only_in_video": [r["concept"] for r in rows if r["video"] and not r["book"]],
+            # Co-tagging is not semantic agreement; the editor reads the verbatim pairs.
+            "agreement_basis": "shared_concept_tag_only",
+            "untagged_evidence_ids": untagged,
+            "excluded": excluded,
+        }
+
+    _DATE_FIELDS = ("published_at", "upload_date", "recorded_at")
+
+    @staticmethod
+    def _parse_date(raw: Any) -> datetime | None:
+        s = str(raw or "").strip()
+        for fmt in ("%Y%m%d", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(s[:10] if "-" in s else s, fmt).replace(tzinfo=UTC)
+            except ValueError:
+                continue
+        try:
+            d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return d if d.tzinfo else d.replace(tzinfo=UTC)
+
+    def teaching_evolution(self, topic: str, *, limit: int = 40) -> dict[str, Any]:
+        """ED-12b: evidence ordered by a real stored date; undated items are listed, never guessed."""
+        kept, excluded = self._governed_candidates(topic, None, limit)
+        dated: list[tuple[datetime, dict[str, Any]]] = []
+        undated: list[dict[str, Any]] = []
+        for ev in kept:
+            row = {
+                "evidence_id": ev.evidence_id,
+                "verbatim_text": ev.text,
+                "teacher_id": ev.teacher_id,
+                "source_title": ev.source_title,
+                "source_type": ev.source_type,
+            }
+            for field in self._DATE_FIELDS:
+                parsed = self._parse_date(ev.provenance.get(field))
+                if parsed is not None:
+                    dated.append(
+                        (parsed, {**row, "date": parsed.date().isoformat(), "date_field": field})
+                    )
+                    break
+            else:
+                undated.append(row)
+        dated.sort(key=lambda p: (p[0], p[1]["evidence_id"]))
+        return {
+            "topic": topic,
+            "dated": [r for _, r in dated],
+            "undated": undated,
+            "field_unavailable": None
+            if dated
+            else {
+                "fields": list(self._DATE_FIELDS),
+                "reason": "No returned evidence carries a publication/recording date in its stored "
+                "provenance. source_release_version is a corpus release, not a teaching date, "
+                "so it is not used.",
+            },
+            "excluded": excluded,
+        }
+
+    def _build_opportunities(
+        self, demand_rows: list[dict[str, Any]], *, limit: int = 10
+    ) -> list[ContentOpportunity]:
         ingest_meta = self._ingestion_status_fn() if self._ingestion_status_fn else {}
         registration = ingest_meta.get("book_registration", "unknown")
         projection = ingest_meta.get("book_projection", "unknown")
@@ -401,7 +661,8 @@ class EditorialIntelligenceService:
                 continue
             evidence = self._search_fn(topic, None, 8)
             q_cnt = int(row.get("query_count", 0))
-            abstain_rate = float(row.get("abstain_rate", 0.0))
+            raw_abstain = row.get("abstain_rate")
+            abstain_rate = float(raw_abstain) if raw_abstain is not None else None
             ev_cnt = len(evidence)
 
             source_count = len({item.source_id for item in evidence if item.source_id})
@@ -412,9 +673,12 @@ class EditorialIntelligenceService:
             elif ev_cnt == 0 and registration == "none":
                 opp_type = "missing_source_ingestion"
                 rationale = f"{q_cnt} seeker queries with 0 indexed first-person hits; verify uningested books/talks before concluding a teaching gap."
-            elif abstain_rate >= 0.4 or ev_cnt <= 2:
+            elif (abstain_rate or 0.0) >= 0.4 or ev_cnt <= 2:
                 opp_type = "high_demand_low_coverage"
-                rationale = f"{q_cnt} seeker queries (abstain rate {abstain_rate:.0%}) backed by only {ev_cnt} indexed evidence passages."
+                abstain_note = (
+                    f" (abstain rate {abstain_rate:.0%})" if abstain_rate is not None else ""
+                )
+                rationale = f"{q_cnt} seeker queries{abstain_note} backed by only {ev_cnt} indexed evidence passages."
             elif source_count >= 2:
                 opp_type = "cross_source_synthesis"
                 rationale = f"{q_cnt} seeker queries with {ev_cnt} verified passages across {source_count} sources."
@@ -440,7 +704,6 @@ class EditorialIntelligenceService:
     def _check_blocks(
         self,
         blocks: list[ScriptBlock],
-        client_pool: list[EvidenceCandidate],
         *,
         expected_source_versions: dict[str, str] | None = None,
         resolved_records: dict[str, EvidenceCandidate] | None = None,
@@ -454,12 +717,7 @@ class EditorialIntelligenceService:
             for key in wanted
             if key in records and records[key].evidence_id == key
         }
-        conflicts = {
-            item.evidence_id
-            for item in client_pool
-            if item.evidence_id in by_id and item.text != by_id[item.evidence_id].text
-        }
-        pool = [record for key, record in by_id.items() if key not in conflicts]
+        pool = list(by_id.values())
         claims = [
             ClaimEvidenceMapping(
                 claim_id=b.block_id,
@@ -477,18 +735,14 @@ class EditorialIntelligenceService:
         )
         for mapping in report.mappings:
             missing = set(mapping.evidence_ids) - by_id.keys()
-            mismatched = set(mapping.evidence_ids) & conflicts
-            if missing or mismatched:
+            if missing:
                 if mapping.verification_status != "unverifiable":
                     report.unsupported_count += 1
                 mapping.verification_status = "unverifiable"
                 mapping.supporting_source_ids = []
-                if missing:
-                    mapping.notes = "Referenced evidence is unavailable or inactive."
-                else:
-                    mapping.notes = "Client-supplied evidence does not match the server record."
+                mapping.notes = "Referenced evidence is unavailable or inactive."
                 report.passed = False
-                report.summary = "One or more claims reference unavailable or conflicting evidence."
+                report.summary = "One or more claims reference unavailable or inactive evidence."
         if not blocks or len({block.block_id for block in blocks}) != len(blocks):
             report.passed = False
             report.summary = "A script requires at least one block and unique block IDs."
@@ -510,13 +764,10 @@ class EditorialIntelligenceService:
     def fact_check_blocks(
         self,
         blocks: list[ScriptBlock],
-        evidence_pool: list[EvidenceCandidate] | None = None,
         *,
         expected_source_versions: dict[str, str] | None = None,
     ) -> ClaimVerificationReport:
-        report, _, _ = self._check_blocks(
-            blocks, evidence_pool or [], expected_source_versions=expected_source_versions
-        )
+        report, _, _ = self._check_blocks(blocks, expected_source_versions=expected_source_versions)
         return report
 
     def build_verified_script(
@@ -525,9 +776,8 @@ class EditorialIntelligenceService:
         title: str,
         topic: str,
         blocks: list[ScriptBlock],
-        evidence_pool: list[EvidenceCandidate] | None = None,
     ) -> EditorialScript:
-        report, digest, revision = self._check_blocks(blocks, evidence_pool or [])
+        report, digest, revision = self._check_blocks(blocks)
         return EditorialScript(
             script_id=str(uuid.uuid4()),
             title=title,
@@ -630,7 +880,7 @@ class EditorialIntelligenceService:
             return "ineligible"
         if not script.evidence_digest or records is None:
             return "unavailable"
-        report, digest, _ = self._check_blocks(script.blocks, [], resolved_records=records)
+        report, digest, _ = self._check_blocks(script.blocks, resolved_records=records)
         return "eligible" if report.passed and digest == script.evidence_digest else "ineligible"
 
     @staticmethod
@@ -660,6 +910,8 @@ class EditorialIntelligenceService:
         **detail: Any,
     ) -> EditorialProject:
         """Apply a state transition, append an audit entry, persist. Store errors propagate."""
+        if proj.status == "archived":
+            raise EditorialApprovalError("Archived projects cannot be modified.")
         if event.endswith("_attached"):
             updates = {
                 **updates,
@@ -777,6 +1029,113 @@ class EditorialIntelligenceService:
             outline_id=outline.outline_id,
         )
 
+    def attach_teaching_sequence(
+        self, project_id: str, *, actor_id: str | None = None
+    ) -> EditorialProject:
+        """Order dossier evidence into a Challenge->Insight->Practice->Reflection sequence."""
+        from services.video_composition import plan_sequence
+
+        proj = self._require_project(project_id)
+        if proj.status == "archived":
+            raise EditorialApprovalError("Archived projects cannot be modified.")
+        dossier = proj.dossier or self.generate_dossier(topic=proj.topic, objective=proj.objective)
+        candidates = [
+            {
+                "evidence_id": ev.evidence_id,
+                "verbatim_text": ev.text,
+                "source_url": ev.source_url,
+                "teacher_id": ev.teacher_id,
+            }
+            for ev in dossier.evidence_items
+        ]
+        planned = plan_sequence(candidates, query=proj.topic)
+        steps = [
+            TeachingSequenceStep(
+                evidence_id=item["evidence_id"],
+                role=item["role"],
+                why=item["why"],
+                excerpt=item.get("verbatim_text", ""),
+                source_url=item.get("source_url", ""),
+                teacher_id=item.get("teacher_id"),
+            )
+            for item in planned
+        ]
+        return self._commit(
+            proj,
+            "teaching_sequence_attached",
+            actor_id,
+            {"teaching_sequence": steps, "status": "teaching_sequence"},
+            step_count=len(steps),
+        )
+
+    def advance_stage(
+        self,
+        project_id: str,
+        target_stage: EditorialStage,
+        *,
+        actor_id: str | None = None,
+        notes: str = "",
+    ) -> EditorialProject:
+        """Enforce legal lifecycle stage transitions across all 16 spec 9.1 stages."""
+        proj = self._require_project(project_id)
+        if proj.status == "archived":
+            raise EditorialApprovalError("Archived projects cannot transition further.")
+        if target_stage == proj.status:
+            return proj
+        if target_stage == "archived":
+            return self._commit(
+                proj,
+                "stage_changed",
+                actor_id,
+                {"status": "archived"},
+                notes=notes,
+            )
+        if target_stage in ("review", "approved", "published"):
+            raise EditorialApprovalError(
+                f"Stage '{target_stage}' requires its dedicated governance action."
+            )
+        if target_stage == "production":
+            if (
+                proj.status != "approved"
+                or not proj.approved_by
+                or proj.script is None
+                or proj.approved_script_id != proj.script.script_id
+            ):
+                raise EditorialApprovalError("Production requires an approved script.")
+            report, digest, _ = self._check_blocks(proj.script.blocks)
+            if not report.passed or digest != proj.script.evidence_digest:
+                raise EditorialApprovalError("Production blocked: evidence changed after approval.")
+            return self._commit(
+                proj,
+                "stage_changed",
+                actor_id,
+                {"status": "production"},
+                notes=notes,
+            )
+        if target_stage == "feedback":
+            if proj.status != "published":
+                raise EditorialApprovalError("Feedback requires a published project.")
+            return self._commit(
+                proj,
+                "stage_changed",
+                actor_id,
+                {"status": "feedback"},
+                notes=notes,
+            )
+        cur_rank = _PLANNING_RANK.get(proj.status)
+        tgt_rank = _PLANNING_RANK.get(target_stage)
+        if cur_rank is None or tgt_rank is None or tgt_rank <= cur_rank:
+            raise EditorialApprovalError(
+                f"Illegal stage transition from '{proj.status}' to '{target_stage}'."
+            )
+        return self._commit(
+            proj,
+            "stage_changed",
+            actor_id,
+            {"status": target_stage},
+            notes=notes,
+        )
+
     def set_program(
         self, project_id: str, sessions: list[ProgramSession], *, actor_id: str | None = None
     ) -> EditorialProject:
@@ -834,7 +1193,6 @@ class EditorialIntelligenceService:
         title: str,
         topic: str,
         blocks: list[ScriptBlock],
-        evidence_pool: list[EvidenceCandidate],
         actor_id: str,
         expected_script_id: str | None = None,
     ) -> EditorialProject:
@@ -843,16 +1201,14 @@ class EditorialIntelligenceService:
             proj.script is None or proj.script.script_id != expected_script_id
         ):
             raise EditorialStoreConflict("The script has changed. Load the project again.")
-        script = self.build_verified_script(
-            title=title, topic=topic, blocks=blocks, evidence_pool=evidence_pool
-        )
+        script = self.build_verified_script(title=title, topic=topic, blocks=blocks)
         return self._commit_script(proj, script, actor_id)
 
     def attach_script(
         self, project_id: str, script: EditorialScript, *, actor_id: str | None = None
     ) -> EditorialProject:
         proj = self._require_project(project_id)
-        report, digest, revision = self._check_blocks(script.blocks, [])
+        report, digest, revision = self._check_blocks(script.blocks)
         if not script.verification.passed:
             report = script.verification
         script = script.model_copy(
@@ -871,7 +1227,11 @@ class EditorialIntelligenceService:
             proj,
             "script_attached",
             actor_id,
-            {"script": script, "status": "review"},
+            {
+                "script": script,
+                "script_revisions": [*proj.script_revisions, script],
+                "status": "review",
+            },
             passed=script.verification.passed,
         )
 
@@ -918,7 +1278,7 @@ class EditorialIntelligenceService:
                 "Approver must differ from the project's author and from anyone who attached "
                 "content to it; ask another reviewer to approve."
             )
-        report, digest, _ = self._check_blocks(proj.script.blocks, [])
+        report, digest, _ = self._check_blocks(proj.script.blocks)
         if not report.passed or digest != proj.script.evidence_digest:
             raise EditorialApprovalError(
                 "Evidence changed since attachment. Reattach the script for review."
@@ -940,12 +1300,50 @@ class EditorialIntelligenceService:
             reviewer_id=reviewer,
         )
 
+    def export_approved_script(self, project_id: str) -> dict[str, Any]:
+        """Production hand-off: only an approved script, re-verified against live evidence."""
+        proj = self._require_project(project_id)
+        if (
+            proj.status not in ("approved", "published")
+            or not proj.approved_by
+            or proj.script is None
+            or proj.approved_script_id != proj.script.script_id
+        ):
+            raise EditorialApprovalError("Export blocked: an approved script is required.")
+        wanted = sorted({e for b in proj.script.blocks for e in b.evidence_ids})
+        records = self._evidence_resolver(wanted) if wanted and self._evidence_resolver else {}
+        report, digest, _ = self._check_blocks(proj.script.blocks, resolved_records=records)
+        if not report.passed or digest != proj.script.evidence_digest:
+            raise EditorialApprovalError("Export blocked: evidence changed after approval.")
+        fields = {
+            "evidence_id",
+            "source_id",
+            "source_title",
+            "source_url",
+            "source_type",
+            "teacher_id",
+            "start_time",
+            "end_time",
+            "page_number",
+            "chapter",
+        }
+        return {
+            "format": "editorial-script-v1",
+            "project_id": proj.project_id,
+            "script_id": proj.script.script_id,
+            "title": proj.script.title,
+            "approved_by": proj.approved_by,
+            "approved_at": proj.approved_at.isoformat() if proj.approved_at else None,
+            "blocks": [b.model_dump(mode="json") for b in proj.script.blocks],
+            "citations": [records[k].model_dump(mode="json", include=fields) for k in wanted],
+        }
+
     def publish_project(self, project_id: str, *, publisher_id: str) -> EditorialProject:
         """Refuse publication unless a human has approved a passing claim-verified script."""
         proj = self._require_project(project_id)
         if (
             not _norm(publisher_id)
-            or proj.status != "approved"
+            or proj.status not in ("approved", "production")
             or not proj.approved_by
             or proj.script is None
             or proj.approved_script_id != proj.script.script_id
@@ -953,7 +1351,7 @@ class EditorialIntelligenceService:
             raise EditorialApprovalError(
                 "Publication blocked: human editorial approval is mandatory before publishing."
             )
-        report, digest, _ = self._check_blocks(proj.script.blocks, [])
+        report, digest, _ = self._check_blocks(proj.script.blocks)
         if not report.passed or digest != proj.script.evidence_digest:
             raise EditorialApprovalError("Publication blocked: evidence changed after approval.")
         return self._commit(

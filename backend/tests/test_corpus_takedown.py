@@ -3,6 +3,7 @@
 Tests atomic cross-store revocation across Qdrant, Redis, Supabase, and audit logs.
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -359,3 +360,86 @@ def test_unreachable_receipt_store_is_not_success(monkeypatch):
     report = _take(_db_receipt_engine(None))
     assert report["success"] is False
     assert report["audit_error"] == "GovernanceLedgerUnavailable"
+
+
+def test_takedown_propagates_to_memgraph_and_okf(tmp_path):
+    quarantined = {"quality_status": "quarantined", "rights_status": "revoked"}
+    mock_qdrant = _qdrant({"p1": quarantined})
+    fake_redis = FakeRedis({})
+
+    class _MemgraphSession:
+        def __init__(self):
+            self.calls = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def run(self, cypher, **params):
+            self.calls.append((cypher, params))
+            res = MagicMock()
+            if "RETURN count(n) AS cnt" in cypher:
+                res.single.return_value = {"cnt": 2}
+            elif "RETURN count(r) AS cnt" in cypher:
+                res.single.return_value = {"cnt": 1}
+            elif "remaining" in cypher:
+                res.single.return_value = {"remaining": 0}
+            else:
+                res.single.return_value = {"cnt": 0}
+            return res
+
+    mg_session = _MemgraphSession()
+    mg_driver = SimpleNamespace(session=lambda: mg_session)
+
+    okf_dir = tmp_path / "okf"
+    (okf_dir / "shared").mkdir(parents=True)
+    okf_file = okf_dir / "shared" / "note.md"
+    okf_file.write_text(
+        "---\n"
+        "type: teaching\n"
+        "title: Taken Down Teaching\n"
+        "tenant_id: oneness\n"
+        "corpus_id: askmukthiguru\n"
+        "source: https://www.youtube.com/watch?v=vid_take_999\n"
+        "rights_status: licensed\n"
+        "---\n\n"
+        "Content to quarantine.\n",
+        encoding="utf-8",
+    )
+    compiled_file = okf_dir / "compiled.json"
+    compiled_file.write_text(
+        '{"version":2,"entries":[{"title":"Taken Down Teaching"}]}', encoding="utf-8"
+    )
+
+    engine = CorpusTakedownEngine(
+        qdrant_client=mock_qdrant,
+        redis_client=fake_redis,
+        supabase_client=FakeSupabase([]),
+        audit_log_path=tmp_path / "takedown.jsonl",
+        memgraph_driver=mg_driver,
+        okf_dir=okf_dir,
+    )
+    report = engine.takedown(
+        "vid_take_999",
+        "rights revoked",
+        collections=_Q,
+        tenant_id="oneness",
+        corpus_id="askmukthiguru",
+    )
+    assert report["success"] is True
+    assert report["memgraph"]["quarantined_nodes"] == 2
+    assert report["memgraph"]["quarantined_edges"] == 1
+    assert report["okf"]["quarantined_entries"] == 1
+    assert not okf_file.exists()
+    revoked_copy = okf_dir / "staging" / "_revoked" / "note.md"
+    assert revoked_copy.exists()
+    assert "rights_status: revoked" in revoked_copy.read_text(encoding="utf-8")
+    # compiled.json is a tracked runtime artifact (AGENTS.md X3): it must survive,
+    # lose the revoked entry, and gain an adjacent `.revoked` marker.
+    assert compiled_file.exists()
+    assert json.loads(compiled_file.read_text(encoding="utf-8"))["entries"] == []
+    marker = okf_dir / "compiled.json.revoked"
+    assert marker.exists()
+    assert "note.md" in json.loads(marker.read_text(encoding="utf-8"))["files"]

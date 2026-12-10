@@ -174,7 +174,12 @@ async def test_failed_member_is_never_checkpointed(pipeline, monkeypatch):
 
     await pipeline._ingest_playlist("https://youtube.com/playlist?list=PL1")
 
-    assert not pipeline._ckpt_file.exists() or "aaaaaaaaaaa" not in pipeline._ckpt_file.read_text()
+    # A1 (2026-12-10): a durable failed-source ledger row now lives in the same file, so
+    # "the id is absent from the file" is no longer the invariant. The invariant is that
+    # the source does not read as processed (ledger rows carry status="failed").
+    fresh = IngestionCheckpoint(filepath=str(pipeline._ckpt_file))
+    assert not pipeline._checkpoint_is_processed(fresh, vids[0]["url"])
+    assert not fresh.is_processed(f"failed_source:{pipeline._corpus_id}:aaaaaaaaaaa")
 
 
 # ------------------------------------------------------ 26.4.5 book adapter status
@@ -404,7 +409,9 @@ def test_federated_engine_matches_real_qdrant_upsert_signature(tmp_path):
     texts, vectors, metadatas = qdrant.upsert_chunks.call_args.args
     assert result["status"] == "success"
     assert len(texts) == len(vectors) == len(metadatas) == 1
-    assert metadatas[0]["domain_rights_status"] == "licensed"
+    # X40: a local markdown path has no curated-register identity, so it is stamped
+    # ``unverified`` (retrieval excludes it), not a hard-coded ``licensed``.
+    assert metadatas[0]["domain_rights_status"] == "unverified"
 
 
 def test_federated_without_embedder_raises(tmp_path):

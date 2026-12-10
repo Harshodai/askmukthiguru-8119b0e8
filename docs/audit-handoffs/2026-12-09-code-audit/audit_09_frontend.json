@@ -1,0 +1,270 @@
+{
+  "workstream": "Frontend, chat UX, trust surfaces, multilingual, voice and mobile",
+  "spec_sections": [
+    "11",
+    "12B",
+    "17.1-17.3",
+    "26.7"
+  ],
+  "items": [
+    {
+      "id": "FE-01",
+      "spec_ref": "11.1 Real streaming responses; partial/interrupted streams; cancellation",
+      "status": "DONE",
+      "evidence": [
+        "src/lib/chat/streaming.ts:134,196,257,266 (SSE fetch+content-type guard+getReader)",
+        "src/components/chat/ChatInterface.tsx:438,1501 (AbortController Stop)",
+        "CLAUDE gotcha: sessionStorage checkpoint ChatInterface.tsx:177,763"
+      ],
+      "root_cause": "",
+      "blocker_owner": null
+    },
+    {
+      "id": "FE-02",
+      "spec_ref": "11.1 Regeneration, history, incognito",
+      "status": "DONE",
+      "evidence": [
+        "ChatMessage.tsx:77,876 onRegenerate",
+        "ChatInterface.tsx:2546 edit+regenerate, :2636-2646 temporary chat copy says not saved to history/memory/wisdom map"
+      ],
+      "root_cause": "",
+      "blocker_owner": null
+    },
+    {
+      "id": "FE-03",
+      "spec_ref": "11.1/11.2 No fake progress; do not claim steps that did not occur",
+      "status": "DONE",
+      "evidence": [
+        "ThinkingPills.tsx:35-80 maps real backend node/status events (OK)",
+        "StreamingStatusPill.tsx:48-50 advances 4 canned stages on a 2.8s timer irrespective of backend; defaults modelUsed='GraphRAG Dual-Level', retrievedCount=3 (fabricated); component only imported by a test (dead but latent)",
+        "StreamingStatusPill.tsx: timer stages and fabricated defaults removed; src/components/chat/StreamingStatusPill.test.tsx RED 2 failed -> GREEN 3 passed"
+      ],
+      "root_cause": "Timer-driven fake stages and fabricated inspector defaults in StreamingStatusPill (fixed)",
+      "blocker_owner": "code",
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "FE-04",
+      "spec_ref": "11.2 Show source title/type/teacher/timestamp/URL/verification/excerpt",
+      "status": "DONE",
+      "evidence": [
+        "src/lib/chat/types.ts:215-270 normalizer maps speaker, speakerVerified, isVerbatim, rightsCleared, timestampSeconds, playbackUrl, transcriptStatus, quote",
+        "CitationCard.tsx:273 #t= deep link"
+      ],
+      "root_cause": "",
+      "blocker_owner": null
+    },
+    {
+      "id": "FE-05",
+      "spec_ref": "11.1 Book chapter and page references",
+      "status": "DONE",
+      "evidence": [
+        "backend/app/schemas/__init__.py:310-312 Citation has chapter + page_number",
+        "src/lib/chat/types.ts normalizeCitations drops chapter/page_number; Citation type has no such fields",
+        "ChatMessage.tsx:353,583 SourcePlatformBadge never given chapter/pageNumber (component supports them, SourcePlatformBadge.tsx:11-12,90)",
+        "types.ts normalizer+Citation chapter/pageNumber, ChatMessage.tsx passes to SourcePlatformBadge; src/lib/chat/citationBookRef.test.ts RED -> GREEN"
+      ],
+      "root_cause": "Frontend contract drops backend book fields so book references can never render (fixed)",
+      "blocker_owner": "code",
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "FE-06",
+      "spec_ref": "11.2 Distinguish exact quotes vs paraphrase; do not present generated text as teacher words",
+      "status": "DONE",
+      "evidence": [
+        "types.ts isVerbatim/rightsCleared; ChatMessage.tsx:915-927 uncited teacher quote replaced by chat.unverifiedTeaching; epistemicLabels.ts",
+        "RelatedTeachings.tsx:21 'Related teachings, not a direct answer'"
+      ],
+      "root_cause": "",
+      "blocker_owner": null
+    },
+    {
+      "id": "FE-07",
+      "spec_ref": "11.1 Clear abstention/failure messages; grounding-state contract",
+      "status": "DONE",
+      "evidence": [
+        "backend ChatResponse.grounding_state has 9 values (schemas/__init__.py:464-477)",
+        "src/lib/chat/types.ts:6 GroundingState has only 4 values -> TS contract lies; 'unverified' general answers fall through to the 'Reflective guidance / no grounded teaching found' wording (ChatMessage.tsx:2052-2066) instead of saying the answer is not from the teachings",
+        "types.ts GroundingState now 9 values; ChatMessage.tsx 'General answer' label for unverified; ChatMessage.test.tsx RED -> GREEN (81 passed)"
+      ],
+      "root_cause": "Type and label drift vs backend schema (fixed)",
+      "blocker_owner": "code",
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "FE-08",
+      "spec_ref": "11.1 Language-specific error/safety messages; provenance strip i18n",
+      "status": "DONE",
+      "evidence": [
+        "ChatMessage.tsx:2052-2066 provenance strip strings hard-coded English ('Safety support','Verification unavailable','Unverified attribution')",
+        "node scripts/check_i18n_coverage.mjs: 2678 keys match across 7 locales; check_i18n_quality OK; i18n_sync --check OK",
+        "provenanceStrip.* keys added to en.json and hand-translated into hi/mr/te/kn/ta/ml; node scripts/i18n_sync.mjs --check OK (2694 keys). Native review still pending under FE-10."
+      ],
+      "root_cause": "New localized strings require scripts/i18n_sync.mjs which needs OPENROUTER_API_KEY (network) and native-speaker review",
+      "blocker_owner": null,
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "FE-09",
+      "spec_ref": "11.5 Locale parity/quality/RTL",
+      "status": "DONE",
+      "evidence": [
+        "i18n coverage/quality/sync checks all OK (commands run)",
+        "src/i18n.ts:20-26 RTL set is empty and dir toggled (no supported RTL language: hi,te,kn,ta,mr,ml,en)"
+      ],
+      "root_cause": "",
+      "blocker_owner": null
+    },
+    {
+      "id": "FE-10",
+      "spec_ref": "11.5 Native-speaker review of safety-critical language and spiritual terms",
+      "status": "NOT_DONE",
+      "evidence": [
+        "Project CLAUDE.md: multilingual crisis detection AI-authored, not native-speaker reviewed; evals/native_speaker_review_packet.md pending"
+      ],
+      "root_cause": "Human gate",
+      "blocker_owner": "human"
+    },
+    {
+      "id": "FE-11",
+      "spec_ref": "11.4 Voice: must not be marketed as real-time; document actual transport",
+      "status": "DONE",
+      "evidence": [
+        "useVoiceConversation.ts:473-499 browser SpeechRecognition, fallback MediaRecorder -> POST /api/speech/stt (:359-400); energy-based barge-in :203-241; no WebRTC, no streaming STT, no STT confidence, no VAD model",
+        "VoiceModeModal.tsx:194 subtitle 'Direct verbal communion with ...', :108 'Hearing your prayer', :116 'Aligning with the sacred teachings...' while thinking (canned, not backend status)",
+        "Voice copy rewritten to describe the turn-based transport (src/locales/*.json voice.*; src/components/chat/VoiceModeModal.tsx); src/test/voiceCopyHonesty.test.ts. WebRTC/full-duplex remains FE-12/V15 (owner)."
+      ],
+      "root_cause": "Turn-based transport with copy implying live communion and retrieval progress; fixing copy needs en+6 locale regeneration (OPENROUTER key) and owner copy decision",
+      "blocker_owner": null,
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "FE-12",
+      "spec_ref": "11.4 WebRTC/transport evaluation with measured latency",
+      "status": "NOT_DONE",
+      "evidence": [
+        "No latency/reliability benchmark or ADR evidence in executable code; no RTCPeerConnection anywhere in src (grep)"
+      ],
+      "root_cause": "Spec allows not building; evaluation evidence absent",
+      "blocker_owner": "owner"
+    },
+    {
+      "id": "FE-13",
+      "spec_ref": "11.3 Personal Wisdom graph uses real backend data",
+      "status": "PARTIAL",
+      "evidence": [
+        "KGConceptMap.tsx:672-673 fetches /api/kg/personal-subgraph and /api/kg/subgraph (real); route /knowledge-graph App.tsx:422",
+        "Default query 'beautiful state' when empty; edge verification/provenance per node not verified by me; no live backend run"
+      ],
+      "root_cause": "No live evidence of real edges/provenance; not tested against backend",
+      "blocker_owner": "infra"
+    },
+    {
+      "id": "FE-14",
+      "spec_ref": "11.6 Android/iOS: mic, notifications, deep links, lifecycle, network, keyboard",
+      "status": "PARTIAL",
+      "evidence": [
+        "AndroidManifest.xml:55-56 POST_NOTIFICATIONS, RECORD_AUDIO; android:29 custom scheme deep link; Info.plist NSMicrophoneUsageDescription, NSSpeechRecognitionUsageDescription, UIBackgroundModes remote-notification; App.entitlements aps-environment",
+        "package.json has @capacitor/app, push-notifications, device, preferences only; no @capacitor/network or keyboard; App lifecycle listener only in AuthPage.tsx:17",
+        "AndroidManifest.xml:5 allowBackup=true (chat data in backups)"
+      ],
+      "root_cause": "No network/keyboard/lifecycle handling beyond auth; native crash reporting absent (only web Sentry src/lib/sentry.ts:51); adding plugins is a new dependency",
+      "blocker_owner": "owner"
+    },
+    {
+      "id": "FE-15",
+      "spec_ref": "11.6 Physical-device acceptance; store signing/distribution",
+      "status": "NOT_DONE",
+      "evidence": [
+        "No device test evidence in executable artifacts; capacitor.config.ts minimal"
+      ],
+      "root_cause": "Physical device + store accounts are human actions",
+      "blocker_owner": "human"
+    },
+    {
+      "id": "FE-16",
+      "spec_ref": "17.3 TypeScript, ESLint, production build, bundle budgets",
+      "status": "DONE",
+      "evidence": [
+        "npx tsc --noEmit -p . exit 0",
+        "npm run lint exit 0 (0 errors, 5 fixable warnings)",
+        "npm run build exit 0 (28 routes prerendered)",
+        "npm run bundle:check: all JS chunks within budget"
+      ],
+      "root_cause": "",
+      "blocker_owner": null
+    },
+    {
+      "id": "FE-17",
+      "spec_ref": "17.3 i18n parity and quality in CI",
+      "status": "DONE",
+      "evidence": [
+        ".github/workflows/lint-test.yml:58-74,82-83 run coverage, quality, sync --check, bundle check"
+      ],
+      "root_cause": "",
+      "blocker_owner": null
+    },
+    {
+      "id": "FE-18",
+      "spec_ref": "17.3 Accessibility tests; responsive layout tests",
+      "status": "PARTIAL",
+      "evidence": [
+        "tests/e2e/a11y-smoke.spec.ts, a11y-journey.spec.ts, landing-accessibility.spec.ts use @axe-core/playwright",
+        "No vitest-axe component-level tests; e2e not run by me (live services); no CI step found invoking a11y e2e in lint-test.yml/main-hard-gates.yml (prelaunch-gate.yml runs playwright)"
+      ],
+      "root_cause": "A11y e2e only in prelaunch gate; no unit-level axe",
+      "blocker_owner": "code"
+    },
+    {
+      "id": "FE-19",
+      "spec_ref": "26.7 Chat and source navigation work end to end",
+      "status": "PARTIAL",
+      "evidence": [
+        "tests/e2e/source-navigation.spec.ts, seeker-journey.spec.ts exist; not executed (needs live stack)"
+      ],
+      "root_cause": "No fresh E2E evidence",
+      "blocker_owner": "infra"
+    },
+    {
+      "id": "FE-20",
+      "spec_ref": "26.7 Clip discovery/pedagogical sequencing/async media rendering in authorized env",
+      "status": "NOT_DONE",
+      "evidence": [
+        "No frontend surface for media render jobs/sequencing found among routes in App.tsx"
+      ],
+      "root_cause": "Outside seeker frontend; belongs to media workstream",
+      "blocker_owner": "owner"
+    },
+    {
+      "id": "FE-21",
+      "spec_ref": "26.7 Consent/age gate/memory consent surfaced",
+      "status": "DONE",
+      "evidence": [
+        "AuthPage.tsx age checkbox (src/CLAUDE.md), MemoryConsentBanner.tsx, CookieConsentBanner.tsx, route /auth/confirm-age App.tsx:385"
+      ],
+      "root_cause": "",
+      "blocker_owner": null
+    }
+  ],
+  "contradictions": [
+    "Spec section 12B does not exist in the spec file (section 12 is Video Intelligence, media, not frontend); audited section 11 chat/evidence/voice/multilingual/mobile instead.",
+    "src/CLAUDE.md claims a citation must show real speaker; types.ts carries speakerVerified but backend book fields chapter/page_number are silently dropped.",
+    "Frontend GroundingState (4 values) contradicts backend ChatResponse (9 values)."
+  ],
+  "commands_run": [
+    "npx tsc --noEmit -p . -> exit 0",
+    "npm run lint -> exit 0",
+    "npm run build -> exit 0",
+    "npm run bundle:check -> OK",
+    "node scripts/check_i18n_coverage.mjs -> OK",
+    "node scripts/check_i18n_quality.mjs -> OK",
+    "node scripts/i18n_sync.mjs --check -> OK",
+    "npx vitest run (full): 1613 pass, 2 fail unrelated (kg.degraded i18n keys from another editor; crisisHelplines registry)"
+  ],
+  "summary": {
+    "DONE": 13,
+    "PARTIAL": 4,
+    "NOT_DONE": 4
+  }
+}

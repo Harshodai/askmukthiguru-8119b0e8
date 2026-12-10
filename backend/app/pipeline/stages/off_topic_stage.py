@@ -460,12 +460,6 @@ class OffTopicStage(Stage):
         explicit_teaching = has_explicit_teaching_intent(question)
         spiritual_candidate = is_spiritual_domain_query(question) and not is_off_topic(question)
 
-        # Documented carve-out (invariant 21): MODERATE+ distress keeps its own
-        # route. DistressStage runs before this stage and stores the assessment;
-        # a distressed turn must not be turned into a domain-boundary reply.
-        # DistressAssessment.level is a DistressLevel (IntEnum); a plain int from a
-        # hand-built context is accepted too, so the carve-out cannot vanish
-        # silently and re-refuse a distressed turn.
         from services.serene_mind_engine import DistressLevel
 
         _level_raw = getattr(getattr(ctx, "assessment", None), "level", None)
@@ -475,6 +469,62 @@ class OffTopicStage(Stage):
             and not isinstance(_level_value, bool)
             and _level_value >= DistressLevel.MODERATE.value
         )
+
+        # Shadow/gated SemanticUnderstandingEngine pre-graph assessment (Section 6.4).
+        # Runs strictly after InputGuardrailStage and DistressStage; acute crisis and
+        # MODERATE+ distress carve-outs are never weakened.
+        sem_pair = None
+        if getattr(settings, "semantic_engine_routing_shadow_enabled", True) or getattr(
+            settings, "semantic_engine_routing_enabled", False
+        ):
+            from services.semantic_routing_bridge import (
+                assess_pregraph_semantics,
+                shadow_metadata_from,
+            )
+
+            sem_pair = await assess_pregraph_semantics(
+                question,
+                container=ctx.container,
+                chat_history=getattr(ctx, "chat_body_messages", None),
+            )
+            if sem_pair is not None:
+                sem_interp, sem_plan = sem_pair
+                ctx.state["semantic_interpretation"] = sem_interp.model_dump()
+                ctx.state["retrieval_plan"] = sem_plan
+                ctx.route_metadata["semantic_engine_shadow"] = shadow_metadata_from(
+                    sem_interp, sem_plan
+                )
+
+        if (
+            getattr(settings, "semantic_engine_routing_enabled", False)
+            and sem_pair is not None
+            and not sem_pair[0].uncertain
+            and not distress_carve_out
+            and not explicit_teaching
+            and not _GUIDED_PRACTICE_RE.search(question)
+        ):
+            sem_interp, sem_plan = sem_pair
+            if (
+                sem_interp.intent == "out_of_scope"
+                and not _is_live_info_question(question)
+                and not is_spiritual_domain_query(question)
+            ):
+                if getattr(settings, "first_person_llm_fallback_enabled", False) is not True:
+                    return self._fail_closed_general_answer(ctx, question)
+            elif sem_interp.intent in {
+                "spiritual_teaching",
+                "practice_howto",
+                "emotional_support",
+                "grief_bereavement",
+                "comparative_teachers",
+                "source_lookup",
+                "comprehension_confusion",
+            } and not _is_live_info_question(question):
+                ctx.state["general_knowledge_mode"] = False
+                ctx.state["domain_route"] = "teaching"
+                ctx.route_metadata["domain_route"] = "teaching"
+                ctx.route_metadata["semantic_engine_strategy"] = sem_plan.strategy
+                return None
 
         # Explicit source/teacher requests must never be redirected by the
         # semantic router. Guided-practice imperatives belong to the dedicated

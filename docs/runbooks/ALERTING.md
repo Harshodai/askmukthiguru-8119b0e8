@@ -24,6 +24,7 @@ The Prometheus scrape path is `/internal/metrics` with the `METRICS_SCRAPE_TOKEN
 | `FirstPersonRelevanceIndeterminateSpike` | warn | More than 25% of requests abstained because the relevance scorer failed | #firstpersonrelevanceindeterminatespike |
 | `FirstPersonIntegrityBreach` | page | A turn returned generated teaching text in first-person-only mode | #firstpersonintegritybreach |
 | `CollectionPointCountShift` | critical | A first-person collection changed by more than 100 points in 1h | #collectionpointcountshift |
+| `LLMProviderErrorRateHigh` | warn | LLM provider call failure rate above 10% for 10m | #llmprovidererrorratehigh |
 | `BackupStale` | warn | No verified backup report for 48h, or nothing reporting | #backupstale |
 | `CeleryBeatOrWorkerSilent` | warn | The beat heartbeat has not run for 3 minutes | #celerybeatorworkersilent |
 | `CeleryQueueBacklog` | warn | A Celery queue holds over 100 messages for 15m | #celeryqueuebacklog |
@@ -107,6 +108,10 @@ The count comes from `qdrant_collection_points_count`, read at scrape time with 
 
 1. Was a promotion or a rebuild running? Ingestion must never write to a serving collection directly (RB-10).
 2. If not, treat it as corruption: RB-2 and RB-7.
+
+## <a name="llmprovidererrorratehigh"></a>LLMProviderErrorRateHigh
+
+LLM provider failure rate above 10% for 10m. Check `guru_llm_errors_total` by `model` and `error_type` (timeout, rate limit, 5xx). Confirm provider status, then the circuit breaker (`CircuitBreakerStuckOpen`). Do not enable `FIRST_PERSON_LLM_FALLBACK_ENABLED` to mask it; first-person abstains honestly when a gate call fails.
 
 ## <a name="backupstale"></a>BackupStale
 

@@ -107,7 +107,11 @@ from services.quote_weaver import (
     verify_hero_clip,  # noqa: F401  (resolved by first_person_legacy at call time)
 )
 from services.serene_mind_engine import DistressLevel, SereneMindEngine
-from services.text_quality_filter import find_artifact, find_asr_repetition_artifacts
+from services.text_quality_filter import (
+    artifact_problem,
+    find_artifact,
+    find_asr_repetition_artifacts,
+)
 from services.untrusted import data_notice, fence_inline, neutralise
 from services.youtube_availability import is_youtube_video_available
 
@@ -816,33 +820,14 @@ def apply_injection_screen(clips: list[dict[str, Any]], *, lane: str) -> list[di
 
 
 # Artifact filters (always on, tighten-only, owner decision 2026-11-28). Measured 2026-11-28 on
-# first_person_v13_shadow; each pattern is deliberately narrow and tighten-only. They never edit text.
-_ARTIFACT_ASR_RESTART_RE = re.compile(r"[.?!]\s+[a-z]{2,}[.?!](?=\s|$)")
-_ARTIFACT_AUDIENCE_RE = re.compile(
-    r"please be seated|are you (?:all )?ready|from today you (?:are|will)|has freed",
-    re.IGNORECASE,
-)
-_ARTIFACT_PROMISE_RE = re.compile(
-    r"magic potion|heal your \w+ of all|everything happens\.\s+everything comes|wellspring",
-    re.IGNORECASE,
-)
-
-
+# first_person_v13_shadow; delegated to services.text_quality_filter.artifact_problem so
+# batch ingest and serve-time share one canonical detector.
 def _artifact_problem(text: str) -> str | None:
     """Bounded reason code for an ASR/event/promise artifact in ``text``, else None.
 
     Applies even to practice clips (the soul-sync exemption must not hide event address).
     """
-    if _ARTIFACT_ASR_RESTART_RE.search(text):
-        return "artifact_asr_restart"
-    if _ARTIFACT_AUDIENCE_RE.search(text):
-        return "artifact_audience_address"
-    if _ARTIFACT_PROMISE_RE.search(text):
-        return "artifact_outcome_promise"
-    stripped = text.rstrip()
-    if stripped.endswith("?") and len(re.split(r"[.!?]\s+", stripped[:-1])[-1].split()) <= 4:
-        return "artifact_short_question_tail"
-    return None
+    return artifact_problem(text)
 
 
 def _passes_content_quality_gate(clip: dict[str, Any], gate_enabled: bool | None = None) -> bool:
@@ -3344,10 +3329,26 @@ class FirstPersonPipeline(LegacyStoreServingMixin):
             tenant_id=tenant_id,
             corpus_id=corpus_id,
         )
+        from services.governed_evidence_policy import verify_candidate_governance  # noqa: PLC0415
+
         by_evidence = {a.evidence_id: a for a in adapted}
         out: list[SourceSpan] = []
         for original in spans:
             mapped = by_evidence.get(original.evidence_id)
+            active_record = active.get(original.evidence_id) if isinstance(active, dict) else None
+            if active_record is not None:
+                gov_ok, gov_reason = verify_candidate_governance(
+                    active_record,
+                    active_record,
+                    require_licensed=True,
+                    require_speaker_verified=bool(
+                        getattr(settings, "first_person_require_speaker_verified", False)
+                    ),
+                )
+                if not gov_ok:
+                    raise CanonicalFirstPersonMappingError(
+                        f"canonical governance refused span: {gov_reason}"
+                    )
             # The adapter output must be the very span retrieval returned; a
             # registry/Qdrant drift is a refusal, not a silent swap of quote text.
             if (

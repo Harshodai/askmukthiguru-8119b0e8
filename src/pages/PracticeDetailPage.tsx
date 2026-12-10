@@ -174,7 +174,7 @@ const PracticeDetailPage = () => {
                   toggle(practice.slug);
                   toast({
                     title: fav ? t('landing.practices.removedFav') : t('landing.practices.addedFav'),
-                    description: fav ? t('landing.practices.removedDesc', { title: practice.title }) : t('landing.practices.addedDesc', { title: practice.title }),
+                    description: fav ? t('landing.practices.removedDesc', { title: lp.title }) : t('landing.practices.addedDesc', { title: lp.title }),
                   });
                 }}
                 aria-pressed={fav}
@@ -212,11 +212,11 @@ const PracticeDetailPage = () => {
                   type="button"
                   className="absolute inset-0 cursor-pointer group w-full text-left"
                   onClick={() => setIsPlaying(true)}
-                  aria-label={`Play ${lp.title} guided video`}
+                  aria-label={t('practices.detail.playGuidedVideo', { title: lp.title, defaultValue: `Play ${lp.title} guided video` })}
                 >
                   <img
                     src={`https://img.youtube.com/vi/${practice.videoId}/hqdefault.jpg`}
-                    alt={`${lp.title} Preview`}
+                    alt={t('practices.detail.videoPreviewAlt', { title: lp.title, defaultValue: `${lp.title} Preview` })}
                     className="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
                   />
                   {/* Subtle dark overlay */}
@@ -236,7 +236,7 @@ const PracticeDetailPage = () => {
                 <iframe
                   className="absolute inset-0 w-full h-full"
                   src={embedSrc ? `${embedSrc}${embedSrc.includes('?') ? '&' : '?'}autoplay=1` : ''}
-                  title={`${lp.title} — guided video`}
+                  title={t('practices.detail.guidedVideoIframeTitle', { title: lp.title, defaultValue: `${lp.title} — guided video` })}
                   loading="lazy"
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                   allowFullScreen
@@ -269,7 +269,7 @@ const PracticeDetailPage = () => {
                 <iframe
                   className="absolute inset-0 w-full h-full"
                   src={audioEmbed}
-                  title={`${lp.title} — audio`}
+                  title={t('practices.detail.audioIframeTitle', { title: lp.title, defaultValue: `${lp.title} — audio` })}
                   loading="lazy"
                   allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                   allowFullScreen
@@ -300,11 +300,13 @@ const PracticeDetailPage = () => {
           <CardContent>
             <ol className="space-y-4 text-sm text-foreground/90 leading-relaxed list-decimal list-inside">
               {lp.howItWorks.map((step) => {
-                const parts = step.split(': ');
-                if (parts.length > 1) {
+                const match = /^(.*?)(:\s+|\s+—\s+)(.+)$/.exec(step);
+                if (match) {
+                  const [, heading, sep, body] = match;
+                  const suffix = sep.startsWith(':') ? ':' : ' —';
                   return (
                     <li key={step} className="align-text-top">
-                      <span className="font-semibold text-foreground">{parts[0]}:</span> {parts.slice(1).join(': ')}
+                      <span className="font-semibold text-foreground">{heading}{suffix}</span> {body}
                     </li>
                   );
                 }
@@ -322,11 +324,13 @@ const PracticeDetailPage = () => {
           <CardContent>
             <ul className="space-y-3 text-sm text-foreground/90 leading-relaxed list-disc list-inside">
               {lp.benefits.map((benefit) => {
-                const parts = benefit.split(': ');
-                if (parts.length > 1) {
+                const match = /^(.*?)(:\s+|\s+—\s+)(.+)$/.exec(benefit);
+                if (match) {
+                  const [, heading, sep, body] = match;
+                  const suffix = sep.startsWith(':') ? ':' : ' —';
                   return (
                     <li key={benefit}>
-                      <span className="font-semibold text-foreground">{parts[0]}:</span> {parts.slice(1).join(': ')}
+                      <span className="font-semibold text-foreground">{heading}{suffix}</span> {body}
                     </li>
                   );
                 }

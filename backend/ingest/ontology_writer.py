@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import Any, Optional
 
 from domain.spiritual_ontology import (
+    ONTOLOGY_VERSION,
     ConceptType,
     RelationType,
     canonical_entity_id,
@@ -148,10 +149,19 @@ _CONCEPT_TYPE_TO_LABEL: dict[ConceptType, str] = {
 }
 
 
-# Cypher: MERGE base node keyed by entity_id, then SET the typed label + props.
+# Cypher: MERGE base node keyed by (entity_id, tenant_id, corpus_id) so tenants/corpora
+# never collide or overwrite each other's provenance/review state.
 # Label is interpolated as a literal (safe: comes from a fixed map, not user input).
 _NODE_MERGE_CYPHER_TEMPLATE = """
-MERGE (n:base {{entity_id: $entity_id}})
+MERGE (n:base {{entity_id: $entity_id, tenant_id: $tenant_id, corpus_id: $corpus_id}})
+ON CREATE SET
+    n.reviewed = false,
+    n.review_status = 'pending',
+    n.release_status = 'pending'
+ON MATCH SET
+    n.reviewed = coalesce(n.reviewed, false),
+    n.review_status = coalesce(n.review_status, 'pending'),
+    n.release_status = coalesce(n.release_status, 'pending')
 SET n:{label},
     n.name = $name,
     n.entity_type = $entity_type,
@@ -160,15 +170,16 @@ SET n:{label},
     n.confidence = $confidence,
     n.extracted_at = $extracted_at,
     n.licensed_domain = $licensed_domain,
-    n.domain_rights_status = $domain_rights_status
+    n.domain_rights_status = $domain_rights_status,
+    n.rights_status = coalesce(n.rights_status, $rights_status),
+    n.ontology_version = $ontology_version,
+    n.provenance_kind = $provenance_kind
 """
 
-# Cypher: MERGE typed relationships inside a corpus scope. Relationship scope is
-# part of the merge key so a future teacher/corpus cannot overwrite a relation
-# authored by the current corpus.
+# Cypher: MERGE typed relationships inside a (tenant_id, corpus_id) scope.
 _REL_MERGE_CYPHER_TEMPLATE = """
-MATCH (s:base {{entity_id: $subject_id}})
-MATCH (o:base {{entity_id: $object_id}})
+MATCH (s:base {{entity_id: $subject_id, tenant_id: $tenant_id, corpus_id: $corpus_id}})
+MATCH (o:base {{entity_id: $object_id, tenant_id: $tenant_id, corpus_id: $corpus_id}})
 MERGE (s)-[r:{rel_type} {{tenant_id: $tenant_id, corpus_id: $corpus_id}}]->(o)
 ON CREATE SET
     r.source = $source,
@@ -179,9 +190,13 @@ ON CREATE SET
     r.extracted_at = $extracted_at,
     r.licensed_domain = $licensed_domain,
     r.domain_rights_status = $domain_rights_status,
+    r.rights_status = $rights_status,
     r.evidence = $evidence,
+    r.ontology_version = $ontology_version,
+    r.provenance_kind = $provenance_kind,
     r.reviewed = false,
     r.review_status = 'pending',
+    r.release_status = 'pending',
     r.reviewed_at = null,
     r.reviewed_by = null,
     r.reviewer_notes = null
@@ -191,9 +206,13 @@ ON MATCH SET
     r.teacher_id = coalesce(r.teacher_id, $teacher_id),
     r.licensed_domain = coalesce(r.licensed_domain, $licensed_domain),
     r.domain_rights_status = coalesce(r.domain_rights_status, $domain_rights_status),
+    r.rights_status = coalesce(r.rights_status, $rights_status),
     r.evidence = coalesce(r.evidence, $evidence),
+    r.ontology_version = coalesce(r.ontology_version, $ontology_version),
+    r.provenance_kind = coalesce(r.provenance_kind, $provenance_kind),
     r.reviewed = coalesce(r.reviewed, false),
-    r.review_status = coalesce(r.review_status, 'pending')
+    r.review_status = coalesce(r.review_status, 'pending'),
+    r.release_status = coalesce(r.release_status, 'pending')
 """
 
 
@@ -259,14 +278,18 @@ async def write_extraction_to_neo4j(
     # across tenants.  Callers MUST supply a tenant_id or set TenantContext.
     # (AGENTS.md ingestion-safety invariant #1; Gate 0 BLOCKER finding
     # 2026-09-13 showed 99% of edges lacked tenant_id because of this gap.)
-    _resolved_tenant = tenant_id or TenantContext.get()
+    _resolved_tenant = (tenant_id or TenantContext.get() or "").strip()
     if not _resolved_tenant:
         raise OntologyWriteError(
             "write_extraction_to_neo4j: tenant_id is unset and TenantContext is empty. "
             "Pass tenant_id explicitly or set TenantContext before calling this function. "
             "Writing unstamped edges is a launch BLOCKER (cross-tenant leak risk)."
         )
+    _resolved_corpus = (corpus_id or "").strip()
+    if not _resolved_corpus:
+        raise OntologyWriteError("write_extraction_to_neo4j: corpus_id must be a non-empty string.")
     tenant_id = _resolved_tenant
+    corpus_id = _resolved_corpus
     now = datetime.now(UTC).isoformat()
     evidence = " ".join((source_evidence or source_doc_id or source_chunk_id or "").split())[:12000]
 
@@ -310,10 +333,15 @@ async def write_extraction_to_neo4j(
                     tx.run(
                         cypher,
                         entity_id=canon_id,
+                        tenant_id=tenant_id,
+                        corpus_id=corpus_id,
                         name=name,
                         entity_type=concept_type.name.lower(),
                         licensed_domain=licensed_domain,
                         domain_rights_status=domain_rights_status,
+                        rights_status=domain_rights_status or "unverified",
+                        ontology_version=ONTOLOGY_VERSION,
+                        provenance_kind="auto_extraction",
                         source_doc_id=source_doc_id,
                         source_chunk_id=source_chunk_id,
                         confidence=confidence,
@@ -321,15 +349,35 @@ async def write_extraction_to_neo4j(
                     )
                     written += 1
 
-                # 2. MERGE relationships from hyper_extract.
-                for subject, relation_str, obj in relationships or []:
-                    s_name = (subject or "").strip()
-                    o_name = (obj or "").strip()
-                    if not s_name or not o_name:
+                # 2. MERGE relationships from hyper_extract and LLM triples uniformly.
+                edge_items: list[tuple[str, str, str, str]] = [
+                    (subject, relation_str, obj, "hyper_extract")
+                    for subject, relation_str, obj in (relationships or [])
+                ]
+                if triples:
+                    for t in triples:
+                        edge_items.append(
+                            (
+                                t.get("subject") or "",
+                                t.get("relation") or "",
+                                t.get("object") or "",
+                                "triple_extractor",
+                            )
+                        )
+
+                for raw_sub, raw_rel, raw_obj, edge_source in edge_items:
+                    s_name = raw_sub.strip()
+                    o_name = raw_obj.strip()
+                    rel_clean = raw_rel.strip()
+                    if (
+                        not s_name
+                        or not o_name
+                        or (edge_source == "triple_extractor" and not rel_clean)
+                    ):
                         continue
                     s_id = canonical_entity_id(s_name)
                     o_id = canonical_entity_id(o_name)
-                    rel_enum = _resolve_relation(relation_str)
+                    rel_enum = _resolve_relation(rel_clean)
                     rel_type = rel_enum.value.upper()
                     licensed_domain, domain_rights_status = _resolve_edge_rights_stamp(
                         s_id, s_name, o_id, o_name
@@ -339,7 +387,7 @@ async def write_extraction_to_neo4j(
                         cypher,
                         subject_id=s_id,
                         object_id=o_id,
-                        source="hyper_extract",
+                        source=edge_source,
                         source_doc_id=source_doc_id,
                         source_chunk_id=source_chunk_id,
                         corpus_id=corpus_id,
@@ -349,42 +397,12 @@ async def write_extraction_to_neo4j(
                         extracted_at=now,
                         licensed_domain=licensed_domain,
                         domain_rights_status=domain_rights_status,
+                        rights_status=domain_rights_status or "unverified",
+                        ontology_version=ONTOLOGY_VERSION,
+                        provenance_kind=edge_source,
                         evidence=evidence,
                     )
                     written += 1
-
-                # 3. MERGE relationships from LLM triples (if provided).
-                if triples:
-                    for t in triples:
-                        s_name = (t.get("subject") or "").strip()
-                        o_name = (t.get("object") or "").strip()
-                        relation_str = (t.get("relation") or "").strip()
-                        if not s_name or not o_name or not relation_str:
-                            continue
-                        s_id = canonical_entity_id(s_name)
-                        o_id = canonical_entity_id(o_name)
-                        rel_enum = _resolve_relation(relation_str)
-                        rel_type = rel_enum.value.upper()
-                        licensed_domain, domain_rights_status = _resolve_edge_rights_stamp(
-                            s_id, s_name, o_id, o_name
-                        )
-                        cypher = _REL_MERGE_CYPHER_TEMPLATE.format(rel_type=rel_type)
-                        tx.run(
-                            cypher,
-                            subject_id=s_id,
-                            object_id=o_id,
-                            source="triple_extractor",
-                            source_doc_id=source_doc_id,
-                            source_chunk_id=source_chunk_id,
-                            corpus_id=corpus_id,
-                            teacher_id=teacher_id,
-                            tenant_id=tenant_id,
-                            confidence=confidence,
-                            extracted_at=now,
-                            licensed_domain=licensed_domain,
-                            domain_rights_status=domain_rights_status,
-                        )
-                        written += 1
 
                 tx.commit()
     except Exception as e:
@@ -469,6 +487,7 @@ if __name__ == "__main__":
             relationships,
             source_doc_id="self-check-doc",
             source_chunk_id="self-check-chunk",
+            tenant_id="self-check-tenant",
         )
 
         all_calls: list[tuple[str, dict]] = []

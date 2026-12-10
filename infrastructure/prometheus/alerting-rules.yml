@@ -177,6 +177,21 @@ groups:
           description: "More than 5% of /api/first-person/query requests are erroring over a 10m window."
           runbook: "docs/runbooks/ALERTING.md#firstpersonerrorratehigh"
 
+      # Spec 15 SLO "provider failure rate": guru_llm_errors_total was exported but unwatched.
+      - alert: LLMProviderErrorRateHigh
+        expr: |
+          sum(rate(guru_llm_errors_total[10m]))
+            / (sum(rate(guru_llm_latency_seconds_count[10m])) + sum(rate(guru_llm_errors_total[10m])) + 1e-9)
+          * 100 > 10
+        for: 10m
+        labels:
+          severity: warn
+          team: oncall
+        annotations:
+          summary: "LLM provider call failure rate above 10%"
+          description: "More than 10% of LLM calls errored (timeouts, rate limits, 5xx) over 10m. Failed calls may not record latency, so errors are added to the denominator."
+          runbook: "docs/runbooks/ALERTING.md#llmprovidererrorratehigh"
+
       # First-Person Corpus Health Alerts (D22)
       - alert: BackupStale
         # ``absent()`` makes a *missing* metric a firing condition too: with the

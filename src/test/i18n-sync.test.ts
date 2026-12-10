@@ -44,6 +44,16 @@ describe('i18n sync helpers', () => {
     expect(nested).toEqual({ z: { b: 'B', a: 'A2', c: 'C' }, n: { k: 'K' } });
     expect(Object.keys(nested.z)).toEqual(['b', 'a', 'c']);
   });
+  it('preserves arrays when flattening, unflattening, and patching with an English template', () => {
+    const enObj = { p: { steps: ['Step 1', 'Step 2'] } };
+    const flat = lib.flatten(enObj);
+    expect(flat).toEqual({ 'p.steps.0': 'Step 1', 'p.steps.1': 'Step 2' });
+    expect(lib.unflatten(flat, Object.keys(flat))).toEqual(enObj);
+
+    const locObj: Record<string, unknown> = { p: { steps: 'flattened-string' } };
+    lib.patchNested(locObj, { 'p.steps.0': 'कदम 1', 'p.steps.1': 'कदम 2' }, [], enObj);
+    expect(locObj).toEqual({ p: { steps: ['कदम 1', 'कदम 2'] } });
+  });
 });
 
 describe('shipped locales are synced from English', () => {

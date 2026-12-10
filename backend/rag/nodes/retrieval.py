@@ -1867,6 +1867,17 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
             question, scope, state.get("knowledge_tags") or [], budget_s=lane_budget_ms / 1000
         )
         docs, _ = filter_blocked_sources(_screen_prompt_injection(docs))
+        degraded_stores = list(trace.get("degraded_stores") or [])
+        if degraded_stores:
+            try:
+                from app.metrics import RETRIEVAL_DEGRADED_TOTAL
+
+                for entry in degraded_stores:
+                    store_name = str(entry).split(":", 1)[0] or "unknown"
+                    RETRIEVAL_DEGRADED_TOTAL.labels(store=store_name).inc()
+            # Metric import or label errors only; anything else is a real bug.
+            except (ImportError, AttributeError, ValueError) as _metric_exc:
+                logger.debug("RETRIEVAL_DEGRADED_TOTAL inc suppressed: %s", _metric_exc)
         await emit_teaching_preview(cast(Any, config), docs)
         return {
             "documents": docs,
@@ -1879,6 +1890,9 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
             "lane_budget_ms": lane_budget_ms,
             "lane_budget_consumed_ms": round((time.perf_counter() - retrieval_started) * 1000, 1),
             "retrieval_queries": [question],
+            "degraded_stores": degraded_stores,
+            "retrieval_abstain_reason": trace.get("abstain_reason"),
+            "stores_unavailable": bool(trace.get("stores_unavailable")),
             "evaluation_trace": _trace_update(state, **trace),
         }
 

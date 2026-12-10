@@ -227,7 +227,11 @@ async def rewrite_query(state: GraphState, config: Optional[RunnableConfig] = No
 @log_metrics
 async def handle_fallback(state: GraphState, config: Optional[RunnableConfig] = None) -> dict:
     """Return a bounded, honest fallback without discarding safe general help."""
+    from rag.nodes.utils import is_stores_unavailable_state, stores_unavailable_payload
+
     await emit_status(config, "Preparing a graceful response...")
+    if is_stores_unavailable_state(state) and not state.get("relevant_docs"):
+        return stores_unavailable_payload(state, final=True)
     if _is_simple_meditation_comparison_request(state.get("question", "")):
         logger.info(
             "Terminal fallback: replacing simple meditation comparison refusal with limited-support explanation"

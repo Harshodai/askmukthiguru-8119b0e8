@@ -27,20 +27,46 @@ def test_real_config_file_loads_with_new_schema():
     assert tele_manas.source_url is not None
 
 
-# Entries a human has actually test-called. Owner confirmed the Tele-MANAS call on
-# 2026-09-27 (made 2026-09-26). Add a name here only on a human's word, never an agent's.
-CALL_VERIFIED = {"Tele-MANAS (National Mental Health Helpline)"}
+# Entries a human has actually test-called. Owner confirmed Tele-MANAS on 2026-09-27
+# and all 14 crisis/DV lines in docs/reviews/2026-11-14-human-gates/03-helplines.csv on 2026-11-15.
+# Add a name here only on a human's word, never an agent's.
+CALL_VERIFIED = {
+    "Tele-MANAS (National Mental Health Helpline)",
+    "National Emergency Services",
+    "iCall",
+    "AASRA",
+    "Vandrevala Foundation",
+    "Sneha",
+    "988 Suicide & Crisis Lifeline",
+    "Crisis Text Line",
+    "Samaritans",
+    "SHOUT",
+}
 
 
-def test_real_config_file_reports_unverified(caplog):
-    """Only human-confirmed entries carry last_verified_by_call; the rest stay unset and
-    the loader must say so loudly rather than treating agent-populated data as launch-ready."""
+def test_real_config_file_matches_call_verified_registry():
+    """Only human-confirmed entries carry last_verified_by_call."""
     crisis_helplines.get_helplines.cache_clear()
-    with caplog.at_level("WARNING"):
-        helplines = crisis_helplines.get_helplines()
+    helplines = crisis_helplines.get_helplines()
 
     assert {h.name for h in helplines if h.last_verified_by_call} == CALL_VERIFIED
-    assert any("unverified" in record.message.lower() for record in caplog.records)
+
+
+def test_loader_reports_unverified_entries_loudly(tmp_path, monkeypatch, caplog):
+    """When any entry lacks last_verified_by_call, the loader logs a loud warning."""
+    cfg = tmp_path / "helplines.yaml"
+    cfg.write_text(
+        'crisis_helplines:\n  - region: "India"\n    name: "Unverified Line"\n    contact: "000"\n    last_verified_by_call: null\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(crisis_helplines, "_resolve_config_path", lambda: cfg)
+    crisis_helplines.get_helplines.cache_clear()
+    try:
+        with caplog.at_level("WARNING"):
+            crisis_helplines.get_helplines()
+        assert any("unverified" in record.message.lower() for record in caplog.records)
+    finally:
+        crisis_helplines.get_helplines.cache_clear()
 
 
 def test_domestic_violence_helplines_also_load_from_new_file():

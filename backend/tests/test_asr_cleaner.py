@@ -32,6 +32,16 @@ class TestCleanVerbatimText:
         ack = "Yes. Any time you want."
         assert "embedded_audience_ack" in asr_cleaner_flags(ack)
 
+        short_ack = "Okay. Thank you."
+        assert "embedded_audience_ack" in asr_cleaner_flags(short_ack)
+
+        substantive = (
+            "Being is the most important thing. What humanity is doing is only doing. "
+            "Okay. So you have to do from a beautiful state of being so that every action "
+            "comes from awareness, peace, and lasting inner freedom."
+        )
+        assert "embedded_audience_ack" not in asr_cleaner_flags(substantive)
+
         clean = "Meditation brings deep stillness."
         assert asr_cleaner_flags(clean) == []
 

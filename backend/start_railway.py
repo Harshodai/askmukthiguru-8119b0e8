@@ -156,7 +156,13 @@ _SCHEDULED_TASKS = (
     "tasks.event_media_tasks.purge_ended_event_media",
     "tasks.evidence_outbox_tasks.drain_evidence_outbox",
     "tasks.editorial_media_tasks.drain_editorial_render",
+    "tasks.editorial_media_tasks.cleanup_editorial_media_artifacts",
 )
+# Same kwargs as the beat entry: the task defaults to dry_run=True, and the retention policy
+# itself stays disabled unless EDITORIAL_MEDIA_RETENTION_ENABLED is on.
+_SCHEDULED_TASK_KWARGS = {
+    "tasks.editorial_media_tasks.cleanup_editorial_media_artifacts": {"dry_run": False},
+}
 
 
 def _parse_celery_queues(value: str) -> list[str]:
@@ -819,7 +825,7 @@ def _enqueue_scheduled_tasks() -> int:
     from celery_config import celery_app
 
     for name in _SCHEDULED_TASKS:
-        celery_app.send_task(name)
+        celery_app.send_task(name, kwargs=_SCHEDULED_TASK_KWARGS.get(name))
         logger.info("celery-enqueue: sent %s", name)
     return 0
 

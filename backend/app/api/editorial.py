@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import inspect
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
+from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.background import BackgroundTask
 
 from app import telemetry_db
 from app.api.admin import _require_admin
@@ -20,6 +24,7 @@ from app.api.organization_workspace import WorkspaceScope, build_workspace_route
 from app.config import settings
 from app.dependencies import ServiceContainer, get_container_async
 from domain.evidence_contract import EvidenceCandidate
+from services.editorial.artifact_store import release_fetched
 from services.editorial.editorial_service import (
     EditorialApprovalError,
     EditorialIntelligenceService,
@@ -28,8 +33,10 @@ from services.editorial.editorial_service import (
     ScriptBlock,
 )
 from services.editorial.editorial_store import (
+    EditorialStore,
     EditorialStoreConflict,
     EditorialStoreError,
+    InMemoryEditorialStore,
     SupabaseEditorialStore,
 )
 from services.editorial.media_captions import render_srt
@@ -37,10 +44,11 @@ from services.editorial.media_render import (
     EditorialMediaStore,
     MediaRenderDenied,
     MediaRenderUnavailable,
-    editorial_media_root,
+    editorial_serving_root,
 )
 from services.editorial.research_export import export_research_dossier
 from services.editorial.research_workspace import (
+    InMemoryWorkspaceStore,
     SupabaseWorkspaceStore,
     WorkspaceStore,
 )
@@ -60,6 +68,7 @@ from services.evidence_governance import (
     resolve_active_candidates,
 )
 from services.organization_access import require_organization_permission
+from services.semantic_understanding import get_shared_semantic_engine
 from services.tenant_context import TenantContext, get_tenant_id_from_user, resolve_corpus_scope
 from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
@@ -307,6 +316,7 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
                 return asyncio.run(fn(ids, tenant_id=tenant_id, corpus_id=corpus_id))
             return asyncio.run(fn(ids))
 
+        embed_fn = getattr(embedding, "encode", None)
         harness = UnifiedEvidenceHarness(
             qdrant_adapter=QdrantEvidenceAdapter(
                 qdrant, collection, tenant_id=tenant_id, corpus_id=corpus_id
@@ -320,6 +330,9 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
             else None,
             okf_adapter=okf,
             resolve_candidates=_resolve_harness_candidates,
+            semantic_engine=get_shared_semantic_engine(
+                embed_fn=embed_fn if callable(embed_fn) else None
+            ),
             config=HarnessConfig(allowed_teachers=allowed_teachers),
         )
         package = harness.retrieve_and_verify(
@@ -361,14 +374,47 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
             )
         return asyncio.run(resolve_active_candidates(ids))
 
+    def _seeker_demand() -> list[dict[str, Any]]:
+        # Topic clusters are a keyword proxy for demand; telemetry has no per-topic abstain
+        # rate, so it is reported as unknown (None) rather than invented.
+        clusters = asyncio.run(telemetry_db.get_topic_clusters())
+        return [
+            {"topic": c["cluster_label"], "query_count": c["size"], "abstain_rate": None}
+            for c in clusters
+        ]
+
+    _seeker_demand.is_unavailable = lambda: telemetry_db._get_client() is None  # type: ignore[attr-defined]
+
     sink = getattr(container, "telemetry_sink", None)
-    store = SupabaseEditorialStore(getattr(sink, "client", None))
+    store: EditorialStore
+    if settings.editorial_persistence_enabled:
+        client = getattr(sink, "client", None)
+        # Never degrade to in-memory here: that would silently discard every project an editor
+        # believes is saved. With no client the Supabase store raises EditorialStoreError on
+        # each operation, which the route handlers map to 503 (a construction-time raise
+        # would bypass that mapping and surface as a 500).
+        if client is None:
+            logger.warning(
+                "[EditorialAPI] Editorial persistence: supabase requested but no telemetry "
+                "sink client; every editorial operation will return 503"
+            )
+        store = SupabaseEditorialStore(client)
+        logger.info(
+            "[EditorialAPI] Editorial persistence: supabase (projects and audit log persist)"
+        )
+    else:
+        store = InMemoryEditorialStore()
+        logger.info(
+            "[EditorialAPI] Editorial persistence: in-memory "
+            "(EDITORIAL_PERSISTENCE_ENABLED=false; projects and audit log are lost on restart)"
+        )
 
     _EDITORIAL_SINGLETON = EditorialIntelligenceService(
         evidence_resolver=_resolve_evidence,
         store=store,
         search_fn=_search_fn,
         ingestion_status_fn=_ingestion_status_fn,
+        seeker_demand_fn=_seeker_demand,
         provenance_versions={
             "corpus_collection": settings.first_person_context_collection
             or settings.first_person_collection,
@@ -395,16 +441,17 @@ class ProjectCreateRequest(BaseModel):
 
 
 class FactCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     blocks: list[ScriptBlock] = Field(max_length=32)
-    # Deprecated: ignored as a source of truth. Only compared to the server record of the same id.
-    evidence_pool: list[EvidenceCandidate] = Field(default_factory=list)
 
 
 class ScriptAttachRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: str = Field(min_length=2, max_length=200)
     topic: str = Field(min_length=2, max_length=300)
     blocks: list[ScriptBlock] = Field(max_length=32)
-    evidence_pool: list[EvidenceCandidate] = Field(default_factory=list)
     expected_script_id: str | None = Field(default=None, min_length=1, max_length=80)
 
 
@@ -437,8 +484,61 @@ async def discover_content_opportunities(
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    opps = await asyncio.to_thread(svc.discover_opportunities, limit=max(1, min(limit, 30)))
-    return {"opportunities": [o.model_dump(mode="json") for o in opps]}
+    # The report carries demand_status so an empty list is never read as "no seeker demand".
+    return await asyncio.to_thread(svc.discover_opportunities_report, limit=max(1, min(limit, 30)))
+
+
+class ClipDiscoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=2, max_length=300)
+    teacher_scope: str | None = None
+    limit: int = Field(default=10, ge=1, le=30)
+
+
+@router.post("/clip-discovery")
+async def discover_editorial_clips(
+    body: ClipDiscoveryRequest,
+    response: Response,
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    """V1: read-only question->clip discovery through the governed retrieval path.
+
+    POST only because the question is a body (kept out of URLs/logs); nothing is written.
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    svc = get_editorial_service(container)
+    return await asyncio.to_thread(
+        svc.discover_clips,
+        question=body.question,
+        teacher_scope=body.teacher_scope,
+        limit=body.limit,
+    )
+
+
+@router.get("/book-video-comparison")
+async def compare_book_and_video(
+    response: Response,
+    topic: str = Query(min_length=2, max_length=300),
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    svc = get_editorial_service(container)
+    return await asyncio.to_thread(svc.compare_book_and_video, topic)
+
+
+@router.get("/teaching-evolution")
+async def teaching_evolution(
+    response: Response,
+    topic: str = Query(min_length=2, max_length=300),
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    svc = get_editorial_service(container)
+    return await asyncio.to_thread(svc.teaching_evolution, topic)
 
 
 @router.post("/fact-check")
@@ -448,7 +548,7 @@ async def fact_check_script(
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    report = await asyncio.to_thread(svc.fact_check_blocks, body.blocks, body.evidence_pool)
+    report = await asyncio.to_thread(svc.fact_check_blocks, body.blocks)
     return {**report.model_dump(mode="json"), "evidence_pool_trust": "server"}
 
 
@@ -578,6 +678,98 @@ async def export_project_dossier(
     )
 
 
+@router.get("/projects/{project_id}/script/export")
+async def export_project_script(
+    project_id: str,
+    format: Literal["json", "teleprompter", "shotlist_csv", "shotlist_json"] = Query(
+        default="json"
+    ),
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> Response:
+    headers = {"Cache-Control": "private, no-store"}
+    svc = get_editorial_service(container)
+    try:
+        report = await asyncio.to_thread(svc.export_approved_script, project_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Editorial project not found") from exc
+    except EditorialApprovalError as exc:
+        raise HTTPException(status_code=409, detail=str(exc), headers=headers) from exc
+    from services.editorial.script_export import render_shot_list_csv, render_teleprompter
+
+    def _attachment(name: str) -> dict[str, str]:
+        return {**headers, "Content-Disposition": f'attachment; filename="{name}"'}
+
+    # Every format is rendered from the same re-verified approved export, never from the snapshot.
+    if format == "teleprompter":
+        return Response(
+            render_teleprompter(report),
+            media_type="text/plain; charset=utf-8",
+            headers=_attachment("editorial-teleprompter.txt"),
+        )
+    if format in ("shotlist_csv", "shotlist_json"):
+        csv_text = render_shot_list_csv(report)
+        if format == "shotlist_csv":
+            return Response(
+                csv_text,
+                media_type="text/csv; charset=utf-8",
+                headers=_attachment("editorial-shot-list.csv"),
+            )
+        import csv as _csv
+        import io as _io
+
+        return JSONResponse(
+            list(_csv.DictReader(_io.StringIO(csv_text))),
+            headers=_attachment("editorial-shot-list.json"),
+        )
+    return JSONResponse(report, headers=_attachment("editorial-script.json"))
+
+
+class StageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target: Literal["coverage_analysis", "editorial_frame", "production", "feedback", "archived"]
+    notes: str = Field(default="", max_length=2000)
+
+
+@router.post("/projects/{project_id}/stage")
+async def advance_editorial_stage(
+    project_id: str,
+    body: StageRequest,
+    admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    """Advance through stages that have no artifact; approval/publish keep their own routes."""
+    svc = get_editorial_service(container)
+    try:
+        updated = await asyncio.to_thread(
+            svc.advance_stage, project_id, body.target, actor_id=_actor(admin), notes=body.notes
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Editorial project not found") from exc
+    except EditorialApprovalError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await _project_view(svc, updated)
+
+
+@router.post("/projects/{project_id}/teaching-sequence")
+async def attach_editorial_teaching_sequence(
+    project_id: str,
+    admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    svc = get_editorial_service(container)
+    try:
+        updated = await asyncio.to_thread(
+            svc.attach_teaching_sequence, project_id, actor_id=_actor(admin)
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Editorial project not found") from exc
+    except EditorialApprovalError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await _project_view(svc, updated)
+
+
 @router.post("/projects/{project_id}/script")
 async def attach_editorial_script(
     project_id: str,
@@ -593,7 +785,6 @@ async def attach_editorial_script(
             title=body.title,
             topic=body.topic,
             blocks=body.blocks,
-            evidence_pool=body.evidence_pool,
             actor_id=_actor(_admin),
             expected_script_id=body.expected_script_id,
         )
@@ -673,6 +864,9 @@ async def build_and_attach_outline(
 async def approve_editorial_project(
     project_id: str,
     body: ApprovalRequest,
+    # Approval stays legacy-only (like publish): organization projects have no approver-role
+    # model yet, so an X-Organization-ID request is refused with 400 by _editorial_admin rather
+    # than reaching an org permission check (test_research_workspace_api pins this).
     admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
@@ -757,6 +951,53 @@ def _dispatch_editorial_render_drain() -> None:
         logger.debug("Immediate editorial render drain dispatch skipped", exc_info=True)
 
 
+class SequencePlanRequest(BaseModel):
+    evidence_ids: list[str] = Field(min_length=1, max_length=32)
+    max_duration_s: int | None = Field(default=None, ge=5, le=1800)
+    exclude: list[str] = Field(default_factory=list, max_length=32)
+    order_override: list[str] = Field(default_factory=list, max_length=32)
+
+
+@router.post("/projects/{project_id}/sequence-plan")
+async def preview_editorial_sequence(
+    project_id: UUID,
+    body: SequencePlanRequest,
+    response: Response,
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    """Preview the Challenge->Insight->Practice->Reflection plan before any render is queued.
+
+    Evidence is resolved through the canonical governance store (which itself refuses anything
+    but licensed rights), then build_sequence_preview re-applies the speaker/rights gates.
+    """
+    from services.evidence_governance import EvidenceGovernanceStore
+    from services.video_composition import build_sequence_preview
+
+    response.headers["Cache-Control"] = "private, no-store"
+    sink = getattr(container, "telemetry_sink", None)
+    client = getattr(sink, "client", None)
+    if client is None:
+        raise HTTPException(status_code=503, detail="Evidence store unavailable")
+    resolved = await asyncio.to_thread(
+        EvidenceGovernanceStore(client).resolve,
+        body.evidence_ids,
+        corpus_id=settings.default_corpus_id,
+        tenant_id=TenantContext.get(),
+    )
+    # Ids the store refused (withdrawn/unlicensed/other tenant) are reported, not guessed at.
+    missing = [e for e in body.evidence_ids if e not in resolved]
+    ordered = [resolved[e].model_dump(mode="python") for e in body.evidence_ids if e in resolved]
+    plan = build_sequence_preview(
+        ordered,
+        max_duration_ms=body.max_duration_s * 1000 if body.max_duration_s else None,
+        exclude=body.exclude,
+        order_override=body.order_override,
+    )
+    plan["dropped"] += [{"evidence_id": e, "reason": "not_resolvable"} for e in missing]
+    return plan
+
+
 @router.post("/projects/{project_id}/renders", status_code=202)
 async def queue_editorial_render(
     project_id: UUID,
@@ -765,7 +1006,7 @@ async def queue_editorial_render(
     admin: dict = Depends(_editorial_admin),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
-    editorial_media_root()
+    editorial_serving_root()
     store = _media_store(container)
     if body.segments is not None:
         job = await asyncio.to_thread(
@@ -807,6 +1048,27 @@ async def list_editorial_renders(
     return {"renders": renders}
 
 
+@router.post("/projects/{project_id}/renders/{job_id}/cancel")
+async def cancel_editorial_render(
+    project_id: UUID,
+    job_id: UUID,
+    admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    # Only queued/rendering jobs can be cancelled; a finished job is left untouched (409).
+    cancelled = await asyncio.to_thread(
+        lambda: _media_store(container).cancel(
+            project=str(project_id),
+            tenant=TenantContext.get(),
+            job=str(job_id),
+            actor=_actor(admin),
+        )
+    )
+    if not cancelled:
+        raise HTTPException(status_code=409, detail="Render is not cancellable")
+    return {"id": str(job_id), "state": "cancelled"}
+
+
 @router.get("/projects/{project_id}/renders/{job_id}/authorization", status_code=204)
 async def check_editorial_render_authorization(
     project_id: UUID,
@@ -833,12 +1095,13 @@ async def download_editorial_render(
     job = await asyncio.to_thread(store.get_job, str(project_id), TenantContext.get(), str(job_id))
     if job is None:
         raise HTTPException(status_code=404, detail="Editorial render not found")
-    artifact = await asyncio.to_thread(store.authorized_artifact, job, editorial_media_root())
+    artifact = await asyncio.to_thread(store.authorized_artifact, job, editorial_serving_root())
     return FileResponse(
         artifact,
         media_type="video/mp4",
         filename=f"editorial-{job_id}.mp4",
         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        background=BackgroundTask(release_fetched, artifact),  # s3 temp copy; no-op locally
     )
 
 
@@ -855,8 +1118,9 @@ async def download_editorial_render_captions(
     if job is None:
         raise HTTPException(status_code=404, detail="Editorial render not found")
     vtt_path, manifest = await asyncio.to_thread(
-        store.authorized_captions, job, editorial_media_root()
+        store.authorized_captions, job, editorial_serving_root()
     )
+    cleanup = BackgroundTask(release_fetched, vtt_path)  # s3 temp copy; no-op locally
     common_headers = {
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
@@ -876,10 +1140,11 @@ async def download_editorial_render_captions(
             "cues": manifest["cues"],
             "missing_segments": manifest["missing_segments"],
         }
-        return JSONResponse(content=public_manifest, headers=common_headers)
+        return JSONResponse(content=public_manifest, headers=common_headers, background=cleanup)
     if format == "srt":
         return Response(
             content=render_srt(manifest),
+            background=cleanup,
             media_type="application/x-subrip; charset=utf-8",
             headers={
                 **common_headers,
@@ -891,13 +1156,105 @@ async def download_editorial_render_captions(
         media_type="text/vtt; charset=utf-8",
         filename=f"editorial-{job_id}.vtt",
         headers=common_headers,
+        background=cleanup,
     )
 
 
-# Collections/plans persist through the same Supabase client as telemetry; None client surfaces
-# as a store-unavailable error in the store (503), not a silent in-memory fallback.
+# --- V10: expiring signed links ------------------------------------------------------------
+# The mint route is admin-gated; the download route is deliberately auth-free (a <video> tag or a
+# shared link cannot send a bearer token) and instead trusts only an HMAC over
+# (project, tenant, job, kind, exp). Tenant is inside the MAC, so the link cannot be replayed
+# against another tenant's job. The store's own grant/state checks still run on every fetch.
+
+
+def _link_secret() -> bytes:
+    secret = settings.editorial_media_link_secret
+    if not secret:
+        # Feature off: never hand out (or accept) an unsigned link.
+        raise HTTPException(status_code=503, detail="Signed links are not configured")
+    return secret.encode()
+
+
+def _link_sig(project: str, tenant: str, job: str, kind: str, exp: int) -> str:
+    msg = "|".join((project, tenant, job, kind, str(exp))).encode()
+    return hmac.new(_link_secret(), msg, hashlib.sha256).hexdigest()
+
+
+@router.post("/projects/{project_id}/renders/{job_id}/signed-link")
+async def mint_editorial_render_link(
+    project_id: UUID,
+    job_id: UUID,
+    kind: Literal["artifact", "captions"] = Query(default="artifact"),
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    tenant = TenantContext.get()
+    exp = int(time.time()) + settings.editorial_media_link_ttl_s
+    sig = _link_sig(str(project_id), tenant, str(job_id), kind, exp)  # 503 first if no secret
+    job = await asyncio.to_thread(
+        _media_store(container).get_job, str(project_id), tenant, str(job_id)
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Editorial render not found")
+    query = urlencode(
+        {"project": str(project_id), "tenant": tenant, "kind": kind, "exp": exp, "sig": sig}
+    )
+    return {"url": f"/api/editorial/renders/{job_id}/signed?{query}", "expires_at": exp}
+
+
+@router.get("/renders/{job_id}/signed")
+async def download_signed_editorial_render(
+    job_id: UUID,
+    project: str,
+    tenant: str,
+    kind: Literal["artifact", "captions"],
+    exp: int,
+    sig: str,
+    container: ServiceContainer = Depends(get_container_async),
+) -> FileResponse:
+    expected = _link_sig(project, tenant, str(job_id), kind, exp)
+    if not hmac.compare_digest(expected, sig):
+        raise HTTPException(status_code=403, detail="Invalid link")
+    if exp < time.time():
+        raise HTTPException(status_code=410, detail="Link expired")
+    store = _media_store(container)
+    job = await asyncio.to_thread(store.get_job, project, tenant, str(job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Editorial render not found")
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if kind == "artifact":
+        path = await asyncio.to_thread(store.authorized_artifact, job, editorial_serving_root())
+        return FileResponse(
+            path,
+            media_type="video/mp4",
+            filename=f"editorial-{job_id}.mp4",
+            headers=headers,
+            background=BackgroundTask(release_fetched, path),
+        )
+    path, _manifest = await asyncio.to_thread(
+        store.authorized_captions, job, editorial_serving_root()
+    )
+    return FileResponse(
+        path,
+        media_type="text/vtt; charset=utf-8",
+        filename=f"editorial-{job_id}.vtt",
+        headers=headers,
+        background=BackgroundTask(release_fetched, path),
+    )
+
+
+# Collections and plans follow the same persistence switch as projects. The in-memory adapter
+# keeps its state in the process, so it must be ONE instance: a store built per request would
+# make every collection invisible on the next request.
+_IN_MEMORY_WORKSPACE_STORE = InMemoryWorkspaceStore()
+
+
 def _workspace_store(container: ServiceContainer) -> WorkspaceStore:
+    if not settings.editorial_persistence_enabled:
+        return _IN_MEMORY_WORKSPACE_STORE
     sink = getattr(container, "telemetry_sink", None)
+    # Same rule as projects: no client never degrades to memory; the Supabase store surfaces
+    # it as store-unavailable (503) per operation.
     return SupabaseWorkspaceStore(getattr(sink, "client", None))
 
 

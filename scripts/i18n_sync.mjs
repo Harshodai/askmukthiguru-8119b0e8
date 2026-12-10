@@ -87,19 +87,29 @@ function writeSafetyReport() {
 async function callModel(localeCode, items) {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) throw new Error('OPENROUTER_API_KEY is not set');
-  const res = await fetch((process.env.I18N_API_URL || 'https://openrouter.ai/api/v1/chat/completions'), {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: process.env.I18N_MODEL || 'anthropic/claude-sonnet-4.5',
-      temperature: 0,
-      response_format: { type: 'json_object' },
-      messages: buildPrompt(localeCode, items),
-    }),
-  });
-  if (!res.ok) throw new Error(`OpenRouter ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const text = (await res.json()).choices?.[0]?.message?.content ?? '{}';
-  return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+  let lastErr;
+  for (let netAttempt = 1; netAttempt <= 2; netAttempt++) {
+    try {
+      const res = await fetch((process.env.I18N_API_URL || 'https://openrouter.ai/api/v1/chat/completions'), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(45_000),
+        body: JSON.stringify({
+          model: process.env.I18N_MODEL || 'anthropic/claude-sonnet-4.5',
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: buildPrompt(localeCode, items),
+        }),
+      });
+      if (!res.ok) throw new Error(`OpenRouter ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      const text = (await res.json()).choices?.[0]?.message?.content ?? '{}';
+      return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+    } catch (err) {
+      lastErr = err;
+      if (netAttempt === 2) throw err;
+    }
+  }
+  throw lastErr;
 }
 
 async function translateKeys(l, keys) {
@@ -154,7 +164,7 @@ if (flag('dry-run')) process.exit(0);
 
 for (const [l, { updates, removals }] of Object.entries(nextFlat)) {
   const file = join(LOCALES_DIR, `${l}.json`);
-  writeFileSync(file, JSON.stringify(patchNested(readJson(file), updates, removals), null, 2) + '\n');
+  writeFileSync(file, JSON.stringify(patchNested(readJson(file), updates, removals, enNested), null, 2) + '\n');
 }
 if (!only) saveManifest();
 writeSafetyReport();

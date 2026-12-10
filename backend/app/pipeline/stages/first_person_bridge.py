@@ -857,6 +857,11 @@ _PART_SPLIT_RE = re.compile(
     re.IGNORECASE,
 )
 _PART_REFERENT_RE = re.compile(r"\b(?:it|this|that|they|them|those|these|one)\b", re.IGNORECASE)
+_UNRESOLVED_PLURAL_DEMO_RE = re.compile(
+    r"\b(?:these|those)\s+(?:two|three|concepts?|ideas?|states?|terms?|things?|topics?|aspects?|dimensions?)\b"
+    r"|\bboth\s+of\s+(?:them|these|those)\b",
+    re.IGNORECASE,
+)
 _MULTIPART_MAX_PARTS = 4
 _PART_MIN_WORDS = 3
 
@@ -885,8 +890,13 @@ def _question_parts(question: str) -> list[str]:
     return [first, second][:_MULTIPART_MAX_PARTS]
 
 
-async def _resolve_question_parts(container: Any, question: str) -> list[str]:
-    """Resolve sub-questions of a multi-part question: LLM decomposition first, then deterministic regex.
+async def _resolve_question_parts(
+    container: Any,
+    question: str,
+    *,
+    fallback_to_regex: bool = True,
+) -> list[str]:
+    """Resolve sub-questions with the existing LLM planner and a safe fallback.
 
     LLM decomposition is gated on structural multi-part signals to prevent the LLM
     from hallucinating a second sub-question for simple single-topic queries like
@@ -896,14 +906,20 @@ async def _resolve_question_parts(container: Any, question: str) -> list[str]:
       - a deterministic split pattern (_PART_SPLIT_RE)
       - a 'difference between X and Y' pattern (_DIFFERENCE_RE)
     Without any of those signals the query is single-topic and we return [] immediately
-    so no phantom multipart safety_notice is ever attached.
+    so no phantom multipart safety_notice is ever attached.  The deterministic regex
+    fallback remains available for the legacy multipart feature, but the intelligent
+    planner path fails closed to the existing whole-query retrieval when its response
+    is unavailable or malformed.
     """
     q = " ".join((question or "").split())
 
     # Guard: skip LLM decompose for structurally single-topic queries.
-    # Structural multi-part = at least 2 question marks, OR regex split match.
+    # Collapse repeated '??' so emphasis punctuation never triggers spurious splits.
+    normalized_q = re.sub(r"\?{2,}", "?", q)
     is_structurally_multipart = (
-        q.count("?") >= 2 or bool(_PART_SPLIT_RE.search(q)) or bool(_DIFFERENCE_RE.search(q))
+        normalized_q.count("?") >= 2
+        or bool(_PART_SPLIT_RE.search(q))
+        or bool(_DIFFERENCE_RE.search(q))
     )
     if not is_structurally_multipart:
         return []  # single-topic — no LLM call, no phantom parts
@@ -913,7 +929,13 @@ async def _resolve_question_parts(container: Any, question: str) -> list[str]:
         try:
             sub_queries = await asyncio.wait_for(provider.decompose_query(question), timeout=2.5)
             if isinstance(sub_queries, list):
-                valid = [q.strip() for q in sub_queries if q and len(q.split()) >= _PART_MIN_WORDS]
+                valid = [
+                    sq.strip()
+                    for sq in sub_queries
+                    if sq
+                    and len(sq.split()) >= _PART_MIN_WORDS
+                    and not _UNRESOLVED_PLURAL_DEMO_RE.search(sq)
+                ]
                 clean_q = " ".join((question or "").split()).lower().rstrip("?.!")
                 distinct = [
                     q for q in valid if " ".join(q.split()).lower().rstrip("?.!") != clean_q
@@ -926,9 +948,10 @@ async def _resolve_question_parts(container: Any, question: str) -> list[str]:
                 type(exc).__name__,
             )
 
-    parts = _question_parts(question)
-    if len(parts) >= 2:
-        return parts
+    if fallback_to_regex:
+        parts = _question_parts(question)
+        if len(parts) >= 2:
+            return parts
     return []
 
 
@@ -964,9 +987,15 @@ def _multipart_note(parts: list[str], served: list[bool]) -> str:
             f"Your question has {len(parts)} parts, so each passage below was chosen for one "
             f"part, in order: {listed} The passages are not a combined answer."
         )
+    if len(shown) == 1:
+        return (
+            f"I found a recorded passage for only one part of your question: “{shown[0]}”. "
+            "I don't have a verified passage for the rest."
+        )
+    listed = " ".join(f"{i}. “{p}”" for i, p in enumerate(shown, 1))
     return (
-        f"I found a recorded passage for only one part of your question: “{shown[0]}”. "
-        "I don't have a verified passage for the rest."
+        f"I found recorded passages for {len(shown)} of {len(parts)} parts of your question: "
+        f"{listed} I don't have a verified passage for the rest."
     )
 
 
@@ -1444,8 +1473,13 @@ class FirstPersonBridgeStage(Stage):
         )
         needs_add = any(needs_addiction_support_boundary(candidate) for candidate in safety_targets)
         multipart_enabled = getattr(settings, "first_person_multipart_enabled", False)
-        resolved_parts = (
-            await _resolve_question_parts(ctx.container, routing_query) if multipart_enabled else []
+        # The legacy flag controls deterministic regex splitting, not whether the
+        # existing LLM planner may understand a structurally compound request.
+        # Planner failure returns [] and preserves the whole-query path.
+        resolved_parts = await _resolve_question_parts(
+            ctx.container,
+            routing_query,
+            fallback_to_regex=multipart_enabled,
         )
         has_multipart = len(resolved_parts) >= 2
         if (
@@ -1540,6 +1574,17 @@ class FirstPersonBridgeStage(Stage):
             and not names_new_topic(retrieval_query)
         ):
             last_user = _get_last_user_message(chat_history)
+            if last_user and qt_enabled and not _retrieval_query_is_latin(last_user):
+                from services.translation.query_translation import translate_retrieval_query
+
+                last_user = await translate_retrieval_query(
+                    ctx.container,
+                    query=last_user,
+                    retrieval_query=last_user,
+                    preferred_lang=str(
+                        getattr(ctx, "preferred_lang", "") or getattr(ctx, "language", "") or ""
+                    ),
+                )
             if last_user:
                 retrieval_query = f"{last_user} — {retrieval_query}"
                 followup_resolved = True
@@ -1689,6 +1734,43 @@ class FirstPersonBridgeStage(Stage):
                     )
         fp_note(hyde_state=_hyde_state, hyde_ms=round((time.perf_counter() - _t_hyde) * 1000, 1))
 
+        # Personal-KG retrieval signal (owner decision 2026-12-10, default off). Only ontology
+        # concept labels of a consented seeker blend into the RETRIEVAL vector; `dense`
+        # (confidence), `retrieval_query` and `sparse` (gates) stay the seeker's own question
+        # (invariant 26). Personalised retrieval must never enter the shared (language, message)
+        # exact cache, hence cache_bypass. Any failure = no expansion.
+        _kg_status = "off"
+        _kg_terms: list[str] = []
+        if getattr(settings, "personal_kg_retrieval_signal_enabled", False) is True:
+            if distress_compassion:
+                _kg_status = "off"
+            else:
+                from services.personal_kg_signal import blend_unit, personal_kg_terms
+
+                _kg_status, _kg_terms = await personal_kg_terms(
+                    ctx, container, await active_consent_receipt_id(ctx, container)
+                )
+                if _kg_terms:
+                    try:
+                        _kg_encoded = await container.embedding.encode_single_full_async(
+                            f"{retrieval_query} {' '.join(_kg_terms)}"
+                        )
+                        _kg_dense = _dense_vector(_kg_encoded, settings.embedding_dimension)
+                        if _kg_dense is None:
+                            raise ValueError("no dense vector")
+                        retrieval_dense = blend_unit(retrieval_dense, _kg_dense)
+                        ctx.cache_bypass = True
+                    # Embedding/ONNX failures surface as these; the signal is optional.
+                    except (RuntimeError, ValueError, TypeError, OSError, TimeoutError) as _kg_exc:
+                        logger.warning(
+                            "personal_kg signal skipped: reason=%s", type(_kg_exc).__name__
+                        )
+                        _kg_status, _kg_terms = "failed", []
+        if isinstance(getattr(ctx, "state", None), dict):
+            ctx.state["personal_kg_status"] = _kg_status
+            ctx.state["personal_kg_terms"] = list(_kg_terms)
+        fp_note(personal_kg_status=_kg_status, personal_kg_term_count=len(_kg_terms))
+
         user_lang = str(getattr(ctx, "preferred_lang", "") or getattr(ctx, "language", "") or "en")
 
         # T6-02 (MEM-002): Extract memory signals (seen videos, stated interests) for clip diversity
@@ -1795,20 +1877,19 @@ class FirstPersonBridgeStage(Stage):
             or followup_resolved
             or bool(memory_signals and memory_signals.get("seen_video_ids"))
         )
-        # Flag first_person_multipart_enabled: each part through the full gate chain;
-        # the whole question is served as before when no part serves.
+        # A valid LLM plan (or legacy regex plan when enabled) sends each part through
+        # the full gate chain; the whole question is served as before when no part serves.
         # Skip when history was prepended or meta follow-up active; allow on topic-shift turns.
         parts = (
             resolved_parts
             if (resolved_parts and not history_prepended and meta_note is None)
             else (
-                await _resolve_question_parts(container, retrieval_query)
-                if (
-                    getattr(settings, "first_person_multipart_enabled", False)
-                    and retrieval_query != query
-                    and not history_prepended
-                    and meta_note is None
+                await _resolve_question_parts(
+                    container,
+                    retrieval_query,
+                    fallback_to_regex=multipart_enabled,
                 )
+                if (retrieval_query != query and not history_prepended and meta_note is None)
                 else []
             )
         )

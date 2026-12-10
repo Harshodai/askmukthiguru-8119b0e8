@@ -225,12 +225,27 @@ def cleanup_stale_qdrant_memories(days_inactivity: int = 365, dry_run: bool = Fa
         raise
 
 
+#: Additional transient telemetry tables purged under the same retention window.
+EXTENDED_TELEMETRY_TABLES = (
+    "telemetry_events",
+    "feedback_events",
+    "chat_sessions",
+)
+
+
+def _archive_target_dir(archive_dir: str | None) -> str | None:
+    if archive_dir is not None:
+        return archive_dir
+    return os.environ.get("TELEMETRY_ARCHIVE_DIR", "").strip() or None
+
+
 def cleanup_telemetry_logs(
     days_retention: int = TELEMETRY_RETENTION_DAYS,
     dry_run: bool = False,
     client: Any = None,
+    archive_dir: str | None = None,
 ) -> int:
-    """Purge telemetry logs older than days_retention from Supabase."""
+    """Roll up analytics, optionally archive PII-stripped rows, then purge stale logs."""
     try:
         supabase = (
             client
@@ -238,6 +253,23 @@ def cleanup_telemetry_logs(
             else create_client(settings.supabase_url, settings.supabase_key)
         )
         cutoff = (datetime.utcnow() - timedelta(days=days_retention)).isoformat()
+        from services.telemetry_rollup import rollup_and_archive_before_purge
+
+        rollup_info = rollup_and_archive_before_purge(
+            supabase,
+            cutoff,
+            dry_run=dry_run,
+            archive_dir=_archive_target_dir(archive_dir),
+        )
+        if rollup_info.get("days_rolled_up"):
+            print(
+                f"  Telemetry rollup: preserved {rollup_info['days_rolled_up']} day(s)"
+                + (
+                    f" -> archive {rollup_info['archive_path']}"
+                    if rollup_info.get("archive_path")
+                    else ""
+                )
+            )
         total = 0
         failed_tables: list[str] = []
         for table in TELEMETRY_TABLES:
@@ -285,6 +317,72 @@ def cleanup_telemetry_logs(
     except Exception as e:
         # Distinct failure signal: raise instead of reporting "purged 0".
         print(f"ERROR: Telemetry cleanup failed ({e})")
+        raise
+
+
+def cleanup_extended_telemetry_tables(
+    days_retention: int = TELEMETRY_RETENTION_DAYS,
+    dry_run: bool = False,
+    client: Any = None,
+    archive_dir: str | None = None,
+) -> int:
+    """Roll up and purge extended telemetry tables (events, feedback, chat_sessions)."""
+    try:
+        supabase = (
+            client
+            if client is not None
+            else create_client(settings.supabase_url, settings.supabase_key)
+        )
+        cutoff = (datetime.utcnow() - timedelta(days=days_retention)).isoformat()
+        from services.telemetry_rollup import rollup_and_archive_before_purge
+
+        rollup_and_archive_before_purge(
+            supabase,
+            cutoff,
+            dry_run=dry_run,
+            archive_dir=_archive_target_dir(archive_dir),
+        )
+        total = 0
+        failed_tables: list[str] = []
+        for table in EXTENDED_TELEMETRY_TABLES:
+            try:
+                if dry_run:
+                    count_result = (
+                        supabase.table(table)
+                        .select("id", count="exact")
+                        .lt("created_at", cutoff)
+                        .execute()
+                    )
+                    purged = getattr(count_result, "count", 0) or (
+                        len(count_result.data) if count_result.data else 0
+                    )
+                else:
+                    result = (
+                        supabase.table(table)
+                        .delete(count="exact", returning=ReturnMethod.minimal)
+                        .lt("created_at", cutoff)
+                        .execute()
+                    )
+                    purged = result.count if hasattr(result, "count") else 0
+                total += purged
+                print(
+                    f"  Extended table '{table}': purged {purged} rows older than {days_retention} days."
+                )
+            except Exception as te:
+                failed_tables.append(table)
+                print(f"  WARN: Extended telemetry cleanup failed for {table}: {te}")
+        if failed_tables:
+            raise RuntimeError(
+                f"Extended telemetry cleanup failed for {len(failed_tables)}/{len(EXTENDED_TELEMETRY_TABLES)} "
+                f"tables: {', '.join(failed_tables)} ({total} rows purged from the rest)"
+            )
+        print(
+            f"✓ Extended telemetry cleanup: purged {total} rows across "
+            f"{len(EXTENDED_TELEMETRY_TABLES)} tables."
+        )
+        return total
+    except Exception as e:
+        print(f"ERROR: Extended telemetry cleanup failed ({e})")
         raise
 
 
@@ -449,6 +547,12 @@ def main() -> int:
                 days_retention=args.days_telemetry, dry_run=args.dry_run
             ),
         ),
+        (
+            "ExtendedTelemetry",
+            lambda: cleanup_extended_telemetry_tables(
+                days_retention=args.days_telemetry, dry_run=args.dry_run
+            ),
+        ),
         ("AnonymousSummaries", lambda: cleanup_anonymous_session_summaries(dry_run=args.dry_run)),
         (
             "StagingQualityQueue",
@@ -474,7 +578,8 @@ def main() -> int:
     print(
         f"\nCleanup {'FAILED' if failed_steps else 'complete'} in {elapsed:.2f}s. Total purged: "
         f"Redis={counts['Redis']}, Qdrant={counts['QdrantMemory']}, "
-        f"Telemetry={counts['Telemetry']}, AnonymousSummaries={counts['AnonymousSummaries']}, "
+        f"Telemetry={counts['Telemetry']}, ExtendedTelemetry={counts['ExtendedTelemetry']}, "
+        f"AnonymousSummaries={counts['AnonymousSummaries']}, "
         f"StagingQualityQueue={counts['StagingQualityQueue']}"
     )
     if failed_steps:

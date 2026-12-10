@@ -50,9 +50,11 @@ from .utils import (
     _verify_inline_citations,
     emit_status,
     enforce_source_diversity,
+    is_stores_unavailable_state,
     log_metrics,
     remap_citation_markers,
     settings,
+    stores_unavailable_payload,
     strip_cot,
 )
 
@@ -2921,6 +2923,12 @@ async def generate_answer(state: GraphState, config: Optional[RunnableConfig] = 
         and not assistant_system_prompt
         and not state.get("general_knowledge_mode")
     ):
+        if is_stores_unavailable_state(state):
+            logger.warning("generate_answer: stores_unavailable with zero relevant_docs")
+            payload = stores_unavailable_payload(state, final=False)
+            if stream_queue:
+                await stream_queue.put(payload["answer"])
+            return payload
         if _is_generic_stillness_practice_request(state.get("question", "")):
             answer = _generic_stillness_practice_fallback()
             route_decision = "reflective_practice_fallback"
@@ -3265,6 +3273,12 @@ async def generate_answer(state: GraphState, config: Optional[RunnableConfig] = 
         memory = (state.get("memory_context") or "").strip()
 
         # Abstention guard: if both retrieved context and memory are empty, don't hallucinate.
+        if is_stores_unavailable_state(state) and not relevant_docs:
+            logger.warning("generate_answer tier2: stores_unavailable with zero relevant_docs")
+            payload = stores_unavailable_payload(state, final=False)
+            if stream_queue:
+                await stream_queue.put(payload["answer"])
+            return payload
         if (
             not knowledge.strip()
             and not memory
@@ -3331,6 +3345,12 @@ async def generate_answer(state: GraphState, config: Optional[RunnableConfig] = 
             user_prompt = f"{history_str}\n\n{user_prompt}"
     elif layers:
         # Abstention guard: if both retrieved context and memory are empty, don't hallucinate.
+        if is_stores_unavailable_state(state) and not relevant_docs:
+            logger.warning("generate_answer tier3: stores_unavailable with zero relevant_docs")
+            payload = stores_unavailable_payload(state, final=False)
+            if stream_queue:
+                await stream_queue.put(payload["answer"])
+            return payload
         _knowledge = layers.get("knowledge", "").strip()
         _relationships = (layers.get("relationships") or layers.get("graph_context") or "").strip()
         _memory = (state.get("memory_context") or "").strip()
@@ -4834,6 +4854,10 @@ async def format_final_answer(state: GraphState, config: Optional[RunnableConfig
                 "confidence_score": 0.0,
                 "citations_verified": True,
             }
+
+    if is_stores_unavailable_state(state) and not state.get("relevant_docs"):
+        logger.warning("Final: preserving stores_unavailable system_error payload")
+        return stores_unavailable_payload(state, final=True)
 
     # L-OUTPUT-SANITY-1: an answer that is garbage or a provider-outage notice must
     # never leave as "passed". Runs before every route below (abstention, soft-pass).

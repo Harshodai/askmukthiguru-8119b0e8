@@ -108,3 +108,14 @@ def test_duplicate_span_and_parent_ids_do_not_resolve():
     assert summary["duplicate_parent_unit_ids"] == 1
     assert summary["checks"]["unique_source_span_id"] == {"fail": 2}
     assert summary["checks"]["parent_unit_exists"] == {"fail": 2}
+
+
+def test_default_load_register_composes_supplemental_youtube_signoffs():
+    reg = load_register()
+    # Confirmed post-2026-10-22 videos
+    assert reg["xuVGD2FZP1g"] == "approve"
+    assert reg["Ez1157gXUgg"] == "approve"
+    # Newly discovered @theonenessmovement/videos without owner sign-off stay undecided
+    assert reg["1P4aCQMIg04"] == ""
+    # Third-party channel in 04-rights-signoff.csv remains undecided
+    assert reg["UlOt31lBhLY"] == ""

@@ -104,7 +104,12 @@ Deno.serve(async (req) => {
 
   // Bound admin-supplied copy and only allow same-site image paths (no external tracking/phishing images).
   const clean = (v: unknown, max: number, dflt: string) =>
-    typeof v === 'string' && v.trim() ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : dflt;
+    typeof v === 'string' && v.trim()
+      ? Array.from(v, (ch) => (ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f ? ' ' : ch))
+          .join('')
+          .trim()
+          .slice(0, max)
+      : dflt;
   const image = typeof body.image === 'string' && /^\/[a-zA-Z0-9/_.-]{1,200}$/.test(body.image) ? body.image : undefined;
   const payload = JSON.stringify({
     title: clean(body.title, 80, 'A teaching for you'),

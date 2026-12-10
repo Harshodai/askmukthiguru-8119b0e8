@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -19,7 +20,7 @@ from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
 from threading import BoundedSemaphore
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -29,7 +30,9 @@ from domain.evidence_contract import (
     ClaimVerificationReport,
     EvidenceCandidate,
 )
-from services.canonical_evidence_registry import CanonicalEvidenceRegistry
+
+if TYPE_CHECKING:
+    from services.canonical_evidence_registry import CanonicalEvidenceRegistry
 from services.evidence_adapters import (
     ClaimVerificationService,
     EvidenceFusionEngine,
@@ -39,9 +42,11 @@ from services.evidence_adapters import (
     RRFConfig,
 )
 from services.evidence_adapters.okf_projection import GovernedOKFEvidenceAdapter
+from services.governed_evidence_policy import verify_candidate_governance
 from services.semantic_understanding import (
     RetrievalPlan,
     SemanticUnderstandingEngine,
+    get_shared_semantic_engine,
     plan_retrieval,
 )
 
@@ -66,9 +71,17 @@ def _store_call(store: str, call: Callable, *args: Any, **kwargs: Any) -> Any:
         return result
 
 
-def _read_lanes(calls: Mapping[str, Callable], deadline: float, degraded: list[str]) -> dict:
+def _read_lanes(
+    calls: Mapping[str, Callable],
+    deadline: float,
+    degraded: list[str],
+    cancel_event: threading.Event | None = None,
+) -> dict:
     pending: dict[str, Future] = {}
     for name, call in calls.items():
+        if cancel_event is not None and cancel_event.is_set():
+            degraded.append(f"{name}:cancelled")
+            continue
         if time.monotonic() >= deadline:
             degraded.append(f"{name}:TimeoutError")
             continue
@@ -83,12 +96,23 @@ def _read_lanes(calls: Mapping[str, Callable], deadline: float, degraded: list[s
             continue
         future.add_done_callback(lambda _: _CAPACITY.release())
         pending[name] = future
-    done, _ = wait(pending.values(), timeout=max(0.0, deadline - time.monotonic()))
+    done: set[Future] = set()
+    pending_values = set(pending.values())
+    while pending_values and len(done) < len(pending_values):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        slice_timeout = min(0.05, remaining) if cancel_event is not None else remaining
+        step_done, _ = wait(pending_values - done, timeout=slice_timeout)
+        done.update(step_done)
+    cancelled = cancel_event is not None and cancel_event.is_set()
     results = {}
     for name, future in pending.items():
         if future not in done:
             future.cancel()
-            degraded.append(f"{name}:TimeoutError")
+            degraded.append(f"{name}:{'cancelled' if cancelled else 'TimeoutError'}")
             continue
         try:
             results[name] = future.result()
@@ -237,13 +261,32 @@ class UnifiedEvidenceHarness:
         source_types: list[str] | None = None,
         proposed_claims: list[ClaimEvidenceMapping] | None = None,
         research_mode: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> EpistemicResponsePackage:
         t0 = time.perf_counter()
         trace: list[str] = []
         degraded: list[str] = []
 
-        understanding = self._semantic.interpret(query)
+        def _cancelled_package(strategy: str) -> EpistemicResponsePackage:
+            if "harness:cancelled" not in degraded:
+                degraded.append("harness:cancelled")
+            return EpistemicResponsePackage(
+                query=query,
+                status="abstained",
+                abstain_reason="cancelled",
+                retrieval_strategy=strategy,
+                degraded_stores=degraded,
+                replay_provenance=self._build_replay_metadata([], strategy),
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                trace=[*trace, "abstain:cancelled"],
+            )
+
+        if cancel_event is not None and cancel_event.is_set():
+            return _cancelled_package("cancelled")
+
+        understanding = self._semantic.interpret(query, query_dense=query_dense or None)
         trace.append(f"interpret:{understanding.intent}")
+        trace.append(f"semantic_method:{understanding.method}")
 
         if understanding.intent == "crisis":
             return EpistemicResponsePackage(
@@ -432,8 +475,10 @@ class UnifiedEvidenceHarness:
                     raise_on_error=True,
                 )
         ranked_lists: dict[str, list[EvidenceCandidate]] = _read_lanes(
-            calls, discovery_deadline, degraded
+            calls, discovery_deadline, degraded, cancel_event=cancel_event
         )
+        if cancel_event is not None and cancel_event.is_set():
+            return _cancelled_package(plan.strategy)
 
         qdrant_mode = getattr(self._qdrant, "last_retrieval_mode", None)
         if isinstance(qdrant_mode, str) and qdrant_mode and qdrant_mode != "unqueried":
@@ -468,7 +513,10 @@ class UnifiedEvidenceHarness:
                 },
                 discovery_deadline,
                 degraded,
+                cancel_event=cancel_event,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                return _cancelled_package(plan.strategy)
             adj = expansion.get("memgraph_adj", [])
             if adj:
                 ranked_lists.setdefault("memgraph", []).extend(adj)
@@ -483,7 +531,10 @@ class UnifiedEvidenceHarness:
                 {"registry": partial(self._resolve_candidates, [c.evidence_id for c in fused])},
                 deadline,
                 degraded,
+                cancel_event=cancel_event,
             ).get("registry", {})
+        if cancel_event is not None and cancel_event.is_set():
+            return _cancelled_package(plan.strategy)
         for hit in fused:
             item: EvidenceCandidate | None
             if self._registry is not None:
@@ -519,25 +570,18 @@ class UnifiedEvidenceHarness:
                 )
             else:
                 item = canonical.get(hit.evidence_id)
-            if (
-                item is None
-                or item.source_id != hit.source_id
-                or item.source_version != hit.source_version
-            ):
-                rejected.append(f"{hit.evidence_id}:unregistered_or_stale")
-                continue
-            allowed_teacher_set = set(teacher_ids) if teacher_ids else None
-            item_teacher = (item.teacher_id or "").strip().lower()
-            unattributed = not item_teacher or item_teacher in {"unattributed", "both", "all"}
-            if (
-                item.rights_status != "licensed"
-                or (not self._config.allow_unattributed and unattributed)
-                or (teacher and item_teacher != teacher)
-                or (allowed_teacher_set is not None and item_teacher not in allowed_teacher_set)
-                or (self._config.require_speaker_verified and not item.speaker_verified)
-                or (source_types and item.source_type not in source_types)
-            ):
-                rejected.append(f"{hit.evidence_id}:scope_or_rights")
+            ok, reason = verify_candidate_governance(
+                hit,
+                item,
+                require_licensed=True,
+                require_speaker_verified=self._config.require_speaker_verified,
+                allow_unattributed=self._config.allow_unattributed,
+                teacher=teacher,
+                teacher_ids=teacher_ids,
+                source_types=source_types,
+            )
+            if not ok or item is None:
+                rejected.append(f"{hit.evidence_id}:{reason or 'scope_or_rights'}")
                 continue
             verified_items.append(
                 item.model_copy(
@@ -550,10 +594,17 @@ class UnifiedEvidenceHarness:
             )
 
         if self._rerank_fn and verified_items and effective_rerank:
+            if cancel_event is not None and cancel_event.is_set():
+                return _cancelled_package(plan.strategy)
             head = verified_items[:effective_rerank]
             result = _read_lanes(
-                {"rerank": partial(self._rerank_fn, query, head)}, deadline, degraded
+                {"rerank": partial(self._rerank_fn, query, head)},
+                deadline,
+                degraded,
+                cancel_event=cancel_event,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                return _cancelled_package(plan.strategy)
             if "rerank" in result:
                 by_id = {item.evidence_id: item for item in head}
                 ranked_ids = list(dict.fromkeys(row.evidence_id for row in result["rerank"]))
@@ -673,6 +724,8 @@ def build_governed_evidence_harness(
     expected_embedding_model: str | None = None,
     expected_embedding_dimension: int | None = None,
     include_okf_projection: bool = False,
+    semantic_engine: SemanticUnderstandingEngine | None = None,
+    embed_fn: Callable[[list[str]], list[list[float]]] | None = None,
 ) -> UnifiedEvidenceHarness:
     """Construct the canonical multi-store UnifiedEvidenceHarness (OPEN-ENG-19).
 
@@ -710,10 +763,14 @@ def build_governed_evidence_harness(
         if memgraph_driver is not None
         else None
     )
+    resolved_semantic = semantic_engine
+    if resolved_semantic is None and embed_fn is not None:
+        resolved_semantic = get_shared_semantic_engine(embed_fn=embed_fn)
     return UnifiedEvidenceHarness(
         qdrant_adapter=qdrant_adapter,
         memgraph_adapter=memgraph_adapter,
         okf_adapter=okf_adapter,
         resolve_candidates=resolve_candidates,
+        semantic_engine=resolved_semantic,
         config=config,
     )

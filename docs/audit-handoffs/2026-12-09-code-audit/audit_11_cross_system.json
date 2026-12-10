@@ -1,0 +1,171 @@
+{
+  "workstream": "Cross-system integration, environment, migrations and final definition of done",
+  "spec_sections": [
+    "2",
+    "3",
+    "16",
+    "17",
+    "18",
+    "21",
+    "22",
+    "23",
+    "24",
+    "25",
+    "26",
+    "27",
+    "28"
+  ],
+  "summary": {
+    "DONE": 7,
+    "PARTIAL": 3,
+    "NOT_DONE": 1
+  },
+  "items": [
+    {
+      "id": "INT-01-import-and-routes",
+      "spec_ref": "2.1/16",
+      "status": "DONE",
+      "evidence": [
+        "import app.main OK",
+        "openapi lists 298 paths",
+        "155 distinct '/api/...' literals in src/ all resolve to a backend route (only prefix-only/example strings unmatched: /api/stream, /api/telemetry, /api/media)"
+      ],
+      "root_cause": "",
+      "blocker_owner": null,
+      "fixed_in_this_pass": false
+    },
+    {
+      "id": "INT-02-settings-env-contract",
+      "spec_ref": "18.3",
+      "status": "DONE",
+      "evidence": [
+        "tests/test_settings_guards.py now green; orphan-env baseline guard exists",
+        "env_not_in_settings = 11 baselined third-party keys"
+      ],
+      "root_cause": "Was failing: services/telemetry_rollup.py read TELEMETRY_ARCHIVE_DIR via os.environ, no Settings field, absent from .env.example",
+      "blocker_owner": "code",
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "INT-03-critical-flags-in-env-example",
+      "spec_ref": "18.3",
+      "status": "DONE",
+      "evidence": [
+        "124 *_ENABLED settings absent from .env.example; 5 spec-critical ones documented now with Settings defaults (tests/test_env_example_spec_flags_20261210.py)",
+        "remaining 119 are posture/experimental flags sourced from PRODUCTION_POSTURE"
+      ],
+      "root_cause": "Operators could not discover persistence/enforcement/comprehension flags",
+      "blocker_owner": "code",
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "INT-04-flags-without-reader",
+      "spec_ref": "18.3",
+      "status": "DONE",
+      "evidence": [
+        "149 *_enabled settings scanned: 3 apparent no-reader; guardrails_* read via getattr in guardrails/, sarvam_budget_guard_enabled allow-listed in tests/test_wiring_invariants.py (dynamic getattr)"
+      ],
+      "root_cause": "",
+      "blocker_owner": null,
+      "fixed_in_this_pass": false
+    },
+    {
+      "id": "INT-05-migrations",
+      "spec_ref": "18.1",
+      "status": "DONE",
+      "evidence": [
+        "215 migration files, no duplicate 14-digit versions; tests/test_migration_lint.py, test_migration_revert_apply.py pass",
+        "20260511_create_daily_teachings_bucket.sql has 8-digit version (legacy, only duplicate-prefix risk)",
+        "20261126000100_seeker_comprehension_consent_binding.sql not applied to any live DB (owner action); live schema not verifiable offline",
+        "2026-12-10: production Supabase ozmjeuqbholoxypfxixb schema_migrations matches every local supabase/migrations version (20261209110000, 20261210120000, 20261210200000, 20261210210000 applied via Supabase MCP after owner approval; versions re-keyed to file names; objects verified)."
+      ],
+      "root_cause": "Presence of SQL file != live schema (spec 18); no live-apply evidence",
+      "blocker_owner": null,
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "INT-06-comprehension-flag-vs-migration",
+      "spec_ref": "26.5",
+      "status": "DONE",
+      "evidence": [
+        "seeker_comprehension_recovery_enabled default True in app/config.py:569 while migration 20261126000100 is unapplied",
+        "20261126000100_seeker_comprehension_consent_binding is applied in production (schema_migrations), so seeker_comprehension_recovery_enabled=True has its consent-bound table; signal writes are fail-soft (services/seeker/consent.py SIGNAL_ERRORS)."
+      ],
+      "root_cause": "Default-on feature depends on unapplied schema; escalated, not flipped",
+      "blocker_owner": null,
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "INT-07-compose-and-iac",
+      "spec_ref": "18.3",
+      "status": "DONE",
+      "evidence": [
+        "backend/docker-compose.yml and docker-compose.prod.yml env keys scanned: unread keys are third-party service vars (gotrue, kong, grafana, jaeger, gptcache, WA bot)",
+        "FIRST_PERSON_LLM_FALLBACK_ENABLED=false in prod compose and .railway/railway.ts, default false in config"
+      ],
+      "root_cause": "",
+      "blocker_owner": null,
+      "fixed_in_this_pass": false
+    },
+    {
+      "id": "INT-08-ci-workflows",
+      "spec_ref": "17.1-17.4",
+      "status": "PARTIAL",
+      "evidence": [
+        "25 workflows; every job has timeout-minutes (lesson_guards workflow-timeouts)",
+        "Playwright e2e only in prelaunch-gate.yml (not on every PR)",
+        "branch protection cannot be verified from repo"
+      ],
+      "root_cause": "Seeker/editorial/ingestion e2e journeys not required on PR; required-check config lives in GitHub",
+      "blocker_owner": "infra",
+      "fixed_in_this_pass": false
+    },
+    {
+      "id": "INT-09-cross-system-regression",
+      "spec_ref": "21.5",
+      "status": "PARTIAL",
+      "evidence": [
+        "Present: test_corpus_takedown, test_outage_matrix_20261204, test_seeker_erasure_http_real_stores, test_cross_tenant_chat_memory_e2e_20261210, test_graph_isolation_okf_revoke_and_library_20261205, test_speaker_gate",
+        "Ontology/release-version cache isolation now proven with fakes: backend/tests/test_cache_release_version_isolation_20261210.py (10 tests). Response exact+hot key partitions on release_id, policy_version, collection, ontology_version, tenant, language. Real gap found and fixed: semantic (Qdrant+Redis, 7d TTL) and TurboQuant vector tiers ignored the composite key and could serve an answer cached under version N after N+1; both now stamp services/cache/version_scope.release_version_scope() on write and miss on mismatch or missing stamp. Not proven by test here: FP exact-cache key (collection+policy fingerprint, points_servable on hit) and OKF mtime cache; worker-restart no-duplicate-render still has no integration test"
+      ],
+      "root_cause": "Coverage is per-subsystem; cache-version isolation closed with fakes only (no live Redis/Qdrant run); worker-restart no-duplicate-render combined scenario still unproven",
+      "blocker_owner": "code",
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "INT-10-final-done-matrix",
+      "spec_ref": "26.x/27.x",
+      "status": "NOT_DONE",
+      "evidence": [
+        "26.1 evidence/withdrawal live propagation, 26.8 human gold sets/clinician review, 26.9 load/soak/restore results need live stores or humans",
+        "docs/operations has capacity-and-load-test, drills, source-release-rollback-drill (docs only, not evidence)"
+      ],
+      "root_cause": "Requires live infra, human sign-off and rights/speaker approvals; verdict cannot exceed STAGING/PRE_STAGING",
+      "blocker_owner": "human",
+      "fixed_in_this_pass": false
+    },
+    {
+      "id": "INT-11-dormant-modules",
+      "spec_ref": "21/22",
+      "status": "PARTIAL",
+      "evidence": [
+        "CLAUDE.md lists dormant modules with no call site (generation/verification, streaming, federated_engine); per owner decision not deleted",
+        "backend/ingest/federated_engine.py being modified by another agent; FEDERATED_INGEST_ENABLED default false"
+      ],
+      "root_cause": "Dormant by design; spec 21 asks them wired or isolated",
+      "blocker_owner": "owner",
+      "fixed_in_this_pass": false
+    }
+  ],
+  "contradictions": [
+    "CLAUDE.md says Redis/'seeker comprehension' journeys are wired, yet seeker_comprehension_recovery_enabled defaults True while its migration 20261126000100 is unapplied",
+    "services/telemetry_rollup.py read env directly, contradicting the Settings-only contract in test_settings_guards (was a failing test in tree)",
+    "CLAUDE.md lists 'Clean-Docker proof UNPROVEN' / Railway stopped: no live-deploy evidence supports any PRODUCTION_* verdict"
+  ],
+  "commands_run": [
+    "cd backend && .venv/bin/python -c 'import app.main' -> IMPORT_OK",
+    "envcheck/noreader/compose/openapi-route diff scripts (scratchpad)",
+    "pytest tests/test_settings_guards.py (RED then GREEN), tests/test_telemetry_rollup.py, tests/test_repo_layout.py, test_production_posture_drift_2026_11_20.py, test_migration_lint.py, test_wiring_invariants.py",
+    "python3 scripts/guards/lesson_guards.py"
+  ]
+}

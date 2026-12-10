@@ -368,7 +368,12 @@ def test_editorial_consumer_rejects_unlicensed_paraphrase_and_tracks_sources():
         rights_status="unverified",
         speaker_verified=True,
     )
-    svc = EditorialIntelligenceService(search_fn=lambda *_args: [unlicensed])
+    svc = EditorialIntelligenceService(
+        search_fn=lambda *_args: [unlicensed],
+        evidence_resolver=lambda ids: (
+            {"ev-unlicensed": unlicensed} if "ev-unlicensed" in ids else {}
+        ),
+    )
     report = svc.fact_check_blocks(
         [
             ScriptBlock(
@@ -379,7 +384,6 @@ def test_editorial_consumer_rejects_unlicensed_paraphrase_and_tracks_sources():
                 evidence_ids=["ev-unlicensed"],
             ),
         ],
-        evidence_pool=[unlicensed],
     )
     assert report.passed is False
 

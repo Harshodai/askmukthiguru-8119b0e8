@@ -40,7 +40,15 @@ class TestSemanticCacheSchema:
         from services.cache.semantic_adapter import SemanticCacheAdapter
 
         sig = _adapter_signature(SemanticCacheAdapter.put)
-        expected = ["self", "query", "response", "intent", "citations", "meditation_step"]
+        expected = [
+            "self",
+            "query",
+            "response",
+            "intent",
+            "citations",
+            "meditation_step",
+            "version_scope",
+        ]
         actual = list(sig.parameters)
         assert actual == expected, (
             f"SemanticCacheAdapter.put params must match cache_stage.py call; "

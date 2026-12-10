@@ -480,13 +480,16 @@ async def test_handle_distress_strips_hazard_and_carries_support_line():
     answer = result["final_answer"]
     assert "life itself" not in answer
     # Owner decision 2026-11-06 (Harsha, thread "accept as it is"): since T4-07
-    # (SAFE-004) the distress answer carries only call-verified lines, which
-    # today is Tele-MANAS alone. Pin the verified block, not a list of numbers,
-    # so a line with a newly recorded call date appears without a test edit.
-    from services.crisis_helplines import format_helplines_block
+    # (SAFE-004) the distress answer carries only call-verified lines. Pin that
+    # property, not a rendered block or a list of numbers: the owner recorded
+    # call dates for more lines on 2026-11-15 and the support line renders them
+    # in its own one-line form, so a verified line appears without a test edit.
+    from services import crisis_helplines as ch
 
     assert "14416" in answer
-    assert format_helplines_block(style="compact_two_line", verified_only=True) in answer
+    for h in ch.get_helplines():
+        if not ch._is_call_verified_and_fresh(h):
+            assert h.contact.strip() not in answer, f"unverified number shown: {h.contact}"
 
 
 @pytest.mark.asyncio

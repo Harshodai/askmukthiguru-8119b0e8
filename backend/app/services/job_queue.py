@@ -25,7 +25,8 @@ def _queue_traceparent() -> str:
         carrier: dict[str, str] = {}
         TraceContextTextMapPropagator().inject(carrier)
         return carrier.get("traceparent", "")
-    except Exception:
+    # OTel absent or misconfigured: import/attribute/type errors are the failure surface.
+    except (ImportError, AttributeError, TypeError, ValueError):
         logger.debug("Unable to capture queue trace context")
         return ""
 
@@ -48,7 +49,7 @@ def _queue_execution_span(traceparent: str):
             record_exception=False,
             set_status_on_exception=False,
         )
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError):
         logger.debug("Unable to create queue trace span")
         yield
         return

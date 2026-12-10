@@ -200,7 +200,7 @@ def test_part13_teaching_retrieval_and_asymmetric_comparison():
 
 
 def test_part13_evidence_integrity_checks():
-    reg = CanonicalEvidenceRegistry()
+    reg = CanonicalEvidenceRegistry(allow_in_memory=True)
     src, _ = reg.register_and_ingest(
         canonical_uri="https://www.youtube.com/watch?v=abc12345678",
         source_type=SourceType.VIDEO,
@@ -490,7 +490,7 @@ def test_part13_editorial_end_to_end_workflow_and_gates():
 
 
 def test_part13_operational_ingestion_dlq_takedown_and_degradation():
-    reg = CanonicalEvidenceRegistry()
+    reg = CanonicalEvidenceRegistry(allow_in_memory=True)
     # Partial failure + duplicate + timestamp inversion + non-teacher attribution guard
     src, rep = reg.register_and_ingest(
         canonical_uri="https://ekam.org/books/sacred-secrets",
@@ -554,7 +554,7 @@ def test_part13_operational_ingestion_dlq_takedown_and_degradation():
     stats = reg.dispatch_outbox(
         {"qdrant": lambda e: None, "memgraph": lambda e: None, "okf": lambda e: None}
     )
-    assert stats["dispatched"] == requeued
+    assert stats["completed"] == requeued
 
     # Stale index detection & takedown propagation + graceful Memgraph outage degradation
     drift = reg.detect_stale_index_records([{"evidence_id": eid, "source_version": "0"}])

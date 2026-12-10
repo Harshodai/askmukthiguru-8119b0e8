@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { forwardRef, useState, useCallback, memo, useRef, useEffect, Suspense, useMemo, Children, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { CALL_VERIFIED_CRISIS_LINES, INDIA_CRISIS_LINES } from '@/lib/crisisHelplines';
+import { ERROR_CARD_CRISIS_LINES, INDIA_CRISIS_LINES } from '@/lib/crisisHelplines';
 import { CrisisLines } from '@/components/common/CrisisLines';
 import { Compass, Lightbulb, Flower2, Eye, ShieldCheck, ExternalLink, Share2, Shield, Copy, Check, RotateCcw, Pencil, BookOpen, Play, AlertTriangle, LogIn, RefreshCw, Bookmark, StickyNote, Languages, Volume2, VolumeX, MoreHorizontal, ChevronDown, Youtube } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -197,6 +197,8 @@ const TeachingGroundingCard = ({
           timestampSeconds: matching?.timestampSeconds,
           playbackStartSeconds: matching?.playbackStartSeconds,
           channel_name: matching?.channel_name,
+          chapter: matching?.chapter,
+          pageNumber: matching?.pageNumber,
         };
       })
     : citations
@@ -212,6 +214,8 @@ const TeachingGroundingCard = ({
           timestampSeconds: citation.timestampSeconds,
           playbackStartSeconds: citation.playbackStartSeconds,
           channel_name: citation.channel_name,
+          chapter: citation.chapter,
+          pageNumber: citation.pageNumber,
         }));
 
   const isAbstained = groundingState === 'abstained';
@@ -355,6 +359,8 @@ const TeachingGroundingCard = ({
                   timestampSeconds={item.timestampSeconds}
                   playbackStartSeconds={item.playbackStartSeconds}
                   channelName={item.channel_name}
+                  chapter={item.chapter}
+                  pageNumber={item.pageNumber}
                   size="sm"
                 />
                 <div className="text-[14px] sm:text-[15px] leading-5 font-semibold text-foreground break-words flex-1 min-w-0">
@@ -585,6 +591,8 @@ export const GuruTeachingCard = ({
           timestampSeconds={startSeconds}
           playbackStartSeconds={citation.playbackStartSeconds}
           channelName={citation.channel_name}
+          chapter={citation.chapter}
+          pageNumber={citation.pageNumber}
           size="sm"
         />
         {attribution && (
@@ -879,7 +887,7 @@ const ChatMessageInner = forwardRef<HTMLDivElement, ChatMessageProps>(
   const errorTitle = isContextExhaustedError ? t('chat.contextLimit.title') : message.error?.title;
   const errorDescription = isContextExhaustedError ? t('chat.contextLimit.description') : message.error?.description;
   const hasEmbeddedCareLine = Boolean(
-    CALL_VERIFIED_CRISIS_LINES.some((line) => errorDescription?.includes(line.tel)) ||
+    ERROR_CARD_CRISIS_LINES.some((line) => errorDescription?.includes(line.tel)) ||
     errorDescription?.toLowerCase().includes('distress'),
   );
     const isGuru = message.role === 'guru';
@@ -1352,7 +1360,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                           {!hasEmbeddedCareLine && (
                             <p className="text-sm text-foreground/80 mt-1.5 leading-relaxed" data-testid="error-care-line">
                               {t('chat.errorCareLine', 'If you are in distress, you are not alone. Help is available now:')}{' '}
-                              {CALL_VERIFIED_CRISIS_LINES.map((line, i) => (
+                              {ERROR_CARD_CRISIS_LINES.map((line, i) => (
                                 <span key={line.registryName}>
                                   {i > 0 && ', '}
                                   <a href={`tel:${line.tel}`} className="underline font-medium">
@@ -2050,21 +2058,26 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                 <div className="min-w-0 flex-1 leading-tight">
                   <p className="font-medium text-foreground/80">
                     {groundingState === 'safety_redirect'
-                      ? 'Safety support'
+                      ? t('provenanceStrip.safetyTitle', 'Safety support')
+                      : groundingState === 'unverified'
+                        ? t('provenanceStrip.generalTitle', 'General answer')
                       : groundingState === 'system_error'
-                        ? 'Verification unavailable'
+                        ? t('provenanceStrip.errorTitle', 'Verification unavailable')
                         : hasUnverifiedAttribution
-                          ? 'Unverified attribution'
-                          : 'Reflective guidance'}
+                          ? t('provenanceStrip.unverifiedTitle', 'Unverified attribution')
+                          : t('provenanceStrip.reflectiveTitle', 'Reflective guidance')}
                   </p>
                   <p>
                     {groundingState === 'safety_redirect'
-                      ? 'Safety guidance is shown instead of doctrine attribution.'
+                      ? t('provenanceStrip.safetyBody', 'Safety guidance is shown instead of doctrine attribution.')
+                      : groundingState === 'unverified'
+                        // Why: backend emits 'unverified' for general-assistant answers; say so plainly.
+                        ? t('provenanceStrip.generalBody', "This answer is not drawn from the teachers' recorded words and was not verified against them.")
                       : groundingState === 'system_error'
-                        ? 'The response could not be verified. Please retry before relying on it.'
+                        ? t('provenanceStrip.errorBody', 'The response could not be verified. Please retry before relying on it.')
                         : hasUnverifiedAttribution
-                          ? 'This answer quotes a teacher without a linked source — treat the wording as paraphrase, not a verified quotation.'
-                          : 'No grounded teaching was found for this response; treat it as reflective guidance.'}
+                          ? t('provenanceStrip.unverifiedBody', 'This answer quotes a teacher without a linked source — treat the wording as paraphrase, not a verified quotation.')
+                          : t('provenanceStrip.reflectiveBody', 'No grounded teaching was found for this response; treat it as reflective guidance.')}
                   </p>
                 </div>
               </div>

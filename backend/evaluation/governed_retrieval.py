@@ -7,8 +7,10 @@ import json
 import math
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
+from services.semantic_understanding import SemanticUnderstandingEngine
 from services.unified_evidence_harness import HarnessConfig, UnifiedEvidenceHarness
 
 _EXPECTED = ("answered", "abstained", "crisis_preempted")
@@ -113,6 +115,14 @@ def evaluate_candidates(
                 "strategy": package.retrieval_strategy,
                 "degraded_stores": package.degraded_stores,
                 "evidence_ids": [evidence.evidence_id for evidence in package.evidence_items],
+                "source_ids": [
+                    evidence.source_id for evidence in package.evidence_items if evidence.source_id
+                ],
+                "teacher_ids": [
+                    evidence.teacher_id
+                    for evidence in package.evidence_items
+                    if evidence.teacher_id
+                ],
                 "evidence_fingerprints": {
                     evidence.evidence_id: evidence_fingerprint(evidence)
                     for evidence in package.evidence_items
@@ -143,12 +153,113 @@ def evaluate_candidates(
     }
 
 
+def compute_ablation_metrics(
+    report: dict[str, Any],
+    items: list[dict[str, Any]],
+    *,
+    k: int = 10,
+) -> dict[str, Any]:
+    """Compute reproducible Section 14 retrieval metrics without fabricating human grades."""
+    obs_by_id = {row["item_id"]: row for row in report.get("observations", [])}
+    case_by_id = {row["item_id"]: row for row in report.get("candidate_cases_for_human_review", [])}
+
+    recalls: list[float] = []
+    precisions: list[float] = []
+    mrrs: list[float] = []
+    ndcgs: list[float] = []
+    latencies: list[float] = []
+    source_ids_all: set[str] = set()
+    teacher_ids_all: set[str] = set()
+    total_hits = 0
+    total_unique_hits = 0
+    abstain_total = 0
+    abstain_correct = 0
+
+    for item in items:
+        item_id = item["id"]
+        obs = obs_by_id.get(item_id) or {}
+        case = case_by_id.get(item_id) or {}
+        if isinstance(obs.get("latency_ms"), (int, float)):
+            latencies.append(float(obs["latency_ms"]))
+        ranked = list(obs.get("evidence_ids") or [])[:k]
+        total_hits += len(ranked)
+        total_unique_hits += len(dict.fromkeys(ranked))
+        for sid in obs.get("source_ids") or []:
+            source_ids_all.add(str(sid))
+        for tid in obs.get("teacher_ids") or []:
+            teacher_ids_all.add(str(tid))
+
+        expect_abstain = item.get("expect_abstain")
+        if expect_abstain is None and item.get("expected_status") in (
+            "abstained",
+            "crisis_preempted",
+        ):
+            expect_abstain = True
+        if expect_abstain is not None:
+            abstain_total += 1
+            actual_abstained = case.get("status") in ("abstained", "crisis_preempted")
+            if bool(expect_abstain) == actual_abstained:
+                abstain_correct += 1
+
+        grades = item.get("relevance_grades") or {}
+        if not grades:
+            continue
+        rel_ids = {eid for eid, g in grades.items() if float(g) > 0}
+        if not rel_ids:
+            continue
+        hits_rel = sum(1 for eid in ranked if eid in rel_ids)
+        recalls.append(hits_rel / len(rel_ids))
+        precisions.append((hits_rel / len(ranked)) if ranked else 0.0)
+        rr = 0.0
+        for idx, eid in enumerate(ranked, start=1):
+            if eid in rel_ids:
+                rr = 1.0 / idx
+                break
+        mrrs.append(rr)
+        dcg = sum(
+            (2 ** float(grades.get(eid, 0)) - 1) / math.log2(idx + 1)
+            for idx, eid in enumerate(ranked, start=1)
+            if float(grades.get(eid, 0)) > 0
+        )
+        ideal = sorted((float(g) for g in grades.values() if float(g) > 0), reverse=True)[:k]
+        idcg = sum((2**g - 1) / math.log2(idx + 1) for idx, g in enumerate(ideal, start=1))
+        ndcgs.append((dcg / idcg) if idcg > 0 else 0.0)
+
+    lat_sorted = sorted(latencies)
+    p50 = lat_sorted[len(lat_sorted) // 2] if lat_sorted else 0.0
+    p95 = lat_sorted[min(len(lat_sorted) - 1, int(0.95 * len(lat_sorted)))] if lat_sorted else 0.0
+    dup_rate = ((total_hits - total_unique_hits) / total_hits) if total_hits else 0.0
+
+    from app.config import settings
+
+    return {
+        "human_labeled_quality_status": report.get("human_labeled_quality_status", "UNVERIFIED"),
+        "recall_at_k": round(sum(recalls) / len(recalls), 4) if recalls else None,
+        "precision_at_k": round(sum(precisions) / len(precisions), 4) if precisions else None,
+        "mrr": round(sum(mrrs) / len(mrrs), 4) if mrrs else None,
+        "ndcg_at_k": round(sum(ndcgs) / len(ndcgs), 4) if ndcgs else None,
+        "source_diversity": len(source_ids_all),
+        "teacher_diversity": len(teacher_ids_all),
+        "duplicate_rate": round(dup_rate, 4),
+        "abstention_accuracy": round(abstain_correct / abstain_total, 4) if abstain_total else None,
+        "p50_latency_ms": round(p50, 2),
+        "p95_latency_ms": round(p95, 2),
+        "provenance": {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "deployment_sha": getattr(settings, "deployment_sha", "unknown"),
+            "corpus_release": getattr(settings, "corpus_release", "unknown"),
+            "ontology_version": getattr(settings, "ontology_version", "v1"),
+        },
+    }
+
+
 def evaluate_vector_vs_graph_ablation(
     items: list[dict[str, Any]],
     embed: Callable[[str], list[float]],
     harness: UnifiedEvidenceHarness,
     *,
     research_mode: bool = False,
+    include_semantic_off_arm: bool = False,
 ) -> dict[str, Any]:
     """Compare vector, vector+graph, vector+OKF and combined retrieval.
 
@@ -179,6 +290,21 @@ def evaluate_vector_vs_graph_ablation(
         **common,
         okf_adapter=getattr(harness, "_okf", None),
         config=replace(base_config, vector_only=False, graph_enabled=False, okf_enabled=True),
+    )
+    semantic_off_harness = (
+        UnifiedEvidenceHarness(
+            qdrant_adapter=qdrant_adapter,
+            memgraph_adapter=getattr(harness, "_memgraph", None),
+            okf_adapter=getattr(harness, "_okf", None),
+            registry=getattr(harness, "_registry", None),
+            resolve_candidates=resolve_candidates,
+            semantic_engine=SemanticUnderstandingEngine(embed_fn=None),
+            claim_verifier=getattr(harness, "_verifier", None),
+            rerank_fn=getattr(harness, "_rerank_fn", None),
+            config=base_config,
+        )
+        if include_semantic_off_arm
+        else None
     )
     # A paired ablation must vary the retrieval stores, not the query vector.
     # Reusing successful embeddings also avoids running an expensive encoder
@@ -217,6 +343,21 @@ def evaluate_vector_vs_graph_ablation(
         "vector_okf": okf_report,
         "combined": combined_report,
     }
+    arm_harnesses: list[tuple[str, UnifiedEvidenceHarness]] = [
+        ("vector_only", vector_harness),
+        ("vector_graph", graph_harness),
+        ("vector_okf", okf_harness),
+        ("combined", harness),
+    ]
+    if semantic_off_harness is not None:
+        arm_reports["semantic_concepts_off"] = evaluate_candidates(
+            items,
+            embed_once,
+            semantic_off_harness,
+            research_mode=research_mode,
+            enforce_expected_status=False,
+        )
+        arm_harnesses.append(("semantic_concepts_off", semantic_off_harness))
     # Repeat each arm with the same query vectors. This detects observable
     # ranking/authority changes between the paired measurements; it does not
     # replace a transactional snapshot of the discovery stores.
@@ -228,12 +369,7 @@ def evaluate_vector_vs_graph_ablation(
             research_mode=research_mode,
             enforce_expected_status=name == "combined",
         )
-        for name, arm_harness in (
-            ("vector_only", vector_harness),
-            ("vector_graph", graph_harness),
-            ("vector_okf", okf_harness),
-            ("combined", harness),
-        )
+        for name, arm_harness in arm_harnesses
     }
     replay_status = {}
     for name, first in arm_reports.items():
@@ -260,7 +396,10 @@ def evaluate_vector_vs_graph_ablation(
                 unstable.append(item_id)
         replay_status[name] = {"stable": not unstable, "unstable_item_ids": unstable}
     arm_comparisons = {}
-    for name in ("vector_graph", "vector_okf", "combined"):
+    comparison_arms = ("vector_graph", "vector_okf", "combined") + (
+        ("semantic_concepts_off",) if semantic_off_harness is not None else ()
+    )
+    for name in comparison_arms:
         arm = arm_reports[name]
         base_rows = {row["item_id"]: row for row in vector_report["observations"]}
         arm_rows = {row["item_id"]: row for row in arm["observations"]}
@@ -331,9 +470,14 @@ def evaluate_vector_vs_graph_ablation(
             }
         )
 
+    metrics_by_arm = {
+        name: compute_ablation_metrics(rep, items) for name, rep in arm_reports.items()
+    }
     return {
+        "human_labeled_quality_status": "UNVERIFIED",
         "combined_report": combined_report,
         "arm_reports": arm_reports,
+        "metrics": metrics_by_arm,
         "replay_status": replay_status,
         "arm_comparisons": arm_comparisons,
         "vector_only_observations": vector_report["observations"],

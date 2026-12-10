@@ -125,6 +125,13 @@ celery_app.conf.update(
             "task": "tasks.editorial_media_tasks.drain_editorial_render",
             "schedule": 30.0,
         },
+        # dry_run=False is safe by default: run_editorial_media_retention returns "disabled"
+        # unless EDITORIAL_MEDIA_RETENTION_ENABLED is on, so this schedules nothing destructive.
+        "cleanup-editorial-media-artifacts": {
+            "task": "tasks.editorial_media_tasks.cleanup_editorial_media_artifacts",
+            "schedule": 3600.0,
+            "kwargs": {"dry_run": False},
+        },
         "prune-semantic-cache": {
             "task": "tasks.cache_maintenance_tasks.prune_semantic_cache",
             "schedule": 3600.0,  # hourly -- semantic_cache_ttl is 7 days, no need to run more often
@@ -193,6 +200,7 @@ celery_app.conf.task_routes = {
     "tasks.okf_compile_tasks.compile_okf_index": {"queue": "okf"},
     "tasks.okf_extract_tasks.extract_okf_entries": {"queue": "okf"},
     "tasks.editorial_media_tasks.drain_editorial_render": {"queue": "editorial"},
+    "tasks.editorial_media_tasks.cleanup_editorial_media_artifacts": {"queue": "editorial"},
     "tasks.memory_outbox_tasks.drain_memory_outbox": {"queue": "memory"},
     "tasks.evidence_outbox_tasks.drain_evidence_outbox": {"queue": "ingestion"},
     "tasks.layered_memory_tasks.process_batched_memories": {"queue": "memory"},

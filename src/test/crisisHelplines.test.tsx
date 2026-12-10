@@ -4,7 +4,7 @@ import { parse } from 'yaml';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { CrisisLines } from '@/components/common/CrisisLines';
-import { CALL_VERIFIED_CRISIS_LINES, INDIA_CRISIS_LINES, US_CRISIS_LINES } from '@/lib/crisisHelplines';
+import { CALL_VERIFIED_CRISIS_LINES, ERROR_CARD_CRISIS_LINES, INDIA_CRISIS_LINES, US_CRISIS_LINES } from '@/lib/crisisHelplines';
 
 interface RegistryEntry {
   name: string;
@@ -59,5 +59,33 @@ describe('CALL_VERIFIED_CRISIS_LINES (T1-17)', () => {
     const listed = CALL_VERIFIED_CRISIS_LINES.map((l) => l.registryName).sort();
     expect(listed).toEqual(verified);
     expect(listed.length).toBeGreaterThan(0);
+  });
+
+  it.each([...CALL_VERIFIED_CRISIS_LINES])('$label mirrors its registry entry', (line) => {
+    const entry = registry.find((e) => e.name === line.registryName);
+    expect(entry!.contact).toContain(line.display);
+    expect(entry!.hours).toBe(line.hours);
+  });
+});
+
+// Error cards say "help is available now" to a seeker in India while the backend may be down,
+// so they show only India phone lines that answer 24/7 (no SMS shortcodes, no US/UK numbers,
+// no office-hours lines), with Tele-MANAS first.
+describe('ERROR_CARD_CRISIS_LINES', () => {
+  it('is the India, 24/7, call-only subset of the call-verified lines', () => {
+    expect(ERROR_CARD_CRISIS_LINES[0].registryName).toBe(INDIA_CRISIS_LINES[0].registryName);
+    for (const line of ERROR_CARD_CRISIS_LINES) {
+      expect(CALL_VERIFIED_CRISIS_LINES).toContain(line);
+      expect(line.region).toBe('India');
+      expect(line.kind).toBe('call');
+      expect(line.hours.startsWith('24/7')).toBe(true);
+      expect(line.tel.replace(/^\+/, '')).toBe(line.display.replace(/\D/g, ''));
+    }
+    expect(ERROR_CARD_CRISIS_LINES.map((l) => l.label)).toEqual([
+      'Tele-MANAS',
+      'Emergency',
+      'AASRA',
+      'Vandrevala Foundation',
+    ]);
   });
 });
