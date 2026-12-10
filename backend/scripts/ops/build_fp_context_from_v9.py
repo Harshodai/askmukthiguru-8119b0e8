@@ -100,6 +100,7 @@ from ingest.verbatim.boundaries import (
 )
 from ingest.verbatim.gates import script_and_loop_problem
 from services.corpus_build_safety import RightsDecision, video_rights_decision
+from services.qdrant.indexer import get_chunker_version
 
 DEFAULT_CORPUS_VERSION = "fp-context-transcript-v1"
 DEFAULT_MIN_ALIGNMENT = 0.85
@@ -788,6 +789,9 @@ def build(
                     answer_role=AnswerRole.DIRECT,
                     source_url=_source_url(payload, video_id),
                     quality_status=str(payload.get("quality_status") or "verified_verbatim"),
+                    # X40: carry the source point's own stamp; a legacy point stays
+                    # "unknown_legacy" (never guessed), so register_source still refuses it.
+                    chunker_version=get_chunker_version(payload),
                     # text_origin and source_artifact_sha256 stay None: the payload
                     # is the source here, and it records neither where its text came
                     # from nor an artifact hash (guessing would assert provenance).
@@ -820,6 +824,7 @@ def build(
             parent_completeness = CompletenessStatus.COMPLETE
 
         child_boundaries = {s.boundary_status for s in spans}
+        child_chunkers = {s.chunker_version for s in spans}
         if any(b is BoundaryStatus.UNCERTAIN for b in child_boundaries):
             parent_boundary = BoundaryStatus.UNCERTAIN
         elif any(b is BoundaryStatus.REPAIRED for b in child_boundaries):
@@ -843,6 +848,9 @@ def build(
             speaker_continuity=len({s.speaker_id for s in spans}) == 1,
             boundary_status=parent_boundary,
             completeness_status=parent_completeness,
+            chunker_version=(
+                next(iter(child_chunkers)) if len(child_chunkers) == 1 else None
+            ),
         )
         kept_spans += len(spans)
         manifest.extend(span.to_payload() for span in spans)

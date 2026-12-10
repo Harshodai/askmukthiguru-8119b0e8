@@ -20,7 +20,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import sys
 import urllib.request
 from collections import Counter, defaultdict
@@ -43,15 +42,18 @@ from domain.evidence_contract import (  # noqa: E402
     make_source_id,
 )
 from domain.first_person_context import SourceSpan, clip_text_hash  # noqa: E402
-from services.evidence_governance import EvidenceGovernanceStore  # noqa: E402
+from services.evidence_governance import (  # noqa: E402
+    SPEAKER_PROVENANCE_PREFIX,
+    EvidenceGovernanceStore,
+    first_person_span_gate_reasons,
+)
+from services.first_person_context_store import FirstPersonContextStore  # noqa: E402
 
 # Serving reads only the child unit (first_person_context_store RECORD_TYPE_CHILD filters on it;
 # parent_unit rows are context containers, never quoted).
 SERVING_RECORD_TYPE = "retrieval_child"
 # Keys the serving reader strips before SourceSpan validation (first_person_context_store._strip_record_type).
 _NON_SPAN_KEYS = ("record_type", "audio_start_ms", "audio_end_ms", "speaker")
-# register_source accepts only these chunker versions for first_person_span provenance.
-_CHUNKER_OK = re.compile(r"(?:boundary_v1:.+|recursive_v1:.+|adaptive_v1|semantic_v1)")
 _SAMPLE_N = 5
 
 # Human decisions that remain after --apply; surfaced verbatim in the report.
@@ -84,7 +86,9 @@ def scroll_payloads(qdrant_url: str, collection: str, page: int = 512) -> Iterat
             return
 
 
-def map_payload(payload: dict[str, Any]) -> tuple[CanonicalEvidenceRecord | None, str | None]:
+def map_payload(
+    payload: dict[str, Any], *, assume_undeclared_language_english: bool = False
+) -> tuple[CanonicalEvidenceRecord | None, str | None]:
     """Map one stored child payload to a CanonicalEvidenceRecord, or (None, refusal_reason).
 
     The reasons mirror what register_source/_validate_first_person_speaker_provenance would
@@ -95,10 +99,9 @@ def map_payload(payload: dict[str, Any]) -> tuple[CanonicalEvidenceRecord | None
         return None, "not_serving_child_record"
     if payload.get("speaker_verified") is not True:
         return None, "speaker_not_verified"
-    if payload.get("quarantine_reason") or payload.get("quality_status") not in (
-        None,
-        "verified_verbatim",
-    ):
+    # Same predicate the serving reader applies (first_person_context_store: quarantine_reason
+    # set, or quality_status blocked/quarantined); not a stricter guessed allowlist.
+    if FirstPersonContextStore._payload_is_quarantined(payload):
         return None, "quarantined"
 
     text = payload.get("verbatim_text")
@@ -114,6 +117,11 @@ def map_payload(payload: dict[str, Any]) -> tuple[CanonicalEvidenceRecord | None
     except ValidationError:
         return None, "span_schema_invalid"
 
+    # SourceSpan.language is optional and documents None as "undeclared (English corpus)".
+    # Writing "en" into governed provenance is a claim, so refuse unless the operator opts in.
+    if not stored.language and not assume_undeclared_language_english:
+        return None, "language_undeclared"
+
     teacher = stored.guru_id  # stored speaker/guru identity; never derived from the text
     url = stored.source_url
     source_id = make_source_id(url)
@@ -127,7 +135,7 @@ def map_payload(payload: dict[str, Any]) -> tuple[CanonicalEvidenceRecord | None
         text_hash=content_sha256(text),
     )
     # Fill the identity fields that registration itself assigns; every stored claim is kept.
-    # ponytail: language None means "English corpus" per SourceSpan docs -> set "en" on both sides.
+    # Only reached for a declared language, or with the explicit operator opt-in above.
     fp = stored.model_copy(
         update={
             "evidence_id": evidence_id,
@@ -170,20 +178,30 @@ def map_payload(payload: dict[str, Any]) -> tuple[CanonicalEvidenceRecord | None
 
 
 def register_refusal_reasons(record: CanonicalEvidenceRecord, fp: SourceSpan) -> list[str]:
-    """Replicates EvidenceGovernanceStore.register_source's first_person_span gate (all reasons)."""
-    out: list[str] = []
-    if fp.chunker_version == "unknown_legacy" or not _CHUNKER_OK.fullmatch(fp.chunker_version):
-        out.append("chunker_version_unverified")
-    if not fp.source_artifact_sha256:
-        out.append("source_artifact_sha256_missing")
-    try:
-        EvidenceGovernanceStore._validate_first_person_speaker_provenance(record.teacher_id, fp)
-    except ValueError as exc:
-        out.append(f"speaker_provenance:{str(exc)[:80]}")
-    return out
+    """register_source's first_person_span gate: the shared validator, not a copy of it."""
+    return [
+        r if not r.startswith(SPEAKER_PROVENANCE_PREFIX) else r[:80]
+        for r in first_person_span_gate_reasons(record, fp)
+    ]
 
 
-def plan(payloads: Iterable[dict[str, Any]]) -> dict[str, Any]:
+def source_checksum(spans: list[CanonicalEvidenceRecord]) -> str:
+    """The source's own artifact hash, as the other register_source callers pass.
+
+    canonical_pdf_intake passes the sha256 of the source file; caption_timing_intake the sha256
+    of the source's canonical content; ingest/pipeline.py the sha256 of the source text. Here the
+    source's stored artifact hash (one per video) is that value. Mixed hashes in one source are
+    ambiguous, so they raise rather than being merged into an invented digest.
+    """
+    hashes = {str(s.provenance.get("source_artifact_sha256")) for s in spans}
+    if len(hashes) != 1:
+        raise ValueError(f"source has {len(hashes)} distinct source_artifact_sha256 values")
+    return hashes.pop()
+
+
+def plan(
+    payloads: Iterable[dict[str, Any]], *, assume_undeclared_language_english: bool = False
+) -> dict[str, Any]:
     reasons: Counter[str] = Counter()
     only_blocker: Counter[str] = Counter()
     samples: dict[str, list[str]] = defaultdict(list)
@@ -193,7 +211,9 @@ def plan(payloads: Iterable[dict[str, Any]]) -> dict[str, Any]:
     total = 0
     for payload in payloads:
         total += 1
-        record, reason = map_payload(payload)
+        record, reason = map_payload(
+            payload, assume_undeclared_language_english=assume_undeclared_language_english
+        )
         if reason:
             reason, _, only = reason.partition("+")
             reasons[reason] += 1
@@ -206,6 +226,14 @@ def plan(payloads: Iterable[dict[str, Any]]) -> dict[str, Any]:
         per_source[record.canonical_uri].append(record)
         per_teacher[str(record.teacher_id)] += 1
         rights[str(payload.get("domain_rights_status"))] += 1
+    for uri in list(per_source):
+        try:
+            source_checksum(per_source[uri])
+        except ValueError:
+            n = len(per_source.pop(uri))
+            reasons["mixed_source_artifact_sha256"] += n
+            per_teacher.clear()  # recomputed below from the surviving sources
+    per_teacher = Counter(str(r.teacher_id) for v in per_source.values() for r in v)
     accepted = sum(len(v) for v in per_source.values())
     return {
         "total_points": total,
@@ -236,9 +264,7 @@ def apply_registration(
     if not by_source:
         raise SystemExit("refusing --apply: empty build (no accepted spans)")
     for spans in by_source.values():
-        checksum = hashlib.sha256(
-            "".join(sorted(s.content_hash for s in spans)).encode()
-        ).hexdigest()
+        checksum = source_checksum(spans)
         store.register_source(
             corpus_id=corpus_id,
             source_identity=spans[0].source_id,
@@ -261,12 +287,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--apply", action="store_true", help="WRITES to Supabase; needs REGISTER_EVIDENCE_CONFIRM"
     )
+    ap.add_argument(
+        "--assume-undeclared-language-english",
+        action="store_true",
+        help="record language 'en' for spans whose language is None (SourceSpan: undeclared = English corpus)",
+    )
     ap.add_argument("--dry-run", action="store_true", help="default; reads Qdrant only")
     args = ap.parse_args(argv)
     if not args.collection:
         raise SystemExit("no collection: pass --collection")
 
-    report = plan(scroll_payloads(args.qdrant_url, args.collection))
+    report = plan(
+        scroll_payloads(args.qdrant_url, args.collection),
+        assume_undeclared_language_english=args.assume_undeclared_language_english,
+    )
     if args.apply:
         print("SNAPSHOT REQUIRED: take a Qdrant + Supabase snapshot before apply.", file=sys.stderr)
         from app import telemetry_db

@@ -53,6 +53,7 @@ def _payload(**over):
         "source_url": "https://www.youtube.com/watch?v=abcde123456",
         "source_artifact_sha256": "a" * 64,
         "chunker_version": "boundary_v1:sentence_closing_12-40s",
+        "language": "en",
         "_point_id": "pt-1",
     }
     p.update(over)
@@ -129,3 +130,134 @@ def test_apply_empty_build_refuses(monkeypatch):
     monkeypatch.setenv("REGISTER_EVIDENCE_CONFIRM", "col")
     with pytest.raises(SystemExit):
         mod.apply_registration({"_records_by_source": {}}, "col", "t", "c", Mock())
+
+
+# --- hardening (2026-12-10) -------------------------------------------------------------
+
+
+def _accepted_record(**over):
+    """A record that passes every gate: speaker gate is bypassed by patching the validator."""
+    with patch.object(
+        mod.EvidenceGovernanceStore, "_validate_first_person_speaker_provenance", return_value=None
+    ):
+        rec, reason = mod.map_payload(_verified(**over))
+    assert reason is None, reason
+    return rec
+
+
+def test_missing_chunker_version_refused_and_flagged_only_blocker():
+    with patch.object(
+        mod.EvidenceGovernanceStore, "_validate_first_person_speaker_provenance", return_value=None
+    ):
+        rec, reason = mod.map_payload(_verified(chunker_version="unknown_legacy"))
+    assert rec is None and reason == "chunker_version_unverified+only"
+
+
+def test_cited_chunker_stamp_accepted_in_dry_run_only():
+    # A real stored stamp is accepted; a non-whitelisted one (e.g. resegment_v2:words_v1) is not.
+    assert _accepted_record(chunker_version="boundary_v1:hierarchical").chunker_version
+    with patch.object(
+        mod.EvidenceGovernanceStore, "_validate_first_person_speaker_provenance", return_value=None
+    ):
+        _, reason = mod.map_payload(_verified(chunker_version="resegment_v2:words_v1"))
+    assert reason.startswith("chunker_version_unverified")
+
+
+def test_one_shared_gate_is_used_by_register_source_and_the_tool():
+    from services import evidence_governance as gov
+
+    rec = _accepted_record()
+    fp = mod.SourceSpan.model_validate(rec.provenance["first_person_span"])
+    with patch.object(
+        gov.EvidenceGovernanceStore, "_validate_first_person_speaker_provenance", return_value=None
+    ):
+        assert gov.first_person_span_gate_reasons(rec, fp) == []
+        bad = fp.model_copy(update={"chunker_version": "unknown_legacy"})
+        assert gov.first_person_span_gate_reasons(rec, bad) == ["chunker_version_unverified"]
+
+
+def test_quarantine_matches_the_serving_filter():
+    # Serving only quarantines on quarantine_reason or quality_status blocked/quarantined.
+    assert mod.map_payload(_verified(quality_status="blocked"))[1] == "quarantined"
+    assert mod.map_payload(_verified(quarantine_reason="x"))[1] == "quarantined"
+    # An unlisted status is NOT quarantined by serving, so the tool must not refuse it as such.
+    assert mod.map_payload(_verified(quality_status="reviewed"))[1] != "quarantined"
+
+
+def test_undeclared_language_refused_unless_operator_opts_in():
+    with patch.object(
+        mod.EvidenceGovernanceStore, "_validate_first_person_speaker_provenance", return_value=None
+    ):
+        assert mod.map_payload(_verified(language=None))[1] == "language_undeclared"
+        rec, reason = mod.map_payload(
+            _verified(language=None), assume_undeclared_language_english=True
+        )
+    assert reason is None and rec.language == "en"
+
+
+def test_source_checksum_is_the_artifact_hash_and_mixed_is_refused():
+    rec = _accepted_record()
+    assert mod.source_checksum([rec]) == "a" * 64
+    other = rec.model_copy(
+        update={"provenance": {**rec.provenance, "source_artifact_sha256": "b" * 64}}
+    )
+    with pytest.raises(ValueError):
+        mod.source_checksum([rec, other])
+
+
+def test_apply_calls_register_source_with_exact_arguments(monkeypatch):
+    monkeypatch.setenv("REGISTER_EVIDENCE_CONFIRM", "col")
+    rec = _accepted_record()
+    store = Mock()
+    n = mod.apply_registration(
+        {"_records_by_source": {rec.canonical_uri: [rec]}}, "col", "tenant-x", "corpus-y", store
+    )
+    assert n == 1
+    store.register_source.assert_called_once_with(
+        corpus_id="corpus-y",
+        source_identity=rec.source_id,
+        tenant_id="tenant-x",
+        source_checksum="a" * 64,
+        spans=[rec],
+        assign_timed_release_version=True,
+    )
+
+
+def test_main_apply_wires_supabase_client_into_the_store(monkeypatch):
+    monkeypatch.setenv("REGISTER_EVIDENCE_CONFIRM", "col")
+    rec = _accepted_record()
+    report = {"_records_by_source": {rec.canonical_uri: [rec]}}
+    client = object()
+    fake_store = Mock()
+    with (
+        patch.object(mod, "scroll_payloads", return_value=iter([])),
+        patch.object(mod, "plan", return_value=report),
+        patch("app.telemetry_db._get_client", return_value=client),
+        patch.object(mod, "EvidenceGovernanceStore", return_value=fake_store) as store_cls,
+    ):
+        assert mod.main(["--collection", "col", "--apply"]) == 0
+    store_cls.assert_called_once_with(client)
+    fake_store.register_source.assert_called_once()
+
+
+def test_main_apply_without_supabase_client_refuses(monkeypatch):
+    monkeypatch.setenv("REGISTER_EVIDENCE_CONFIRM", "col")
+    with (
+        patch.object(mod, "scroll_payloads", return_value=iter([])),
+        patch.object(mod, "plan", return_value={"_records_by_source": {"u": [Mock()]}}),
+        patch("app.telemetry_db._get_client", return_value=None),
+        pytest.raises(SystemExit),
+    ):
+        mod.main(["--collection", "col", "--apply"])
+
+
+def test_main_default_is_dry_run_and_never_builds_a_client(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with (
+        patch.object(mod, "scroll_payloads", return_value=iter([_payload()])),
+        patch("app.telemetry_db._get_client") as get_client,
+        patch.object(mod.EvidenceGovernanceStore, "register_source") as reg,
+    ):
+        assert mod.main(["--collection", "col"]) == 0
+    get_client.assert_not_called()
+    reg.assert_not_called()
