@@ -1,3 +1,11 @@
+-- REVERT: manual, human-reviewed; never auto-executed (docs/runbooks/MIGRATION_ROLLBACK.md).
+--   Inverse, in order (requires no two sequence jobs that differ only by transition):
+--   drop function enqueue_editorial_render_sequence(uuid, text, text, text, jsonb, uuid, text);
+--   restore the 6-arg enqueue_editorial_render_sequence and the unique index
+--   editorial_media_jobs_sequence_uniq ON (project_id, script_id, sequence_digest)
+--   WHERE job_kind = 'sequence' exactly as in 20261127030000_editorial_multi_clip_media.sql;
+--   then drop column editorial_media_jobs.transition. Keep EDITORIAL_MEDIA_CROSSFADE_ENABLED=false.
+
 -- V7 (spec 12.3): a crossfaded render of a sequence is a different artifact from a hard-cut render
 -- of the same sequence, so job dedupe must be transition-aware. NOT APPLIED: owner must apply.
 -- sequence_digest is deliberately unchanged (resolve/finish compare it to the resolver's digest).
