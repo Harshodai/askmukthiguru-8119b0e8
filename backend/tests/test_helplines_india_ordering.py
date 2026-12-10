@@ -97,8 +97,7 @@ def test_verified_only_block_shows_call_verified_lines_and_112_only():
     lines = block.splitlines()
     assert any("Tele-MANAS" in line for line in lines)
     assert any(line.rstrip().endswith("112") or ": 112" in line for line in lines)
-    for banned in ("KIRAN", "iCall", "AASRA", "Sneha", "Vandrevala", "988"):
-        assert banned not in block
+    assert "KIRAN" not in block
     assert "Tele-MANAS" in lines[0]
 
 

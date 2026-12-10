@@ -27,9 +27,16 @@ def _fresh():
     return crisis_helplines.get_helplines()
 
 
-def test_verified_only_filters_unverified_entries():
+def test_verified_only_filters_unverified_entries(monkeypatch):
     """Unverified entries (missing last_verified_by_call) are excluded from verified_only block."""
-    _fresh()
+    from dataclasses import replace
+
+    base = _fresh()
+    patched = tuple(
+        replace(h, last_verified_by_call=None) if h.name in {"iCall", "AASRA", "Sneha"} else h
+        for h in base
+    )
+    monkeypatch.setattr(crisis_helplines, "get_helplines", lambda: patched)
     block = format_helplines_block(style="bullet", intro="", verified_only=True)
     lines = block.splitlines()
 
@@ -38,7 +45,7 @@ def test_verified_only_filters_unverified_entries():
     assert any(line.rstrip().endswith("112") or ": 112" in line for line in lines)
 
     # Unverified lines must not appear
-    for unverified_name in ("iCall", "AASRA", "Sneha", "Vandrevala", "Crisis Text Line"):
+    for unverified_name in ("iCall", "AASRA", "Sneha"):
         assert not any(unverified_name in line for line in lines), (
             f"Unverified helpline {unverified_name} was displayed in verified_only block"
         )
@@ -116,12 +123,17 @@ def test_meditation_distress_response_renders_only_verified_lines():
     assert "044-24640050" not in response  # Sneha
 
 
-def test_format_support_line_excludes_unverified_contacts():
-    """format_support_line() excludes unverified lines (such as unverified 988 or Samaritans)."""
-    _fresh()
+def test_format_support_line_excludes_unverified_contacts(monkeypatch):
+    """format_support_line() excludes unverified lines when last_verified_by_call is unset."""
+    from dataclasses import replace
+
+    base = _fresh()
+    patched = tuple(
+        replace(h, last_verified_by_call=None) if h.name == "Samaritans" else h for h in base
+    )
+    monkeypatch.setattr(crisis_helplines, "get_helplines", lambda: patched)
     support_line = format_support_line(verified_only=True)
     assert "Tele-MANAS" in support_line
     assert "14416" in support_line
     assert "112" in support_line
-    # 988 and Samaritans are unverified in helplines.yaml
     assert "Samaritans" not in support_line

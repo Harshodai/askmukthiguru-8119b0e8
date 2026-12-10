@@ -565,8 +565,8 @@ class Settings(BaseSettings):
     # server-side store to avoid serving recently seen clips to returning seekers.
     first_person_server_seen_clips_enabled: bool = False
     # 2026-11-26: consent-gated, observational seeker comprehension signal recording
-    # (services/seeker/consent.py). Default off; never alters the served answer.
-    seeker_comprehension_recovery_enabled: bool = False
+    # (services/seeker/consent.py). Enabled 2026-12-10; never alters the served answer.
+    seeker_comprehension_recovery_enabled: bool = True
     # 2026-11-19 serve-rate work (battery: conversation turns 9/32). All default off; each
     # is read at its call site and fingerprinted in the serving policy.
     # Meta follow-ups ("shorter", "an example", "explain more", "the second one") retrieve
@@ -1211,9 +1211,8 @@ class Settings(BaseSettings):
     whisper_local_model: str = "mlx-community/whisper-large-v3-turbo"
 
     # --- WhisperX (word-level alignment + diarization) ---
-    # Opt-in: adds torch + whisperx + pyannote deps. When False (default), falls
-    # back to MLX Whisper (segment-level timestamps only).
-    whisperx_enabled: bool = False
+    # Enabled by default (2026-12-10); falls back to MLX Whisper when unavailable.
+    whisperx_enabled: bool = True
     whisperx_device: str = "auto"  # "auto" detects cuda/cpu
     whisperx_compute_type: str = "auto"  # "auto" → float16 (cuda) / int8 (cpu)
     whisperx_model: str = "large-v3"  # Whisper model size for WhisperX

@@ -133,7 +133,7 @@ REGISTRY: list[dict] = [
     *_t(
         "comprehension_signals",
         NO_JOB,
-        "no expiry job; flag-gated feature (config.py seeker_comprehension_recovery_enabled=False)",
+        "no expiry job; flag-gated feature (config.py seeker_comprehension_recovery_enabled=True)",
         "seeker_comprehension_signals",
         exported_by_backend_export=True,
     ),

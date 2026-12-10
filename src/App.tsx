@@ -115,6 +115,7 @@ let ObservabilityDashboard: ComponentType = NoopPage;
 let WaitlistSubscribersPage: ComponentType = NoopPage;
 let HumanReviewGatesPage: ComponentType = NoopPage;
 let EditorialWorkbenchPage: ComponentType = NoopPage;
+let KnowledgeArchivePage: ComponentType = NoopPage;
 
 
 if (ADMIN_ENABLED) {
@@ -155,6 +156,7 @@ if (ADMIN_ENABLED) {
   ObservabilityDashboard = lazyWithRetry(() => import("./admin/components/ObservabilityDashboard").then(m => ({ default: m.ObservabilityDashboard })));
   HumanReviewGatesPage = lazyWithRetry(() => import("./admin/pages/HumanReviewGatesPage"));
   EditorialWorkbenchPage = lazyWithRetry(() => import("./admin/pages/EditorialWorkbenchPage"));
+  KnowledgeArchivePage = lazyWithRetry(() => import("./admin/pages/KnowledgeArchivePage"));
 }
 
 const queryClient = new QueryClient({
@@ -372,6 +374,7 @@ const App = () => {
                   <Route path="settings" element={<AdminRoute><SettingsPage /></AdminRoute>} />
                   <Route path="admins" element={<AdminRoute><AdminsPage /></AdminRoute>} />
                   <Route path="editorial" element={<AdminRoute><EditorialWorkbenchPage /></AdminRoute>} />
+                  <Route path="governance" element={<AdminRoute><KnowledgeArchivePage /></AdminRoute>} />
                   <Route path="self-check" element={<AdminRoute><AdminSelfCheckPage /></AdminRoute>} />
 
                 </Route>

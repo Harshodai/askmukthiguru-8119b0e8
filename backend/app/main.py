@@ -1883,10 +1883,12 @@ from app.api.first_person import router as first_person_router
 # itself refuses to run unless FIRST_PERSON_LOCAL_REVIEW_ENABLED=true and
 # IS_PRODUCTION is false, so including it here exposes nothing by default.
 from app.api.first_person_local_review import router as first_person_local_review_router
+from app.api.governance_archive import router as governance_archive_router
 
 app.include_router(first_person_router, prefix="/api")
 app.include_router(first_person_local_review_router, prefix="/api")
 app.include_router(editorial_router)
+app.include_router(governance_archive_router)
 app.include_router(whatsapp_router, prefix="/api/whatsapp")
 
 

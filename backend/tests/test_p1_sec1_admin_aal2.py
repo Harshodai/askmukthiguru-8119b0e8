@@ -336,6 +336,7 @@ _ADMIN_ROUTER_MODULES = [
     "app.api.compliance",
     "app.api.cache_metrics",
     "app.api.push",
+    "app.api.governance_archive",
 ]
 
 # Deliberately user-facing — any signed-in user may call these; NOT admin gates.
