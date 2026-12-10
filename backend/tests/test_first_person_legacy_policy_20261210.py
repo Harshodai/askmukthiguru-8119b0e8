@@ -85,6 +85,42 @@ def test_fence_blocks_registered_non_live_and_passes_only_unregistered(monkeypat
     assert bool(chat_evidence._fence_legacy_clips([clip])) is served, HINT
 
 
+def _fence_count(reason):
+    from app.metrics import LEGACY_FENCE_PASS_TOTAL
+
+    return LEGACY_FENCE_PASS_TOTAL.labels(reason=reason)._value.get()
+
+
+@pytest.mark.parametrize(
+    ("rows", "reason"),
+    [
+        ([], "unregistered"),
+        ([_release(status="pending")], "non_live_only"),
+        ([_release(status="rejected")], "non_live_only"),
+        ([_release(tenant_id="other")], "other_tenant"),
+    ],
+)
+def test_fence_pass_counter_fires_per_reason(monkeypatch, rows, reason):
+    TenantContext.clear()
+    monkeypatch.setattr("app.telemetry_db._get_client", lambda: _Registry(rows))
+    before = _fence_count(reason)
+    clip = {"video_id": "abcdefghijk", "verbatim_text": "x"}
+    assert chat_evidence._fence_legacy_clips([clip]) == [clip]  # served unchanged
+    assert _fence_count(reason) == before + 1
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [[_release()], [_release(withdrawn_at="2026-12-06T00:00:00Z")]],
+)
+def test_fence_pass_counter_silent_for_registered(monkeypatch, rows):
+    TenantContext.clear()
+    monkeypatch.setattr("app.telemetry_db._get_client", lambda: _Registry(rows))
+    before = {r: _fence_count(r) for r in ("unregistered", "non_live_only", "other_tenant")}
+    chat_evidence._fence_legacy_clips([{"video_id": "abcdefghijk", "verbatim_text": "x"}])
+    assert before == {r: _fence_count(r) for r in before}
+
+
 def test_policy_doc_exists_and_names_each_setting():
     text = POLICY_DOC.read_text()
     for name in (

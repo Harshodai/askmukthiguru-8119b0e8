@@ -802,6 +802,9 @@ PRODUCTION_POSTURE: dict[str, str] = {
     "FIRST_PERSON_CONTEXT_HARNESS_ENABLED": "true",
     "FIRST_PERSON_CONTEXT_TERMINAL_ENABLED": "true",
     "FIRST_PERSON_ANSWERABILITY_CHECK_ENABLED": "true",
+    # Personal-KG retrieval signal (owner decision 2026-12-10): ships OFF. "false" means the
+    # deploy config may omit it (code default False); it must never be set true there.
+    "PERSONAL_KG_RETRIEVAL_SIGNAL_ENABLED": "false",
 }
 
 

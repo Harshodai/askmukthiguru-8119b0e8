@@ -41,6 +41,8 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from app.config import settings
 from app.log_safe import q_tag
 from app.orchestrator_utils import _translate_cached
@@ -56,6 +58,7 @@ from rag.resolve_followup import (
     followup_metadata,
     names_new_topic,
 )
+from services.circuit_breaker import CircuitBreakerError
 from services.first_person_public_projection import (
     public_editorial_set_metadata as _public_editorial_set_metadata,
 )
@@ -90,6 +93,20 @@ _DISTRESS_DECLINE_LEVEL = 2
 # One-shot flag so "no provider can write a HyDE passage" is said once, not per request.
 # A mutable cell, so the note needs no ``global`` statement.
 _HYDE_PROVIDER_WARNED: dict[str, bool] = {"said": False}
+# What the HyDE call + its embedding can raise: provider/transport errors are RuntimeError
+# (ProviderConnectionError, ProviderRefusalError), CircuitBreakerError (circuit open),
+# httpx.HTTPError, TimeoutError (wait_for), ValueError (empty/invalid reply or vector), OSError,
+# TypeError (a provider whose generate_hyde signature/return does not fit: seven providers
+# differ, positional vs keyword-only `question`; HyDE is optional, so degrade, do not 500).
+_HYDE_FAIL_OPEN_ERRORS = (
+    RuntimeError,
+    CircuitBreakerError,
+    httpx.HTTPError,
+    TimeoutError,
+    ValueError,
+    OSError,
+    TypeError,
+)
 
 # Deterministic in-memory HyDE caching to eliminate LLM jitter and timeouts (T-R1)
 _HYDE_CACHE: dict[
@@ -1726,8 +1743,10 @@ class FirstPersonBridgeStage(Stage):
                                     "cached and applied HyDE embedding for retrieval only.",
                                     len(hyde_text),
                                 )
-                except Exception as _hyde_exc:
-                    # Fail-open: timeout, circuit-open, or any error → original query.
+                except _HYDE_FAIL_OPEN_ERRORS as _hyde_exc:
+                    # Fail-open: timeout, circuit-open, provider/transport error → original query.
+                    # Narrowed from `except Exception`: a programming error (AttributeError,
+                    # KeyError...) must surface, not hide as "HyDE skipped".
                     logger.debug(
                         "[FirstPersonBridge] HyDE generation skipped (fail-open): %s",
                         type(_hyde_exc).__name__,
@@ -1914,6 +1933,13 @@ class FirstPersonBridgeStage(Stage):
         part_note: str | None = None
         if multipart is not None:
             result, part_note = multipart
+            if _kg_status == "applied":
+                # Parts are embedded from their own text, so the KG expansion built for
+                # the whole question never reached what was served; say so, not "applied".
+                _kg_status = "skipped_multipart"
+                if isinstance(getattr(ctx, "state", None), dict):
+                    ctx.state["personal_kg_status"] = _kg_status
+                fp_note(personal_kg_status=_kg_status)
             if answerability_prefetch is not None:
                 answerability_prefetch[1].cancel()
         else:

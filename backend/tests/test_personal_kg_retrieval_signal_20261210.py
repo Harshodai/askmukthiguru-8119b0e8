@@ -181,3 +181,49 @@ async def test_empty_graph_is_empty_status(fp_pipeline, served, monkeypatch):
     await FirstPersonBridgeStage().run(ctx)
     assert ctx.state["personal_kg_status"] == "empty"
     assert not ctx.cache_bypass
+
+
+@pytest.mark.asyncio
+async def test_multipart_turn_reports_skipped_multipart_not_applied(
+    fp_pipeline, served, monkeypatch
+):
+    """Parts embed from their own text, so the whole-question expansion never reaches them."""
+    import app.pipeline.stages.first_person_bridge as bridge_module
+
+    container, ctx = _setup(monkeypatch)
+    container.llm = MagicMock()
+    container.llm.generate_hyde = AsyncMock(return_value="")
+    parts = ["What is the nature of suffering?", "How do I practice the Beautiful State?"]
+    monkeypatch.setattr(bridge_module, "_resolve_question_parts", AsyncMock(return_value=parts))
+    merged = _fp_result(citations=[_clip_citation()], is_direct=True)
+    monkeypatch.setattr(
+        bridge_module, "_serve_question_parts", AsyncMock(return_value=(merged, "two facets"))
+    )
+    await FirstPersonBridgeStage().run(ctx)
+    assert ctx.state["personal_kg_status"] == "skipped_multipart"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc",
+    [RuntimeError("provider down"), TimeoutError(), ValueError("empty"), OSError("net")],
+)
+async def test_hyde_failure_stays_fail_open(fp_pipeline, served, monkeypatch, exc):
+    from app.pipeline.stages import first_person_bridge as bridge_module
+
+    container, ctx = _setup(monkeypatch, flag=False)
+    monkeypatch.setattr(settings, "first_person_hyde_enabled", True)
+    bridge_module._HYDE_CACHE.clear()
+    container.llm = MagicMock()
+    container.llm.generate_hyde = AsyncMock(side_effect=exc)
+    await FirstPersonBridgeStage().run(ctx)
+    assert served["query_dense_vector"] == served["confidence_query_dense"]  # original query
+
+
+def test_hyde_catch_is_a_named_tuple_not_broad_exception():
+    import inspect
+
+    from app.pipeline.stages import first_person_bridge as bridge_module
+
+    assert "except Exception as _hyde_exc" not in inspect.getsource(bridge_module)
+    assert Exception not in bridge_module._HYDE_FAIL_OPEN_ERRORS

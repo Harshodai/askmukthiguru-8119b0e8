@@ -172,6 +172,12 @@ CANONICAL_EVIDENCE_UNAVAILABLE_TOTAL = Counter(
     "Canonical evidence registry lookups that failed (fail-closed)",
     ["site"],
 )
+# Legacy clips served with no live registered release (policy 2026-12-10 section 1).
+LEGACY_FENCE_PASS_TOTAL = Counter(
+    "guru_legacy_fence_pass_total",
+    "Legacy first-person clips passed by the source fence without a registered release",
+    ["reason"],  # unregistered | non_live_only | other_tenant
+)
 ANSWER_OUTCOME_TOTAL = Counter(
     "guru_answer_outcome_total",
     "Chat turns by lane and outcome (served|abstained|crisis|boundary|error)",
