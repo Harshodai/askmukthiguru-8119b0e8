@@ -200,9 +200,26 @@ def mock_get_container():
     return mock_container
 
 
-app.dependency_overrides[get_current_user_from_supabase] = mock_get_current_user
-app.dependency_overrides[get_optional_user] = mock_get_current_user
-app.dependency_overrides[get_container] = mock_get_container
+@pytest.fixture(autouse=True)
+def _chat_dependency_overrides():
+    # why: these were set at IMPORT time. tests/conftest.py snapshots `app.dependency_overrides`
+    # per test and restores the snapshot, so import-time entries became permanent for the whole
+    # process: every later unauthenticated request got this mocked user (graph-isolation's
+    # "unauthenticated -> 401" saw 403). Scope them to this file's tests instead.
+    overrides = {
+        get_current_user_from_supabase: mock_get_current_user,
+        get_optional_user: mock_get_current_user,
+        get_container: mock_get_container,
+    }
+    # item assignment, not .update(): conftest's _MirroringOverrides mirrors get_container into
+    # get_container_async in __setitem__ only.
+    for dep, fn in overrides.items():
+        app.dependency_overrides[dep] = fn
+    try:
+        yield
+    finally:
+        for dep in overrides:
+            app.dependency_overrides.pop(dep, None)
 
 
 @patch("app.main.telemetry_sink.log_query_trace")

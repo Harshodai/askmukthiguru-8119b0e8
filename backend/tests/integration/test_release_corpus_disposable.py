@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -35,6 +37,8 @@ def test_release_and_rollback_drill():
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        # why: git worktrees have no backend/.venv, which the script defaults to.
+        env={**os.environ, "DRILL_PYTHON": sys.executable},
     )
     try:
         out, err = proc.communicate(timeout=900)
@@ -42,5 +46,9 @@ def test_release_and_rollback_drill():
         proc.terminate()
         out, err = proc.communicate(timeout=60)
         pytest.fail("release drill timed out\n" + out + err)
+    if proc.returncode == 77:  # release_corpus_drill.SOURCE_DRIFT_EXIT
+        pytest.skip(
+            "live Qdrant drifted from the 2026-12-07 manifest; rebuild it: " + out.strip()[-200:]
+        )
     assert proc.returncode == 0, out + err
     assert "DRILL PASS" in out
