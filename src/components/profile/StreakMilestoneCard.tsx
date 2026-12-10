@@ -125,7 +125,14 @@ export const StreakMilestoneCard: React.FC<StreakMilestoneCardProps> = ({
               {currentStreak}/{nextMilestone.requiredDays}d
             </span>
           </div>
-          <Progress value={progressPercent} className="h-1.5 bg-muted/60" />
+          {/* a11y (FE-18): a progressbar needs a name; reuse the visible milestone text. */}
+          <Progress
+            value={progressPercent}
+            className="h-1.5 bg-muted/60"
+            aria-label={nextMilestone.unlocked
+              ? t('profile.milestones.allReached', 'All Milestones Reached')
+              : t('profile.milestones.next', 'Next: {{name}}', { name: nextMilestone.name })}
+          />
         </div>
       </div>
 

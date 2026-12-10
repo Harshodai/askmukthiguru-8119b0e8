@@ -62,6 +62,9 @@ export const StreamingStatusPill: React.FC<StreamingStatusPillProps> = ({
             <Icon className="relative h-3.5 w-3.5 text-saffron-gold" />
           </span>
 
+          {/* a11y (FE-18): live region so screen readers hear progress changes;
+              the ticking seconds counter stays outside it to avoid chatter. */}
+          <span role="status" aria-live="polite">
           <AnimatePresence mode="wait">
             <motion.span
               key={statusText || 'working'}
@@ -74,6 +77,7 @@ export const StreamingStatusPill: React.FC<StreamingStatusPillProps> = ({
               {statusText || t('common.loading', 'Loading...')}
             </motion.span>
           </AnimatePresence>
+          </span>
 
           <span className="font-mono text-[10px] tabular-nums text-muted-foreground/70">
             {elapsed}s
