@@ -1342,7 +1342,13 @@ class ContextualReingestEngine:
         unit_corpus_id = first.get("corpus_id") or getattr(
             settings, "default_corpus_id", "spiritual_wisdom"
         )
-        unit_domain_rights_status = first.get("domain_rights_status") or "licensed"
+        # X40: a missing upstream stamp is a register lookup, never a default of
+        # "licensed". An unmapped source is honestly "unverified".
+        from services.qdrant.indexer import resolve_source_rights_status
+
+        unit_domain_rights_status = first.get(
+            "domain_rights_status"
+        ) or resolve_source_rights_status(source_url)
 
         metadatas: list[dict[str, Any]] = []
         for i, _chunk in enumerate(contextual_chunks):

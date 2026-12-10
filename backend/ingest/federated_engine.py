@@ -1,7 +1,9 @@
 """
 Federated Multi-DataSource Ingestion Engine (Phase 7)
 - Pluggable SourceAdapters: YouTubeAdapter, PDFDoctrineAdapter, AudioArchiveAdapter, WhatsAppReflectionAdapter, OKFStagingAdapter.
-- Invariant X40 rights stamping: domain_rights_status='licensed', chunker_version.
+- Invariant X40 rights stamping: domain_rights_status comes from the curated rights
+  register (``resolve_source_rights_status``); an unmapped source is ``unverified``,
+  never ``licensed``. ``chunker_version`` names the adapter's real output.
 - Atomic Dual-Write Coordinator: Qdrant (dense/sparse vectors) + Memgraph (relational ontology, Zero Neo4j!).
 """
 
@@ -15,6 +17,24 @@ from typing import Any
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+# X40: rights status is a register lookup, never an adapter constant. ``unverified`` is
+# a legal ingest stamp (retrieval excludes it); ``revoked``/missing is refused pre-write.
+_INGESTIBLE_RIGHTS = frozenset({"licensed", "unverified"})
+
+
+def _resolved_domain_rights(item: dict[str, Any], **kwargs: Any) -> str:
+    """Stamp the curated-rights status for one raw item (X40).
+
+    ``redis``/``postgres`` are not sources of truth here: the status comes from the
+    rights register via :func:`resolve_source_rights_status`. A source with no
+    register identity resolves to ``unverified``.
+    """
+    from services.qdrant.indexer import resolve_source_rights_status
+
+    source_url = str(item.get("source_url") or kwargs.get("source_url") or "").strip()
+    video_id = str(item.get("video_id") or kwargs.get("video_id") or "").strip()
+    return resolve_source_rights_status(source_url, video_id or None)
 
 
 class SourceAdapter(ABC):
@@ -57,7 +77,7 @@ class YouTubeAdapter(SourceAdapter):
                         "source_type": "youtube",
                         "title": title,
                         "source_url": item.get("source_url", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "video",
                     },
@@ -87,7 +107,7 @@ class PDFDoctrineAdapter(SourceAdapter):
                     "metadata": {
                         "source_type": "pdf_doctrine",
                         "source_ref": item.get("source_ref", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "text",
                     },
@@ -120,7 +140,7 @@ class AudioArchiveAdapter(SourceAdapter):
                     "metadata": {
                         "source_type": "audio_archive",
                         "source_ref": item.get("source_ref", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "audio",
                         "diarization": "ecapa",
@@ -154,7 +174,7 @@ class WhatsAppReflectionAdapter(SourceAdapter):
                     "metadata": {
                         "source_type": "whatsapp_reflection",
                         "source_ref": item.get("source_ref", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "voice_note",
                         "sadhana_journal": True,
@@ -186,7 +206,7 @@ class OKFStagingAdapter(SourceAdapter):
                     "metadata": {
                         "source_type": "okf_staging",
                         "source_ref": item.get("source_ref", ""),
-                        "domain_rights_status": "licensed",
+                        "domain_rights_status": _resolved_domain_rights(item, **kwargs),
                         "chunker_version": kwargs.get("chunker_version", "v2.4-adaptive"),
                         "modality": "markdown",
                     },
@@ -247,9 +267,14 @@ class FederatedDataSourceIngestionEngine:
 
         # Rights gate: a real check that raises (an assert is stripped under python -O).
         # Runs before any write so a bad chunk cannot leave a partial dual-write.
+        # X40: an unmapped source is stamped ``unverified`` and may be written (retrieval
+        # excludes it); only revoked/unlicensed/missing stamps are refused.
         for c in chunks:
-            if (c.get("metadata") or {}).get("domain_rights_status") != "licensed":
-                raise ValueError("Invariant X40 rights stamping violated")
+            status = (c.get("metadata") or {}).get("domain_rights_status")
+            if status not in _INGESTIBLE_RIGHTS:
+                raise ValueError(
+                    f"Invariant X40 rights stamping violated: {status!r} is not ingestible"
+                )
 
         # 3. Dual-write (NOT atomic: Qdrant is written first, then Memgraph; a Memgraph
         # failure leaves the Qdrant points in place. Known limit, see lessons.md.)

@@ -66,3 +66,22 @@ The reviewer confirmed these implemented pieces:
 ## Portable handoff note
 
 This file stores the complete structured result delivered by the reviewer, exact prompt, actual checks and evidence. It can be continued in another account without rerunning completed reviewers.
+
+## Remediation addendum (2026-12-10)
+
+### Verification re-run
+
+The scoped suite passes on the supported interpreter path (`cd backend && .venv/bin/python -m pytest`): `32 passed` for `test_seeker_comprehension_consent_2026_11_26.py`, `test_memory_delete_all_completeness.py`, `test_incognito_isolation.py`, `test_cache_tenant_isolation.py`.
+
+### Examined and deliberately unchanged
+
+1. **`seeker_comprehension_recovery_enabled=False` is an owner/migration gate, not an oversight.** The flag requires migration `20261126000100_seeker_comprehension_consent_binding.sql`; that migration is not applied to the live project (`docs/handoffs/OPEN_WORK_LOOP_2026_11_27.md` item O11). Flipping the default before the consent-bound signals table exists would turn the feature on without its durable guard. Enable only with the migration and an owner decision.
+2. **`snapshot_consistent=False` / `export_complete=False` is honest metadata, not a bug.** The export returns per-section counts and explicitly names the planes it does not reconcile. Marking it complete without a cross-store snapshot transaction would be a false claim.
+3. **Cross-tenant canonical retrieval is fail-closed today.** `services/canonical_memory/retriever.py:201-205` rejects a missing/blank tenant before either lane runs, and both lanes receive the resolved `tenant_id`. Passing the ambient value explicitly through `chat_integration` would not change the security property; the missing piece is an end-to-end cross-tenant assertion, not a code path.
+
+### Still owner-gated / not done (unchanged)
+
+- Apply `20261126000100` and decide the comprehension-recovery default per environment.
+- Human sign-off for the first-person rights/attribution release gate.
+- Section 13.3 dedicated authorized-content governance workspace (product scope).
+- A transactionally consistent cross-plane export model.

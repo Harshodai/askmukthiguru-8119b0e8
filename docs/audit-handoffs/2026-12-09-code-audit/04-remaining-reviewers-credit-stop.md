@@ -40,4 +40,4 @@ Scope: Audit sections 2, 3, 16-18 and 21-28. Compare imports, config, env, migra
 
 ## Continuation procedure
 
-Run one reviewer at a time in a fresh account/session if credit is constrained. Save its result immediately to `audit-handoffs/2026-12-09-code-audit/05-<workstream>.md`, including this exact prompt, the reviewer’s actual commands and reads, returned JSON, completion status, and any truncation limitation. Do not rerun reviewers 01–03 unless their full payload is specifically needed.
+Run one reviewer at a time in a fresh account/session if credit is constrained. Save its result immediately to `docs/audit-handoffs/2026-12-09-code-audit/05-<workstream>.md`, including this exact prompt, the reviewer’s actual commands and reads, returned JSON, completion status, and any truncation limitation. Do not rerun reviewers 01–03 unless their full payload is specifically needed.

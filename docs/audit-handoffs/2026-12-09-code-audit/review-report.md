@@ -76,7 +76,7 @@ The `youtube-transcript` and `youtube-clipper` workflows recommend checking manu
 
 ## Changed scope
 
-The branch has 22 tracked changed files: two Dockerfiles; `backend/domain/first_person_context.py`; ASR cleaner; release-manifest builder; three backend operation scripts; batch pipeline; context store; first-person pipeline; Qdrant indexer; text-quality filter; five focused test files; the new rights signoff CSV; and the three duplicated root scripts. It also has untracked `audit-handoffs/` and `audits/evidence/supplemental_youtube_rights_manifest_2026-12-09.json`.
+The branch has 22 tracked changed files: two Dockerfiles; `backend/domain/first_person_context.py`; ASR cleaner; release-manifest builder; three backend operation scripts; batch pipeline; context store; first-person pipeline; Qdrant indexer; text-quality filter; five focused test files; the new rights signoff CSV; and the three duplicated root scripts. It also has untracked `docs/audit-handoffs/` and `audits/evidence/supplemental_youtube_rights_manifest_2026-12-09.json`.
 
 The branch therefore exceeds a narrow ingestion-only change. The Docker, serving, indexer, rights, text-quality, historical-manifest, and release-builder changes need separate owner approval or removal before merge.
 

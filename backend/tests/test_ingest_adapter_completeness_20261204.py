@@ -404,7 +404,9 @@ def test_federated_engine_matches_real_qdrant_upsert_signature(tmp_path):
     texts, vectors, metadatas = qdrant.upsert_chunks.call_args.args
     assert result["status"] == "success"
     assert len(texts) == len(vectors) == len(metadatas) == 1
-    assert metadatas[0]["domain_rights_status"] == "licensed"
+    # X40: a local markdown path has no curated-register identity, so it is stamped
+    # ``unverified`` (retrieval excludes it), not a hard-coded ``licensed``.
+    assert metadatas[0]["domain_rights_status"] == "unverified"
 
 
 def test_federated_without_embedder_raises(tmp_path):

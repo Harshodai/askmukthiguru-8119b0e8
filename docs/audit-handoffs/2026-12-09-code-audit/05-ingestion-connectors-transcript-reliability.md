@@ -81,3 +81,23 @@ The reviewer classified these acceptance claims as NOT_DONE:
 ## Portable handoff note
 
 This file stores the complete structured result delivered by the reviewer, plus its prompt and evidence-gathering method. It is safe to carry to another account; do not rerun this reviewer unless full payload verification is required.
+
+## Remediation addendum (2026-12-10)
+
+### Closed in code
+
+1. **X40 rights hard-coding removed (`backend/ingest/federated_engine.py`).** All five adapters previously stamped `domain_rights_status="licensed"` as a constant. They now resolve the status through `resolve_source_rights_status()` (curated register; a caller-supplied `source_url`/`video_id` is honoured, an unmapped source resolves to `unverified`). The pre-write gate accepts `licensed` and `unverified` (retrieval excludes the latter) and refuses `revoked`/missing stamps. Tests updated and extended: `test_invariant_x40_rights_stamping` now proves unmapped → `unverified` and register-cleared → `licensed`; the route gate test proves `revoked` still raises.
+2. **Legacy re-ingest default fixed (`backend/ingest/contextual_reingest.py`).** `_ingest_unit` used `first.get("domain_rights_status") or "licensed"`; it now falls back to the register lookup for the unit's `source_url`, so a missing upstream stamp yields `unverified`, never a manufactured `licensed`.
+3. **CI root-layout failure fixed.** The audit handoff tree moved from root `audit-handoffs/` to `docs/audit-handoffs/`; the pre-commit `guard-root-layout` hook now passes.
+
+Verification run from `backend/` with `.venv`: `67 passed` across `test_contextual_reingest.py`, `test_federated_ingestion.py`, `test_federated_ingest_route.py`, `test_legacy_governed_ingest_boundaries.py`, `test_ingest_adapter_completeness_20261204.py`; `218 passed` across the ingestion/ASR/repo-layout batch.
+
+### Evidence limitation corrected
+
+The reviewer's focused pytest run failed because it invoked `../.venv` from `backend/` (missing `dotenv`) and ran from the repository root (intentional `langchain_text_splitters` test stub). The supported path is `cd backend && .venv/bin/python -m pytest …`, which collects and passes the scoped suites above.
+
+### Still owner-gated / not done (unchanged)
+
+- Unified Section 7 connector contract across legacy, federated, web and canonical lanes — owner decision on consolidation.
+- Durable replay/DLQ and atomic downstream reconciliation for the legacy Qdrant + graph/OKF path.
+- WhisperX diarization/alignment default-off and production-wide verified-speaker proof.

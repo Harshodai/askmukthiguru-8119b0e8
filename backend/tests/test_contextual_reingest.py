@@ -794,7 +794,10 @@ async def test_metadata_includes_tenant_and_teacher_attribution(engine):
     meta = metadatas[0]
     assert meta["tenant_id"] == "oneness"
     assert meta["corpus_id"] in ("spiritual_wisdom", "askmukthiguru")
-    assert meta["domain_rights_status"] == "licensed"
+    # X40: the upstream payload carries no rights stamp here and this synthetic URL is
+    # not in the curated register, so the re-ingest stamps "unverified" — never a
+    # hard-coded "licensed".
+    assert meta["domain_rights_status"] == "unverified"
     assert meta["teacher_id"] == "krishnaji"
     assert "krishnaji" in meta["teacher_ids"]
     assert "preethaji" in meta["teacher_ids"]
