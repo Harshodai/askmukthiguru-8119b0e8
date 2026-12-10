@@ -92,7 +92,12 @@ class DoctrineCacheStage(Stage):
             return None
         answer = hit.answer
         citations = hit.citations
-        if not await citations_current(citations):
+        from app.pipeline.stages.cache_stage import _cache_scope_from_ctx
+
+        # Same tenant/corpus scope CacheCheckStage applies (INT-09): a global FAQ
+        # entry must not serve citations outside the request's governed scope.
+        scope_tenant, scope_corpus = _cache_scope_from_ctx(ctx)
+        if not await citations_current(citations, tenant_id=scope_tenant, corpus_id=scope_corpus):
             return None
 
         # This stage short-circuits before TranslationStage ever runs (same
