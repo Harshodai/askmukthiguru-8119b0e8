@@ -51,6 +51,15 @@ const SERVING_POSTURE: ServingPosture = "v13_shadow";
 // switch: set it to false to drop both services from the plan.
 const INCLUDE_CELERY = true;
 
+// OPEN-ENG-37: the isolated untrusted-fetch worker plus its egress gateway. Needs INCLUDE_CELERY
+// (same broker). Applying this creates the services, but they only become useful once the owner
+// has made direct internet egress unreachable from the worker (Railway has no documented per-service
+// outbound deny, OPEN-HUM-02): until then the worker's own attestation
+// (backend/services/egress_attestation.py) fails closed and every fetch task refuses. Set false to
+// drop both services; the API then answers 503 for YouTube/image ingest again.
+// Default false (owner opts in): see the note above and test_railway_iac.py.
+const INCLUDE_UNTRUSTED_INGEST = false;
+
 // D-26 decided 2026-11-07: Qdrant is external. It is NOT a Railway service here.
 // The backend and worker read QDRANT_URL and the read-only key from the
 // environment (preserve(): set both in the dashboard). Never put the write key
@@ -235,6 +244,18 @@ export default defineRailway((ctx) => {
       WEB_CONCURRENCY: "1",
       PYTHON_MEMORY_LIMIT_MB: "0",
       OPENROUTER_EXTRA_ALLOWED_MODELS: preserve(),
+      // Governed evidence harness (owner decides every value; nothing is guessed here). It stays
+      // INACTIVE until the chunker_version stamp, registration and per-release approvals land;
+      // read the boot report in backend/services/evidence_harness_diagnostics.py before setting
+      // any of these, because an empty collection builds no Qdrant adapter at all and the harness
+      // then abstains instead of falling through to legacy retrieval.
+      CANONICAL_EVIDENCE_COLLECTION: preserve(),
+      CANONICAL_EVIDENCE_MEMGRAPH_PROJECTION_ENABLED: preserve(),
+      CANONICAL_EVIDENCE_OKF_PROJECTION_ENABLED: preserve(),
+      CANONICAL_CHAT_LOCAL_ENABLED: preserve(),
+      // Remote YouTube/image ingest needs NO backend variable: the API enqueues (202) whenever a
+      // worker answers a Celery inspect for `ingest_untrusted` on the shared REDIS_URL
+      // (ingest/youtube_loader.py::_require_untrusted_ingest_worker), else it returns 503.
     },
   });
 
@@ -256,8 +277,8 @@ export default defineRailway((ctx) => {
       RAILWAY_DEPLOYMENT_DRAINING_SECONDS: DRAIN_SECONDS_WORKER,
       SERVICE_TYPE: "celery",
       // `editorial` is routed in celery_config.py and allowed by start_railway.py; without it here
-      // editorial render tasks are never drained. `ingest_untrusted` is deliberately absent:
-      // Railway cannot deny direct egress, so untrusted fetches fail closed at dispatch instead.
+      // editorial render tasks are never drained. `ingest_untrusted` is deliberately absent here:
+      // only the role-isolated `celery-ingest-untrusted` service below consumes it.
       CELERY_QUEUES: "ingestion,embedding,indexing,okf,memory,editorial",
       CELERY_CONCURRENCY: "1",
       CELERY_SHUTDOWN_GRACE_SECONDS: "50",
@@ -282,9 +303,59 @@ export default defineRailway((ctx) => {
     },
   });
 
-  const celery = INCLUDE_CELERY ? [worker, beat] : [];
+  // ---- Egress gateway (OPEN-ENG-37) ---------------------------------------
+  // The only service meant to reach the public internet for untrusted fetches. Image:
+  // infrastructure/egress-gateway/Dockerfile.compose (stdlib only, repo-root build context). No
+  // application secrets: it needs none. gateway.py refuses to start without EGRESS_BIND_ADDR (its
+  // client-side address); the owner reads the right private-network address from the service
+  // after creation. Host allowlist = the repo's profile `untrusted_fetch` (gateway.py), widened
+  // only by owner-approved EGRESS_HOST_ALLOWLIST (OPEN-HUM-03/05), never from this file.
+  const egressGateway = service("egress-gateway", {
+    source: github(REPO),
+    // No deploy healthcheck: gateway.py listens only on EGRESS_BIND_ADDR, which Railway's probe may
+    // not reach. Owner verifies GET /healthz (status ok, policy_version) from the worker instead.
+    replicas: 1,
+    env: {
+      RAILWAY_DOCKERFILE_PATH: "infrastructure/egress-gateway/Dockerfile.compose",
+      EGRESS_PROFILE: "untrusted_fetch",
+      EGRESS_PORT: "3128",
+      EGRESS_BIND_ADDR: preserve(), // owner: the gateway's private-network address
+    },
+  });
 
-  return project("resilient-embrace", { resources: [cache, backend, ...celery] });
+  // ---- Role-isolated untrusted-fetch worker (OPEN-ENG-37) --------------------
+  // Same image and start_railway.py entrypoint; SERVICE_TYPE=celery-ingest-untrusted pins the
+  // queue to `ingest_untrusted` in code (no CELERY_QUEUES here on purpose). Mirrors
+  // `celery-ingest-untrusted` in backend/docker-compose.yml. Fetches go only through
+  // EGRESS_GATEWAY_URL; the task re-attests (gateway /healthz + direct-egress canaries) and
+  // refuses if it can still reach the internet. Secrets: only what app.config needs to boot plus
+  // the broker; none of the serving/ops secrets (METRICS_SCRAPE_TOKEN, CORS/ALLOWED_HOSTS, the
+  // editorial bucket keys). No public domain. Provider traffic (LLM, hosted Supabase) is not
+  // routable from here (OPEN-HUM-02 O2), so those steps fail closed on this worker.
+  const untrustedWorker = service("celery-ingest-untrusted", {
+    source: github(REPO),
+    start: "python start_railway.py",
+    healthcheck: "/api/healthz",
+    healthcheckTimeout: 120,
+    replicas: 1,
+    env: {
+      ...sharedEnv,
+      ...postureEnv,
+      ...livePosture,
+      RAILWAY_DEPLOYMENT_DRAINING_SECONDS: DRAIN_SECONDS_WORKER,
+      SERVICE_TYPE: "celery-ingest-untrusted",
+      CELERY_CONCURRENCY: "1",
+      CELERY_SHUTDOWN_GRACE_SECONDS: "50",
+      REDIS_URL: cache.env.REDIS_URL,
+      EGRESS_ROLE: "ingest_worker",
+      EGRESS_GATEWAY_URL: preserve(), // http://<gateway private host>:3128
+    },
+  });
+
+  const celery = INCLUDE_CELERY ? [worker, beat] : [];
+  const untrusted = INCLUDE_CELERY && INCLUDE_UNTRUSTED_INGEST ? [egressGateway, untrustedWorker] : [];
+
+  return project("resilient-embrace", { resources: [cache, backend, ...celery, ...untrusted] });
 });
 
 // ---- Settings that are NOT in this file (dashboard, per environment) -------

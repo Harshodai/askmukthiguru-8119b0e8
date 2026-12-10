@@ -139,6 +139,10 @@ _CELERY_ALLOWED_QUEUES = frozenset(
 # stay empty. It also drains `celery`, the default queue that holds unrouted
 # tasks (retention, win-back, cache prune); it is kept out of
 # _CELERY_ALLOWED_QUEUES because ops_gauges.CELERY_QUEUES must match that set.
+# Role-isolated untrusted-fetch worker. Deliberately NOT in _CELERY_ALLOWED_QUEUES: the general
+# worker and celery-on-demand must never consume it (tests/test_worker_queue_config.py).
+_UNTRUSTED_QUEUE = "ingest_untrusted"
+_UNTRUSTED_SERVICE_TYPE = "celery-ingest-untrusted"
 _ON_DEMAND_DEFAULT_QUEUES = "ingestion,embedding,indexing,okf,memory,editorial"
 _ON_DEMAND_EXTRA_QUEUES = ["celery"]
 _ON_DEMAND_POLL_S = 15
@@ -854,13 +858,21 @@ def main() -> None:
         sys.exit(_run_on_demand_worker())
 
     # When SERVICE_TYPE=celery, start the Celery worker instead of the ASGI server.
-    if os.environ.get("SERVICE_TYPE") == "celery":
+    # SERVICE_TYPE=celery-ingest-untrusted is the role-isolated fetch worker (OPEN-ENG-37): same
+    # entrypoint and health endpoint, but the queue is fixed in code, never read from CELERY_QUEUES,
+    # so no variable mistake can make it drain (or the general worker drain) the other's queues.
+    if os.environ.get("SERVICE_TYPE") in ("celery", _UNTRUSTED_SERVICE_TYPE):
+        untrusted_role = os.environ.get("SERVICE_TYPE") == _UNTRUSTED_SERVICE_TYPE
         logger.info("Starting Mukthi Guru Celery worker")
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         try:
-            queues = _parse_celery_queues(
-                os.environ.get("CELERY_QUEUES", _ON_DEMAND_DEFAULT_QUEUES)
+            queues = (
+                [_UNTRUSTED_QUEUE]
+                if untrusted_role
+                else _parse_celery_queues(
+                    os.environ.get("CELERY_QUEUES", _ON_DEMAND_DEFAULT_QUEUES)
+                )
             )
             celery_concurrency = _parse_celery_concurrency(
                 os.environ.get("CELERY_CONCURRENCY", "2")

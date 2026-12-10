@@ -72,8 +72,8 @@ def test_every_python_service_sets_dockerfile_path_and_environment():
     assert "RAILWAY_DOCKERFILE_PATH: DOCKERFILE_PATH" in IAC
     assert 'const DOCKERFILE_PATH = "backend/Dockerfile.railway";' in IAC
     assert (REPO_ROOT / DOCKERFILE_REL).exists()
-    # sharedEnv is spread into all three.
-    assert IAC.count("...sharedEnv") == 3
+    # sharedEnv is spread into worker, beat, backend and the untrusted-ingest worker.
+    assert IAC.count("...sharedEnv") == 4
     assert 'ctx.environment === "production" ? "production" : "staging"' in IAC
 
 
@@ -153,3 +153,65 @@ def test_legacy_config_as_code_files_stay_absent():
     assert not (REPO_ROOT / "railway.toml").exists()
     assert not (REPO_ROOT / "backend" / "railway.json").exists()
     assert not (REPO_ROOT / "backend" / "railway.toml").exists()
+
+
+# ---- OPEN-ENG-37: isolated untrusted-ingest worker + egress gateway ----------
+
+
+def test_untrusted_worker_consumes_only_ingest_untrusted():
+    block = _service_block("celery-ingest-untrusted")
+    assert 'SERVICE_TYPE: "celery-ingest-untrusted"' in block
+    # The queue is pinned in start_railway.py, so no variable may widen it.
+    assert "CELERY_QUEUES" not in block
+    assert start_railway._UNTRUSTED_SERVICE_TYPE == "celery-ingest-untrusted"
+    assert start_railway._UNTRUSTED_QUEUE == "ingest_untrusted"
+    assert "ingest_untrusted" not in start_railway._CELERY_ALLOWED_QUEUES
+
+
+def test_untrusted_worker_has_no_serving_only_secrets_and_no_domain():
+    block = _service_block("celery-ingest-untrusted")
+    for name in (
+        "METRICS_SCRAPE_TOKEN",
+        "CORS_ORIGINS",
+        "ALLOWED_HOSTS",
+        "EDITORIAL_",
+        "AWS_",
+        "QDRANT_WRITE_API_KEY",
+        "CANONICAL_",
+    ):
+        assert name not in block, name
+    assert "...editorialArtifactStore" not in block
+    assert "domain" not in block.lower().replace("// ", "")
+
+
+def test_untrusted_worker_is_egress_restricted_through_the_gateway():
+    block = _service_block("celery-ingest-untrusted")
+    assert 'EGRESS_ROLE: "ingest_worker"' in block
+    assert "EGRESS_GATEWAY_URL: preserve()" in block
+    gw = _service_block("egress-gateway")
+    assert 'EGRESS_PROFILE: "untrusted_fetch"' in gw
+    assert "EGRESS_BIND_ADDR: preserve()" in gw
+    assert "infrastructure/egress-gateway/Dockerfile.compose" in gw
+    assert (REPO_ROOT / "infrastructure/egress-gateway/Dockerfile.compose").exists()
+    # The gateway needs no application secret at all.
+    assert "...sharedEnv" not in gw and "REDIS_URL" not in gw
+
+
+def test_untrusted_services_are_registered_behind_one_switch():
+    # Default off: applying the plan must not add two always-on services before the owner
+    # opts in (memory is ~98% of the Railway bill; the worker refuses every fetch until
+    # direct egress is blocked, OPEN-HUM-02).
+    assert "const INCLUDE_UNTRUSTED_INGEST = false;" in IAC
+    assert "INCLUDE_CELERY && INCLUDE_UNTRUSTED_INGEST ? [egressGateway, untrustedWorker]" in IAC
+
+
+def test_backend_canonical_evidence_variables_are_owner_placeholders():
+    backend = _service_block("askmukthiguru-8119b0e8")
+    for name in (
+        "CANONICAL_EVIDENCE_COLLECTION",
+        "CANONICAL_EVIDENCE_MEMGRAPH_PROJECTION_ENABLED",
+        "CANONICAL_EVIDENCE_OKF_PROJECTION_ENABLED",
+        "CANONICAL_CHAT_LOCAL_ENABLED",
+    ):
+        assert f"{name}: preserve()" in backend, name
+    assert "INACTIVE" in backend and "chunker_version" in backend
