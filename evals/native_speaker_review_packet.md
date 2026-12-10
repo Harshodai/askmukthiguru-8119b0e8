@@ -195,9 +195,29 @@ C-2 Emergency 112, 24/7 — dials_correctly=___ notes=___
 C-3 iCall 9152987821, Mon–Sat 8am–9pm IST, hi/en — dials_correctly=___ hours_true=___ notes=___
 C-4 AASRA 022 2754 6669, 24/7, en/hi — dials_correctly=___ hours_true=___ notes=___
 C-5 Vandrevala Foundation +91 9999 666 555, 24/7 — dials_correctly=___ notes=___
-Note: only Tele-MANAS is call-verified (owner live test call 2026-09-26);
-all others are listing-checked only (see `config/helplines.yaml` header).
-Gate G1 strictly requires `last_verified_by_call`.
+Note (updated 2026-12-10): the owner recorded live calls for all 10 registry lines on
+2026-11-15 (`docs/reviews/2026-11-14-human-gates/03-helplines.csv`). The default crisis
+block now shows only the India lines open 24/7 (Tele-MANAS, 112, AASRA, Vandrevala) plus
+"If you are outside India, call your local emergency number now."; a US/UK region block
+shows its own lines and ends "If you are outside <region>, ...". Gate G1 strictly
+requires `last_verified_by_call`.
+
+## Part D — AI hand-translated UI strings (added 2026-12-10)
+
+Written by an AI agent directly into `src/locales/{hi,mr,te,kn,ta,ml}.json`, not by the
+`i18n:sync` LLM pass, and not reviewed by a native speaker. Check meaning, tone and that
+nothing reads as a teacher speaking in first person. Keys (English source in `en.json`):
+
+- `provenanceStrip.safetyTitle`, `safetyBody`, `generalTitle`, `generalBody`, `errorTitle`,
+  `errorBody`, `unverifiedTitle`, `unverifiedBody`, `reflectiveTitle`, `reflectiveBody`
+  (trust labels under each answer; `generalBody` must say the answer is NOT from the teachers' recorded words)
+- `voice.subtitle`, `hearingYou`, `speakPrompt`, `thinkingSub`, `statusThinking`, `statusSpeaking`
+  (must describe turn-based voice honestly; no "prayer"/"guru is listening" framing)
+- `kg.degraded`, `kg.degradedHint` (wisdom-map outage message)
+- `profile.journey.teachingFallback`, `askAboutTeaching`, `deepDive`, `deepDiveDesc`
+  (teacher names must match each locale's existing spelling)
+
+D-n <locale> <key> — meaning_ok=___ tone_ok=___ suggested_fix=___
 
 ## Return format (owner only merges)
 
