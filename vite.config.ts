@@ -38,7 +38,8 @@ export default defineConfig(({ mode, command }) => {
   // never ship a .env file — merge both so the guard below only fires when the
   // values are genuinely absent everywhere.
   const env = { ...fileEnv, ...(process.env as Record<string, string>) };
-  const backend = env.VITE_BACKEND_URL || "http://localhost:8000";
+  // BACKEND_PROXY_TARGET (server-only) lets the hosted preview proxy /api to the live service.
+  const backend = env.BACKEND_PROXY_TARGET || env.VITE_BACKEND_URL || "http://localhost:8000";
   const isProd = mode === "production";
   if (
     command === "build" &&

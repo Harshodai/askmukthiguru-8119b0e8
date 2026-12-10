@@ -13,7 +13,8 @@ export const QuotaCounter = () => {
     return () => window.removeEventListener(QUOTA_EVENT, onQuota);
   }, []);
 
-  if (!info) return null;
+  // Only surface the quota once it starts to matter, so it does not crowd the composer.
+  if (!info || info.remaining > 10) return null;
   return (
     <p className="mx-3 sm:mx-5 mb-2 text-xs text-muted-foreground" role="status" data-testid="quota-counter">
       {t('chat.quotaLeft', {

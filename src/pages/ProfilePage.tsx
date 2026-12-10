@@ -289,9 +289,9 @@ const ProfilePage = () => {
       >
         {/* ── Profile hero: avatar, name, email, streak — calm, flat, generous ── */}
         {!isOnboarding && (
-          <section className="border-b border-hairline pb-6 sm:pb-8 flex items-start sm:items-center gap-4 sm:gap-6" aria-labelledby="profile-name">
+          <section className="relative overflow-hidden rounded-3xl border border-ojas/25 bg-gradient-to-br from-ojas/10 via-card to-background p-5 sm:p-8 flex items-start sm:items-center gap-4 sm:gap-6 shadow-[0_10px_40px_-20px_hsl(var(--ojas-gold)/0.5)]" aria-labelledby="profile-name">
             <div className="relative shrink-0">
-              <Avatar className="w-16 h-16 sm:w-20 sm:h-20 ring-1 ring-ojas/20">
+              <Avatar className="w-16 h-16 sm:w-24 sm:h-24 ring-2 ring-ojas/50 ring-offset-2 ring-offset-background shadow-[0_0_24px_hsl(var(--ojas-gold)/0.4)]">
                 {profile.avatarDataUrl || profile.avatarUrl ? (
                   <AvatarImage src={profile.avatarDataUrl ?? profile.avatarUrl ?? ''} />
                 ) : null}
@@ -320,7 +320,7 @@ const ProfilePage = () => {
               <p className="text-[11px] uppercase tracking-normal font-medium text-muted-foreground">
                 {profile.familiarityLevel ? t(`profile.personalDetails.${profile.familiarityLevel}`, profile.familiarityLevel) : t('profile.personalDetails.seeker', 'Seeker')}
               </p>
-              <h1 id="profile-name" className="text-xl sm:text-2xl font-semibold text-foreground tracking-normal leading-tight break-words">
+              <h1 id="profile-name" className="font-serif text-2xl sm:text-3xl font-semibold text-foreground tracking-normal leading-tight break-words">
                 {resolveName() || t('profile.personalDetails.seeker', 'Seeker')}
               </h1>
               <p className="text-sm text-muted-foreground/80 break-words [overflow-wrap:anywhere] leading-snug">
