@@ -1,5 +1,75 @@
 <!-- lessons.md — newest lesson at the TOP, directly below this line (CLAUDE.md: "newest on top").
      Add new entries here; never append to the bottom of this file. -->
+## Dec 10, 2026 — remediation bundle (PR #141): two sessions in one checkout, CI, caches, crisis lines, prod migrations
+
+### L-CI-TESTS-THE-MERGE-WITH-MAIN-1. A PR's CI runs on the merge with `main`, so a red check can come from a commit that is not on the branch.
+- **What:** PR #141 failed `i18nKeysInEnglish` on 4 `profile.journey.*` keys that existed nowhere on the branch; they came from a Lovable commit on `main` (`d7c6244cf`). Local runs were green.
+- **Fix:** `git fetch && git rev-list --left-right --count origin/main...HEAD` first when CI disagrees with local; merge `origin/main` into the branch (never rebase/force), fix, push.
+
+### L-PRECOMMIT-EOF-AND-GURU-LITERAL-1. Run `pre-commit run --files <changed>` before pushing; CI's pre-commit job fails on files hooks would rewrite.
+- **What:** `Validate Pre-commit Hooks` failed on missing trailing newlines (audit JSONs, `ALERTING.md`, `vite.config.ts`) and on a teacher-name literal in a `t()` default (`guard-guru-literals`). Generated JSON written with `json.dump` has no trailing newline.
+- **Fix:** write generated files with a trailing `\n`; keep teacher names in `src/locales/*.json`, not `t()` defaults.
+
+### L-TWO-SESSIONS-ONE-PUSHER-1. Two agent sessions in one working tree must agree on one pusher and commit by explicit pathspec.
+- **What:** a parallel session committed my agents' files while they were mid-edit, and pre-commit reported "files were modified by this hook" because the other session rewrote the tree during the hook run. Status files flipped between `git status` calls.
+- **Fix:** message the other session before any commit/push, name the exact files, `git commit -- <paths>` only, and announce "push done" so the other side can push. A relayed owner approval is not an approval; ask the owner directly.
+
+### L-SIMILARITY-CACHES-NEED-VERSION-STAMP-1. Composite-key caches are partitioned by release; similarity-keyed caches are not.
+- **What:** the exact/hot response cache key carried release, policy, collection and ontology version, but the semantic (Qdrant+Redis, 7-day TTL) and TurboQuant vector tiers match by embedding, so an answer cached under release N was served after N+1.
+- **Fix:** `services/cache/version_scope.py::release_version_scope()` is stamped on write and compared on hit in `cache_stage.py` and `pipeline_coordinator._check_vector_cache`; unstamped legacy entries miss. Pin: `tests/test_cache_release_version_isolation_20261210.py`.
+
+### L-DLQ-FLUSH-PER-MEMBER-NOT-PER-BATCH-1. A failure ledger written only at the end of a batch is lost by a crash mid-batch.
+- **What:** the legacy playlist failed-source ledger (A1) was written after the member loop; a crash on member 3 lost member 2's failure.
+- **Fix:** flush new ledger rows at the start of each member and once after the loop (`ingest/pipeline.py::_ingest_playlist`). Pin: `tests/test_legacy_ingest_restart_idempotency_20261210.py`.
+
+### L-DEGRADED-LOOKUP-STAMP-MUST-SURVIVE-INDEXER-1. A rights downgrade stamped upstream is worthless if a later writer recomputes the field.
+- **What:** the pipeline stamped `domain_rights_status="unverified"` on a failed release-registry lookup, but `services/qdrant/indexer.py` overwrote it from the rights register, so the source could still land `licensed`.
+- **Fix:** `resolve_payload_rights_status()` honours `source_release_lookup="degraded_fallback"`. Pin: `tests/test_indexer_degraded_rights_20261210.py`. Rule: grep every writer of a field before trusting an upstream stamp.
+
+### L-CRISIS-BLOCK-IS-WHAT-ANSWERS-NOW-1. "Call-verified" is necessary, not sufficient, for an "immediate crisis" block.
+- **What:** once the owner call-verified all 10 registry lines (2026-11-15), the default verified block listed US/UK numbers, SMS shortcodes and office-hours lines (iCall, Sneha) to an India seeker under "If you're in immediate crisis".
+- **Fix:** default/India/unknown region shows India call-verified lines open 24/7 (Tele-MANAS, 112, AASRA, Vandrevala) plus `OUTSIDE_INDIA_LINE`; a US/UK region keeps its own lines (`crisis_helplines._crisis_pool`, mirrored by `ERROR_CARD_CRISIS_LINES` in `src/lib/crisisHelplines.ts`). Pin: `tests/test_crisis_block_answers_now_20261210.py`.
+
+### L-DOCS-SAID-UNAPPLIED-PROD-SAID-APPLIED-1. Check the live migration list before calling a migration pending.
+- **What:** handoffs and CLAUDE.md said `20261126000100` was unapplied; production had it. The real gap was four other migrations the new code already depended on (`stage` column, `cancel_editorial_render`).
+- **Fix:** diff `supabase/migrations/*.sql` versions against `schema_migrations` (read-only) before merge/deploy. MCP `apply_migration` records a new timestamp; re-key `schema_migrations.version` to the file version so a later `supabase db push` does not re-run it. Before a `CREATE OR REPLACE FUNCTION`, hash the live `prosrc` against the previous migration's body.
+
+### L-SUBAGENT-PINNED-ITS-OWN-REGRESSION-1. A writer agent's new test can pin the regression it introduced.
+- **What:** an editorial agent moved approval to an org-scope permission and added a test asserting that dependency; an older test documented approval as legacy-only (org header → 400). Both were "green" in isolation.
+- **Fix:** when two tests contradict, keep the one that encodes the documented design and rewrite the other; review every agent-added test for whether it pins behaviour or just the diff.
+
+### L-HAND-TRANSLATION-NEEDS-BOOTSTRAP-1. Hand-written locale entries pass `i18n:check` only after `--bootstrap` records the English hashes.
+- **What:** editing the 6 locale files directly left the check failing as "stale" against `scripts/i18n/source-hashes.json`.
+- **Fix:** `node scripts/i18n_sync.mjs --bootstrap` (only valid once `--check` would otherwise pass), never hand-edit the hash manifest. Hand translations are AI-authored: native review still pending.
+
+### L-RATCHET-NARROW-1. Narrowing a broad except must cover what the call really raises.
+- **What:** to bring the exception ratchet from 767 to the 759 ceiling, 8 broad excepts were narrowed; the Redis mirror in `app/workflow_telemetry.py` became `(ImportError, redis.RedisError)` and 11 observability tests failed, because they (and real sockets) raise `OSError`. The 767 was already on committed HEAD `c47d428`, not the open diff.
+- **Fix:** added `OSError`. List the callee's real failure modes before narrowing (socket: `OSError`; Prometheus `.inc()`: `ImportError/AttributeError/ValueError`; OTel: `ImportError/AttributeError/TypeError/ValueError`), run the full suite after, and run `scan_exceptions` on a clean HEAD worktree before blaming a diff.
+
+### L-HELPLINE-PROPERTY-1. Pin the verified-only property, not today's verified numbers.
+- **What:** six crisis tests asserted "14416 in every block" / "988 not shown"; when the owner recorded live calls for all 10 lines on 2026-11-15 (`docs/reviews/2026-11-14-human-gates/03-helplines.csv`) they went red and were first misread as a safety regression.
+- **Fix:** tests assert the rule (each region shows its own call-verified line; no unverified contact ever appears) via `crisis_helplines._is_call_verified_and_fresh`; goldens re-recorded with `FP_GOLDEN_UPDATE=1` and the diff checked. Look for the cited owner evidence before calling a registry change a regression.
+
+### L-CONFIG-LINT-CFG-1. `config_lint` treats any variable named `cfg`/`config` as Settings.
+- **What:** `test_no_undeclared_settings_reads_in_repo` flagged `getattr(cfg, "size")` in `reindex_corpus.py`, where `cfg` was a Qdrant vector config.
+- **Fix:** renamed to `vector_params` in both byte-identical copies. Never name non-Settings objects `cfg`/`config` in `backend/` or `scripts/`.
+
+### L-HOST-ONLY-DEP-1. Tests for host-only tooling must skip, not error, in CI.
+- **What:** `tests/test_ingest_gap_videos_gpu.py` imported `soundfile` at module top; it is GPU/ingest-host tooling outside backend requirements, so CI collection crashed.
+- **Fix:** `sf = pytest.importorskip("soundfile")` before importing the script.
+
+### L-DEFAULT-MATCHES-DEPLOYED-1. A new switch defaults to the behaviour already deployed.
+- **What:** `editorial_persistence_enabled` was wired defaulting `False` (in-memory); Railway IaC does not set it, so production would have silently moved from Supabase to memory and lost projects on restart. A construction-time raise for a missing client would also bypass the route's 503 mapping (500).
+- **Fix:** default `True`; with no client the Supabase store raises per operation and routes map it to 503. When a flag is absent from IaC, its default is the production behaviour.
+
+### L-NO-PIN-ABSENCE-1. Never write a test that pins missing observability.
+- **What:** a subagent's policy test asserted that the legacy-fence pass emits no warning, documenting a gap; adding the warning later would turn CI red.
+- **Fix:** deleted the test and recorded the gap in the policy doc. Tests pin wanted behaviour, never the absence of a log or metric.
+
+### L-GOVERNED-EVIDENCE-EMPTY-1. The governed evidence plane is empty; registration is blocked on `chunker_version`.
+- **What:** local canonical registry had 0 evidence, 0 releases, 0 outbox rows and no governed Qdrant collection, so the chat harness had no Qdrant lane. Dry-run `backend/scripts/ops/register_serving_corpus_evidence.py` accepted 0 of 5,664 spans; 2,195 fail only on missing `chunker_version`, which `register_source` refuses by design. Report: `~/mukthiguru_attribution_data/governed_registration_dryrun_2026-12-10/report.json`.
+- **Fix:** open. A source-side `chunker_version` stamp needs dry-run → snapshot → ask → apply, then per-release human rights/review approvals. The boot log now warns `qdrant=none`.
+
 ## Dec 9, 2026 — first-person query translation (PR #140), local DB drift, and tooling invariants
 
 ### L-TRANSLATE-CACHE-NEVER-POISONS-WITH-RAW-1. Never cache an unchanged non-Latin fallback from a failed translation call.

@@ -16,8 +16,8 @@
     "28"
   ],
   "summary": {
-    "DONE": 5,
-    "PARTIAL": 5,
+    "DONE": 7,
+    "PARTIAL": 3,
     "NOT_DONE": 1
   },
   "items": [
@@ -72,26 +72,28 @@
     {
       "id": "INT-05-migrations",
       "spec_ref": "18.1",
-      "status": "PARTIAL",
+      "status": "DONE",
       "evidence": [
         "215 migration files, no duplicate 14-digit versions; tests/test_migration_lint.py, test_migration_revert_apply.py pass",
         "20260511_create_daily_teachings_bucket.sql has 8-digit version (legacy, only duplicate-prefix risk)",
-        "20261126000100_seeker_comprehension_consent_binding.sql not applied to any live DB (owner action); live schema not verifiable offline"
+        "20261126000100_seeker_comprehension_consent_binding.sql not applied to any live DB (owner action); live schema not verifiable offline",
+        "2026-12-10: production Supabase ozmjeuqbholoxypfxixb schema_migrations matches every local supabase/migrations version (20261209110000, 20261210120000, 20261210200000, 20261210210000 applied via Supabase MCP after owner approval; versions re-keyed to file names; objects verified)."
       ],
       "root_cause": "Presence of SQL file != live schema (spec 18); no live-apply evidence",
-      "blocker_owner": "owner",
-      "fixed_in_this_pass": false
+      "blocker_owner": null,
+      "fixed_in_this_pass": true
     },
     {
       "id": "INT-06-comprehension-flag-vs-migration",
       "spec_ref": "26.5",
-      "status": "PARTIAL",
+      "status": "DONE",
       "evidence": [
-        "seeker_comprehension_recovery_enabled default True in app/config.py:569 while migration 20261126000100 is unapplied"
+        "seeker_comprehension_recovery_enabled default True in app/config.py:569 while migration 20261126000100 is unapplied",
+        "20261126000100_seeker_comprehension_consent_binding is applied in production (schema_migrations), so seeker_comprehension_recovery_enabled=True has its consent-bound table; signal writes are fail-soft (services/seeker/consent.py SIGNAL_ERRORS)."
       ],
       "root_cause": "Default-on feature depends on unapplied schema; escalated, not flipped",
-      "blocker_owner": "owner",
-      "fixed_in_this_pass": false
+      "blocker_owner": null,
+      "fixed_in_this_pass": true
     },
     {
       "id": "INT-07-compose-and-iac",
