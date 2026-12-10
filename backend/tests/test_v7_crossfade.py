@@ -143,3 +143,38 @@ def test_real_lavfi_render_validates(tmp_path, monkeypatch):
         capture_output=True, text=True, check=True).stdout
     assert abs(float(out) - 5.0) < 0.15
     _validate_render(art, 5.0, sequence=True)
+
+
+def _job_segs():
+    return [
+        {"position": i, "evidence_id": f"e{i}", "start_time_ms": 0, "end_time_ms": 2000}
+        for i in range(3)
+    ]
+
+
+def test_public_job_preview_follows_crossfade_timeline():
+    from services.editorial.media_render import _public_job
+
+    job = {"id": "j", "transition": "xfade", "job_kind": "sequence"}
+    out = _public_job(job, _job_segs())
+    assert [s["output_start_ms"] for s in out["segments"]] == [0, 1500, 3000]
+    assert [s["output_end_ms"] for s in out["segments"]] == [2000, 3500, 5000]
+    assert out["total_duration_ms"] == 5000
+
+
+@pytest.mark.parametrize("job", [{"id": "j"}, {"id": "j", "transition": "cut"}])
+def test_public_job_preview_cut_is_unchanged(job):
+    from services.editorial.media_render import _public_job
+
+    out = _public_job(job, _job_segs())
+    assert [s["output_start_ms"] for s in out["segments"]] == [0, 2000, 4000]
+    assert "total_duration_ms" not in out and "transition" not in out
+
+
+def test_flag_off_never_sends_p_transition(monkeypatch):
+    from app.config import settings
+    from services.editorial.media_render import _transition_arg
+
+    assert _transition_arg() == {}  # default off: RPC payload identical to pre-V7
+    monkeypatch.setattr(settings, "editorial_media_crossfade_enabled", True)
+    assert _transition_arg() == {"p_transition": "xfade"}
