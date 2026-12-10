@@ -35,13 +35,9 @@ def _env_example_effective() -> dict[str, str]:
 
 
 def _drift(got: dict[str, str]) -> dict[str, tuple]:
-    # A posture value of "false" is satisfied by absence: the code default is False
-    # (pinned by test_quality_flags_default_off_in_code), so deploy config may omit it.
-    return {
-        k: (got.get(k), v)
-        for k, v in PRODUCTION_POSTURE.items()
-        if got.get(k) != v and not (v == "false" and k not in got)
-    }
+    # Strict: every posture key must be set explicitly in deploy config (absence is drift),
+    # so a dropped pin can never pass silently.
+    return {k: (got.get(k), v) for k, v in PRODUCTION_POSTURE.items() if got.get(k) != v}
 
 
 def test_railway_matches_production_posture():
@@ -95,4 +91,4 @@ def test_quality_flags_not_enabled_by_deploy_config():
 
 def test_personal_kg_signal_pinned_off_in_posture_and_env_example():
     assert PRODUCTION_POSTURE["PERSONAL_KG_RETRIEVAL_SIGNAL_ENABLED"] == "false"
-    assert "# PERSONAL_KG_RETRIEVAL_SIGNAL_ENABLED=false" in ENV_EXAMPLE  # commented, documented
+    assert re.search(r"^PERSONAL_KG_RETRIEVAL_SIGNAL_ENABLED=false$", ENV_EXAMPLE, re.M)

@@ -169,6 +169,8 @@ export default defineRailway((ctx) => {
   const livePosture = {
     FIRST_PERSON_CHAT_BRIDGE_ENABLED: "true",
     FIRST_PERSON_LLM_FALLBACK_ENABLED: "false",
+    // Owner decision 2026-12-10: personal-KG retrieval signal ships OFF (PRODUCTION_POSTURE).
+    PERSONAL_KG_RETRIEVAL_SIGNAL_ENABLED: "false",
     FIRST_PERSON_SERVE_WEAK_MATCH: "true",
     FIRST_PERSON_REQUIRE_SPEAKER_VERIFIED: "true",
     // Owner decision 2026-11-20: production min score 2 (min 3 abstained on ~85% of
