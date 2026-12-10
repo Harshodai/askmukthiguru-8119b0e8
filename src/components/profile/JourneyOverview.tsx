@@ -90,7 +90,7 @@ export const JourneyOverview = ({
             <p className="font-serif text-lg sm:text-xl leading-relaxed text-foreground">
               {dailyWisdom?.caption
                 ? <>&ldquo;{dailyWisdom.caption}&rdquo;</>
-                : t('profile.journey.teachingFallback', 'Ask a question in Chat to hear a recorded teaching from Sri Preethaji & Sri Krishnaji.')}
+                : t('profile.journey.teachingFallback')}
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               <Button size="sm" className="rounded-full bg-ojas text-primary-foreground hover:bg-ojas/90" onClick={() => onContinueChat()}>

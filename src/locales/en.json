@@ -2287,7 +2287,11 @@
       "learningPathsDesc": "Explore reviewed teachings in a thoughtful sequence.",
       "moreToExplore": "Milestones, guidance & exploration",
       "practiceSummary": "Practice summary",
-      "privacySummary": "Preferences and practice history stay on this device; signed-in memories and notes save to your cloud account and can be paused or deleted anytime. Personalization only shapes assistant framing — recorded teacher quotes remain word-for-word and source-linked."
+      "privacySummary": "Preferences and practice history stay on this device; signed-in memories and notes save to your cloud account and can be paused or deleted anytime. Personalization only shapes assistant framing — recorded teacher quotes remain word-for-word and source-linked.",
+      "askAboutTeaching": "Explore in Chat",
+      "deepDive": "Deep dive",
+      "deepDiveDesc": "Go further: guided paths, the map of teachings, and the source.",
+      "teachingFallback": "Ask a question in Chat to hear a recorded teaching from Sri Preethaji & Sri Krishnaji."
     },
     "tone": {
       "gentle": "Gentle",
