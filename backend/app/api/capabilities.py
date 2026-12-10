@@ -55,6 +55,9 @@ def build_capability_manifest(container: Any) -> dict[str, Any]:
         "schema_version": 1,
         "llm_provider": settings.llm_provider,
         "egress_attestation": attestation.to_public_dict(),
+        # V15/FE-11 (2026-12-10): voice is turn-based (speech-to-text, then the answer is
+        # shown and can be read aloud). Say so, so no client presents it as real-time.
+        "voice": {"transport": "turn_based", "streaming": False, "full_duplex": False},
         "features": {
             "chat_generation": _state(True, getattr(container, "ollama", None) is not None),
             "retrieval": _state(True, vector_available and embedding_available),
