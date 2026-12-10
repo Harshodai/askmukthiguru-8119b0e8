@@ -229,6 +229,7 @@ export const ProfileStatTiles = ({ stats, sessions, compact = false }: Props) =>
                             ? 'border-2 border-dashed border-ojas/70 bg-ojas/10 text-ojas ring-2 ring-ojas/20'
                             : 'border border-hairline/70 bg-muted/20 text-muted-foreground/40 group-hover:border-hairline'
                       }`}
+                      role="img" // a11y (FE-18): aria-label is only valid on an element with a role
                       title={isPracticed ? `${day.minutes} min practiced` : isToday ? 'Present Moment' : 'Rest day'}
                       aria-label={`${day.label}: ${isPracticed ? `${day.minutes}m practiced` : isToday ? 'Today' : 'Rest'}`}
                     >

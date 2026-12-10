@@ -91,7 +91,7 @@ export const FamiliarityProgressWheel: React.FC<FamiliarityProgressWheelProps> =
     <div className="rounded-3xl border border-border/50 bg-card/80 backdrop-blur-md p-4 sm:p-6 shadow-sm space-y-5 sm:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0 flex-1">
-          <div className="relative w-14 h-14 sm:w-16 sm:h-16 shrink-0 flex items-center justify-center" aria-label={`Guidance depth: ${currentCfg.depth}%`}>
+          <div className="relative w-14 h-14 sm:w-16 sm:h-16 shrink-0 flex items-center justify-center" role="img" aria-label={`Guidance depth: ${currentCfg.depth}%`}>
             <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36" aria-hidden="true">
               <path
                 className="text-muted/30"

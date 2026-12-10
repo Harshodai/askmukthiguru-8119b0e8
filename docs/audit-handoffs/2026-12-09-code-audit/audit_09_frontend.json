@@ -211,9 +211,10 @@
       "status": "PARTIAL",
       "evidence": [
         "tests/e2e/a11y-smoke.spec.ts, a11y-journey.spec.ts, landing-accessibility.spec.ts use @axe-core/playwright",
-        "No vitest-axe component-level tests; e2e not run by me (live services); no CI step found invoking a11y e2e in lint-test.yml/main-hard-gates.yml (prelaunch-gate.yml runs playwright)"
+        "No vitest-axe component-level tests; e2e not run by me (live services); no CI step found invoking a11y e2e in lint-test.yml/main-hard-gates.yml (prelaunch-gate.yml runs playwright)",
+        "2026-12-10: src/test/a11y/seekerSurfaces.a11y.test.tsx (15 tests) runs the installed axe-core engine in jsdom (color-contrast, region, heading-order off: no layout/page context) over composer, streaming pill, 'Related, not a direct answer' guru message, error card + tel: links, error banner, abstain card, CrisisLines, citation panel, age gate, journey overview, voice modal; 375px and 1280px via matchMedia mock; asserts focus-in/trap/restore on voice modal and Escape on citation sheet. Found and fixed: StreamingStatusPill had no live region; StreakMilestoneCard progressbar unnamed; aria-label on role-less divs in ProfileStatTiles and FamiliarityProgressWheel."
       ],
-      "root_cause": "A11y e2e only in prelaunch gate; no unit-level axe",
+      "root_cause": "Unit-level axe now exists for seeker surfaces; not covered: full ChatInterface/ProfilePage pages, real layout (contrast, reflow); a11y e2e still only in the prelaunch gate, not lint-test.yml",
       "blocker_owner": "code"
     },
     {
