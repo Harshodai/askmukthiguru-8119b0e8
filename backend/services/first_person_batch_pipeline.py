@@ -9,6 +9,7 @@ before any Qdrant write; raw ASR text is preserved verbatim and never rewritten.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -30,9 +31,10 @@ from domain.first_person_context import (
 )
 from ingest.verbatim.asr_cleaner import asr_cleaner_flags
 from ingest.verbatim.boundaries import TERMINAL, boundary_defects, terminal_tokens
+from ingest.verbatim.gates import expected_script_for, script_and_loop_problem
 from services.guru_registry import shared_attribution
 from services.qdrant.indexer import resolve_source_rights_status
-from services.text_quality_filter import find_artifact
+from services.text_quality_filter import artifact_problem, find_artifact
 
 CORPUS_VERSION = "fp-context-resegment-v2"
 # X40: ``chunker_version`` names the algorithm that built a point. Points already
@@ -61,6 +63,7 @@ SHRINKABLE_HEAD_DEFECTS = frozenset(
 # Payload marker for a span whose head was repaired by dropping leading sentences.
 WINDOW_SHRINK_TAG = "window_shrink_applied"
 WINDOW_SHRINK_DROPPED_TAG = "window_shrink_dropped_sentences"
+_LEADING_ACK_SENTENCE_RE = re.compile(r"^(?:Yes|Right|Okay|OK|Sure)[.!]?$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -131,6 +134,7 @@ def build_sentence_closing_windows(
                 "text": text,
                 "word_start": word_start,
                 "word_end": word_end,
+                "speaker_boundary": bool(segment.get("speaker_boundary", False)),
             }
         )
     normalized.sort(key=lambda item: (item["start_ms"], item["end_ms"], item["word_start"]))
@@ -139,6 +143,10 @@ def build_sentence_closing_windows(
     current: list[dict[str, Any]] = []
     for item in normalized:
         if not current:
+            current = [item]
+            continue
+        if item.get("speaker_boundary"):
+            windows.append(_make_window(current))
             current = [item]
             continue
         proposed_end = max(current[-1]["end_ms"], item["end_ms"])
@@ -209,6 +217,14 @@ def _shrinkable_head_defects(text: str) -> list[str]:
     ]
 
 
+def _is_leading_ack_sentence(text: str) -> bool:
+    return bool(_LEADING_ACK_SENTENCE_RE.match(text.strip()))
+
+
+def _has_leading_ack_sentence(window: Window) -> bool:
+    return len(window.sentences) >= 2 and _is_leading_ack_sentence(window.sentences[0].text)
+
+
 def shrink_window_head(
     window: Window,
     *,
@@ -227,7 +243,9 @@ def shrink_window_head(
         return None
     terminals = _terminals(language)
     dropped = 0
-    while _shrinkable_head_defects(" ".join(part.text for part in sentences)):
+    while _shrinkable_head_defects(" ".join(part.text for part in sentences)) or (
+        len(sentences) >= 2 and _is_leading_ack_sentence(sentences[0].text)
+    ):
         if len(sentences) < 2:
             return None
         sentences.pop(0)
@@ -377,6 +395,7 @@ def build_context_records(
     source_artifact_sha256: str | None = None,
     language: str = "en",
     speech_ratio: float | None = None,
+    audio_duration_ms: int | None = None,
     rights_resolver: Callable[..., str] = resolve_source_rights_status,
     rejection_persistor: Callable[..., bool] = _persist_rejection,
 ) -> tuple[list[ParentUnit], list[SourceSpan], int]:
@@ -386,7 +405,8 @@ def build_context_records(
     non-English transcript (an English-only vocabulary rejects 100% of Hindi and
     Telugu windows as ``window_missing_sentence_terminator``). ``speech_ratio`` is
     the measured pre-ASR speech fraction, recorded verbatim in the rejection reason
-    when the transcript carries no segments at all.
+    when the transcript carries no segments at all. ``audio_duration_ms`` is the
+    source WAV duration used for ``video_shorter_than_min_window`` when provided.
     """
     if ingest_namespace is not None and not ingest_namespace.strip():
         raise ValueError("ingest_namespace must be non-empty when supplied")
@@ -399,6 +419,7 @@ def build_context_records(
         raise ValueError(f"source is not licensed in curated register: {video_id} ({rights})")
 
     if not raw:
+        empty_audio_ms = int(audio_duration_ms) if audio_duration_ms is not None else 0
         _persist_rejection_or_raise(
             rejection_persistor,
             video_id=video_id,
@@ -406,15 +427,16 @@ def build_context_records(
             index=0,
             reason=f"no_speech_detected:{float(speech_ratio or 0.0):.4f}",
             matched_span="",
-            coordinates="total_audio_ms=0",
+            coordinates=f"total_audio_ms={empty_audio_ms}",
         )
         raise ValueError(f"no_speech_detected:{float(speech_ratio or 0.0):.4f} for {video_id}")
 
-    total_ms = max(
+    transcript_span_ms = max(
         int(round(float(seg.get("end_ms", float(seg.get("end", 0)) * 1000)))) for seg in raw
     ) - min(
         int(round(float(seg.get("start_ms", float(seg.get("start", 0)) * 1000)))) for seg in raw
     )
+    total_ms = int(audio_duration_ms) if audio_duration_ms is not None else transcript_span_ms
     if total_ms < MIN_WINDOW_MS:
         # Distinct from a per-window defect: no window can ever be long enough.
         _persist_rejection_or_raise(
@@ -433,7 +455,22 @@ def build_context_records(
         raw, min_window_ms=MIN_WINDOW_MS, max_window_ms=MAX_WINDOW_MS, language=language
     )
     if not windows:
-        raise ValueError(f"no usable sentence-closing windows for {video_id}")
+        no_text = not any(str(seg.get("text") or "").strip() for seg in raw)
+        reason = (
+            f"no_speech_detected:{float(speech_ratio or 0.0):.4f}"
+            if no_text
+            else "no_usable_sentence_closing_windows"
+        )
+        _persist_rejection_or_raise(
+            rejection_persistor,
+            video_id=video_id,
+            canonical_url=canonical_url,
+            index=0,
+            reason=reason,
+            matched_span=" ".join(str(seg.get("text") or "").strip() for seg in raw).strip(),
+            coordinates=f"total_audio_ms={total_ms}",
+        )
+        raise ValueError(f"{reason} for {video_id}")
 
     transcript_hash = _video_transcript_hash(raw)
     accepted: list[Window] = []
@@ -441,7 +478,9 @@ def build_context_records(
     for index, window in enumerate(windows):
         original = window
         defects = boundary_defects(window.text.split())
-        if defects and any(defect in SHRINKABLE_HEAD_DEFECTS for defect in defects):
+        if (
+            defects and any(defect in SHRINKABLE_HEAD_DEFECTS for defect in defects)
+        ) or _has_leading_ack_sentence(window):
             repaired = shrink_window_head(window, min_window_ms=MIN_WINDOW_MS, language=language)
             if repaired is not None:
                 window = repaired
@@ -457,6 +496,14 @@ def build_context_records(
         artifact = find_artifact(window.text)
         if artifact:
             reasons.append("text_artifact:" + str(artifact))
+        serve_artifact = artifact_problem(window.text)
+        if serve_artifact:
+            reasons.append(serve_artifact)
+        script_problem = script_and_loop_problem(
+            window.text, expected_script=expected_script_for(language)
+        )
+        if script_problem:
+            reasons.append(script_problem)
         flags = asr_cleaner_flags(window.text)
         if flags:
             reasons.append("asr_cleaner_flags:" + ",".join(flags))
@@ -550,6 +597,7 @@ def build_context_records(
                     source_url=canonical_url,
                     asr_engine=asr_engine,
                     asr_model_version=asr_model_version,
+                    language=language.strip().lower() if language and language.strip() else None,
                     quality_status="auto_asr_candidate",
                     ingest_namespace=ingest_namespace,
                     source_artifact_sha256=source_artifact_sha256,
@@ -584,6 +632,9 @@ def build_context_records(
             boundary_status=BoundaryStatus.VERIFIED,
             completeness_status=CompletenessStatus.COMPLETE,
             ingest_namespace=ingest_namespace,
+            speaker_verified=False,
+            chunker_version=CHUNKER_VERSION,
+            domain_rights_status=rights,
         )
         parents.append(parent)
         spans.extend(group_spans)
@@ -641,6 +692,7 @@ def upsert_video(
     source_artifact_sha256: str | None = None,
     language: str = "en",
     speech_ratio: float | None = None,
+    audio_duration_ms: int | None = None,
     rights_resolver: Callable[..., str] = resolve_source_rights_status,
 ) -> dict[str, Any]:
     parents, spans, rejected_count = build_context_records(
@@ -653,6 +705,7 @@ def upsert_video(
         source_artifact_sha256=source_artifact_sha256,
         language=language,
         speech_ratio=speech_ratio,
+        audio_duration_ms=audio_duration_ms,
         rights_resolver=rights_resolver,
     )
     vectors = encode_vectors(embedding_service, spans)
@@ -674,10 +727,10 @@ def upsert_video(
         "points_written": written,
         "windows_shrunk": len(shrunk_spans),
         "leading_sentences_dropped": sum(
-            1
+            int(tag.split("=", 1)[1])
             for span in shrunk_spans
             for tag in span.tags
-            if tag.startswith(f"{WINDOW_SHRINK_DROPPED_TAG}=")
+            if tag.startswith(f"{WINDOW_SHRINK_DROPPED_TAG}=") and tag.split("=", 1)[1].isdigit()
         ),
         "source_url": spans[0].source_url,
     }

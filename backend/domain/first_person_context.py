@@ -527,6 +527,9 @@ class ParentUnit(BaseModel):
     topic_ids: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
     category: str | None = None
+    speaker_verified: bool | None = None
+    chunker_version: str | None = None
+    domain_rights_status: str | None = None
 
     @field_validator("ingest_namespace")
     @classmethod

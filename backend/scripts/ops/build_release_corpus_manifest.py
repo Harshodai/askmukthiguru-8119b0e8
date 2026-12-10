@@ -34,6 +34,12 @@ from services.first_person_serving_contract import compute_collection_digest  # 
 
 COLLECTION = "first_person_v13_shadow"
 REGISTER = REPO / "docs/reviews/2026-11-14-human-gates/04-rights-signoff.csv"
+SUPPLEMENTAL_REGISTERS = (REPO / "docs/reviews/2026-12-09-new-youtube-rights-signoff.csv",)
+PINNED_MANIFEST = REPO / "audits/evidence/public_release_phase4_rights_manifest_2026-10-22.json"
+APPROVED_SUPPLEMENTAL_MANIFEST = (
+    REPO / "audits/evidence/supplemental_youtube_rights_manifest_2026-12-09.json"
+)
+SUPPLEMENTAL_SCHEMA = "first-person-supplemental-rights-manifest-v1"
 OUT_DIR = REPO / "evals/results/release_corpus_2026-12-07"
 _YT_ID = re.compile(r"(?:v=|youtu\.be/|shorts/|/embed/)([A-Za-z0-9_-]{11})")
 EXAMPLES = 5
@@ -53,10 +59,8 @@ def video_key(value: str) -> str:
     return m.group(1) if m else (value or "").strip()
 
 
-def load_register(path: Path = REGISTER) -> dict[str, str]:
-    """asset id -> decision ('approve' | '' ...). Keyed by both asset_key and URL-derived id."""
-    reg: dict[str, str] = {}
-    with path.open(newline="", encoding="utf-8") as fh:
+def _merge_csv_register(csv_path: Path, reg: dict[str, str]) -> None:
+    with csv_path.open(newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
             decision = (row["decision_approve_exclude_hold"] or "").strip()
             for k in (row["asset_key"], video_key(row["canonical_source_url"])):
@@ -64,6 +68,67 @@ def load_register(path: Path = REGISTER) -> dict[str, str]:
                     if k in reg and reg[k] != decision:
                         raise ValueError(f"Conflicting rights decisions for asset {k}")
                     reg[k] = decision
+
+
+def _merge_json_manifest(
+    manifest_path: Path, reg: dict[str, str], *, only_if_missing: bool = False
+) -> None:
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for asset in data.get("assets", []):
+        status = str(asset.get("rights_status") or "")
+        review_status = str(asset.get("owner_review_status") or "")
+        is_cleared = status in (
+            "confirmed_channel_owner",
+            "confirmed_video_owner",
+            "cleared",
+        ) or review_status.startswith("owner_confirmed")
+        decision = "approve" if is_cleared else ""
+        keys = (
+            str(asset.get("video_id") or "").strip(),
+            str(asset.get("source_asset_id") or "").strip(),
+            video_key(str(asset.get("canonical_source_url") or "")),
+        )
+        for k in keys:
+            if not k:
+                continue
+            if only_if_missing and k in reg:
+                continue
+            if k in reg and reg[k] != decision:
+                raise ValueError(f"Conflicting rights decisions for asset {k}")
+            reg[k] = decision
+
+
+def _validate_supplemental_manifest(path: Path) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("schema") != SUPPLEMENTAL_SCHEMA:
+        raise ValueError(f"unsupported supplemental rights schema: {path}")
+    if (
+        data.get("base_manifest")
+        != "audits/evidence/public_release_phase4_rights_manifest_2026-10-22.json"
+    ):
+        raise ValueError(f"supplemental base manifest mismatch: {path}")
+    if data.get("source_signoff_csv") != "docs/reviews/2026-12-09-new-youtube-rights-signoff.csv":
+        raise ValueError(f"supplemental source register mismatch: {path}")
+    assets = data.get("assets")
+    if not isinstance(assets, list) or data.get("asset_count") != len(assets):
+        raise ValueError(f"supplemental asset count mismatch: {path}")
+
+
+def load_register(path: Path = REGISTER) -> dict[str, str]:
+    """asset id -> decision ('approve' | '' ...). Keyed by both asset_key and URL-derived id."""
+    reg: dict[str, str] = {}
+    _merge_csv_register(path, reg)
+    if path == REGISTER:
+        for sup_csv in SUPPLEMENTAL_REGISTERS:
+            if sup_csv.is_file():
+                _merge_csv_register(sup_csv, reg)
+        if PINNED_MANIFEST.is_file():
+            # Preserve explicit undecided/excluded rows in 04-rights-signoff.csv; only
+            # backfill keys missing from the CSV register.
+            _merge_json_manifest(PINNED_MANIFEST, reg, only_if_missing=True)
+        if APPROVED_SUPPLEMENTAL_MANIFEST.is_file():
+            _validate_supplemental_manifest(APPROVED_SUPPLEMENTAL_MANIFEST)
+            _merge_json_manifest(APPROVED_SUPPLEMENTAL_MANIFEST, reg)
     return reg
 
 

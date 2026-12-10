@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import logging
 import time
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -37,16 +38,44 @@ class RightsRegisterUnavailable(RuntimeError):
     """
 
 
-# (manifest path, mtime_ns) -> cleared map. Keyed on mtime so an edited register
+# (tuple of (manifest path, mtime_ns), ...) -> cleared map. Keyed on mtime so an edited register
 # is picked up without a restart.
-_RIGHTS_REGISTER_CACHE: Optional[tuple[tuple[str, int], dict[str, bool]]] = None
+_RIGHTS_REGISTER_CACHE: Optional[tuple[tuple[tuple[str, int], ...], dict[str, bool]]] = None
+_APPROVED_SUPPLEMENTAL_MANIFEST = "supplemental_youtube_rights_manifest_2026-12-09.json"
+_SUPPLEMENTAL_SCHEMA = "first-person-supplemental-rights-manifest-v1"
+_SUPPLEMENTAL_SOURCE_REGISTER = "docs/reviews/2026-12-09-new-youtube-rights-signoff.csv"
+
+
+def _supplemental_rights_manifests(base_manifest: Path) -> list[Path]:
+    """Return only the explicitly approved supplemental manifest, if present."""
+    parent = base_manifest.parent
+    if not parent.is_dir():
+        return []
+    path = parent / _APPROVED_SUPPLEMENTAL_MANIFEST
+    return [path] if path.is_file() else []
+
+
+def _load_supplemental_manifest(path: Path, base_manifest: Path) -> dict:
+    """Load the named supplemental artifact after validating its provenance envelope."""
+    import json
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("schema") != _SUPPLEMENTAL_SCHEMA:
+        raise RightsRegisterUnavailable(f"unsupported supplemental rights schema: {path}")
+    if data.get("base_manifest") != f"audits/evidence/{base_manifest.name}":
+        raise RightsRegisterUnavailable(f"supplemental base manifest mismatch: {path}")
+    if data.get("source_signoff_csv") != _SUPPLEMENTAL_SOURCE_REGISTER:
+        raise RightsRegisterUnavailable(f"supplemental source register mismatch: {path}")
+    assets = data.get("assets")
+    if not isinstance(assets, list) or data.get("asset_count") != len(assets):
+        raise RightsRegisterUnavailable(f"supplemental asset count mismatch: {path}")
+    return data
 
 
 def _load_rights_register() -> dict[str, bool]:
     """Load cleared assets from rights register / manifest. Returns map of canonical IDs/URLs to is_cleared."""
     global _RIGHTS_REGISTER_CACHE
     import json
-    from pathlib import Path
 
     # One pinned path (first_person_serving_contract.RIGHTS_MANIFEST_RELPATH) shared with
     # the v10 builder, so a re-dated register cannot split the two. Relative first: inside
@@ -60,26 +89,39 @@ def _load_rights_register() -> dict[str, bool]:
         # manifest dropped in later is seen on the next call.
         return {}
 
+    manifest_paths = [manifest_path, *_supplemental_rights_manifests(manifest_path)]
+
     try:
-        stamp = (str(manifest_path), manifest_path.stat().st_mtime_ns)
+        stamp = tuple((str(p), p.stat().st_mtime_ns) for p in manifest_paths)
         if _RIGHTS_REGISTER_CACHE is not None and _RIGHTS_REGISTER_CACHE[0] == stamp:
             return _RIGHTS_REGISTER_CACHE[1]
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
         cleared_map: dict[str, bool] = {}
-        for asset in data.get("assets", []):
-            status = str(asset.get("rights_status") or "")
-            review_status = str(asset.get("owner_review_status") or "")
-            is_cleared = status in (
-                "confirmed_channel_owner",
-                "confirmed_video_owner",
-                "cleared",
-            ) or review_status.startswith("owner_confirmed")
-            for key_field in ("canonical_source_url", "video_id", "source_asset_id"):
-                val = asset.get(key_field)
-                if val and isinstance(val, str) and val.strip():
-                    cleared_map[val.strip()] = is_cleared
-                    if key_field == "canonical_source_url":
-                        cleared_map[_host_lowered(val.strip())] = is_cleared
+        for idx, path in enumerate(manifest_paths):
+            data = (
+                _load_supplemental_manifest(path, manifest_path)
+                if idx > 0
+                else json.loads(path.read_text(encoding="utf-8"))
+            )
+            for asset in data.get("assets", []):
+                status = str(asset.get("rights_status") or "")
+                review_status = str(asset.get("owner_review_status") or "")
+                is_cleared = status in (
+                    "confirmed_channel_owner",
+                    "confirmed_video_owner",
+                    "cleared",
+                ) or review_status.startswith("owner_confirmed")
+                for key_field in ("canonical_source_url", "video_id", "source_asset_id"):
+                    val = asset.get(key_field)
+                    if val and isinstance(val, str) and val.strip():
+                        key = val.strip()
+                        if idx > 0 and not is_cleared and cleared_map.get(key) is True:
+                            continue
+                        cleared_map[key] = is_cleared
+                        if key_field == "canonical_source_url":
+                            lowered = _host_lowered(key)
+                            if idx > 0 and not is_cleared and cleared_map.get(lowered) is True:
+                                continue
+                            cleared_map[lowered] = is_cleared
     except (OSError, ValueError, AttributeError, TypeError) as exc:
         raise RightsRegisterUnavailable(
             f"rights manifest {manifest_path} unreadable: {exc}"

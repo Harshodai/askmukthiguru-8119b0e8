@@ -474,3 +474,198 @@ def test_shrunk_window_reports_its_counts_from_upsert():
     )
     assert result["windows_shrunk"] == 1
     assert result["leading_sentences_dropped"] == 1
+
+
+def test_leading_sentences_dropped_parses_multi_sentence_count():
+    class Store:
+        def ensure_indexes(self):
+            return None
+
+        def upsert(self, parent, spans, vectors):
+            return len(spans) + 1
+
+    class Encoder:
+        def encode_batch(self, texts):
+            return {"dense": [[0.1, 0.2] for _ in texts], "sparse": [{} for _ in texts]}
+
+    result = upsert_video(
+        store=Store(),
+        embedding_service=Encoder(),
+        video_id="video-shrink-multi",
+        segments=[
+            {"start_ms": 0, "end_ms": 3_000, "text": "and then."},
+            {"start_ms": 3_000, "end_ms": 6_000, "text": "or maybe."},
+            {"start_ms": 6_000, "end_ms": 20_000, "text": "A complete thought arrives here."},
+        ],
+        rights_resolver=lambda **_: "licensed",
+    )
+    assert result["windows_shrunk"] == 1
+    assert result["leading_sentences_dropped"] == 2
+
+
+def test_audio_duration_ms_overrides_transcript_span_for_short_check():
+    rows, kwargs = _rejections(
+        video_id="video-wav-long-transcript-short",
+        segments=[{"start_ms": 0, "end_ms": 8_000, "text": "Too short window."}],
+        audio_duration_ms=25_000,
+    )
+    try:
+        build_context_records(**kwargs)
+    except ValueError as exc:
+        assert "all ASR windows" in str(exc)
+    else:
+        raise AssertionError("short window in long audio should fail per-window, not short video")
+    assert "window_duration_out_of_range:8000ms" in rows[0]["reason"]
+    assert "video_shorter_than_min_window" not in rows[0]["reason"]
+
+    rows2, kwargs2 = _rejections(
+        video_id="video-wav-actually-short",
+        segments=[{"start_ms": 0, "end_ms": 15_000, "text": "Enough words here."}],
+        audio_duration_ms=11_000,
+    )
+    try:
+        build_context_records(**kwargs2)
+    except ValueError as exc:
+        assert "video_shorter_than_min_window:11000" in str(exc)
+    else:
+        raise AssertionError("audio shorter than min window must reject before window build")
+    assert rows2[0]["reason"] == "video_shorter_than_min_window:11000"
+
+
+def test_empty_windows_persists_no_speech_detected_rejection():
+    rows, kwargs = _rejections(
+        video_id="video-empty-windows",
+        segments=[{"start_ms": 0, "end_ms": 15_000, "text": "   "}],
+        speech_ratio=0.05,
+        audio_duration_ms=15_000,
+    )
+    try:
+        build_context_records(**kwargs)
+    except ValueError as exc:
+        assert "no_speech_detected:0.0500" in str(exc)
+    else:
+        raise AssertionError("empty windows must fail")
+    assert rows[0]["reason"] == "no_speech_detected:0.0500"
+    assert rows[0]["source_coordinates"] == "total_audio_ms=15000"
+
+
+def test_ingest_rejects_serve_time_artifacts_and_mixed_script_loops():
+    rows, kwargs = _rejections(
+        video_id="video-restart-artifact",
+        segments=[
+            {
+                "start_ms": 0,
+                "end_ms": 16_000,
+                "text": "When awareness deepens we see everything. everything. is held in peace.",
+            }
+        ],
+    )
+    try:
+        build_context_records(**kwargs)
+    except ValueError as exc:
+        assert "all ASR windows" in str(exc)
+    else:
+        raise AssertionError("artifact_asr_restart must be rejected at ingest")
+    assert "artifact_asr_restart" in rows[0]["reason"]
+
+    rows2, kwargs2 = _rejections(
+        video_id="video-mixed-script",
+        segments=[
+            {
+                "start_ms": 0,
+                "end_ms": 16_000,
+                "text": "Awareness is the true state of being with शांति inside.",
+            }
+        ],
+    )
+    try:
+        build_context_records(**kwargs2)
+    except ValueError as exc:
+        assert "all ASR windows" in str(exc)
+    else:
+        raise AssertionError("mixed-script garbage must be rejected at ingest")
+    assert "asr_script_garbage" in rows2[0]["reason"]
+
+
+def test_leading_ack_is_shrink_stripped_and_mid_ack_substantive_teaching_survives():
+    parents, spans, rejected = build_context_records(
+        video_id="video-ack-shrink",
+        segments=[
+            {"start_ms": 0, "end_ms": 1_500, "text": "Okay."},
+            {
+                "start_ms": 1_500,
+                "end_ms": 15_000,
+                "text": "When you act from a beautiful state of being, every relationship transforms.",
+            },
+        ],
+        rights_resolver=lambda **_: "licensed",
+    )
+    assert rejected == 0
+    assert len(spans) == 1
+    assert spans[0].start_ms == 1_500
+    assert spans[0].verbatim_text.startswith("When you act")
+    assert "window_shrink_applied" in spans[0].tags
+
+    parents2, spans2, rejected2 = build_context_records(
+        video_id="video-ack-mid",
+        segments=[
+            {
+                "start_ms": 306_900,
+                "end_ms": 311_600,
+                "text": "Being is the most important thing. What humanity is doing is only doing.",
+            },
+            {
+                "start_ms": 313_700,
+                "end_ms": 326_600,
+                "text": (
+                    "Okay. So you have to do from a beautiful state of being so that whatever "
+                    "you do brings real peace and clarity."
+                ),
+            },
+        ],
+        rights_resolver=lambda **_: "licensed",
+    )
+    assert rejected2 == 0
+    assert len(spans2) == 1
+    assert (spans2[0].start_ms, spans2[0].end_ms) == (306_900, 326_600)
+
+
+def test_parent_unit_carries_x40_lineage_fields_from_upsert(monkeypatch):
+    from domain.first_person_context import ParentUnit
+    from services.first_person_context_store import FirstPersonContextStore, _strip_record_type
+
+    class RecordingClient:
+        def __init__(self):
+            self.upserted = []
+
+        def create_payload_index(self, **_kwargs):
+            return None
+
+        def upsert(self, collection_name, points, wait=True):
+            self.upserted.extend(points)
+
+    monkeypatch.setattr(
+        "services.qdrant.indexer.resolve_source_rights_status", lambda **_kw: "licensed"
+    )
+    client = RecordingClient()
+    store = FirstPersonContextStore(
+        client, "fp_context_test", tenant_id="oneness", corpus_id="askmukthiguru"
+    )
+    parents, spans, _ = _build(video_id="video-parent-lineage")
+    # Supply required scope fields for non-frozen store
+    scoped_spans = [
+        s.model_copy(
+            update={"tenant_id": "oneness", "corpus_id": "askmukthiguru", "source_id": "src-1"}
+        )
+        for s in spans
+    ]
+    vectors = {s.source_span_id: {"passage_dense": [0.1, 0.2]} for s in scoped_spans}
+    store.upsert(parents[0], scoped_spans, vectors)
+    parent_pts = [p for p in client.upserted if p.payload.get("record_type") == "parent_unit"]
+    assert len(parent_pts) == 1
+    pl = parent_pts[0].payload
+    assert pl["chunker_version"] == CHUNKER_VERSION
+    assert pl["domain_rights_status"] == "licensed"
+    assert pl["speaker_verified"] is False
+    validated = ParentUnit.model_validate(_strip_record_type(pl))
+    assert validated.chunker_version == CHUNKER_VERSION

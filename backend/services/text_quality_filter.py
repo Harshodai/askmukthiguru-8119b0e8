@@ -437,6 +437,33 @@ _ASR_WORD_RESTART_RE = re.compile(
 _GRAMMATICAL_DOUBLES = frozenset({"that", "had", "is", "do"})
 
 
+# Serve-time artifact filters (shared with batch ingest so serve-time blockers
+# like ASR restarts or event addresses are rejected before Qdrant write).
+_SERVE_ARTIFACT_ASR_RESTART_RE = re.compile(r"[.?!]\s+[a-z]{2,}[.?!](?=\s|$)")
+_SERVE_ARTIFACT_AUDIENCE_RE = re.compile(
+    r"please be seated|are you (?:all )?ready|from today you (?:are|will)|has freed",
+    re.IGNORECASE,
+)
+_SERVE_ARTIFACT_PROMISE_RE = re.compile(
+    r"magic potion|heal your \w+ of all|everything happens\.\s+everything comes|wellspring",
+    re.IGNORECASE,
+)
+
+
+def artifact_problem(text: str) -> str | None:
+    """Bounded reason code for an ASR/event/promise artifact in ``text``, else None."""
+    if _SERVE_ARTIFACT_ASR_RESTART_RE.search(text):
+        return "artifact_asr_restart"
+    if _SERVE_ARTIFACT_AUDIENCE_RE.search(text):
+        return "artifact_audience_address"
+    if _SERVE_ARTIFACT_PROMISE_RE.search(text):
+        return "artifact_outcome_promise"
+    stripped = text.rstrip()
+    if stripped.endswith("?") and len(re.split(r"[.!?]\s+", stripped[:-1])[-1].split()) <= 4:
+        return "artifact_short_question_tail"
+    return None
+
+
 def find_asr_repetition_artifacts(text: str) -> list[str]:
     """Return each word that an ASR decoder restarted on (lowercased, in order,
     de-duplicated). Read-only: never use this to rewrite served text."""

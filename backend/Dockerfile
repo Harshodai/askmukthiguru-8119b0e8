@@ -128,6 +128,7 @@ COPY --chmod=go+rX memory/ ./memory/
 # reads it at audits/evidence/... relative to /app; without it every clip is
 # unlicensed and the system abstains silently. Only this one file, not audits/.
 COPY --chmod=go+rX audits/evidence/public_release_phase4_rights_manifest_2026-10-22.json ./audits/evidence/public_release_phase4_rights_manifest_2026-10-22.json
+COPY --chmod=go+rX audits/evidence/supplemental_youtube_rights_manifest_2026-12-09.json ./audits/evidence/supplemental_youtube_rights_manifest_2026-12-09.json
 
 # Owner-approved crisis helplines (config/helplines.yaml at the repo root).
 # services/crisis_helplines.py resolves this to /config/helplines.yaml inside

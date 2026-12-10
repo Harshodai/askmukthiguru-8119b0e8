@@ -885,8 +885,13 @@ def _question_parts(question: str) -> list[str]:
     return [first, second][:_MULTIPART_MAX_PARTS]
 
 
-async def _resolve_question_parts(container: Any, question: str) -> list[str]:
-    """Resolve sub-questions of a multi-part question: LLM decomposition first, then deterministic regex.
+async def _resolve_question_parts(
+    container: Any,
+    question: str,
+    *,
+    fallback_to_regex: bool = True,
+) -> list[str]:
+    """Resolve sub-questions with the existing LLM planner and a safe fallback.
 
     LLM decomposition is gated on structural multi-part signals to prevent the LLM
     from hallucinating a second sub-question for simple single-topic queries like
@@ -896,7 +901,10 @@ async def _resolve_question_parts(container: Any, question: str) -> list[str]:
       - a deterministic split pattern (_PART_SPLIT_RE)
       - a 'difference between X and Y' pattern (_DIFFERENCE_RE)
     Without any of those signals the query is single-topic and we return [] immediately
-    so no phantom multipart safety_notice is ever attached.
+    so no phantom multipart safety_notice is ever attached.  The deterministic regex
+    fallback remains available for the legacy multipart feature, but the intelligent
+    planner path fails closed to the existing whole-query retrieval when its response
+    is unavailable or malformed.
     """
     q = " ".join((question or "").split())
 
@@ -926,9 +934,10 @@ async def _resolve_question_parts(container: Any, question: str) -> list[str]:
                 type(exc).__name__,
             )
 
-    parts = _question_parts(question)
-    if len(parts) >= 2:
-        return parts
+    if fallback_to_regex:
+        parts = _question_parts(question)
+        if len(parts) >= 2:
+            return parts
     return []
 
 
@@ -1444,8 +1453,13 @@ class FirstPersonBridgeStage(Stage):
         )
         needs_add = any(needs_addiction_support_boundary(candidate) for candidate in safety_targets)
         multipart_enabled = getattr(settings, "first_person_multipart_enabled", False)
-        resolved_parts = (
-            await _resolve_question_parts(ctx.container, routing_query) if multipart_enabled else []
+        # The legacy flag controls deterministic regex splitting, not whether the
+        # existing LLM planner may understand a structurally compound request.
+        # Planner failure returns [] and preserves the whole-query path.
+        resolved_parts = await _resolve_question_parts(
+            ctx.container,
+            routing_query,
+            fallback_to_regex=multipart_enabled,
         )
         has_multipart = len(resolved_parts) >= 2
         if (
@@ -1806,20 +1820,19 @@ class FirstPersonBridgeStage(Stage):
             or followup_resolved
             or bool(memory_signals and memory_signals.get("seen_video_ids"))
         )
-        # Flag first_person_multipart_enabled: each part through the full gate chain;
-        # the whole question is served as before when no part serves.
+        # A valid LLM plan (or legacy regex plan when enabled) sends each part through
+        # the full gate chain; the whole question is served as before when no part serves.
         # Skip when history was prepended or meta follow-up active; allow on topic-shift turns.
         parts = (
             resolved_parts
             if (resolved_parts and not history_prepended and meta_note is None)
             else (
-                await _resolve_question_parts(container, retrieval_query)
-                if (
-                    getattr(settings, "first_person_multipart_enabled", False)
-                    and retrieval_query != query
-                    and not history_prepended
-                    and meta_note is None
+                await _resolve_question_parts(
+                    container,
+                    retrieval_query,
+                    fallback_to_regex=multipart_enabled,
                 )
+                if (retrieval_query != query and not history_prepended and meta_note is None)
                 else []
             )
         )

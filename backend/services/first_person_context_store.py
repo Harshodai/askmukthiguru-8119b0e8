@@ -606,12 +606,15 @@ class FirstPersonContextStore:
         from services.qdrant.indexer import resolve_source_rights_status
 
         points: list[PointStruct] = []
+        child_rights: list[str] = []
         for span in span_list:
             payload = span.to_payload()
-            payload["domain_rights_status"] = resolve_source_rights_status(
+            rights_status = resolve_source_rights_status(
                 source_url=span.source_url,
                 video_id=span.video_id,
             )
+            payload["domain_rights_status"] = rights_status
+            child_rights.append(rights_status)
             points.append(
                 PointStruct(
                     id=point_id_for_record(span.source_span_id),
@@ -619,11 +622,20 @@ class FirstPersonContextStore:
                     payload=payload,
                 )
             )
+        parent_payload = parent.to_payload()
+        parent_payload["chunker_version"] = parent.chunker_version or "unknown_legacy"
+        parent_payload["domain_rights_status"] = (
+            "licensed"
+            if child_rights and all(status == "licensed" for status in child_rights)
+            else "unverified"
+        )
+        if parent.speaker_verified is None:
+            parent_payload["speaker_verified"] = all(span.speaker_verified for span in span_list)
         points.append(
             PointStruct(
                 id=parent_point_id(parent.parent_unit_id),
                 vector={},
-                payload=parent.to_payload(),
+                payload=parent_payload,
             )
         )
         self._client.upsert(collection_name=self._collection, points=points, wait=True)

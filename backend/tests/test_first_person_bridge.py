@@ -2044,3 +2044,46 @@ async def test_hindi_moderate_distress_clip_never_serves_translated_compassion_p
     # The plain-text notice block shows raw markdown, so the bold markers are gone.
     assert "**" not in notice
     assert "Breathing practice:" in notice
+
+
+@pytest.mark.asyncio
+async def test_exact_compound_query_uses_existing_llm_planner_when_flag_is_off(
+    fp_pipeline, monkeypatch
+):
+    """The bridge must not hide the existing LLM decomposition behind the old flag."""
+    query = (
+        "what is the difference and what did gurus explain this relation between being and doing??"
+    )
+    monkeypatch.setattr(settings, "first_person_multipart_enabled", False)
+
+    provider = MagicMock()
+    provider.generate_hyde = AsyncMock(return_value="")
+    provider.decompose_query = AsyncMock(
+        return_value=[
+            "What is the relationship between being and doing?",
+            "What did the gurus explain about being and doing?",
+        ]
+    )
+    container = _container()
+    container.llm = provider
+
+    first_text = "Being is the state from which action arises."
+    second_text = "The gurus explained how conscious being changes doing."
+    merged = _fp_result(
+        answer=f"{first_text}\n\n{second_text}",
+        citations=[
+            _clip_citation(point_id="being@10s", verbatim_text=first_text),
+            _clip_citation(point_id="doing@20s", verbatim_text=second_text),
+        ],
+        is_direct=True,
+    )
+    serve_parts = AsyncMock(return_value=(merged, "two planned facets"))
+    monkeypatch.setattr(bridge_module, "_serve_question_parts", serve_parts)
+
+    result = await FirstPersonBridgeStage().run(_ctx(container, msg=query))
+
+    provider.decompose_query.assert_awaited_once_with(query)
+    serve_parts.assert_awaited_once()
+    assert result is not None
+    assert first_text in result.final_answer
+    assert second_text in result.final_answer

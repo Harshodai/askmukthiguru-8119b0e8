@@ -31,6 +31,7 @@ _STUTTER_RE = re.compile(
 _FALSE_START_RE = re.compile(r"\b(\w+ \w+),\s+\1\b", re.IGNORECASE)
 _COMMA_REPEAT_RE = re.compile(r"\b([A-Za-z]{2,})\b[,;]\s+\1\b", re.IGNORECASE)
 _EMBEDDED_ACK_RE = re.compile(r"(?:^|(?<=\. ))(?:Yes|Right|Okay|OK|Sure)\. (?=[A-Z])")
+_MIN_SUBSTANTIVE_ACK_TAIL_WORDS = 12
 _IT_KIND_OF_RE = re.compile(r"^It kind of, ")
 
 _WHISPER_HALLUCINATIONS = [
@@ -181,6 +182,15 @@ def clean_verbatim_text(text: str) -> str:
     return text
 
 
+def _has_ungrounded_audience_ack(text: str) -> bool:
+    """Flag short/empty audience acks while tolerating oral transitions before substantive teaching."""
+    matches = list(_EMBEDDED_ACK_RE.finditer(text))
+    if not matches:
+        return False
+    tail_words = text[matches[-1].end() :].split()
+    return len(tail_words) < _MIN_SUBSTANTIVE_ACK_TAIL_WORDS
+
+
 def asr_cleaner_flags(text: str) -> list[str]:
     if not text:
         return []
@@ -189,7 +199,7 @@ def asr_cleaner_flags(text: str) -> list[str]:
         flags.append("retreat_date_announcement")
     if _SEVERED_TRAILING_CLAUSE_RE.search(text):
         flags.append("severed_trailing_clause")
-    if _EMBEDDED_ACK_RE.search(text):
+    if _has_ungrounded_audience_ack(text):
         flags.append("embedded_audience_ack")
     return flags
 
