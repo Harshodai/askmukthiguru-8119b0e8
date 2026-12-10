@@ -2087,3 +2087,31 @@ async def test_exact_compound_query_uses_existing_llm_planner_when_flag_is_off(
     assert result is not None
     assert first_text in result.final_answer
     assert second_text in result.final_answer
+
+
+@pytest.mark.asyncio
+async def test_resolve_question_parts_ignores_emphasis_question_marks_and_unresolved_refs():
+    """Repeated '??' does not trigger LLM decompose, and unresolved demonstratives are dropped."""
+    provider = MagicMock()
+    provider.decompose_query = AsyncMock(
+        return_value=[
+            "What is being in spiritual teachings?",
+            "What are the key differences between these two concepts?",
+        ]
+    )
+    container = _container()
+    container.llm = provider
+
+    single = await bridge_module._resolve_question_parts(
+        container, "What did Sri Krishnaji say about anger??", fallback_to_regex=False
+    )
+    assert single == []
+    provider.decompose_query.assert_not_awaited()
+
+    filtered = await bridge_module._resolve_question_parts(
+        container,
+        "What is being and how does doing relate to it?",
+        fallback_to_regex=False,
+    )
+    assert filtered == []
+    assert "2 of 3" in bridge_module._multipart_note(["p1", "p2", "p3"], [True, False, True])

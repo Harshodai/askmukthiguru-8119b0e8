@@ -857,6 +857,11 @@ _PART_SPLIT_RE = re.compile(
     re.IGNORECASE,
 )
 _PART_REFERENT_RE = re.compile(r"\b(?:it|this|that|they|them|those|these|one)\b", re.IGNORECASE)
+_UNRESOLVED_PLURAL_DEMO_RE = re.compile(
+    r"\b(?:these|those)\s+(?:two|three|concepts?|ideas?|states?|terms?|things?|topics?|aspects?|dimensions?)\b"
+    r"|\bboth\s+of\s+(?:them|these|those)\b",
+    re.IGNORECASE,
+)
 _MULTIPART_MAX_PARTS = 4
 _PART_MIN_WORDS = 3
 
@@ -909,9 +914,12 @@ async def _resolve_question_parts(
     q = " ".join((question or "").split())
 
     # Guard: skip LLM decompose for structurally single-topic queries.
-    # Structural multi-part = at least 2 question marks, OR regex split match.
+    # Collapse repeated '??' so emphasis punctuation never triggers spurious splits.
+    normalized_q = re.sub(r"\?{2,}", "?", q)
     is_structurally_multipart = (
-        q.count("?") >= 2 or bool(_PART_SPLIT_RE.search(q)) or bool(_DIFFERENCE_RE.search(q))
+        normalized_q.count("?") >= 2
+        or bool(_PART_SPLIT_RE.search(q))
+        or bool(_DIFFERENCE_RE.search(q))
     )
     if not is_structurally_multipart:
         return []  # single-topic — no LLM call, no phantom parts
@@ -921,7 +929,13 @@ async def _resolve_question_parts(
         try:
             sub_queries = await asyncio.wait_for(provider.decompose_query(question), timeout=2.5)
             if isinstance(sub_queries, list):
-                valid = [q.strip() for q in sub_queries if q and len(q.split()) >= _PART_MIN_WORDS]
+                valid = [
+                    sq.strip()
+                    for sq in sub_queries
+                    if sq
+                    and len(sq.split()) >= _PART_MIN_WORDS
+                    and not _UNRESOLVED_PLURAL_DEMO_RE.search(sq)
+                ]
                 clean_q = " ".join((question or "").split()).lower().rstrip("?.!")
                 distinct = [
                     q for q in valid if " ".join(q.split()).lower().rstrip("?.!") != clean_q
@@ -973,9 +987,15 @@ def _multipart_note(parts: list[str], served: list[bool]) -> str:
             f"Your question has {len(parts)} parts, so each passage below was chosen for one "
             f"part, in order: {listed} The passages are not a combined answer."
         )
+    if len(shown) == 1:
+        return (
+            f"I found a recorded passage for only one part of your question: “{shown[0]}”. "
+            "I don't have a verified passage for the rest."
+        )
+    listed = " ".join(f"{i}. “{p}”" for i, p in enumerate(shown, 1))
     return (
-        f"I found a recorded passage for only one part of your question: “{shown[0]}”. "
-        "I don't have a verified passage for the rest."
+        f"I found recorded passages for {len(shown)} of {len(parts)} parts of your question: "
+        f"{listed} I don't have a verified passage for the rest."
     )
 
 

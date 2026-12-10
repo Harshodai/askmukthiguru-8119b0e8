@@ -479,6 +479,9 @@ def find_duplicate_transcript_video(
     return None
 
 
+_NON_GURU_MAX_COSINE = 0.28
+
+
 def annotate_speaker_turn_boundaries(
     segments: list[dict[str, Any]],
     wav_path: Path,
@@ -488,39 +491,59 @@ def annotate_speaker_turn_boundaries(
     cosine_floor: float,
     segment_scorer: Any = None,
 ) -> list[dict[str, Any]]:
-    """Mark ``speaker_boundary=True`` whenever adjacent segments cross verified teacher <-> seeker."""
+    """Mark ``speaker_boundary=True`` only on sentence boundaries crossing teacher <-> non-guru.
+
+    Uses a hysteresis deadband (``[_NON_GURU_MAX_COSINE, cosine_floor)`` keeps the prior label)
+    and never marks mid-sentence clauses so single-speaker monologues are not shredded.
+    """
     out: list[dict[str, Any]] = [dict(seg) for seg in segments]
     if len(out) < 2:
         return out
     ref_guru = next(iter(sorted(references)), "krishnaji")
     prev_label: str | None = None
+    prev_ended_sentence = True
     with sf.SoundFile(str(wav_path)) as audio_fh:
         sr = int(audio_fh.samplerate)
         total_frames = int(audio_fh.frames)
-        min_samples = int(0.5 * sr)
+        min_samples = int(2.0 * sr)
         for seg in out:
+            text = str(seg.get("text") or "").strip()
             start_ms = int(round(float(seg.get("start_ms", float(seg.get("start", 0)) * 1000))))
             end_ms = int(round(float(seg.get("end_ms", float(seg.get("end", 0)) * 1000))))
             start_sample = max(0, int(start_ms * sr / 1000))
             end_sample = min(total_frames, int(end_ms * sr / 1000))
-            if end_sample - start_sample < min_samples:
-                continue
-            audio_fh.seek(start_sample)
-            slice_audio = audio_fh.read(end_sample - start_sample, dtype="float32", always_2d=False)
-            if getattr(slice_audio, "ndim", 1) > 1:
-                slice_audio = np.mean(slice_audio, axis=1)
-            if segment_scorer is not None:
-                scores = segment_scorer(slice_audio, seg)
-            else:
-                scores, _ = score_span_windows(slice_audio, ref_guru, references, embedder)
-            if not scores:
-                continue
-            mean_cos = float(np.mean([float(w.get("cosine", -1.0)) for w in scores]))
-            pred = str(scores[-1].get("predicted") or ref_guru)
-            curr_label = pred if mean_cos >= cosine_floor else "__unknown__"
-            if prev_label is not None and curr_label != prev_label:
-                seg["speaker_boundary"] = True
-            prev_label = curr_label
+            if end_sample - start_sample >= min_samples:
+                audio_fh.seek(start_sample)
+                slice_audio = audio_fh.read(
+                    end_sample - start_sample, dtype="float32", always_2d=False
+                )
+                if getattr(slice_audio, "ndim", 1) > 1:
+                    slice_audio = np.mean(slice_audio, axis=1)
+                if segment_scorer is not None:
+                    scores = segment_scorer(slice_audio, seg)
+                else:
+                    scores, _ = score_span_windows(slice_audio, ref_guru, references, embedder)
+                if scores:
+                    mean_cos = float(np.mean([float(w.get("cosine", -1.0)) for w in scores]))
+                    pred = str(scores[-1].get("predicted") or ref_guru)
+                    if mean_cos >= cosine_floor:
+                        curr_label = pred
+                    elif mean_cos < _NON_GURU_MAX_COSINE:
+                        curr_label = "__unknown__"
+                    else:
+                        curr_label = prev_label
+                    if (
+                        prev_label is not None
+                        and curr_label is not None
+                        and curr_label != prev_label
+                        and prev_ended_sentence
+                    ):
+                        seg["speaker_boundary"] = True
+                    if curr_label is not None:
+                        prev_label = curr_label
+            prev_ended_sentence = bool(text) and text.rstrip().endswith(
+                (".", "?", "!", "…", "\u0964", "\u0965")
+            )
     return out
 
 
