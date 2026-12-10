@@ -33,11 +33,15 @@ Also blocked: clips naming another tenant or corpus (line 307), a registry
 lookup failure (raises `CanonicalRegistryUnavailable`), and a missing registry
 client under the governed posture (`_governed_posture`, line 238).
 
-Telemetry: none for the unregistered pass. The only warning on this path is
-"Legacy source fence skipped: canonical registry client not configured" (line
-323), which fires for a missing client in dev, not for an unregistered source.
-No counter or log marks "served because unregistered". This policy does not add
-one, because the decision was no production change.
+Telemetry (added 2026-12-10, observability only, served answers unchanged): each
+legacy clip served without a live registered release increments
+`guru_legacy_fence_pass_total{reason}` (`app/metrics.py`) and emits one INFO log
+line per reason per minute (`Legacy fence pass without live release: reason=...`).
+Reasons: `unregistered` (no `source_releases` row at all), `non_live_only` (only
+pending/approved/rejected rows), `other_tenant` (rows exist only for another
+tenant). Clips whose source is registered (live or blocked) never count. Pinned by
+`test_fence_pass_counter_fires_per_reason`. The separate dev-only warning "Legacy
+source fence skipped: canonical registry client not configured" is unchanged.
 
 Exit criteria to make unregistered sources fail closed:
 
@@ -95,6 +99,24 @@ Flipping changes served answers.
 `backend/app/config.py:434` `first_person_graph_expansion_enabled: bool = False`,
 read at `first_person_pipeline.py:3437`. It adds candidates only; it is never
 LLM generation. Same flip rule: registered graded run and owner sign-off.
+
+## 5. Personal-KG retrieval signal (off; decisions recorded 2026-12-10)
+
+`personal_kg_retrieval_signal_enabled` stays `False` (pinned in `PRODUCTION_POSTURE`
+as `PERSONAL_KG_RETRIEVAL_SIGNAL_ENABLED=false`, commented in `backend/.env.example`,
+listed in `QUALITY_FLAGS_OFF`). Retrieval only; never a gate or citation.
+
+- Multipart: `_serve_question_parts` embeds each part from its own text, so the
+  expansion built for the whole question does not reach served clips. The turn now
+  reports `personal_kg_status="skipped_multipart"` instead of `applied`. Expanding
+  per part was not done: it would change served answers.
+- Cold-build latency (1.5 s timeout, `KG_TIMEOUT_S`): NOT measured. The local stack
+  was up, but a meaningful p50/p95 needs a real consented user's graph and reading
+  one would touch private data; an empty-user call only measures the floor.
+  Mitigation already exists: `MemoryServiceV2.build_personal_knowledge_graph` keeps a
+  60 s TTL cache keyed by (tenant, user, view, limit, query), so a second cache here
+  would duplicate it and add cross-user risk. A timeout fails open to the original
+  query (`failed`). Measure on a consented test account before enabling.
 
 ## Rule for any flip
 
