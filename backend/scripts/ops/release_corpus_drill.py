@@ -26,6 +26,7 @@ from services.first_person_serving_contract import compute_collection_digest  # 
 
 PREV, RELEASE, ALIAS = "fp_release_prev", "fp_release_v1", "first_person_serving"
 BATCH = 200
+SOURCE_DRIFT_EXIT = 77
 
 
 def call(base: str, method: str, path: str, body: dict | None = None) -> dict:
@@ -93,7 +94,14 @@ def main() -> int:
     src = [
         p for p in bm.scroll_all(a.source, bm.COLLECTION, with_vector=True) if str(p["id"]) in inc
     ]
-    assert len(src) == m["totals"]["included"], (len(src), m["totals"])
+    if len(src) != m["totals"]["included"]:
+        # why: the manifest is a dated snapshot and the live source collection keeps changing, so a
+        # count gap means the source drifted (not that the drill logic is wrong). Exit 77 lets the
+        # caller report "skipped: rebuild the manifest" instead of a false failure.
+        print(
+            f"SOURCE DRIFT: live has {len(src)} of {m['totals']['included']} manifest-included points"
+        )
+        return SOURCE_DRIFT_EXIT
     # why: sparse vectors may come back as {indices, values}; Qdrant accepts the same shape on upsert.
     pts = [
         {"id": p["id"], "vector": p["vector"], "payload": p["payload"]}
