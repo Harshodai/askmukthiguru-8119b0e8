@@ -264,6 +264,83 @@ class IngestionCheckpoint:
             self.processed_chunks = set(merged.keys())
             self._atomic_write(merged)
 
+    def get(self, chunk_id: str) -> Optional[dict]:
+        """Return the stored metadata dict for chunk_id, or None.
+
+        Why: save() writes to exactly ONE tier (first available), so a read must
+        probe the tiers in the same priority order, like is_processed(). Used by
+        the failed-source ledger to upsert (read attempt_count, write +1).
+        """
+        if getattr(self, "redis_client", None):
+            try:
+                val = self.redis_client.get(self._get_redis_key(chunk_id))
+                if val:
+                    loaded = json.loads(val)
+                    return loaded if isinstance(loaded, dict) else None
+            except Exception as e:
+                logger.error(f"Failed to read checkpoint from Redis: {e}. Trying Supabase.")
+        if getattr(self, "supabase_client", None):
+            try:
+                res = (
+                    self.supabase_client.table("ingestion_checkpoints")
+                    .select("chunk_id, metadata")
+                    .eq("chunk_id", chunk_id)
+                    .eq("tenant_id", self.tenant_id)
+                    .execute()
+                )
+                if res.data and isinstance(res.data[0].get("metadata"), dict):
+                    return res.data[0]["metadata"]
+            except Exception as e:
+                logger.error(f"Failed to read checkpoint from Supabase: {e}. Falling back to file.")
+        self.data = self._load()
+        entry = self.data.get(self._qualify_chunk_id(chunk_id))
+        return entry if isinstance(entry, dict) else None
+
+    def list_prefix(self, prefix: str) -> dict[str, dict]:
+        """Return {chunk_id: metadata} for every stored key starting with prefix.
+
+        Used to enumerate failed-source records for replay. Redis uses SCAN (never
+        KEYS); Supabase uses a LIKE filter; file mode strips the tenant qualifier.
+        """
+        found: dict[str, dict] = {}
+        if getattr(self, "redis_client", None):
+            try:
+                base = self._get_redis_key("")
+                for raw in self.redis_client.scan_iter(match=f"{base}{prefix}*"):
+                    key = raw.decode() if isinstance(raw, bytes) else raw
+                    val = self.redis_client.get(key)
+                    if val:
+                        loaded = json.loads(val)
+                        if isinstance(loaded, dict):
+                            found[key[len(base) :]] = loaded
+                return found
+            except Exception as e:
+                logger.error(f"Failed to list checkpoints in Redis: {e}. Trying Supabase.")
+        if getattr(self, "supabase_client", None):
+            try:
+                res = (
+                    self.supabase_client.table("ingestion_checkpoints")
+                    .select("chunk_id, metadata")
+                    .like("chunk_id", f"{prefix}%")
+                    .eq("tenant_id", self.tenant_id)
+                    .execute()
+                )
+                return {
+                    r["chunk_id"]: r["metadata"]
+                    for r in (res.data or [])
+                    if isinstance(r.get("metadata"), dict)
+                }
+            except Exception as e:
+                logger.error(f"Failed to list checkpoints in Supabase: {e}. Falling back to file.")
+        self.data = self._load()
+        ns = self._qualify_chunk_id(prefix)
+        tenant_ns = self._qualify_chunk_id("")
+        return {
+            k[len(tenant_ns) :]: v
+            for k, v in self.data.items()
+            if k.startswith(ns) and isinstance(v, dict)
+        }
+
     def is_processed(self, chunk_id: str) -> bool:
         # A miss at one tier does NOT rule out a checkpoint written to a lower
         # tier during an earlier outage of a higher one — save() writes to

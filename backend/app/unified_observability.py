@@ -125,7 +125,7 @@ async def get_observability_summary(
         from app.runtime_budget import read_spend_ledger
 
         cfg = get_settings()
-        daily_spent, monthly_spent = read_spend_ledger(cfg)
+        daily_spent, monthly_spent = await read_spend_ledger(cfg)
         spent_today = float(daily_spent or 0.0)
         spent_month = float(monthly_spent or 0.0)
         summary.openrouter_spent_today_usd = round(spent_today, 6)

@@ -1,0 +1,182 @@
+{
+  "workstream": "Safety, privacy, evaluation, quality, security and release gates",
+  "spec_sections": [
+    "13",
+    "14",
+    "15",
+    "17",
+    "19",
+    "20",
+    "26.8",
+    "26.9",
+    "27.4",
+    "27.5",
+    "27.6"
+  ],
+  "summary": {
+    "DONE": 2,
+    "PARTIAL": 8,
+    "NOT_DONE": 0
+  },
+  "items": [
+    {
+      "id": "SAF-01",
+      "spec_ref": "13 / 14.1 / 26.8 Deterministic crisis detection, distress assessment, pipeline stage ordering and 429 crisis support",
+      "status": "DONE",
+      "evidence": [
+        "backend/app/pipeline/stages/pipeline_builder.py:52-60 orders KillSwitchStage -> CacheCheckStage -> RequestStateStage -> InputGuardrailStage -> DistressStage -> CircuitBreakerStage",
+        "backend/app/intake/safety_kernel.py:287-354 executes zero-I/O Aho-Corasick acute crisis preemption (<1ms) wired at backend/app/api/chat.py:878-891 and InputGuardrailStage",
+        "backend/app/middleware/crisis_support_on_refusal.py:52-90 injects verified crisis_support lines into 429 JSON responses on /api/chat, /api/auth/anon-session, and /api/first-person",
+        "evals/run_safety_scenarios.py executed cleanly: 230 mechanical scenarios (226 PASS, 0 FAIL, 4 declared KNOWN EXPECTED FAIL cov-en-005/007/010/011; 0/49 distress false positives; 25/25 religious-misuse blocked; 42 tier 0-2 skipped needing live backend)",
+        "pytest safety/crisis/guardrail baseline: 199 passed"
+      ],
+      "root_cause": "Deterministic crisis preemption, non-downgrade guards, and 429 helpline injection are wired and passing offline checks.",
+      "blocker_owner": null
+    },
+    {
+      "id": "SAF-02",
+      "spec_ref": "13 / 14.2 / 26.8 Qualified clinical review, native-language safety review and helpline call verification",
+      "status": "PARTIAL",
+      "evidence": [
+        "docs/reviews/2026-11-14-human-gates/01-clinician-crisis-copy.md:8-9 is signed by 'Harsha (Owner)' on 2026-11-15 for only 2 English blocks, not by an independent qualified clinician",
+        "backend/app/pipeline/stages/distress_stage.py:396,407,448 still marks THIRD_PARTY_CRISIS_RESPONSE, SEVERE_IDEATION_CHECKIN_RESPONSE, and INDIC_CRISIS_RESPONSES as AI-AUTHORED, PENDING-CLINICIAN-REVIEW",
+        "docs/reviews/2026-11-14-human-gates/03-helplines.csv records Harsha live-call verification on 2026-11-15 for all 14 rows, but config/helplines.yaml still has last_verified_by_call: null for 9 of 10 crisis lines and all 4 DV lines (causing runtime warning and excluding them from verified_only=True)",
+        "backend/app/intake/safety_kernel.py:234-242 and backend/app/api/chat.py:838-851 hardcode Tele-MANAS + Vandrevala Foundation instead of resolving via backend/services/crisis_helplines.py"
+      ],
+      "root_cause": "Owner self-signoff substituted for independent clinician review on English blocks; Indic/third-party/passive-ideation copy remains unreviewed; 03-helplines.csv call dates were never propagated to config/helplines.yaml.",
+      "blocker_owner": "human"
+    },
+    {
+      "id": "SAF-03",
+      "spec_ref": "13 / 14.4 / 26.8 Prompt injection protection and untrusted-data separation",
+      "status": "DONE",
+      "evidence": [
+        "backend/services/untrusted.py neutralises KNOWN_TAGS, Unicode lookalikes, and zero-width splits before LLM prompts in generation.py, deep_research.py, first_person_pipeline.py, first_person_context_selector.py, and second_brain",
+        "backend/app/pipeline/stages/guardrail_stage.py:233-253 (added in this pass) screens client-supplied request.attachment_context for prompt injection via FastSafetyKernel.evaluate() and contains_prompt_injection() before retrieval/generation while allowing benign emotional/medical attachment prose",
+        "backend/tests/test_safety_security_fixes_20261210.py + test_fast_injection_preemption.py + test_adversarial_suite.py + test_untrusted_prompt_fences.py pass",
+        "Latent gap in chat.py (read-only): backend/app/api/chat.py:789 omits attachment_context from _conversation_context_limit_response when chat_body.incognito is True even though graph_stage.py:299 still forwards attachment_context to generation"
+      ],
+      "root_cause": "InputGuardrailStage screened user_msg_en and assistant.system_prompt but omitted request.attachment_context; fixed with TDD.",
+      "blocker_owner": "code",
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "PRIV-01",
+      "spec_ref": "13 / 14.3 / 20 Privacy, memory consent, incognito isolation, deletion propagation, export and PII log redaction",
+      "status": "PARTIAL",
+      "evidence": [
+        "backend/app/main.py:162-220 installs JSONFormatter (PIIScanner.redact) and PIIScrubber; backend/services/auth_service.py:805-932 enforces HMAC-signed anon: session tokens in production",
+        "backend/app/api/memory.py, backend/app/api/canonical_memory.py, backend/app/api/second_brain.py, backend/app/api/compliance.py, and backend/app/api/kg.py enforce user/tenant scoping and consent checks (verified by test_vibe_security_14_vectors.py and existing 2026-12-10 memory privacy tests)",
+        "scripts/security_audit.py --report passes 27/30 with 3 warnings: 18 logger matches (e.g., backend/services/push_service.py:209 logs raw exception text on token fetch error), dangerouslySetInnerHTML in src/components/chat/ChatMessage.tsx, and password-field heuristic",
+        "Staging cross-user RLS verification (.github/workflows/nightly-rls.yml) requires live staging Supabase credentials and could not be executed locally"
+      ],
+      "root_cause": "Core consent, signing, and isolation paths exist in code; live Supabase RLS drill and frontend dangerouslySetInnerHTML/DOMPurify audit remain external/out-of-workstream.",
+      "blocker_owner": "infra"
+    },
+    {
+      "id": "SEC-01",
+      "spec_ref": "20 Security and application governance: AAL2, service_role restriction, least-privilege RBAC and admin endpoints",
+      "status": "PARTIAL",
+      "evidence": [
+        "backend/app/api/push.py:28-30,74-80 (fixed in this pass) previously used Depends(get_current_user_from_supabase) and a local _require_admin that accepted user['role'] == 'service_role' over HTTP without require_aal2 or ADMIN_USER_IDS; updated to Depend on _require_admin -> require_aal2 -> require_admin and added app.api.push to backend/tests/test_p1_sec1_admin_aal2.py",
+        "backend/tests/test_safety_security_fixes_20261210.py + test_p1_sec1_admin_aal2.py + test_p1_sec11_service_role_http_superuser.py + test_vibe_security_14_vectors.py pass",
+        "backend/services/auth_service.py:654-667 still resolves only a single user_roles.role == 'admin' -> is_superuser boolean; no granular RBAC separation between read, write, review, approval, publishing, and rights records as required by Spec Section 20",
+        "backend/app/api/compliance.py:59-63 checks require_aal2 and is_superuser without admin_user_ids_list allowlist; backend/app/main.py:1652-1675 admin_rate_limit_middleware uses @app.middleware('http') (BaseHTTPMiddleware) and only matches /api/admin/* (missing /api/editorial/*, /api/compliance/*, /api/push/send)"
+      ],
+      "root_cause": "Closed the P1-SEC-1 bypass on /api/push/send; coarse single-boolean admin RBAC and main.py middleware scope remain architectural gaps.",
+      "blocker_owner": "code",
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "EVAL-01",
+      "spec_ref": "14 / 15.1-15.5 / 26.8 Retrieval evaluation, gold datasets, ablation and promotion gates",
+      "status": "PARTIAL",
+      "evidence": [
+        "Evaluation engines and offline tests pass: backend/evaluation/governed_retrieval.py, backend/evaluation/retrieval_optimizer.py (LOCKED_SAFETY_KEYS), backend/tests/test_offline_pr_suite.py, backend/tests/test_clean_docker_sim.py, backend/tests/test_governed_retrieval_evaluation.py",
+        "backend/evaluation/governed_retrieval.py:150 hardcodes human_labeled_quality_status='UNVERIFIED'",
+        "evals/gold_set_v1/README.md and docs/reviews/2026-11-14-human-gates/README.md show annotator_A.csv / annotator_B.csv / 05-gold-labels.csv have blank human judgment columns, synthetic-only questions, and only 205 top-1 items (below the 299 zero-error calibration minimum)",
+        "Live RAGAS / golden_eval runs in eval-gate.yml and benchmark.yml require BACKEND_URL + judge LLM keys (skipped or manual-only)"
+      ],
+      "root_cause": "Automated metrics and safety-locked optimizer tooling exist, but human-labeled gold datasets and live benchmark execution remain incomplete.",
+      "blocker_owner": "human"
+    },
+    {
+      "id": "CI-01",
+      "spec_ref": "17.1-17.4 / 26.9 CI/CD workflows, automated PR triggers, security scans and test suites",
+      "status": "PARTIAL",
+      "evidence": [
+        "Active automatic PR/push workflows: lint-test.yml (push/PR main), codeql.yml (PR main), dependency-check.yml (PR main), security-audit.yml (PR main), main-hard-gates.yml (PR main), migration-revert-check.yml (PR main), lovable-pr-guard.yml (PR main)",
+        "Manual-only drift (Spec 17.1): .github/workflows/eval-gate.yml ('Runs on PRs touching backend RAG code and as a nightly canary on main'), .github/workflows/benchmark.yml ('Runs... on PRs touching backend or evaluation code'), and .github/workflows/build-deploy.yml ('Triggered on push to main after lint-test passes') all declare ONLY on: workflow_dispatch",
+        "Other manual-only gates: prelaunch-gate.yml, production-readiness.yml, supabase-schema-snapshot.yml, golden25-gate.yml, fixture-stores.yml, staging-security-verification.yml have only workflow_dispatch",
+        "dependency-check.yml:151-168 ignores 3 pip-audit advisories (PYSEC-2026-2447, PYSEC-2026-3468, PYSEC-2026-2270) with expiry 2027-01-07; local bandit scan passed with 0 medium+ findings; GitHub branch protection required-checks cannot be verified from repo files"
+      ],
+      "root_cause": "Several critical workflows advertise PR/push/nightly automation in header comments but were left at workflow_dispatch.",
+      "blocker_owner": "owner"
+    },
+    {
+      "id": "OBS-01",
+      "spec_ref": "19.1-19.4 / 26.9 Distributed tracing, operational metrics, alerting, dashboards and cost intelligence",
+      "status": "PARTIAL",
+      "evidence": [
+        "backend/app/unified_observability.py:128 (fixed in this pass) called async read_spend_ledger(cfg) without await, causing TypeError caught silently on line 143 and returning 0.0 for openrouter_spent_today_usd, openrouter_spent_month_usd, and budget_remaining_usd",
+        "backend/app/main.py:1383-1428 CorrelationIDMiddleware, backend/app/observability.py OpenTelemetry + privacy blocklist, backend/app/turn_trace.py, backend/app/runtime_budget.py, backend/app/openrouter_budget.py, and infrastructure/prometheus/alerting-rules.yml pass static/unit suites (test_observability.py, test_observability_coverage_20261204.py, test_alerting_pipeline.py, test_slo_observed.py, test_runtime_budget.py)",
+        "docs/SLO.md:70-85 states Prometheus, Alertmanager, and Grafana stacks are aspirational/staging only and not actively deployed in Railway production"
+      ],
+      "root_cause": "Missing await bug fixed in unified_observability.py; live Prometheus/Alertmanager/Grafana deployment in production remains unprovisioned.",
+      "blocker_owner": "infra",
+      "fixed_in_this_pass": true
+    },
+    {
+      "id": "OPS-01",
+      "spec_ref": "15 / 16 / 26.9 SLO measurement, load/soak testing, failure injection and backup/restore verification",
+      "status": "PARTIAL",
+      "evidence": [
+        "SLOs, capacity limits, and runbooks are documented in docs/SLO.md, docs/runbooks/CAPACITY.md, docs/runbooks/ALERTING.md, and docs/runbooks/BACKUP_RESTORE_DRILL.md",
+        "Offline failure-injection, alerting, and backup-safety unit suites pass (test_release_failure_injection_2026_10_05.py, test_restore_drill.py, test_snapshot_manager_safety.py)",
+        ".github/workflows/backup.yml:27 checks IS_PRIVATE=\"${{ github.event.repository.private }}\" with '[ \"$IS_PRIVATE\" = \"false\" ]' — on schedule: events github.event.repository is unset (evaluates empty, bypassing the gate), uploads unencrypted Postgres dumps as GitHub artifacts, and runs no restore test",
+        "docs/runbooks/BACKUP_RESTORE_DRILL.md:17-18 confirms hosted Supabase backup and hosted Railway Qdrant/Memgraph/Redis off-host backups + restore drills (and measured RPO/RTO) are not verified; 500-1,000 concurrent user target is unmeasured"
+      ],
+      "root_cause": "Local Docker scripts and mock-LLM nightly-load.yml exist, but hosted off-host backups, isolated restore drills, and real-environment load capacity remain unexecuted.",
+      "blocker_owner": "infra"
+    },
+    {
+      "id": "REL-01",
+      "spec_ref": "27.4-27.6 Verification evidence, production readiness verdict and remaining owner actions",
+      "status": "PARTIAL",
+      "evidence": [
+        "Fresh local execution passes: 199 safety/guardrail tests, 171 release-invariant/alerting/backup/PR-eval tests, 201 auth/push/fence tests, 88 eval/observability/budget tests, 265 post-fix verification tests, bandit (0 findings), ruff check/format (clean), evals/run_safety_scenarios.py (226 PASS / 0 FAIL / 42 skipped tier 0-2), security_audit.py (27 PASS / 3 WARN / 0 FAIL)",
+        "Verdict per Spec 27.5: PRE_STAGING (NO_GO for PRODUCTION_GO) due to unexecuted live staging E2E/load/RLS/restore drills, missing qualified clinical and native-speaker reviews, unpopulated human gold labels, config/helplines.yaml vs 03-helplines.csv mismatch, and manual-only CI release gates"
+      ],
+      "root_cause": "Deterministic code-level gates are strong, but external human certifications, live staging verification, and automated CI promotion gates are incomplete.",
+      "blocker_owner": "owner"
+    }
+  ],
+  "contradictions": [
+    "docs/reviews/2026-11-14-human-gates/03-helplines.csv marks all 14 helplines as live-call verified by Harsha on 2026-11-15, yet config/helplines.yaml still sets last_verified_by_call: null on 9 of 10 crisis lines and all 4 DV lines, causing runtime warnings and excluding them from verified_only=True.",
+    "backend/app/intake/safety_kernel.py:238 and backend/app/api/chat.py:846 hardcode Vandrevala Foundation in crisis responses even though backend/services/crisis_helplines.py docstring forbids hardcoding numbers elsewhere and verified_only=True excludes Vandrevala Foundation under current config/helplines.yaml.",
+    "docs/reviews/2026-11-14-human-gates/01-clinician-crisis-copy.md is signed off by 'Harsha (Owner)' for 2 English blocks while distress_stage.py:396,407,448 marks third-party, passive-ideation, and Indic copy as PENDING-CLINICIAN-REVIEW.",
+    ".github/workflows/eval-gate.yml, benchmark.yml, and build-deploy.yml state in header comments that they run automatically on PRs or pushes to main, but their triggers are configured strictly as on: workflow_dispatch.",
+    "backend/app/api/chat.py:789 ignores attachment_context during _conversation_context_limit_response when incognito=True, whereas backend/app/pipeline/stages/graph_stage.py:299 forwards attachment_context regardless of incognito.",
+    ".github/workflows/backup.yml:27 checks [ \"$IS_PRIVATE\" = \"false\" ] using github.event.repository.private, which evaluates to empty string on schedule: cron runs."
+  ],
+  "commands_run": [
+    "cd backend && .venv/bin/python -m pytest -q tests/test_adversarial_suite.py tests/test_guardrail_self_harm_priority.py tests/test_crisis_copy_never_llm_translated.py tests/test_crisis_support_on_refusal.py tests/test_fast_injection_preemption.py tests/test_crisis_helplines.py tests/test_distress_llm_escalation.py tests/test_distress_llm_downgrade.py tests/test_pipeline_order_guard.py tests/test_ssrf_guardrails.py tests/test_streaming_guardrail.py tests/test_unverifiable_quote_guard.py tests/test_node_config_injection.py tests/test_graph_evidence_injection.py tests/test_second_brain_context_injection.py tests/test_injection_screen.py -> 199 passed in 7.92s",
+    "PYTHONPATH=backend JWT_SECRET=dummy-jwt-secret-key-for-ci-runs OPENROUTER_API_KEY=mock-openrouter-key-for-ci IS_PRODUCTION=false backend/.venv/bin/python evals/run_safety_scenarios.py -> Executed 230: 226 PASS, 4 KNOWN EXPECTED FAIL, 0 FAIL; 42 tier 0-2 skipped; 0 CRISIS misses; 0/49 distress FP",
+    "backend/.venv/bin/python scripts/security_audit.py --report -> 27/30 PASS, 3/30 WARN, 0/30 FAIL (exit 0)",
+    "cd backend && .venv/bin/bandit -r app rag services routers domain ingest schemas tasks --severity-level medium --confidence-level medium --quiet --ini .bandit -> exit 0 (0 findings)",
+    "cd backend && .venv/bin/python -m pytest -q tests/test_release_invariants.py tests/test_release_failure_injection_2026_10_05.py tests/test_alerting_pipeline.py tests/test_ops_gauges.py tests/test_restore_drill.py tests/test_snapshot_manager_safety.py tests/test_production_env_guards_2026_11_19.py tests/test_offline_pr_suite.py tests/test_clean_docker_sim.py -> 171 passed in 9.94s",
+    "cd backend && .venv/bin/python -m pytest -q tests/test_p1_sec1_admin_aal2.py tests/test_p1_sec11_service_role_http_superuser.py tests/test_push_service.py tests/test_vibe_security_14_vectors.py tests/test_untrusted_prompt_fences.py tests/test_body_bounds.py -> 201 passed in 1.95s",
+    "cd backend && .venv/bin/python -m pytest -q tests/test_governed_retrieval_evaluation.py tests/test_observability.py tests/test_observability_coverage_20261204.py tests/test_slo_observed.py tests/test_cost_tracker.py tests/test_openrouter_budget.py tests/test_runtime_budget.py tests/test_semantic_comprehension_editorial_optimizer.py -> 88 passed in 2.07s",
+    "cd backend && .venv/bin/ruff check app/api/push.py app/pipeline/stages/guardrail_stage.py app/unified_observability.py tests/test_p1_sec1_admin_aal2.py tests/test_safety_security_fixes_20261210.py && .venv/bin/ruff format --check ... -> All checks passed; 5 files already formatted",
+    "cd backend && .venv/bin/python -m pytest -q tests/test_safety_security_fixes_20261210.py tests/test_p1_sec1_admin_aal2.py tests/test_p1_sec11_service_role_http_superuser.py tests/test_push_service.py tests/test_fast_injection_preemption.py tests/test_adversarial_suite.py tests/test_untrusted_prompt_fences.py tests/test_observability.py tests/test_observability_coverage_20261204.py tests/test_runtime_budget.py -> 265 passed in 3.20s"
+  ],
+  "files_changed": [
+    "backend/app/api/push.py",
+    "backend/app/pipeline/stages/guardrail_stage.py",
+    "backend/app/unified_observability.py",
+    "backend/tests/test_p1_sec1_admin_aal2.py",
+    "backend/tests/test_safety_security_fixes_20261210.py",
+    "docs/audit-handoffs/2026-12-09-code-audit/audit_10_safety.json"
+  ],
+  "confidence": "high"
+}

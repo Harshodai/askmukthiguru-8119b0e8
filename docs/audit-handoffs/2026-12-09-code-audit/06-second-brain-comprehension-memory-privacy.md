@@ -85,3 +85,13 @@ The scoped suite passes on the supported interpreter path (`cd backend && .venv/
 - Human sign-off for the first-person rights/attribution release gate.
 - Section 13.3 dedicated authorized-content governance workspace (product scope).
 - A transactionally consistent cross-plane export model.
+
+### Pass 2 addendum (2026-12-10 — B1–B3 evidence tests & verification)
+
+- **B1 (Cross-tenant chat memory isolation E2E):** Added `backend/tests/test_cross_tenant_chat_memory_e2e_20261210.py` driving `CanonicalMemoryIntegration.prepare_context -> CanonicalMemoryRetriever.retrieve` across Postgres + Qdrant filter paths for two tenants sharing the same `user_id`, plus fail-closed missing-tenant checks and in-suite RED filter-removal checks.
+- **B2 (Personal-data plane retention registry):** Added `backend/tests/test_personal_data_plane_retention_registry_20261210.py` enumerating all Postgres, Qdrant, Redis, graph, and disk personal-data planes with current expiry behavior (or `None`) and a live migration/code detector that fails if an unregistered plane is added.
+- **B3 (Honest export completeness flags):** Added `backend/tests/test_canonical_memory_export_honesty_20261210.py` (fixed AST guard for `Field(default=False, ...)`) pinning `snapshot_consistent=False` and `export_complete=False` on `GET /memory/export` while any plane in the B2 registry remains unreconciled.
+- **Verified counts (2026-12-10):**
+  - `cd backend && .venv/bin/python -m pytest -q tests/test_seeker_comprehension_consent_2026_11_26.py tests/test_memory_delete_all_completeness.py tests/test_incognito_isolation.py tests/test_cache_tenant_isolation.py` → `32 passed in 1.13s`.
+  - Combined `*20261210*` + layout/editorial/video/queue batch → `424 passed, 1 deselected in 7.84s`.
+- **Still owner-gated (unchanged):** Applying migration `20261126000100` (and unapplied `20261210120000` / `20261210200000`), flipping `seeker_comprehension_recovery_enabled`, first-person rights/attribution sign-off, Section 13.3 governance workspace, and any live Supabase/Qdrant/Memgraph/Redis/Railway action.

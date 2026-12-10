@@ -7,6 +7,7 @@
 
 import { RELATED_NOT_DIRECT_LABEL } from '@/lib/relatedLabel';
 import { TEACHERS_DISPLAY_NAME } from '@/lib/greetingConstants';
+import type { GroundingState } from '@/lib/chat/types';
 import type { Message } from '@/lib/chatStorage';
 
 export type OriginType = 'human_generated' | 'ai_assisted' | 'ai_generated';
@@ -15,7 +16,7 @@ export type ArtifactModality = 'text' | 'audio' | 'image' | 'video' | 'multimoda
 
 export type EUComplianceRiskTier = 'minimal' | 'transparency' | 'high' | 'unacceptable';
 
-export type GroundingStatus = 'grounded' | 'abstained' | 'safety_redirect' | 'system_error' | 'unverified';
+export type GroundingStatus = GroundingState;
 
 export interface ModelDescriptor {
   name: string;

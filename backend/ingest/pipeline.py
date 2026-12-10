@@ -35,6 +35,7 @@ from ingest.chunkers.youtube_chunker import chunk_youtube_transcript
 from ingest.cleaner import clean_transcript
 from ingest.corrector import TranscriptCorrector
 from ingest.deduplication import deduplicate_by_payload
+from ingest.failed_sources import FailedSourceLedger
 from ingest.handlers.checkpoint import IngestionCheckpoint
 from ingest.hyper_extract_adapter import enrich_text, is_eligible
 from ingest.image_loader import is_image_url, process_image_url
@@ -597,6 +598,8 @@ class IngestionPipeline:
 
             release_registry = SourceReleaseRegistry.from_settings(settings)
         self._release_registry = release_registry
+        # source_identity -> fallback version used when the registry lookup failed (A3).
+        self._degraded_release_sources: dict[str, int] = {}
 
         self._adaptive_chunker = AdaptiveChunker(self._embedder)
         self._contextual_chunker = ContextualChunkingService(self._llm)
@@ -816,12 +819,42 @@ class IngestionPipeline:
                 fallback_version=fallback_version,
             )
         except Exception as exc:
+            # A3: stay fail-soft (do not abort a running ingest) but never silent:
+            # structured fields let log search find every source ingested on a
+            # fallback version, and the identity is remembered so the payload can be
+            # stamped (see _rights_degradation_meta). X40: no registry answer is not
+            # a rights answer, so such a source is never "licensed" by this path.
+            # setdefault: some tests build the pipeline via object.__new__ (no __init__).
+            self.__dict__.setdefault("_degraded_release_sources", {})[source_identity] = (
+                fallback_version
+            )
             logger.warning(
-                "Source-release lookup failed; using version %s: %s",
+                "Source-release lookup failed for %s; using version %s: %s",
+                source_identity,
                 fallback_version,
                 exc,
+                extra={
+                    "event": "source_release_lookup_failed",
+                    "source_identity": source_identity,
+                    "version_used": fallback_version,
+                    "corpus_id": self._corpus_id,
+                },
             )
             return fallback_version
+
+    def _rights_degradation_meta(self, source_url: str, video_id: Optional[str]) -> dict:
+        """Payload fields for a source whose release-registry lookup degraded.
+
+        Empty for healthy sources. Never touches chunker_version (X40: never synthesize).
+        """
+        identity = self._derive_source_identity(source_url=source_url, video_id=video_id)
+        if identity not in getattr(self, "_degraded_release_sources", {}):
+            return {}
+        return {
+            "domain_rights_status": "unverified",
+            "rights_status": "unverified",
+            "source_release_lookup": "degraded_fallback",
+        }
 
     def _derive_source_identity(
         self,
@@ -2860,6 +2893,9 @@ class IngestionPipeline:
         total_summaries = 0
         processed = 0
         errors = []
+        # url -> exception class for members that failed via an exception; members
+        # rejected by a gate (no transcript, quality gate, no chunks) get the default.
+        error_classes: dict[str, str] = {}
 
         for i, (video, transcript) in enumerate(zip(unprocessed_videos, transcript_results)):
             progress = 0.5 + (i / len(videos)) * 0.4
@@ -3074,7 +3110,10 @@ class IngestionPipeline:
 
             except Exception as e:
                 errors.append({"url": video["url"], "error": str(e)})
+                error_classes[video["url"]] = type(e).__name__
                 logger.error(f"Failed to process {video['url']}: {e}")
+
+        self._record_failed_playlist_members(checkpoint, url, videos, errors, error_classes)
 
         self._notify(on_progress, "Complete!", 1.0)
         # §26.4.5: a batch only reports "success" when every member was indexed.
@@ -3099,6 +3138,39 @@ class IngestionPipeline:
             "summaries_created": total_summaries,
             "errors": errors if errors else None,
         }
+
+    def _record_failed_playlist_members(
+        self,
+        checkpoint: IngestionCheckpoint,
+        playlist_url: str,
+        videos: list[dict],
+        errors: list[dict],
+        error_classes: dict[str, str],
+    ) -> None:
+        """Persist one durable ledger row per failed playlist member (A1).
+
+        Why: errors only lived in the returned job dict, so recovering one member
+        meant re-running the whole playlist. A ledger failure must never turn a
+        partially-successful batch into a crash, so it is logged loudly, not raised.
+        """
+        if not errors:
+            return
+        ledger = FailedSourceLedger(checkpoint, self._corpus_id)
+        order = {v["url"]: idx for idx, v in enumerate(videos)}
+        for err in errors:
+            member_url = err["url"]
+            try:
+                ledger.record_failure(
+                    self._derive_source_identity(source_url=member_url),
+                    error=err["error"],
+                    error_class=error_classes.get(member_url, "SourceRejected"),
+                    source_url=member_url,
+                    playlist_url=playlist_url,
+                    index=order.get(member_url),
+                    total=len(videos),
+                )
+            except Exception:
+                logger.exception("Failed-source ledger write failed for %s", member_url)
 
     async def _ingest_image(
         self,
@@ -3933,6 +4005,8 @@ class IngestionPipeline:
                 base_meta["chunk_speaker"] = resolved_speakers[i]
             if extra_metadatas and i < len(extra_metadatas):
                 base_meta.update(extra_metadatas[i])
+            # A3: degraded registry lookup -> never claim a rights basis we did not resolve.
+            base_meta.update(self._rights_degradation_meta(source_url, video_id))
             # Voice provenance is stamped AFTER extra_metadatas: a caller-supplied
             # metadata dict must never be able to inject or override a
             # `speaker_verified` claim. The gate's own record is re-checked here, so

@@ -1271,3 +1271,17 @@ describe('ChatMessage personalize this teaching (T-B14)', () => {
     });
   });
 });
+
+describe('ChatMessage unverified general answers', () => {
+  it('says a general answer is not drawn from the teachings instead of "no grounded teaching found"', () => {
+    const message = makeGuruMessage({
+      content: 'Here is a general explanation of sleep hygiene.',
+      citations: [],
+      groundingState: 'unverified',
+    });
+    render(<ChatMessage message={message} />, { wrapper });
+    const provenance = screen.getByTestId('response-provenance');
+    expect(provenance).toHaveTextContent(/not drawn from the teachers/i);
+    expect(provenance).not.toHaveTextContent(/Reflective guidance/);
+  });
+});

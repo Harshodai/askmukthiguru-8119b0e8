@@ -120,7 +120,7 @@ def _classify_artifact_file(
             return True, "orphan_retry_artifact"
         return False, "retry_artifact_within_grace"
 
-    if state == "failed":
+    if state in ("failed", "cancelled"):  # cancelled staging files age out like failed ones
         if age_s >= policy.failed_grace_seconds:
             return True, "job_failed"
         return False, "failed_within_grace"

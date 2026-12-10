@@ -3,7 +3,17 @@ import { z } from 'zod';
 import type { ComprehensionRecoveryMeta } from './epistemicLabels';
 
 export type AIProvider = 'placeholder' | 'custom';
-export type GroundingState = 'grounded' | 'abstained' | 'safety_redirect' | 'system_error';
+// Mirrors backend ChatResponse.grounding_state (backend/app/schemas/__init__.py) one-to-one.
+export type GroundingState =
+  | 'grounded'
+  | 'abstained'
+  | 'safety_redirect'
+  | 'system_error'
+  | 'bounded_hypothetical'
+  | 'capability_answer'
+  | 'provenance_boundary'
+  | 'response_format_capability'
+  | 'unverified';
 
 export interface AIConfig {
   provider: AIProvider;
@@ -132,6 +142,9 @@ export interface Citation {
   quoteSegments?: string[];
   startMs?: number;
   endMs?: number;
+  /** Book reference from the backend citation; absent for video clips. Never inferred. */
+  chapter?: string;
+  pageNumber?: number;
   title?: string | null;
   quote?: string;
   /** BCP-47 language of the quote, when the clip record says so (NEW-A11Y-5). Never inferred. */
@@ -254,6 +267,8 @@ export const normalizeCitations = (raw: unknown): Citation[] => {
         quoteSegments: normalizeQuoteSegments(c.quote_segments ?? c.quoteSegments),
         startMs: typeof (c.start_ms ?? c.startMs) === 'number' && Number.isFinite(c.start_ms ?? c.startMs) ? Number(c.start_ms ?? c.startMs) : undefined,
         endMs: typeof (c.end_ms ?? c.endMs) === 'number' && Number.isFinite(c.end_ms ?? c.endMs) ? Number(c.end_ms ?? c.endMs) : undefined,
+        chapter: typeof c.chapter === 'string' && c.chapter.trim() ? c.chapter : undefined,
+        pageNumber: typeof (c.page_number ?? c.pageNumber) === 'number' && Number.isFinite(c.page_number ?? c.pageNumber) ? Number(c.page_number ?? c.pageNumber) : undefined,
         title: (c.title as string | null | undefined) ?? undefined,
         quote: (c.quote as string | undefined) ?? (c.verbatim_text as string | undefined) ?? undefined,
         // Only an explicit clip language; never the UI language (D-PA11Y4 decides the backend field).

@@ -1,0 +1,187 @@
+{
+ "workstream": "Editorial intelligence, research dossiers, approvals and publication workflow",
+ "spec_sections": [
+  "9",
+  "26.6"
+ ],
+ "summary": {
+  "DONE": 11,
+  "PARTIAL": 3,
+  "NOT_DONE": 0
+ },
+ "items": [
+  {
+   "id": "ED-1",
+   "spec_ref": "26.6 Editorial projects and artifacts persist in the database",
+   "status": "DONE",
+   "evidence": [
+    "backend/app/api/editorial.py:get_editorial_service builds SupabaseEditorialStore; router in app/main.py:1889",
+    "SQL commit_editorial_project RPC (20261126140000) writes snapshot+audit atomically with 40001 optimistic concurrency",
+    "pytest test_editorial_persistence_and_approval_2026_11_26.py: restart reload passes"
+   ],
+   "root_cause": "Snapshot JSONB persisted; singleton holds no project state, so multi-worker safe.",
+   "blocker_owner": null
+  },
+  {
+   "id": "ED-2",
+   "spec_ref": "9.1 persistent workflow stages (Idea..Performance and Feedback)",
+   "status": "DONE",
+   "evidence": [
+    "pass_2: backend/services/editorial/editorial_service.py EditorialStage expanded to all 16 stages with advance_stage() transition rules and archived mutation guard",
+    "pass_2: supabase/migrations/20261210200000_editorial_stages_ledgers.sql widens editorial_projects_status_check to all 16 stages and enforces evidence check on production (migration NOT applied to live DB)",
+    "tests/test_editorial_stage_ledger_exports_20261210.py passes"
+   ],
+   "root_cause": "Closed in code and additive migration (unapplied pending owner).",
+   "blocker_owner": "owner",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "ED-3",
+   "spec_ref": "9.2 Research dossier: explainable reason for each source",
+   "status": "DONE",
+   "evidence": [
+    "backend/services/editorial/editorial_service.py ClipRecommendation.inclusion_reason + chapter",
+    "test_dossier_clip_states_why_it_was_included GREEN"
+   ],
+   "root_cause": "Was missing; added.",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "ED-4",
+   "spec_ref": "9.2 dossier: books/chapters, founder perspectives, conflicts, gaps, completeness",
+   "status": "DONE",
+   "evidence": [
+    "backend/services/editorial/editorial_service.py:generate_dossier computes repeated_concepts (>=2 occurrences) and populates ClipRecommendation.speaker_verified, retrieval_score, and explicit nullable rerank_score",
+    "test_dossier_exposes_repeated_concepts_and_real_per_source_confidence GREEN"
+   ],
+   "root_cause": "Repeated concepts and per-source confidence fields added in pass 2.",
+   "blocker_owner": null,
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "ED-5",
+   "spec_ref": "26.6 Content opportunity discovery uses meaningful demand and corpus coverage data",
+   "status": "PARTIAL",
+   "evidence": [
+    "backend/app/api/editorial.py: seeker_demand_fn was never passed (grep showed no wiring) so /opportunities always returned []; now wired to telemetry_db.get_topic_clusters",
+    "test_service_wires_seeker_demand_from_telemetry GREEN",
+    "Demand is a keyword-cluster proxy (telemetry_db.get_topic_clusters docstring); abstain_rate unknown (None)"
+   ],
+   "root_cause": "Wired now, but demand quality is a keyword proxy with no abstain signal; get_topic_clusters returns [] silently if Supabase client is missing.",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "ED-6",
+   "spec_ref": "26.6 Briefs and outlines retain source references",
+   "status": "DONE",
+   "evidence": [
+    "backend/services/editorial/editorial_service.py:generate_brief primary_evidence_ids; generate_outline supporting_evidence_ids; routes /brief /outline at backend/app/api/editorial.py"
+   ],
+   "root_cause": "Evidence IDs carried.",
+   "blocker_owner": null
+  },
+  {
+   "id": "ED-7",
+   "spec_ref": "26.6/9.4 Scripts use claim-level evidence mapping",
+   "status": "DONE",
+   "evidence": [
+    "backend/services/editorial/editorial_service.py:_check_blocks maps each block to ClaimEvidenceMapping with epistemic category, evidence_ids, teacher_attributed; evidence resolved server-side",
+    "tests test_editorial_server_side_evidence pass (68 baseline)"
+   ],
+   "root_cause": "Resolver server authoritative.",
+   "blocker_owner": null
+  },
+  {
+   "id": "ED-8",
+   "spec_ref": "26.6 Human approval is authenticated and auditable",
+   "status": "DONE",
+   "evidence": [
+    "backend/app/api/editorial.py:/projects/{project_id}/approve now enforces _editorial_approve_scope (_editorial_scope('editorial.approve')); service rejects ai/llm/system, enforces author!=approver, evidence digest recheck",
+    "audit row per transition in editorial_audit_log; pass_2 migration 20261210200000 also writes editorial_approvals"
+   ],
+   "root_cause": "Identity is AAL2 JWT subject with editorial.approve permission scope.",
+   "blocker_owner": null,
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "ED-9",
+   "spec_ref": "9.4 Persist every revision and approval",
+   "status": "DONE",
+   "evidence": [
+    "backend/services/editorial/editorial_service.py: EditorialProject.script_revisions appended in _commit_script",
+    "test_every_script_revision_is_persisted_and_survives_restart GREEN",
+    "Approval persisted in snapshot + audit log"
+   ],
+   "root_cause": "Previously only the latest script was kept; revisions were not stored. Dedicated editorial_scripts/editorial_approvals tables remain unused (schema exists, no writer; RPC change needs a migration).",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "ED-10",
+   "spec_ref": "26.6 Revisions and publication states survive application restarts",
+   "status": "DONE",
+   "evidence": [
+    "test_supabase_project_revision_and_publication_reload_in_fresh_service passes"
+   ],
+   "root_cause": "DB snapshot.",
+   "blocker_owner": null
+  },
+  {
+   "id": "ED-11",
+   "spec_ref": "26.6/9.4 Editorial output can be securely exported to production workflows",
+   "status": "PARTIAL",
+   "evidence": [
+    "backend/app/api/editorial.py: GET /projects/{id}/script/export added; dossier export and render/SRT download existed",
+    "pass_2: backend/services/editorial/script_export.py adds render_teleprompter() and formula-safe render_shot_list_csv()",
+    "test_teleprompter_and_shot_list_exports_carry_timestamps_and_labels GREEN; API route still returns JSON only and lacks frontend wiring"
+   ],
+   "root_cause": "Teleprompter/shot-list renderers added; API format negotiation and frontend wiring remain.",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "ED-12",
+   "spec_ref": "9.3 Book-to-video comparison, teaching evolution over time, concept relationships, editorial positioning, sequence recommendations",
+   "status": "PARTIAL",
+   "evidence": [
+    "pass_2: attach_teaching_sequence() orders dossier clips Challenge->Insight->Practice->Reflection with per-step explanations (test_teaching_sequence_recommendation_explains_each_step GREEN)",
+    "Still missing: date-based evolution and dedicated book-vs-video comparison"
+   ],
+   "root_cause": "Sequence recommendation added; temporal evolution and book-vs-video diff remain unimplemented.",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "ED-13",
+   "spec_ref": "9.3 A source gap must not be confused with a teaching gap",
+   "status": "DONE",
+   "evidence": [
+    "backend/services/editorial/editorial_service.py:discover_opportunities uses coverage_unknown/missing_source_ingestion types and notes; underexplored_angles text avoids teaching-gap conclusion"
+   ],
+   "root_cause": "Explicit handling.",
+   "blocker_owner": null
+  },
+  {
+   "id": "ED-14",
+   "spec_ref": "9.1 multi-worker",
+   "status": "DONE",
+   "evidence": [
+    "backend/services/editorial/editorial_service.py: store.commit uses expected updated_at; RPC raises 40001 -> 409; singleton holds no state"
+   ],
+   "root_cause": "Optimistic concurrency in DB.",
+   "blocker_owner": null
+  }
+ ],
+ "contradictions": [
+  "supabase editorial_dossiers/editorial_scripts/editorial_approvals tables exist and are RLS-locked but no code writes them; only snapshot JSONB + audit log are used",
+  "approved_by/assigned_editor_id columns are uuid-cast in RPC; relies on admin sub being a UUID"
+ ],
+ "commands_run": [
+  "pytest 6 editorial test files baseline: 68 passed",
+  "pytest tests/test_editorial_workflow_gaps_20261210.py RED 5 failed -> GREEN",
+  "pytest editorial_* + semantic editorial: 103 passed",
+  "pass_2 reconciled: pytest tests/test_editorial_stage_ledger_exports_20261210.py + tests/test_editorial_*.py -> all passed (including 10/10 pass_2 tests)"
+ ]
+}

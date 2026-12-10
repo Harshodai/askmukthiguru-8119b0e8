@@ -7,7 +7,7 @@ Push notification API routes (Task 7 — mobile app launch).
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 
 from app.config import settings
 from app.core.limiter import limiter
@@ -20,18 +20,14 @@ from schemas.push import (
     PushUnregisterRequest,
     PushUnregisterResponse,
 )
-from services.auth_service import get_current_user_from_supabase
+from services.auth_service import get_current_user_from_supabase, require_aal2, require_admin
 
 router = APIRouter(prefix="/push", tags=["Push"])
 
 
-def _require_admin(user: Optional[dict]) -> None:
-    """Reject non-admin callers. service_role tokens and admin-role users pass."""
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
-    if user.get("is_superuser") or user.get("role") == "service_role":
-        return
-    raise HTTPException(status_code=403, detail="Admin access required")
+async def _require_admin(user: dict = Depends(require_aal2)) -> dict:
+    """Enforce AAL2 + superuser + ADMIN_USER_IDS (never accept HTTP service_role)."""
+    return await require_admin(user)
 
 
 @router.post("/register", response_model=PushRegisterResponse)
@@ -76,14 +72,9 @@ async def unregister_device(
 async def send_push(
     request: Request,
     payload: PushSendRequest,
-    user: dict = Depends(get_current_user_from_supabase),
+    user: dict = Depends(_require_admin),
 ):
     """Admin-only: send a push to a user (or broadcast if user_id is None)."""
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
-    if user.get("is_anonymous"):
-        raise HTTPException(status_code=401, detail="Authentication required")
-    _require_admin(user)
     service = get_container().push_service
     result = await service.send(
         user_id=payload.user_id,

@@ -1,0 +1,211 @@
+{
+ "workstream": "Video intelligence, clip discovery, rendering and provenance",
+ "spec_sections": [
+  "10",
+  "11.3",
+  "12",
+  "26.7"
+ ],
+ "summary": {
+  "DONE": 5,
+  "PARTIAL": 10,
+  "NOT_DONE": 1
+ },
+ "items": [
+  {
+   "id": "V1",
+   "spec_ref": "12.1 clip discovery with evidence ID, URL, times, excerpt, attribution, rights, speaker evidence, relevance, role, related concepts",
+   "status": "PARTIAL",
+   "evidence": [
+    "No dedicated discovery endpoint; backend/app/api/editorial.py routes: /research, /opportunities, /fact-check only",
+    "backend/app/api/teachings.py:1012 /teachings/library exposes pedagogical_role but not rights state/speaker evidence per clip",
+    "SQL resolve_editorial_render_input (supabase/migrations/20261127020000:40) carries speaker_evidence_ref and rights_basis_ref for render only"
+   ],
+   "root_cause": "Fields exist across evidence rows but no single discovery response assembles all 11 required fields.",
+   "blocker_owner": "code"
+  },
+  {
+   "id": "V2",
+   "spec_ref": "12.2 pedagogical sequencing Challenge->Insight->Practice->Reflection, explain why each clip belongs",
+   "status": "PARTIAL",
+   "evidence": [
+    "backend/services/video_composition.py sequence_clips_by_ontology: keyword-regex roles; no callers outside video_composition (grep) so not on the render path",
+    "fixed_in_this_pass: added plan_sequence() with per-clip 'why' and exact-duplicate dropping; tests/test_video_sequencing_normalization_20261210.py 3 tests pass",
+    "Still missing: prerequisites, contrasting perspectives, duration budget, user level; plan_sequence not wired to a route"
+   ],
+   "root_cause": "Heuristic regex ordering, unwired; render path accepts editor-supplied order only (app/api/editorial.py:765).",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "V3",
+   "spec_ref": "12.3 durable job lifecycle Requested->Validating->Approved->Materializing->Rendering->Quality Check->Completed",
+   "status": "PARTIAL",
+   "evidence": [
+    "pass_2: supabase/migrations/20261210120000_editorial_media_cancel_stage_history.sql adds stage column (validating/approved/materializing/rendering/quality_check), set_editorial_render_stage RPC, and editorial_media_job_events append-only table (migration NOT applied to live DB)",
+    "backend/services/editorial/media_render.py checkpoint() updates stage through materializing -> rendering -> quality_check",
+    "Celery task tasks/editorial_media_tasks.py registered in celery_config.py:125 (30s beat) + immediate dispatch app/api/editorial.py"
+   ],
+   "root_cause": "Fine-grained stage tracking added in code and unapplied migration 20261210120000; awaits DB migration application.",
+   "blocker_owner": "owner",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "V4",
+   "spec_ref": "12.3 retry and cancellation",
+   "status": "DONE",
+   "evidence": [
+    "Retry: claim_editorial_render attempts<3 with lease 5 min and backoff attempts*30s (migration 20261127020000)",
+    "pass_2: cancel_editorial_render RPC (migration 20261210120000), EditorialMediaStore.cancel(), POST /api/editorial/projects/{project_id}/renders/{job_id}/cancel, and worker RenderCancelled stop + unlink",
+    "tests/test_editorial_cancel_stage_history_20261210.py passes (migration NOT applied to live DB)"
+   ],
+   "root_cause": "Cancel route, RPC, and mid-render lease check added in pass 2.",
+   "blocker_owner": "owner",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "V5",
+   "spec_ref": "12.3 survives worker restart",
+   "status": "DONE",
+   "evidence": [
+    "Lease-based reclaim: claim_editorial_render re-claims state='rendering' AND lease_until<=now() (migration 20261127020000); finish requires matching delivery_token and unexpired lease",
+    "Beat drain-editorial-render every 30s (celery_config.py:125)",
+    "Not exercised against a live DB this pass (no live services touched)"
+   ],
+   "root_cause": "",
+   "blocker_owner": null
+  },
+  {
+   "id": "V6",
+   "spec_ref": "12.3 audio normalization",
+   "status": "DONE",
+   "evidence": [
+    "fixed_in_this_pass: loudnorm added per clip in build_ffmpeg_concat_args (video_composition.py); test_audio_is_loudness_normalized_for_single_and_multi_clip passes",
+    "Synthetic lavfi 2-clip render through _render_segments passed _validate_render timing checks (ffmpeg 8.1.1)"
+   ],
+   "root_cause": "",
+   "blocker_owner": null,
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "V7",
+   "spec_ref": "12.3 crossfades",
+   "status": "PARTIAL",
+   "evidence": [
+    "video_composition.py: 50ms audio afade in/out at cuts then concat; no true acrossfade/xfade; video hard cuts"
+   ],
+   "root_cause": "Fade-through-concat rather than crossfade; deliberate to keep audio/video clock aligned (timing check 0.065s).",
+   "blocker_owner": "code"
+  },
+  {
+   "id": "V8",
+   "spec_ref": "12.3 subtitle generation and timing verification",
+   "status": "DONE",
+   "evidence": [
+    "services/editorial/media_captions.py build_caption_bundle/verify_caption_manifest; routes /renders/{id}/captions vtt/srt/json at app/api/editorial.py:850",
+    "media_render.py run_one_render writes captions and records digest on finish"
+   ],
+   "root_cause": "",
+   "blocker_owner": null
+  },
+  {
+   "id": "V9",
+   "spec_ref": "12.3 authorized media acquisition / 12.5 rights",
+   "status": "PARTIAL",
+   "evidence": [
+    "Render reads only pre-registered local sources media_root/sources/<sha>.mp4 with sha+size check (media_render.py _snapshot_verified_source); no downloading in render path",
+    "editorial_media_assets rows only inserted by tests/seed scripts (grep): no production registration path; render_grant_ref/preview_grant_ref are free-text refs set by humans",
+    "resolve SQL requires speaker_verified and grant refs; rights_cleared/speaker_verified hardcoded True in _render_clip after SQL gate"
+   ],
+   "root_cause": "Gate is SQL-enforced but grant provenance is human-entered; asset registration path absent. Human rights sign-off outstanding.",
+   "blocker_owner": "human"
+  },
+  {
+   "id": "V10",
+   "spec_ref": "12.3 secure authenticated delivery, expiring media links",
+   "status": "PARTIAL",
+   "evidence": [
+    "Routes use Depends(_editorial_admin), re-check current grant each download (authorize_preview_policy), sha256 verify, Cache-Control private,no-store",
+    "No expiring/signed links: grep 'expir' in editorial.py/media_render.py empty; auth is session-bound"
+   ],
+   "root_cause": "No time-limited URL mechanism.",
+   "blocker_owner": "code"
+  },
+  {
+   "id": "V11",
+   "spec_ref": "12.3 cleanup and retention",
+   "status": "PARTIAL",
+   "evidence": [
+    "services/editorial/media_retention.py policy treats cancelled like failed; tasks.cleanup_editorial_media_artifacts scheduled hourly in backend/celery_config.py and editorial queue added to docker-compose.prod.yml",
+    "Retention default enabled=False (safe no-op until infra enables EDITORIAL_MEDIA_RETENTION_ENABLED)"
+   ],
+   "root_cause": "Scheduled and cancelled-aware, deliberately disabled by default.",
+   "blocker_owner": "infra",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "V12",
+   "spec_ref": "12.3 render audit trails / provenance and audit history",
+   "status": "DONE",
+   "evidence": [
+    "Job rows keep project/script/evidence/asset_sha256/sequence_digest/artifact sha and caption manifest with segments; OTel spans+counters (media_render.py)",
+    "pass_2: migration 20261210120000 adds append-only editorial_media_job_events table with trigger capturing every insert/state/stage/failure_code transition and trigger rejecting UPDATE/DELETE (migration NOT applied to live DB)"
+   ],
+   "root_cause": "Append-only state history table and triggers added in unapplied migration 20261210120000.",
+   "blocker_owner": "owner",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "V13",
+   "spec_ref": "12.4 editorial controls (remove/replace/reorder/approve/export)",
+   "status": "PARTIAL",
+   "evidence": [
+    "Backend: sequence render accepts ordered segments (EditorialRenderRequest); approve route /projects/{id}/approve exists; pass_2 adds build_sequence_preview() in video_composition.py (exclude, order_override, max_duration_ms, explicit null_reasons)",
+    "test_sequence_preview_20261210.py passes; still no dedicated sequence-preview HTTP route or frontend cancel wiring"
+   ],
+   "root_cause": "Server-side sequence preview logic added; HTTP endpoint & UI wiring remain.",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
+  },
+  {
+   "id": "V14",
+   "spec_ref": "12.5 acceptance: authorized non-production E2E render, valid artifact, survives restart, exposes provenance",
+   "status": "PARTIAL",
+   "evidence": [
+    "Integration tests exist (backend/tests/integration/test_editorial_postgrest.py) needing live Supabase; not run (no live services)",
+    "Synthetic render path verified locally; no real-source E2E evidence"
+   ],
+   "root_cause": "No executed E2E evidence in this audit; needs authorized test environment and rights grant.",
+   "blocker_owner": "human"
+  },
+  {
+   "id": "V15",
+   "spec_ref": "11.3 voice: streaming transcription, VAD, streaming TTS, interruption, WebRTC; do not pretend real-time",
+   "status": "NOT_DONE",
+   "evidence": [
+    "Out-of-workstream detail: no WebRTC/duplex transport located in backend/app/streaming (dormant per CLAUDE.md); frontend voice belongs to src auditor"
+   ],
+   "root_cause": "Voice is turn-based; honest capability labeling is frontend/capabilities concern (app/api/capabilities.py).",
+   "blocker_owner": "code"
+  },
+  {
+   "id": "V16",
+   "spec_ref": "26.7 clip discovery works against approved evidence / sequencing explainable / async rendering / provenance retained",
+   "status": "PARTIAL",
+   "evidence": [
+    "See V1,V2,V5,V14"
+   ],
+   "root_cause": "Render+provenance DONE at code level; discovery and explainability partial.",
+   "blocker_owner": "code"
+  }
+ ],
+ "contradictions": [
+  "CLAUDE.md claims first-person route is verbatim only while video_composition.build_ffmpeg_concat_args hard-requires speaker_verified/rights_cleared flags but media_render hardcodes True after the SQL gate (gate is SQL, not Python)"
+ ],
+ "commands_run": [
+  "ffmpeg -version (8.1.1)",
+  "pytest tests/test_video_sequencing_normalization_20261210.py tests/test_video_composition.py (24 passed)",
+  "synthetic lavfi render via _render_segments (ok)",
+  "pass_2 reconciled: pytest tests/test_sequence_preview_20261210.py tests/test_editorial_cancel_stage_history_20261210.py tests/test_video_*.py -> all passed"
+ ]
+}

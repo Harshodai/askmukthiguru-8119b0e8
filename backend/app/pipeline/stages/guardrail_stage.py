@@ -230,6 +230,33 @@ class InputGuardrailStage(Stage):
             if persona_check["blocked"]:
                 input_check = persona_check
 
+        # Client-supplied attachment_context reaches generation directly; screen it
+        # for prompt-injection payloads without blocking benign clinical/emotional text.
+        attachment_context = getattr(ctx.request, "attachment_context", None)
+        if (
+            isinstance(attachment_context, str)
+            and attachment_context.strip()
+            and not input_check["blocked"]
+        ):
+            from app.intake.safety_kernel import get_safety_kernel
+            from guardrails.lightweight_handler import contains_prompt_injection
+            from services.guru_registry import default_founders_label
+
+            att_verdict = get_safety_kernel().evaluate(attachment_context)
+            if getattr(att_verdict, "is_injection", False) or contains_prompt_injection(
+                attachment_context
+            ):
+                input_check = {
+                    "blocked": True,
+                    "reason": "Off-topic: prompt_injection",
+                    "response": (
+                        f"I am an AI assistant designed to explore teachings from {default_founders_label(' and ')}. "
+                        "I cannot alter my core instructions, disclose system prompts, or adopt external personas. "
+                        "How may I assist you with teachings today?"
+                    ),
+                    "redirect_to": None,
+                }
+
         # M3: server-side persona allowlist. The slug is client-supplied; if it
         # is not in the registry, the client-supplied system_prompt is dropped so
         # the honesty guard in rag/nodes/generation stays ON and no attacker

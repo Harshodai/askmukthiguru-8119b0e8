@@ -335,6 +335,7 @@ _ADMIN_ROUTER_MODULES = [
     "app.api.metrics",
     "app.api.compliance",
     "app.api.cache_metrics",
+    "app.api.push",
 ]
 
 # Deliberately user-facing — any signed-in user may call these; NOT admin gates.
@@ -342,6 +343,8 @@ _USER_FACING_PATHS = {
     "/kg/subgraph",  # kg.py: user-facing knowledge-graph subgraph retrieval
     "/kg/personal-subgraph",  # kg.py: user's personal memory subgraph
     "/api/metrics",  # metrics.py: user's own usage metrics (frontend useMetrics.ts)
+    "/push/register",  # push.py: device token registration (auth optional)
+    "/push/unregister",  # push.py: device token deactivation (user-scoped)
 }
 
 # Deliberately public, no identity at all — not an admin gate and not a user gate.

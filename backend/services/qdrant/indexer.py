@@ -195,6 +195,21 @@ def resolve_source_rights_status(source_url: str, video_id: Optional[str] = None
     return "unverified"
 
 
+def resolve_payload_rights_status(payload: dict) -> str:
+    """Rights status for a point payload about to be written.
+
+    A2/A3 (2026-12-10): ingest/pipeline.py stamps source_release_lookup="degraded_fallback"
+    when the release-registry lookup failed. X40: no registry answer is not a rights
+    answer, so that source stays "unverified" even if the curated register clears it.
+    """
+    if payload.get("source_release_lookup") == "degraded_fallback":
+        return "unverified"
+    return resolve_source_rights_status(
+        source_url=payload.get("source_url") or "",
+        video_id=payload.get("video_id"),
+    )
+
+
 def get_chunker_version(payload: Optional[dict]) -> str:
     """Read chunker_version from payload. Legacy points return 'unknown_legacy' — never guess."""
     if not payload:
@@ -496,10 +511,7 @@ class QdrantIndexer:
             # Task #17 rights gate (services/qdrant/searcher.py) mandatorily filters on
             # this field when settings.require_licensed_domain_reads is True.
             # DE-4.4: Look up source in rights register. Registered and cleared -> "licensed", else -> "unverified".
-            rights_stat = resolve_source_rights_status(
-                source_url=payload.get("source_url") or "",
-                video_id=payload.get("video_id"),
-            )
+            rights_stat = resolve_payload_rights_status(payload)
             payload["domain_rights_status"] = rights_stat
             payload["rights_status"] = rights_stat
 

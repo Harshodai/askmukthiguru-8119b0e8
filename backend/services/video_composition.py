@@ -188,7 +188,7 @@ _ROLE_KEYWORDS = {
         r"\b(?:practice|chant|focus|visualize|connect|open\s+your\s+heart|deeksha|blessing)\b"
     ),
     "obstacle": (
-        r"\b(?:suffering|anxiety|fear|loneliness|conflict|division|struggle|problem|"
+        r"\b(?:suffer(?:ing)?|stuck|anxiety|fear|loneliness|conflict|division|struggle|problem|"
         r"pain|depression|unconscious|ego|hurt|anger|distress|resistance)\b"
     ),
     "insight_shift": (
@@ -237,6 +237,152 @@ def sequence_clips_by_ontology(
         return (order, score)
 
     return sorted(clips, key=_sort_key)
+
+
+_ROLE_WHY = {
+    "obstacle": "Challenge: names the difficulty the seeker is facing.",
+    "insight_shift": "Insight: reframes the difficulty with understanding.",
+    "guided_action": "Practice: turns the insight into an action.",
+    "practice_invitation": "Practice: invites the seeker into the practice itself.",
+    "reflection": "Reflection: closes by turning attention inward.",
+    "teaching": "Teaching: supporting explanation placed after the arc.",
+}
+
+
+def plan_sequence(clips: Sequence[dict[str, Any]], query: str = "") -> list[dict[str, Any]]:
+    """Order clips Challenge->Insight->Practice->Reflection and say why (spec 12.2).
+
+    Exact-duplicate texts are dropped (redundancy); one clip is a valid plan. Only
+    ordering metadata is added: the verbatim text itself is never touched.
+    """
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for c in clips:
+        key = " ".join(str(c.get("verbatim_text") or "").lower().split())
+        if key and key in seen:
+            continue
+        seen.add(key)
+        unique.append(c)
+    out: list[dict[str, Any]] = []
+    for c in sequence_clips_by_ontology(unique, query):
+        role = c.get("role") or classify_segment_role(str(c.get("verbatim_text") or ""))
+        out.append({**c, "role": role, "why": _ROLE_WHY.get(role, _ROLE_WHY["teaching"])})
+    return out
+
+
+def _ms_bound(item: dict[str, Any], ms_key: str, s_key: str) -> int:
+    raw_ms = item.get(ms_key)
+    if raw_ms is not None:
+        return int(raw_ms)
+    raw_s = item.get(s_key)
+    return int(round(float(raw_s) * 1000)) if raw_s is not None else 0
+
+
+def build_sequence_preview(
+    candidates: Sequence[dict[str, Any]],
+    *,
+    query: str = "",
+    max_duration_ms: int | None = None,
+    exclude: Sequence[str] | None = None,
+    order_override: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Assemble a server-side sequence preview from verified/licensed candidates (spec 12.1/12.2/12.4)."""
+    excluded_ids = set(exclude or ())
+    admitted: list[dict[str, Any]] = []
+    dropped: list[dict[str, str]] = []
+
+    for c in candidates:
+        eid = str(c.get("evidence_id") or "")
+        if c.get("speaker_verified") is not True:
+            dropped.append({"evidence_id": eid, "reason": "speaker_unverified"})
+            continue
+        if c.get("rights_status") != "licensed":
+            dropped.append({"evidence_id": eid, "reason": "rights_not_licensed"})
+            continue
+        if eid in excluded_ids:
+            dropped.append({"evidence_id": eid, "reason": "excluded"})
+            continue
+        text = str(
+            c.get("verbatim_text") if c.get("verbatim_text") is not None else c.get("text") or ""
+        )
+        admitted.append({**c, "verbatim_text": text})
+
+    if order_override is not None:
+        by_id = {str(c.get("evidence_id") or ""): c for c in admitted}
+        ordered: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for eid in order_override:
+            if eid in by_id and eid not in seen_ids:
+                c = by_id[eid]
+                role = c.get("role") or classify_segment_role(c["verbatim_text"])
+                ordered.append(
+                    {**c, "role": role, "why": _ROLE_WHY.get(role, _ROLE_WHY["teaching"])}
+                )
+                seen_ids.add(eid)
+    else:
+        ordered = plan_sequence(admitted, query=query)
+
+    sequence: list[dict[str, Any]] = []
+    total_ms = 0
+    null_reasons: dict[str, str] = {}
+
+    for c in ordered:
+        eid = str(c.get("evidence_id") or "")
+        start_ms = _ms_bound(c, "start_ms", "start_time")
+        end_ms = _ms_bound(c, "end_ms", "end_time")
+        dur_ms = max(0, end_ms - start_ms)
+        if max_duration_ms is not None and total_ms + dur_ms > max_duration_ms:
+            dropped.append({"evidence_id": eid, "reason": "over_duration_budget"})
+            continue
+        total_ms += dur_ms
+        prov = c.get("provenance") if isinstance(c.get("provenance"), dict) else {}
+        speaker_ref = c.get("speaker_evidence_ref") or prov.get("speaker_evidence_ref")
+        rel_exp = c.get("relevance_explanation")
+        rel_concepts = c.get("related_concepts")
+        prereqs = c.get("prerequisites")
+        if speaker_ref is None:
+            null_reasons.setdefault(
+                "speaker_evidence_ref", "No speaker evidence reference provided on candidate."
+            )
+        if rel_exp is None:
+            null_reasons.setdefault(
+                "relevance_explanation", "No query-specific relevance score/explanation supplied."
+            )
+        if rel_concepts is None:
+            null_reasons.setdefault(
+                "related_concepts", "No concept annotations attached to candidate."
+            )
+        if prereqs is None:
+            null_reasons.setdefault(
+                "prerequisites", "No prerequisite graph edges resolved for candidate."
+            )
+        sequence.append(
+            {
+                "evidence_id": eid,
+                "source_id": c.get("source_id"),
+                "source_url": c.get("source_url"),
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "excerpt": c["verbatim_text"],
+                "teacher_id": c.get("teacher_id"),
+                "rights_status": c.get("rights_status"),
+                "speaker_verified": c.get("speaker_verified"),
+                "speaker_evidence_ref": speaker_ref,
+                "pedagogical_role": c["role"],
+                "why": c["why"],
+                "relevance_explanation": rel_exp,
+                "related_concepts": rel_concepts,
+                "prerequisites": prereqs,
+            }
+        )
+
+    return {
+        "sequence": sequence,
+        "dropped": dropped,
+        "single_clip_suffices": len(sequence) == 1,
+        "total_duration_ms": total_ms,
+        "null_reasons": null_reasons,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +570,9 @@ def build_ffmpeg_concat_args(
             f"{video_filters}[v{idx}];"
         )
         audio = f"[{idx}:a]atrim=start={start_s}:end={end_s},asetpts=PTS-STARTPTS"
+        # Spec 12.3 audio normalization: per-clip EBU R128 loudness so clips from
+        # different recordings join at a comparable level. Applied before the fades.
+        audio += ",loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000"
         if len(manifest.segments) > 1:
             audio += ",aresample=48000,aformat=channel_layouts=stereo"
             fade_ms = min(manifest.audio_crossfade_ms, seg.duration_ms // 2)

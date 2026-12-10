@@ -153,6 +153,7 @@ def _editorial_scope(permission: str):
 
 _editorial_read_scope = _editorial_scope("editorial.read")
 _editorial_write_scope = _editorial_scope("editorial.write")
+_editorial_approve_scope = _editorial_scope("editorial.approve")
 
 
 router = APIRouter(
@@ -366,6 +367,17 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
             )
         return asyncio.run(resolve_active_candidates(ids))
 
+    def _seeker_demand() -> list[dict[str, Any]]:
+        # Topic clusters are a keyword proxy for demand; telemetry has no per-topic abstain
+        # rate, so it is reported as unknown (None) rather than invented.
+        clusters = asyncio.run(telemetry_db.get_topic_clusters())
+        return [
+            {"topic": c["cluster_label"], "query_count": c["size"], "abstain_rate": None}
+            for c in clusters
+        ]
+
+    _seeker_demand.is_unavailable = lambda: telemetry_db._get_client() is None  # type: ignore[attr-defined]
+
     sink = getattr(container, "telemetry_sink", None)
     store = SupabaseEditorialStore(getattr(sink, "client", None))
 
@@ -374,6 +386,7 @@ def get_editorial_service(container: ServiceContainer) -> EditorialIntelligenceS
         store=store,
         search_fn=_search_fn,
         ingestion_status_fn=_ingestion_status_fn,
+        seeker_demand_fn=_seeker_demand,
         provenance_versions={
             "corpus_collection": settings.first_person_context_collection
             or settings.first_person_collection,
@@ -584,6 +597,26 @@ async def export_project_dossier(
     )
 
 
+@router.get("/projects/{project_id}/script/export")
+async def export_project_script(
+    project_id: str,
+    _admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> Response:
+    headers = {"Cache-Control": "private, no-store"}
+    svc = get_editorial_service(container)
+    try:
+        report = await asyncio.to_thread(svc.export_approved_script, project_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Editorial project not found") from exc
+    except EditorialApprovalError as exc:
+        raise HTTPException(status_code=409, detail=str(exc), headers=headers) from exc
+    return JSONResponse(
+        report,
+        headers={**headers, "Content-Disposition": 'attachment; filename="editorial-script.json"'},
+    )
+
+
 @router.post("/projects/{project_id}/script")
 async def attach_editorial_script(
     project_id: str,
@@ -678,11 +711,11 @@ async def build_and_attach_outline(
 async def approve_editorial_project(
     project_id: str,
     body: ApprovalRequest,
-    admin: dict = Depends(_editorial_admin),
+    scope: WorkspaceScope = Depends(_editorial_approve_scope),
     container: ServiceContainer = Depends(get_container_async),
 ) -> dict[str, Any]:
     svc = get_editorial_service(container)
-    reviewer = _actor(admin)
+    reviewer = scope.actor
     try:
         updated = await asyncio.to_thread(
             svc.approve_project,
@@ -691,7 +724,7 @@ async def approve_editorial_project(
             notes=body.notes,
             expected_script_id=body.script_id,
         )
-        return await _project_view(svc, updated)
+        return await _write_response(svc, updated, scope)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except EditorialApprovalError as exc:
@@ -810,6 +843,27 @@ async def list_editorial_renders(
         _media_store(container).list_jobs, str(project_id), TenantContext.get()
     )
     return {"renders": renders}
+
+
+@router.post("/projects/{project_id}/renders/{job_id}/cancel")
+async def cancel_editorial_render(
+    project_id: UUID,
+    job_id: UUID,
+    admin: dict = Depends(_editorial_admin),
+    container: ServiceContainer = Depends(get_container_async),
+) -> dict[str, Any]:
+    # Only queued/rendering jobs can be cancelled; a finished job is left untouched (409).
+    cancelled = await asyncio.to_thread(
+        lambda: _media_store(container).cancel(
+            project=str(project_id),
+            tenant=TenantContext.get(),
+            job=str(job_id),
+            actor=_actor(admin),
+        )
+    )
+    if not cancelled:
+        raise HTTPException(status_code=409, detail="Render is not cancellable")
+    return {"id": str(job_id), "state": "cancelled"}
 
 
 @router.get("/projects/{project_id}/renders/{job_id}/authorization", status_code=204)

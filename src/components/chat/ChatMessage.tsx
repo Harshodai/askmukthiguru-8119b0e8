@@ -197,6 +197,8 @@ const TeachingGroundingCard = ({
           timestampSeconds: matching?.timestampSeconds,
           playbackStartSeconds: matching?.playbackStartSeconds,
           channel_name: matching?.channel_name,
+          chapter: matching?.chapter,
+          pageNumber: matching?.pageNumber,
         };
       })
     : citations
@@ -212,6 +214,8 @@ const TeachingGroundingCard = ({
           timestampSeconds: citation.timestampSeconds,
           playbackStartSeconds: citation.playbackStartSeconds,
           channel_name: citation.channel_name,
+          chapter: citation.chapter,
+          pageNumber: citation.pageNumber,
         }));
 
   const isAbstained = groundingState === 'abstained';
@@ -355,6 +359,8 @@ const TeachingGroundingCard = ({
                   timestampSeconds={item.timestampSeconds}
                   playbackStartSeconds={item.playbackStartSeconds}
                   channelName={item.channel_name}
+                  chapter={item.chapter}
+                  pageNumber={item.pageNumber}
                   size="sm"
                 />
                 <div className="text-[14px] sm:text-[15px] leading-5 font-semibold text-foreground break-words flex-1 min-w-0">
@@ -585,6 +591,8 @@ export const GuruTeachingCard = ({
           timestampSeconds={startSeconds}
           playbackStartSeconds={citation.playbackStartSeconds}
           channelName={citation.channel_name}
+          chapter={citation.chapter}
+          pageNumber={citation.pageNumber}
           size="sm"
         />
         {attribution && (
@@ -2051,6 +2059,8 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                   <p className="font-medium text-foreground/80">
                     {groundingState === 'safety_redirect'
                       ? 'Safety support'
+                      : groundingState === 'unverified'
+                        ? 'General answer'
                       : groundingState === 'system_error'
                         ? 'Verification unavailable'
                         : hasUnverifiedAttribution
@@ -2060,6 +2070,9 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                   <p>
                     {groundingState === 'safety_redirect'
                       ? 'Safety guidance is shown instead of doctrine attribution.'
+                      : groundingState === 'unverified'
+                        // Why: backend emits 'unverified' for general-assistant answers; say so plainly.
+                        ? 'This answer is not drawn from the teachers\' recorded words and was not verified against them.'
                       : groundingState === 'system_error'
                         ? 'The response could not be verified. Please retry before relying on it.'
                         : hasUnverifiedAttribution

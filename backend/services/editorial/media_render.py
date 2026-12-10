@@ -9,6 +9,7 @@ import math
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -43,6 +44,7 @@ _PUBLIC_JOB_FIELDS = (
     "failure_code",
     "caption_status",
     "caption_cue_count",
+    "stage",
 )
 
 
@@ -262,6 +264,31 @@ class EditorialMediaStore:
             )
         )
 
+    def cancel(self, *, project: str, tenant: str, job: str, actor: str) -> bool:
+        """Cancel a queued/rendering job (spec 12.3). The SQL clears the lease so a running
+        worker's next stage probe and its finish() both fail closed."""
+        return (
+            self._execute(
+                self._client.rpc(
+                    "cancel_editorial_render",
+                    {"p_project": project, "p_tenant": tenant, "p_job": job, "p_actor": actor},
+                )
+            )
+            is True
+        )
+
+    def set_stage(self, job: dict[str, Any], stage: str) -> bool:
+        """Record the lifecycle stage; False means the lease is gone (cancelled/reclaimed)."""
+        return (
+            self._execute(
+                self._client.rpc(
+                    "set_editorial_render_stage",
+                    {"p_job": job["id"], "p_token": job["delivery_token"], "p_stage": stage},
+                )
+            )
+            is True
+        )
+
     def claim(self) -> dict[str, Any] | None:
         rows = self._execute(self._client.rpc("claim_editorial_render", {}))
         return rows[0] if rows else None
@@ -438,8 +465,21 @@ def _snapshot_verified_source(
     return snapshot
 
 
+class RenderCancelled(RuntimeError):
+    """The job lease vanished (cancelled or re-claimed) mid-render."""
+
+
+def _no_checkpoint(_stage: str) -> None:
+    return None
+
+
 def _render_segments(
-    segments: list[MediaSegment], build: Path, artifact: Path, job_id: str, title: str
+    segments: list[MediaSegment],
+    build: Path,
+    artifact: Path,
+    job_id: str,
+    title: str,
+    checkpoint: Callable[[str], None] = _no_checkpoint,
 ) -> str:
     manifest = CompositionManifest(
         composition_id=job_id,
@@ -461,7 +501,9 @@ def _render_segments(
         "1",
     ]
     cmd[-1:-1] = ["-threads", "2", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+    checkpoint("rendering")
     subprocess.run(cmd, check=True, capture_output=True, timeout=175)
+    checkpoint("quality_check")
     expected_seconds = sum(seg.duration_ms for seg in segments) / 1000.0
     _validate_render(output, expected_seconds, sequence=len(segments) > 1)
     with output.open("rb") as handle:
@@ -476,10 +518,17 @@ def _render_segments(
     return digest
 
 
-def _render_clip(source: dict[str, Any], media_root: Path, artifact: Path, job_id: str) -> str:
+def _render_clip(
+    source: dict[str, Any],
+    media_root: Path,
+    artifact: Path,
+    job_id: str,
+    checkpoint: Callable[[str], None] = _no_checkpoint,
+) -> str:
     artifact.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=f"render-{artifact.stem}-", dir=artifact.parent) as build_dir:
         build = Path(build_dir)
+        checkpoint("materializing")
         snapshot = _snapshot_verified_source(
             source["asset_sha256"],
             int(source["byte_size"]),
@@ -502,11 +551,15 @@ def _render_clip(source: dict[str, Any], media_root: Path, artifact: Path, job_i
             rights_cleared=True,
             guru_id=source["teacher_id"],
         )
-        return _render_segments([segment], build, artifact, job_id, "Editorial clip")
+        return _render_segments([segment], build, artifact, job_id, "Editorial clip", checkpoint)
 
 
 def _render_sequence(
-    sequence: dict[str, Any], media_root: Path, artifact: Path, job_id: str
+    sequence: dict[str, Any],
+    media_root: Path,
+    artifact: Path,
+    job_id: str,
+    checkpoint: Callable[[str], None] = _no_checkpoint,
 ) -> str:
     raw_segments = sequence.get("segments") or []
     if not 2 <= len(raw_segments) <= 16:
@@ -521,6 +574,7 @@ def _render_sequence(
         cache: dict[str, Path] = {}
         segments: list[MediaSegment] = []
         for idx, item in enumerate(raw_segments):
+            checkpoint("materializing")  # cancel is honoured between segment stagings
             snapshot = _snapshot_verified_source(
                 item["asset_sha256"],
                 int(item["byte_size"]),
@@ -543,7 +597,7 @@ def _render_sequence(
                     guru_id=item["teacher_id"],
                 )
             )
-        return _render_segments(segments, build, artifact, job_id, "Editorial sequence")
+        return _render_segments(segments, build, artifact, job_id, "Editorial sequence", checkpoint)
 
 
 def run_one_render(store: EditorialMediaStore, root: Path) -> str:
@@ -566,16 +620,29 @@ def run_one_render(store: EditorialMediaStore, root: Path) -> str:
         artifact = _artifact_path(root, job, job["delivery_token"])
         vtt_path = _caption_vtt_path(root, job, job["delivery_token"])
         manifest_path = _caption_manifest_path(root, job, job["delivery_token"])
+
+    def checkpoint(stage: str) -> None:
+        # False = lease cleared by cancel (or re-claimed): stop before spending more work.
+        if not store.set_stage(job, stage):
+            raise RenderCancelled(stage)
+
     try:
         with workflow_span("editorial_render.render", kind="sequence" if is_sequence else "clip"):
             digest = (
-                _render_sequence(source, root, artifact, job["id"])
+                _render_sequence(source, root, artifact, job["id"], checkpoint)
                 if is_sequence
-                else _render_clip(source, root, artifact, job["id"])
+                else _render_clip(source, root, artifact, job["id"], checkpoint)
             )
         with workflow_span("editorial_render.caption"):
             caption_bundle = build_caption_bundle(job, source)
             caption_digest = write_caption_artifacts(caption_bundle, vtt_path, manifest_path)
+    except RenderCancelled:
+        # Reported as "invalidated" (the existing bounded telemetry outcome); the SQL state
+        # is 'cancelled' and the history table records the real transition.
+        artifact.unlink(missing_ok=True)
+        vtt_path.unlink(missing_ok=True)
+        manifest_path.unlink(missing_ok=True)
+        return "invalidated"
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         logger.warning("Editorial render %s failed: %s", job["id"], type(exc).__name__)
         artifact.unlink(missing_ok=True)

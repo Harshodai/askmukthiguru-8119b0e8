@@ -101,3 +101,14 @@ The reviewer's focused pytest run failed because it invoked `../.venv` from `bac
 - Unified Section 7 connector contract across legacy, federated, web and canonical lanes — owner decision on consolidation.
 - Durable replay/DLQ and atomic downstream reconciliation for the legacy Qdrant + graph/OKF path.
 - WhisperX diarization/alignment default-off and production-wide verified-speaker proof.
+
+### Pass 2 addendum (2026-12-10 — A1–A4 implementation & verification)
+
+- **A1 (Legacy failed-source DLQ & replay):** Added `backend/ingest/failed_sources.py` (`FailedSourceLedger`), `get()`/`list_prefix()` on `IngestionCheckpoint` (`backend/ingest/handlers/checkpoint.py`), playlist member failure recording in `backend/ingest/pipeline.py`, and idempotent dry-run-by-default CLI `backend/scripts/ops/replay_failed_ingest.py`. Verified by `tests/test_legacy_ingest_dlq_20261210.py` (restart persistence + idempotent replay).
+- **A2 (Legacy Qdrant vs Memgraph/OKF reconciler):** Added read-only reconciler `backend/scripts/ops/reconcile_legacy_dual_write.py` (dry-run default; `--apply` emits repair plan JSON without mutating stores). Verified by `tests/test_reconcile_legacy_dual_write_20261210.py`.
+- **A3 (Visible fail-soft release lookup + X40):** `IngestionPipeline._resolve_active_source_version` logs structured fallback fields and `_rights_degradation_meta` stamps `domain_rights_status="unverified"` + `source_release_lookup="degraded_fallback"`; `services/qdrant/indexer.py::resolve_payload_rights_status` refuses `"licensed"` on degraded fallback. Verified by `tests/test_legacy_rights_fail_soft_20261210.py` and `tests/test_indexer_degraded_rights_20261210.py`.
+- **A4 (Reachable connector contract):** Added 12-step `ConnectorContract` protocol and `UNSUPPORTED(reason)` sentinel in `backend/ingest/connector_contract.py`; enforced at registration in `FederatedDataSourceIngestionEngine` (`backend/ingest/federated_engine.py`). Verified by `tests/test_connector_contract_20261210.py`.
+- **Verified counts (2026-12-10):**
+  - `cd backend && .venv/bin/python -m pytest -q tests/test_federated_ingestion.py tests/test_federated_ingest_route.py tests/test_legacy_governed_ingest_boundaries.py tests/test_ingest_adapter_completeness_20261204.py tests/test_contextual_reingest.py` → `67 passed in 1.88s`.
+  - Combined `*20261210*` + layout/editorial/video/queue batch → `424 passed, 1 deselected in 7.84s`.
+- **Still owner-gated (unchanged):** WhisperX diarization default (`WHISPERX_ENABLED`), human rights/attribution sign-off, consolidating legacy/web/canonical lanes into `ConnectorContract`, and any live Qdrant/Memgraph/Redis mutation or Railway action.
