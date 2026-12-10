@@ -35,6 +35,8 @@ from services.video_composition import (
     CompositionManifest,
     MediaSegment,
     build_ffmpeg_concat_args,
+    effective_overlap_ms,
+    expected_output_ms,
 )
 
 logger = logging.getLogger(__name__)
@@ -132,6 +134,12 @@ def _with_output_offsets(segments: list[dict[str, Any]]) -> list[dict[str, Any]]
     return enriched
 
 
+def _transition_arg() -> dict[str, str]:
+    from app.config import settings
+
+    return {"p_transition": "xfade"} if settings.editorial_media_crossfade_enabled else {}
+
+
 def _public_job(
     job: dict[str, Any], segments: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
@@ -204,6 +212,8 @@ class EditorialMediaStore:
                     "p_script": script,
                     "p_segments": segments,
                     "p_actor": actor,
+                    # Only sent when crossfade is on, so the flag-off payload is unchanged.
+                    **_transition_arg(),
                 },
             )
         )
@@ -518,6 +528,12 @@ def _render_segments(
     title: str,
     checkpoint: Callable[[str], None] = _no_checkpoint,
 ) -> str:
+    from app.config import settings
+
+    overlap_ms = effective_overlap_ms(
+        [seg.duration_ms for seg in segments],
+        settings.editorial_media_crossfade_ms if settings.editorial_media_crossfade_enabled else 0,
+    )
     manifest = CompositionManifest(
         composition_id=job_id,
         query="",
@@ -525,6 +541,7 @@ def _render_segments(
         segments=segments,
         modality="stitched_mp4",
         video_resolution=(1280, 720),
+        transition_overlap_ms=overlap_ms,
     )
     output = build / "clip.mp4"
     cmd = build_ffmpeg_concat_args(manifest, str(output))
@@ -541,7 +558,7 @@ def _render_segments(
     checkpoint("rendering")
     subprocess.run(cmd, check=True, capture_output=True, timeout=175)
     checkpoint("quality_check")
-    expected_seconds = sum(seg.duration_ms for seg in segments) / 1000.0
+    expected_seconds = expected_output_ms([seg.duration_ms for seg in segments], overlap_ms) / 1000.0
     _validate_render(output, expected_seconds, sequence=len(segments) > 1)
     with output.open("rb") as handle:
         os.fsync(handle.fileno())

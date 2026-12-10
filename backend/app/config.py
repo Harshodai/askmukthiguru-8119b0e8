@@ -3036,6 +3036,10 @@ class Settings(BaseSettings):
     editorial_persistence_enabled: bool = True
     # Directory root for editorial media source/artifact files (empty = disabled).
     editorial_media_root: str = ""
+    # V7 (spec 12.3): true xfade/acrossfade between sequence clips. Default off = hard cuts
+    # with 50 ms audio fades, exactly as before. The overlap shortens the output timeline.
+    editorial_media_crossfade_enabled: bool = False
+    editorial_media_crossfade_ms: int = 500
     # V10 expiring download links: HMAC-SHA256 key for signed render/caption URLs. Empty =
     # feature off (minting returns 503); a link is never issued unsigned.
     editorial_media_link_secret: str = ""
