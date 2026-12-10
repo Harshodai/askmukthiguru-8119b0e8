@@ -72,6 +72,35 @@ export const JourneyOverview = ({
 
   return (
     <div className="space-y-6">
+      {/* Today's teaching: the first thing a seeker sees. */}
+      <section
+        aria-labelledby="todays-teaching"
+        className="relative overflow-hidden rounded-3xl border border-ojas/30 bg-gradient-to-br from-ojas/15 via-card to-ojas-light/10 p-5 sm:p-7 shadow-[0_10px_40px_-15px_hsl(var(--ojas-gold)/0.45)]"
+      >
+        <div className="pointer-events-none absolute -top-16 -right-16 h-48 w-48 rounded-full bg-ojas/20 blur-3xl" aria-hidden="true" />
+        <div className="relative flex flex-col sm:flex-row gap-5 sm:items-center">
+          {dailyWisdom?.image_url && (
+            <img src={dailyWisdom.image_url} alt="" loading="lazy" className="w-full sm:w-40 aspect-[16/10] sm:aspect-square rounded-2xl object-cover ring-1 ring-ojas/30" />
+          )}
+          <div className="flex-1 min-w-0 space-y-3">
+            <p id="todays-teaching" className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-ojas">
+              <Sprout className="w-3.5 h-3.5" aria-hidden="true" />
+              {t('profile.journey.wisdomOfDay', 'Wisdom of the Day')}
+            </p>
+            <p className="font-serif text-lg sm:text-xl leading-relaxed text-foreground">
+              {dailyWisdom?.caption
+                ? <>&ldquo;{dailyWisdom.caption}&rdquo;</>
+                : t('profile.journey.teachingFallback', 'Ask a question in Chat to hear a recorded teaching from Sri Preethaji & Sri Krishnaji.')}
+            </p>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button size="sm" className="rounded-full bg-ojas text-primary-foreground hover:bg-ojas/90" onClick={() => onContinueChat()}>
+                {t('profile.journey.askAboutTeaching', 'Explore in Chat')} <ArrowRight className="w-3.5 h-3.5 ms-1" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Next step: exactly one card, one action. */}
       <Card className="rounded-none border-0 border-t border-hairline bg-transparent shadow-none">
         <CardHeader className="px-0 pt-6 pb-3">
@@ -190,7 +219,15 @@ export const JourneyOverview = ({
         totalReflections={sessions.length}
       />
 
-      {/* ── Sacred Discovery & World Centre Links ── */}
+      {/* ── Deep dive: go further into the teachings ── */}
+      <section aria-labelledby="deep-dive" className="space-y-3 border-t border-hairline pt-6">
+        <div>
+          <h2 id="deep-dive" className="text-base font-semibold text-foreground flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-ojas" aria-hidden="true" />
+            {t('profile.journey.deepDive', 'Deep dive')}
+          </h2>
+          <p className="text-sm text-muted-foreground">{t('profile.journey.deepDiveDesc', 'Go further: guided paths, the map of teachings, and the source.')}</p>
+        </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Link
           to="/learning-paths"
@@ -268,26 +305,8 @@ export const JourneyOverview = ({
           </div>
         </a>
       </div>
+      </section>
 
-      {dailyWisdom?.caption && (
-        <Card className="overflow-hidden rounded-none border-0 border-t border-hairline bg-transparent shadow-none">
-          <div className="flex flex-col sm:flex-row">
-            {dailyWisdom.image_url ? (
-              <div className="relative w-full sm:w-1/3 aspect-[16/10] sm:aspect-auto sm:min-h-[150px] overflow-hidden bg-muted/20">
-                <img src={dailyWisdom.image_url} alt="" className="w-full h-full object-cover" loading="lazy" />
-                <div className="absolute inset-0 bg-gradient-to-t sm:bg-gradient-to-r from-card/80 via-transparent to-transparent pointer-events-none" />
-              </div>
-            ) : null}
-            <div className="flex-1 p-5 flex flex-col justify-center">
-              <div className="flex items-center gap-1.5 mb-2">
-                <Sprout className="w-3.5 h-3.5 text-ojas" />
-                <span className="text-[10px] font-semibold text-ojas uppercase tracking-[0.14em]">{t('profile.journey.wisdomOfDay', 'Wisdom of the Day')}</span>
-              </div>
-              <p className="text-base text-foreground/90 font-serif leading-relaxed italic">&ldquo;{dailyWisdom.caption}&rdquo;</p>
-            </div>
-          </div>
-        </Card>
-      )}
     </div>
   );
 };
