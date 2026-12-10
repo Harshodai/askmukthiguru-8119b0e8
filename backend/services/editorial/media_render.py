@@ -22,6 +22,7 @@ from postgrest.exceptions import APIError
 from app.workflow_telemetry import record_event, workflow_span
 from services.editorial.artifact_store import (
     ArtifactStoreError,
+    LocalArtifactStore,
     artifact_store_problem,
     get_artifact_store,
     release_fetched,
@@ -372,22 +373,26 @@ class EditorialMediaStore:
             params["p_caption_cue_count"] = caption_cue_count
         return self._execute(self._client.rpc("finish_editorial_render", params)) is True
 
-    def _authorize_preview(self, job: dict[str, Any], root: Path) -> tuple[dict[str, Any], Path]:
+    def _authorize_preview(
+        self, job: dict[str, Any], root: Path, *, verify_video: bool = True
+    ) -> tuple[dict[str, Any], Path | None]:
         # Span + counter at the single authorization choke point so every download path
         # (video and captions) is traced. Only a policy denial is counted "denied"; a store or
         # integrity failure (MediaRenderUnavailable) stays an error on the span, so denial
         # rates are not inflated by outages. Job/user ids are deliberately not span attributes.
         with workflow_span("editorial_render.authorize_preview"):
             try:
-                return self._authorize_preview_checked(job, root)
+                return self._authorize_preview_checked(job, root, verify_video)
             except MediaRenderDenied:
                 record_event("editorial_render", "denied")
                 raise
 
     def _authorize_preview_checked(
-        self, job: dict[str, Any], root: Path
-    ) -> tuple[dict[str, Any], Path]:
+        self, job: dict[str, Any], root: Path, verify_video: bool = True
+    ) -> tuple[dict[str, Any], Path | None]:
         source = self.authorize_preview_policy(job)
+        if not verify_video:
+            return source, None
         path = _fetch(root, _artifact_path(root, job, job["artifact_token"]))
         try:
             available = _sha256(path) == job["artifact_sha256"]
@@ -419,11 +424,18 @@ class EditorialMediaStore:
         # Own span so artifact delivery is distinguishable from caption delivery in traces.
         with workflow_span("editorial_render.authorized_artifact"):
             _, path = self._authorize_preview(job, root)
+        assert path is not None  # verify_video defaults to True
         return path
 
     def authorized_captions(self, job: dict[str, Any], root: Path) -> tuple[Path, dict[str, Any]]:
-        source, video = self._authorize_preview(job, root)
-        release_fetched(video)  # only the grant check is needed here, not the video bytes
+        # Captions are verified on their own sha below; the video is not needed. Under s3 skip
+        # its download entirely (a multi-MB fetch per caption request); local keeps the
+        # existing on-disk video check unchanged.
+        source, video = self._authorize_preview(
+            job, root, verify_video=isinstance(get_artifact_store(), LocalArtifactStore)
+        )
+        if video is not None:
+            release_fetched(video)
         token = job["artifact_token"]
         vtt_path = _fetch(root, _caption_vtt_path(root, job, token))
         manifest_path: Path | None = None
@@ -510,20 +522,25 @@ def _snapshot_verified_source(
         return cache[sha]
     if not _SHA256.fullmatch(sha):
         raise ValueError("Invalid registered source digest")
-    source_path = media_root / "sources" / f"{sha}.mp4"
-    if source_path.is_symlink() or source_path.stat().st_size != byte_size:
-        raise ValueError("Registered source size changed")
+    # local: the path under media_root/sources, in place. s3: a temp download of the same key
+    # (an ArtifactStoreError is an OSError, so run_one_render fails the job, not the worker).
+    source_path = get_artifact_store().fetch(media_root, f"sources/{sha}.mp4")
     snapshot = build / f"source-{sha}.mp4"
-    # FFmpeg reads a private verified copy, even if a source is replaced during the render.
     digest = hashlib.sha256()
     copied = 0
-    with source_path.open("rb") as source, snapshot.open("xb") as target:
-        while chunk := source.read(1024 * 1024):
-            copied += len(chunk)
-            if copied > byte_size or monotonic() >= deadline:
-                raise ValueError("Registered source exceeded the staging budget")
-            target.write(chunk)
-            digest.update(chunk)
+    try:
+        if source_path.is_symlink() or source_path.stat().st_size != byte_size:
+            raise ValueError("Registered source size changed")
+        # FFmpeg reads a private verified copy, even if a source is replaced during the render.
+        with source_path.open("rb") as source, snapshot.open("xb") as target:
+            while chunk := source.read(1024 * 1024):
+                copied += len(chunk)
+                if copied > byte_size or monotonic() >= deadline:
+                    raise ValueError("Registered source exceeded the staging budget")
+                target.write(chunk)
+                digest.update(chunk)
+    finally:
+        release_fetched(source_path)  # s3 temp download only; never touches a local source
     if copied != byte_size or digest.hexdigest() != sha:
         raise ValueError("Registered source checksum changed")
     cache[sha] = snapshot

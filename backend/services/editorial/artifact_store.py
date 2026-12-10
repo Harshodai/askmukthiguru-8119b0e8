@@ -6,8 +6,9 @@ Owner decision 2026-12-10: a Railway bucket (S3-compatible). `local` keeps today
 byte for byte (files stay under EDITORIAL_MEDIA_ROOT/artifacts, nothing is copied); `s3` makes
 the worker upload after rendering and the API download + sha256-verify before serving, so the
 existing integrity and tenant/grant checks in EditorialMediaStore stay the only gate.
-Source media (`root/sources/<sha>.mp4`) is NOT moved by this seam; the worker still reads it
-from its own EDITORIAL_MEDIA_ROOT. Credentials come from the standard AWS_* env vars via boto3,
+Source media (`sources/<sha>.mp4`) is read through the same seam: local opens it in place under
+EDITORIAL_MEDIA_ROOT, s3 downloads that key (the render still sha-verifies it). Uploading sources
+to the bucket is an owner/ops step; nothing here writes `sources/`. Credentials come from the standard AWS_* env vars via boto3,
 never from settings. Misconfiguration fails closed and loud (`artifact_store_problem`).
 """
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +83,32 @@ class S3ArtifactStore:
             Path(name).unlink(missing_ok=True)
             raise ArtifactStoreError("Artifact download failed") from exc
         return Path(name)
+
+    def list_objects(self, prefix: str) -> list[tuple[str, int, datetime]]:
+        """(key, size, last_modified) for every object under prefix; raises on any failure."""
+        found: list[tuple[str, int, datetime]] = []
+        token: str | None = None
+        try:
+            while True:
+                kwargs: dict[str, Any] = {"Bucket": self._bucket, "Prefix": prefix}
+                if token:
+                    kwargs["ContinuationToken"] = token
+                page = self._s3.list_objects_v2(**kwargs)
+                found += [
+                    (o["Key"], int(o["Size"]), o["LastModified"]) for o in page.get("Contents", [])
+                ]
+                if not page.get("IsTruncated"):
+                    return found
+                token = page["NextContinuationToken"]
+        except Exception as exc:
+            raise ArtifactStoreError("Artifact listing failed") from exc
+
+    def remove(self, key: str) -> None:
+        """Delete one bucket object, raising (unlike discard) so retention can report failure."""
+        try:
+            self._s3.delete_object(Bucket=self._bucket, Key=key)
+        except Exception as exc:
+            raise ArtifactStoreError("Artifact delete failed") from exc
 
     def discard(self, root: Path, keys: list[str]) -> None:
         for key in keys:
