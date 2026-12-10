@@ -30,15 +30,27 @@ MIGRATION = (
 
 def _seg(i: int, start: int = 0, end: int = 2000, src: str = "x.mp4") -> MediaSegment:
     return MediaSegment(
-        clip_id=f"c{i}", video_id="v", source_url=src, start_ms=start, end_ms=end,
-        speaker="Sri Krishnaji", verbatim_text="t", speaker_verified=True, rights_cleared=True,
+        clip_id=f"c{i}",
+        video_id="v",
+        source_url=src,
+        start_ms=start,
+        end_ms=end,
+        speaker="Sri Krishnaji",
+        verbatim_text="t",
+        speaker_verified=True,
+        rights_cleared=True,
     )
 
 
 def _manifest(n: int, overlap: int = 0, src: str = "x.mp4") -> CompositionManifest:
     return CompositionManifest(
-        composition_id="j", query="", title="t", segments=[_seg(i, src=src) for i in range(n)],
-        modality="stitched_mp4", video_resolution=(320, 180), transition_overlap_ms=overlap,
+        composition_id="j",
+        query="",
+        title="t",
+        segments=[_seg(i, src=src) for i in range(n)],
+        modality="stitched_mp4",
+        video_resolution=(320, 180),
+        transition_overlap_ms=overlap,
     )
 
 
@@ -80,7 +92,9 @@ def test_output_offsets_exact(n):
     assert expected_output_ms([2000] * n, 500) == 2000 * n - (n - 1) * 500
     # source timestamps untouched
     assert all(t["start_ms"] == 0 and t["end_ms"] == 2000 for t in tl)
-    assert [t["output_start_ms"] for t in compute_output_timeline(segs)] == [i * 2000 for i in range(n)]
+    assert [t["output_start_ms"] for t in compute_output_timeline(segs)] == [
+        i * 2000 for i in range(n)
+    ]
 
 
 def test_digest_differs_by_mode_and_off_is_identity():
@@ -91,12 +105,21 @@ def test_digest_differs_by_mode_and_off_is_identity():
 
 def _caption_inputs():
     segs = [
-        {"position": i, "evidence_id": f"e{i}", "source_id": "s", "text": f"word{i}",
-         "start_time_ms": 0, "end_time_ms": 2000, "output_start_ms": i * 2000,
-         "output_end_ms": i * 2000 + 2000}
+        {
+            "position": i,
+            "evidence_id": f"e{i}",
+            "source_id": "s",
+            "text": f"word{i}",
+            "start_time_ms": 0,
+            "end_time_ms": 2000,
+            "output_start_ms": i * 2000,
+            "output_end_ms": i * 2000 + 2000,
+        }
         for i in range(3)
     ]
-    return {"id": "j", "script_id": "sc", "job_kind": "sequence", "sequence_digest": "d"}, {"segments": segs}
+    return {"id": "j", "script_id": "sc", "job_kind": "sequence", "sequence_digest": "d"}, {
+        "segments": segs
+    }
 
 
 def test_caption_bundle_shifts_only_when_enabled(monkeypatch):
@@ -117,20 +140,46 @@ def test_migration_text():
     sql = MIGRATION.read_text()
     assert "ADD COLUMN IF NOT EXISTS transition text NOT NULL DEFAULT 'cut'" in sql
     assert "(project_id, script_id, sequence_digest, transition)" in sql
-    assert "DROP FUNCTION IF EXISTS public.enqueue_editorial_render_sequence(uuid, text, text, text, jsonb, uuid)" in sql
+    assert (
+        "DROP FUNCTION IF EXISTS public.enqueue_editorial_render_sequence(uuid, text, text, text, jsonb, uuid)"
+        in sql
+    )
     assert "p_transition text DEFAULT 'cut'" in sql
     assert "AND transition = p_transition" in sql
 
 
-@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg missing")
+@pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg missing"
+)
 def test_real_lavfi_render_validates(tmp_path, monkeypatch):
     from app.config import settings
 
     src = tmp_path / "src.mp4"
     subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=6",
-         "-f", "lavfi", "-i", "sine=f=440:d=6", "-c:v", "libx264", "-c:a", "aac",
-         "-pix_fmt", "yuv420p", "-shortest", str(src)], check=True)
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=320x180:r=30:d=6",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:d=6",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            "-pix_fmt",
+            "yuv420p",
+            "-shortest",
+            str(src),
+        ],
+        check=True,
+    )
     monkeypatch.setattr(settings, "editorial_media_crossfade_enabled", True)
     monkeypatch.setattr(settings, "editorial_media_crossfade_ms", 500)
     segs = [_seg(i, i * 2000, i * 2000 + 2000, str(src)) for i in range(3)]
@@ -140,7 +189,10 @@ def test_real_lavfi_render_validates(tmp_path, monkeypatch):
     _render_segments(segs, build, art, "j", "t")  # validates expected = 6000-1000 ms internally
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(art)],
-        capture_output=True, text=True, check=True).stdout
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     assert abs(float(out) - 5.0) < 0.15
     _validate_render(art, 5.0, sequence=True)
 

@@ -142,7 +142,11 @@ class CompositionManifest:
             "segments": [s.to_dict() for s in self.segments],
             "total_duration_ms": self.total_duration_ms,
             "audio_crossfade_ms": self.audio_crossfade_ms,
-            **({"transition_overlap_ms": self.transition_overlap_ms} if self.transition_overlap_ms else {}),
+            **(
+                {"transition_overlap_ms": self.transition_overlap_ms}
+                if self.transition_overlap_ms
+                else {}
+            ),
             "video_resolution": list(self.video_resolution),
             "video_fps": self.video_fps,
             "visual_overlays": [o.to_dict() for o in self.visual_overlays],

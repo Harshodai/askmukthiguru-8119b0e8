@@ -149,8 +149,7 @@ def _crossfade_preview(segs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
     ov = effective_overlap_ms(durs, settings.editorial_media_crossfade_ms)
     starts = output_starts_ms(durs, ov)
     shifted = [
-        {**s, "output_start_ms": o, "output_end_ms": o + d}
-        for s, o, d in zip(segs, starts, durs)
+        {**s, "output_start_ms": o, "output_end_ms": o + d} for s, o, d in zip(segs, starts, durs)
     ]
     return shifted, expected_output_ms(durs, ov)
 
@@ -593,7 +592,9 @@ def _render_segments(
     checkpoint("rendering")
     subprocess.run(cmd, check=True, capture_output=True, timeout=175)
     checkpoint("quality_check")
-    expected_seconds = expected_output_ms([seg.duration_ms for seg in segments], overlap_ms) / 1000.0
+    expected_seconds = (
+        expected_output_ms([seg.duration_ms for seg in segments], overlap_ms) / 1000.0
+    )
     _validate_render(output, expected_seconds, sequence=len(segments) > 1)
     with output.open("rb") as handle:
         os.fsync(handle.fileno())

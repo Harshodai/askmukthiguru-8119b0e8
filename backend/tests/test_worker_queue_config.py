@@ -82,7 +82,6 @@ def test_railway_worker_consumes_every_allowed_queue_but_never_untrusted() -> No
 def test_untrusted_service_type_pins_the_queue(monkeypatch) -> None:
     # SERVICE_TYPE=celery-ingest-untrusted consumes ingest_untrusted whatever CELERY_QUEUES says.
     import subprocess
-    import sys
 
     import start_railway
 

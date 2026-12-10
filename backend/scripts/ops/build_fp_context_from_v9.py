@@ -848,9 +848,7 @@ def build(
             speaker_continuity=len({s.speaker_id for s in spans}) == 1,
             boundary_status=parent_boundary,
             completeness_status=parent_completeness,
-            chunker_version=(
-                next(iter(child_chunkers)) if len(child_chunkers) == 1 else None
-            ),
+            chunker_version=(next(iter(child_chunkers)) if len(child_chunkers) == 1 else None),
         )
         kept_spans += len(spans)
         manifest.extend(span.to_payload() for span in spans)

@@ -58,12 +58,12 @@ from ingest.youtube_loader import (
 from services.contextual_chunking_service import ContextualChunkingService
 from services.embedding_service import EmbeddingService
 from services.injection_scanner import scan_chunks_for_injection
-from services.source_dates import normalize_published_at
 from services.llm_protocol import ILLMService
 from services.metadata_extractor import extract_video_metadata
 from services.ocr_service import OCRService
 from services.pii_scanner import redact_pii
 from services.qdrant_service import QdrantService
+from services.source_dates import normalize_published_at
 from services.text_quality_filter import select_clean
 from services.whisper_local_service import (
     clear_cached_whisperx_result,
