@@ -329,10 +329,31 @@ def format_helplines_block(
         max_age_days: Freshness ceiling in days for ``last_verified_by_call``.
                 Defaults to settings.helpline_max_verified_age_days (180).
     """
-    block = _render_helplines(
-        _filter_by_region(get_helplines(), region), style, intro, verified_only, max_age_days
-    )
+    pool = _filter_by_region(get_helplines(), region)
+    if verified_only:
+        pool = _crisis_pool(pool, region)
+    block = _render_helplines(pool, style, intro, verified_only, max_age_days)
     return _with_outside_india_line(block) if verified_only else block
+
+
+def _answers_now(helpline: Helpline) -> bool:
+    return (helpline.hours or "").strip().startswith("24/7")
+
+
+def _crisis_pool(pool: tuple[Helpline, ...], region: str | None) -> tuple[Helpline, ...]:
+    """Lines a seeker in crisis can reach right now (2026-12-10).
+
+    Since every registry line was call-verified (2026-11-15) the verified block grew to
+    every region, SMS shortcodes and office-hours lines. Unless a non-India region is
+    asked for, keep the owner's 2026-11-07 rule (India lines + OUTSIDE_INDIA_LINE) and
+    show only lines open 24/7; this mirrors the chat error card in
+    src/lib/crisisHelplines.ts. Falls back to the unnarrowed pool if nothing is left, so
+    _only_call_verified's never-empty guarantee is untouched.
+    """
+    foreign = bool(region) and all(h.region.lower() != "india" for h in pool)
+    narrowed = pool if foreign else tuple(h for h in pool if h.region.lower() == "india")
+    narrowed = tuple(h for h in narrowed if _answers_now(h))
+    return narrowed or pool
 
 
 def _render_helplines(

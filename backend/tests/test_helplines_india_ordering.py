@@ -106,8 +106,11 @@ def test_verified_only_serves_a_line_once_it_is_call_verified(monkeypatch):
     icall = next(h for h in base if h.name == "iCall")
     from dataclasses import replace
 
+    # 2026-12-10: the crisis block also requires 24/7 hours (test_crisis_block_answers_now),
+    # so the line under test is given 24/7 hours to isolate the call-verified rule.
     patched = tuple(
-        replace(h, last_verified_by_call="2026-10-09") if h is icall else h for h in base
+        replace(h, last_verified_by_call="2026-10-09", hours="24/7") if h is icall else h
+        for h in base
     )
     monkeypatch.setattr(crisis_helplines, "get_helplines", lambda: patched)
     block = crisis_helplines.format_helplines_block(intro="", verified_only=True)

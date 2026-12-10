@@ -29,12 +29,18 @@ def test_helpline_from_registry():
     from services.crisis_helplines import _is_call_verified_and_fresh
 
     helplines = get_helplines() or _FALLBACK_HELPLINES
+    # 2026-12-10: the verified block is narrowed to lines that answer now (India 24/7 by
+    # default, see test_crisis_block_answers_now_20261210). Verified lines outside that
+    # pool may be absent; an unverified line must never appear.
+    from services.crisis_helplines import _crisis_pool
+
+    reachable = {h.contact for h in _crisis_pool(tuple(helplines), None)}
     for helpline in helplines:
-        if _is_call_verified_and_fresh(helpline):
+        if _is_call_verified_and_fresh(helpline) and helpline.contact in reachable:
             assert helpline.contact in rendered, (
                 f"verified contact {helpline.contact!r} missing from rendered prompt"
             )
-        else:
+        elif not _is_call_verified_and_fresh(helpline):
             assert helpline.contact not in rendered, (
                 f"unverified contact {helpline.contact!r} in rendered prompt"
             )
