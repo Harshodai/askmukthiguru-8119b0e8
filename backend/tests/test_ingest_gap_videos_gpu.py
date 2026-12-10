@@ -9,7 +9,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import soundfile as sf
+import pytest
+
+# The GPU ingest script is host-only tooling (audio decode on the ingest host); soundfile is not
+# a backend/CI requirement, so skip the module where it is absent instead of erroring collection.
+sf = pytest.importorskip("soundfile")
 
 from domain.first_person_context import ParentUnit, SourceSpan
 from domain.speaker_provenance import speaker_write_violations

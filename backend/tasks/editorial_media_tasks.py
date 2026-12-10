@@ -8,6 +8,7 @@ from typing import Any
 from app.config import settings
 from app.workflow_telemetry import EVENTS, record_event, workflow_span
 from celery_config import celery_app
+from services.editorial.artifact_store import artifact_store_problem
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,11 @@ logger = logging.getLogger(__name__)
     time_limit=255,
 )
 def drain_editorial_render() -> str:
-    if not (settings.editorial_media_root or "").strip():
+    # Fail closed and loud: an s3 store with no bucket would render files nobody can serve.
+    store_problem = artifact_store_problem(settings)
+    if store_problem:
+        logger.warning("Editorial render disabled: %s", store_problem)
+    if store_problem or not (settings.editorial_media_root or "").strip():
         record_event("editorial_render", "disabled")
         return "disabled"
 
@@ -55,6 +60,9 @@ def drain_editorial_render() -> str:
     time_limit=150,
 )
 def cleanup_editorial_media_artifacts(*, dry_run: bool = True) -> dict[str, Any]:
+    store_problem = artifact_store_problem(settings)
+    if store_problem:
+        return {"status": "disabled", "reason": store_problem, "dry_run": dry_run}
     if not (settings.editorial_media_root or "").strip():
         return {"status": "disabled", "reason": "media_root_unconfigured", "dry_run": dry_run}
 

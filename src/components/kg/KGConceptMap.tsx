@@ -64,6 +64,10 @@ export interface Subgraph {
   edges: KGEdge[];
   query?: string;
   count?: number;
+  /** True when the backend failed and the empty node list is not a real answer. */
+  degraded?: boolean;
+  /** "timeout" | "upstream_error" | "unavailable" | "malformed" when degraded. */
+  degraded_reason?: string | null;
 }
 
 export interface TypeVisual {
@@ -207,6 +211,26 @@ export function getNodeVisual(type: string, stateCategory?: string | null, label
   return TYPE_STYLES.concept;
 }
 
+/**
+ * The explanations below are editorial context written for this screen, not quotes from
+ * the corpus. Rendering them bare next to a teacher's name reads as a sourced teaching,
+ * so every one is shipped and displayed with this provenance label.
+ */
+export const EXPLANATION_PROVENANCE =
+  'General explanation — not a sourced teaching quote';
+
+interface NodeExplanation {
+  summary: string;
+  practice?: { name: string; slug: string; duration: string };
+  /** Always EXPLANATION_PROVENANCE; carried on the object so the label travels with the text. */
+  provenance: string;
+}
+
+const withProvenance = (content: {
+  summary: string;
+  practice?: { name: string; slug: string; duration: string };
+}): NodeExplanation => ({ ...content, provenance: EXPLANATION_PROVENANCE });
+
 const SPIRITUAL_EXPLANATIONS: Record<
   string,
   { summary: string; practice?: { name: string; slug: string; duration: string } }
@@ -283,18 +307,21 @@ const SPIRITUAL_EXPLANATIONS: Record<
 
 function getExplanation(nodeType: string, label: string, stateCategory?: string | null) {
   const norm = (label || '').trim().toLowerCase();
-  if (SPIRITUAL_EXPLANATIONS[norm]) return SPIRITUAL_EXPLANATIONS[norm];
+  // Every return goes through withProvenance, including the generated fallbacks below,
+  // so no explanation can reach the panel without its "not a sourced teaching quote" label.
+  const curated = SPIRITUAL_EXPLANATIONS[norm];
+  if (curated) return withProvenance(curated);
 
   for (const [key, val] of Object.entries(SPIRITUAL_EXPLANATIONS)) {
-    if (norm.includes(key)) return val;
+    if (norm.includes(key)) return withProvenance(val);
   }
 
   if (isSufferingState(nodeType, stateCategory, label)) {
-    return {
+    return withProvenance({
       summary:
         'An inner hurdle explored by the seeker. In Ekam teachings, suffering is not your true nature; meeting it with soft observation and conscious breathing allows it to dissolve.',
       practice: { name: 'Serene Mind Practice', slug: 'serene-mind', duration: '3 min' },
-    };
+    });
   }
 
   const isBeautiful =
@@ -302,11 +329,11 @@ function getExplanation(nodeType: string, label: string, stateCategory?: string 
     ['calm', 'peace', 'joy', 'love', 'connection'].some((w) => norm.includes(w));
 
   if (isBeautiful) {
-    return {
+    return withProvenance({
       summary:
         'A luminous state of consciousness marked by connection, calm, and inner peace. Nurturing this state deepens your spiritual foundation.',
       practice: { name: 'Soul Sync Meditation', slug: 'soul-sync', duration: '15 min' },
-    };
+    });
   }
 
   return null;
@@ -610,6 +637,7 @@ export const KGConceptMap = ({
   const [data, setData] = useState<Subgraph | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [degradedReason, setDegradedReason] = useState<string | null>(null);
   const [isPersonal, setIsPersonal] = useState(false);
   const [needsAuth, setNeedsAuth] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -622,6 +650,7 @@ export const KGConceptMap = ({
     // carries the 8s timeout so a timeout (shown as an error) is distinguishable from a cancel (silent).
       setLoading(true);
       setError(null);
+      setDegradedReason(null);
       setNeedsAuth(false);
       // Default to the personal-graph decision made from props so the catch path never mislabels
       // a failed personal request as the general graph (personal data stays scoped to its owner).
@@ -691,7 +720,13 @@ export const KGConceptMap = ({
         if (!json.nodes || json.nodes.length === 0) {
           setData(null);
           setSelectedNodeId(null);
-          if (personal) {
+          // A degraded payload is a backend failure wearing an empty graph's shape. Treating
+          // it as "no concepts yet" reported an outage as a clean result, so it keeps the
+          // error (and its reason) and never falls through to the empty state below.
+          if (json.degraded === true) {
+            setDegradedReason(json.degraded_reason ?? 'unknown');
+            setError(t('kg.degraded', 'We could not load your wisdom map right now.'));
+          } else if (personal) {
             setError(null);
           } else {
             setError(t('kg.noConceptsFor', 'No teachings found for this search.'));
@@ -950,7 +985,11 @@ export const KGConceptMap = ({
 
       {/* Error & Auth Notices */}
       {error && (
-        <div role="alert" className="rounded-2xl border border-border/50 bg-card/50 px-4 py-3 text-sm text-muted-foreground">
+        <div
+          role="alert"
+          data-degraded-reason={degradedReason ?? undefined}
+          className="rounded-2xl border border-border/50 bg-card/50 px-4 py-3 text-sm text-muted-foreground"
+        >
           {error}{' '}
           {needsAuth && (
             <Link to="/auth" className="font-semibold text-ojas underline underline-offset-2 hover:text-ojas/80">
@@ -1208,6 +1247,10 @@ export const KGConceptMap = ({
                       </Link>
                     )}
                   </div>
+
+                  {/* Same provenance obligation as the desktop panel: the practice mapping
+                      and essence text come from this screen, not from the corpus. */}
+                  {nodeExplanation && <ExplanationProvenance text={nodeExplanation.provenance} tone="inverse" />}
                 </div>
               )}
 
@@ -1229,6 +1272,28 @@ export const KGConceptMap = ({
                 ))}
               </div>
             </>
+          ) : degradedReason ? (
+            /* Degraded State — the graph backend failed; this is not an empty map */
+            <div
+              className="flex h-[620px] flex-col items-center justify-center px-6 py-8 text-center"
+              data-testid="kg-degraded"
+            >
+              <div className="relative mb-5 flex h-20 w-20 items-center justify-center">
+                <div className="absolute inset-0 rounded-full border border-ojas/20 bg-ojas/5 animate-pulse" />
+                <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-ojas/30 bg-card/60 backdrop-blur-md shadow-xl">
+                  <Sprout className="h-7 w-7 text-ojas" />
+                </div>
+              </div>
+              <h3 className="font-sacred text-2xl font-medium text-graph-foreground">
+                {t('kg.degraded', 'We could not load your wisdom map right now.')}
+              </h3>
+              <p className="mt-2 max-w-md text-xs sm:text-sm leading-relaxed text-graph-foreground/80">
+                {t(
+                  'kg.degradedHint',
+                  'The wisdom map needs the graph service, which did not respond. Nothing was lost — try again in a moment.',
+                )}
+              </p>
+            </div>
           ) : scope === 'personal' && hasConsent !== true ? (
             /* Personal Wisdom Map Paused State */
             <div className="flex h-[620px] flex-col items-center justify-center px-6 py-8 text-center">
@@ -1421,6 +1486,9 @@ export const KGConceptMap = ({
                 </div>
               )}
 
+              {/* The essence/practice text above is our wording, never a corpus quote. */}
+              {nodeExplanation && <ExplanationProvenance text={nodeExplanation.provenance} />}
+
               {/* Connected Nodes List */}
               <div className="mt-4 flex-1 overflow-y-auto">
                 <div className="text-[9px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
@@ -1535,6 +1603,24 @@ function DetailRow({ label, value }: { label: string; value: string }) {
       <span className="text-muted-foreground">{label}</span>
       <span className="text-end font-medium text-foreground">{value}</span>
     </div>
+  );
+}
+
+/**
+ * Renders EXPLANATION_PROVENANCE beside any editorial explanation. The text says what the
+ * explanation is *not* — a sourced teaching quote — because an unlabelled paragraph under a
+ * teacher's name reads as doctrine to a seeker.
+ */
+function ExplanationProvenance({ text, tone = 'default' }: { text: string; tone?: 'default' | 'inverse' }) {
+  return (
+    <p
+      data-testid="kg-explanation-provenance"
+      className={`mt-2 text-[9px] leading-relaxed ${
+        tone === 'inverse' ? 'text-white/50' : 'text-muted-foreground/90'
+      }`}
+    >
+      {text}
+    </p>
   );
 }
 

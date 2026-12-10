@@ -268,7 +268,8 @@ def test_opportunities_do_not_read_private_queries(_fresh_singleton: None) -> No
     result = asyncio.run(
         editorial_api.discover_content_opportunities(_admin={}, container=container)
     )
-    assert result == {"opportunities": []}
+    # demand_status/demand_note were added so an empty list is never read as "no demand".
+    assert result["opportunities"] == []
 
 
 @pytest.mark.parametrize("has_licensed_book", [False, True])

@@ -112,3 +112,11 @@ The reviewer's focused pytest run failed because it invoked `../.venv` from `bac
   - `cd backend && .venv/bin/python -m pytest -q tests/test_federated_ingestion.py tests/test_federated_ingest_route.py tests/test_legacy_governed_ingest_boundaries.py tests/test_ingest_adapter_completeness_20261204.py tests/test_contextual_reingest.py` → `67 passed in 1.88s`.
   - Combined `*20261210*` + layout/editorial/video/queue batch → `424 passed, 1 deselected in 7.84s`.
 - **Still owner-gated (unchanged):** WhisperX diarization default (`WHISPERX_ENABLED`), human rights/attribution sign-off, consolidating legacy/web/canonical lanes into `ConnectorContract`, and any live Qdrant/Memgraph/Redis mutation or Railway action.
+
+### Pass 3 addendum (2026-12-10 — Opus review of A1–A4)
+
+- **A1 crash durability fixed.** Pass 2 wrote the failed-source ledger only after the whole playlist loop, so a process crash later in the batch lost earlier members' failures. `IngestionPipeline._ingest_playlist` now flushes new ledger rows at the start of each member and once after the loop (`backend/ingest/pipeline.py`). RED → GREEN: `tests/test_legacy_ingest_restart_idempotency_20261210.py` (crash mid-batch keeps the earlier failure; re-run skips checkpointed members; replay ingests the failed member exactly once across two invocations).
+- **Restart idempotency evidence (spec 26 gap):** `tests/test_editorial_restart_idempotency_20261210.py` (expired-lease re-claim exactly once, stale finisher invalidated) and the legacy test above. Fakes mirror the SQL lease contract; the SQL itself was not executed.
+- **A4 honest limits:** every federated adapter answers all 12 steps; `discover`, `authorize`, `hash`, `register`, `project`, `failure` are explicit `UNSUPPORTED(reason)` because those steps are engine- or ops-owned. Binding the engine write path and the legacy/web/canonical lanes remains owner-gated.
+- **A2 honest limits:** `--apply` prints a repair plan only; no safe re-projection write path exists, and graph/OKF-only orphans (reverse direction) are not reported.
+- **Verified counts (2026-12-10, `cd backend && .venv/bin/python -m pytest -q`):** workstream A batch (brief's 5 files + the 6 new 20261210 ingest files) → `102 passed`; `ruff check .` and `ruff format --check .` clean (2280 files); `git diff --check` clean.

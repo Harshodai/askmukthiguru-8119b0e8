@@ -1734,6 +1734,43 @@ class FirstPersonBridgeStage(Stage):
                     )
         fp_note(hyde_state=_hyde_state, hyde_ms=round((time.perf_counter() - _t_hyde) * 1000, 1))
 
+        # Personal-KG retrieval signal (owner decision 2026-12-10, default off). Only ontology
+        # concept labels of a consented seeker blend into the RETRIEVAL vector; `dense`
+        # (confidence), `retrieval_query` and `sparse` (gates) stay the seeker's own question
+        # (invariant 26). Personalised retrieval must never enter the shared (language, message)
+        # exact cache, hence cache_bypass. Any failure = no expansion.
+        _kg_status = "off"
+        _kg_terms: list[str] = []
+        if getattr(settings, "personal_kg_retrieval_signal_enabled", False) is True:
+            if distress_compassion:
+                _kg_status = "off"
+            else:
+                from services.personal_kg_signal import blend_unit, personal_kg_terms
+
+                _kg_status, _kg_terms = await personal_kg_terms(
+                    ctx, container, await active_consent_receipt_id(ctx, container)
+                )
+                if _kg_terms:
+                    try:
+                        _kg_encoded = await container.embedding.encode_single_full_async(
+                            f"{retrieval_query} {' '.join(_kg_terms)}"
+                        )
+                        _kg_dense = _dense_vector(_kg_encoded, settings.embedding_dimension)
+                        if _kg_dense is None:
+                            raise ValueError("no dense vector")
+                        retrieval_dense = blend_unit(retrieval_dense, _kg_dense)
+                        ctx.cache_bypass = True
+                    # Embedding/ONNX failures surface as these; the signal is optional.
+                    except (RuntimeError, ValueError, TypeError, OSError, TimeoutError) as _kg_exc:
+                        logger.warning(
+                            "personal_kg signal skipped: reason=%s", type(_kg_exc).__name__
+                        )
+                        _kg_status, _kg_terms = "failed", []
+        if isinstance(getattr(ctx, "state", None), dict):
+            ctx.state["personal_kg_status"] = _kg_status
+            ctx.state["personal_kg_terms"] = list(_kg_terms)
+        fp_note(personal_kg_status=_kg_status, personal_kg_term_count=len(_kg_terms))
+
         user_lang = str(getattr(ctx, "preferred_lang", "") or getattr(ctx, "language", "") or "en")
 
         # T6-02 (MEM-002): Extract memory signals (seen videos, stated interests) for clip diversity

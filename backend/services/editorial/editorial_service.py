@@ -451,6 +451,186 @@ class EditorialIntelligenceService:
         demand_rows = self._seeker_demand_fn() if self._seeker_demand_fn else []
         return self._build_opportunities(demand_rows, limit=limit)
 
+    def _governed_candidates(
+        self, topic: str, teacher_scope: str | None, limit: int
+    ) -> tuple[list[EvidenceCandidate], list[dict[str, str]]]:
+        """Search, then re-resolve every hit through the governance resolver.
+
+        Why: the resolver is the licensed-rights gate. Whatever it will not return is excluded and
+        reported; the text served is the resolver's stored text, never the search snippet.
+        An unavailable resolver raises (route -> 503) instead of serving ungoverned evidence.
+        """
+        if self._evidence_resolver is None:
+            raise EvidenceGovernanceUnavailable("Evidence verification unavailable")
+        hits = list(self._search_fn(topic, teacher_scope, limit))
+        resolved = self._evidence_resolver([h.evidence_id for h in hits])
+        kept: list[EvidenceCandidate] = []
+        excluded: list[dict[str, str]] = []
+        for hit in hits:
+            stored = resolved.get(hit.evidence_id)
+            if stored is None or stored.rights_status != "licensed":
+                excluded.append(
+                    {"evidence_id": hit.evidence_id, "reason": "not_resolvable_or_not_licensed"}
+                )
+                continue
+            # Keep search-lane scores/lanes (the resolver row has none); text/rights come from store.
+            kept.append(
+                stored.model_copy(
+                    update={
+                        "retrieval_score": hit.retrieval_score,
+                        "rerank_score": hit.rerank_score,
+                        "retrieval_lanes": hit.retrieval_lanes,
+                        "concepts": stored.concepts or hit.concepts,
+                    }
+                )
+            )
+        return kept, excluded
+
+    def discover_clips(
+        self, *, question: str, teacher_scope: str | None = None, limit: int = 10
+    ) -> dict[str, Any]:
+        """V1: question -> governed candidate clips (read-only; feeds sequence-plan by id)."""
+        from services.first_person_pipeline import CITATION_PLAYBACK_PAD_S
+
+        pad_ms = int(round(CITATION_PLAYBACK_PAD_S * 1000))
+        kept, excluded = self._governed_candidates(question, teacher_scope, limit)
+        clips: list[dict[str, Any]] = []
+        for ev in kept:
+            start_ms = round(ev.start_time * 1000) if ev.start_time is not None else None
+            end_ms = round(ev.end_time * 1000) if ev.end_time is not None else None
+            clips.append(
+                {
+                    "evidence_id": ev.evidence_id,
+                    "source_id": ev.source_id,
+                    "source_type": ev.source_type,
+                    "source_title": ev.source_title,
+                    "source_url": ev.source_url,
+                    "verbatim_text": ev.text,
+                    "teacher_id": ev.teacher_id,
+                    "speaker_label": ev.speaker_label,
+                    "speaker_verified": ev.speaker_verified,
+                    "speaker_evidence_ref": ev.provenance.get("speaker_evidence_ref"),
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                    # +/-0.25 s only; the end is not capped because duration is not stored here.
+                    "playback_start_ms": max(0, start_ms - pad_ms)
+                    if start_ms is not None
+                    else None,
+                    "playback_end_ms": end_ms + pad_ms if end_ms is not None else None,
+                    "rights_status": ev.rights_status,
+                    "retrieval_score": ev.retrieval_score,
+                    "rerank_score": ev.rerank_score,
+                    "retrieval_lanes": ev.retrieval_lanes,
+                    "concepts": ev.concepts,
+                    "page_number": ev.page_number,
+                    # sequence-plan drops unverified speakers; flag so the editor sees why.
+                    "eligible_for_sequence": ev.speaker_verified is True
+                    and ev.rights_status == "licensed",
+                }
+            )
+        return {
+            "question": question,
+            "clips": clips,
+            "excluded": excluded,
+            "evidence_ids": [c["evidence_id"] for c in clips if c["eligible_for_sequence"]],
+            "null_reasons": {
+                "speaker_evidence_ref": "Not carried on search/resolver candidates unless stored in provenance.",
+                "relevance_explanation": "Only numeric retrieval/rerank scores exist; no authored explanation (no LLM prose).",
+                "playback_end_cap": "Source duration is not stored on the clip, so the end pad is not capped.",
+            },
+        }
+
+    def compare_book_and_video(self, topic: str, *, limit: int = 40) -> dict[str, Any]:
+        """ED-12a: side-by-side verbatim evidence per concept tag. No generated comparison text."""
+        kept, excluded = self._governed_candidates(topic, None, limit)
+
+        def _item(ev: EvidenceCandidate) -> dict[str, Any]:
+            return {
+                "evidence_id": ev.evidence_id,
+                "verbatim_text": ev.text,
+                "teacher_id": ev.teacher_id,
+                "source_title": ev.source_title,
+                "source_url": ev.source_url,
+                "source_type": ev.source_type,
+                "page_number": ev.page_number,
+                "start_time": ev.start_time,
+            }
+
+        by_concept: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        untagged: list[str] = []
+        for ev in kept:
+            if not ev.concepts:
+                untagged.append(ev.evidence_id)
+            side = "book" if ev.source_type == "book" else "video"
+            for c in ev.concepts:
+                by_concept.setdefault(c, {"book": [], "video": []})[side].append(_item(ev))
+        rows = [{"concept": c, **v} for c, v in sorted(by_concept.items())]
+        return {
+            "topic": topic,
+            "concepts": rows,
+            "agreement": [r["concept"] for r in rows if r["book"] and r["video"]],
+            "only_in_book": [r["concept"] for r in rows if r["book"] and not r["video"]],
+            "only_in_video": [r["concept"] for r in rows if r["video"] and not r["book"]],
+            # Co-tagging is not semantic agreement; the editor reads the verbatim pairs.
+            "agreement_basis": "shared_concept_tag_only",
+            "untagged_evidence_ids": untagged,
+            "excluded": excluded,
+        }
+
+    _DATE_FIELDS = ("published_at", "upload_date", "recorded_at")
+
+    @staticmethod
+    def _parse_date(raw: Any) -> datetime | None:
+        s = str(raw or "").strip()
+        for fmt in ("%Y%m%d", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(s[:10] if "-" in s else s, fmt).replace(tzinfo=UTC)
+            except ValueError:
+                continue
+        try:
+            d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return d if d.tzinfo else d.replace(tzinfo=UTC)
+
+    def teaching_evolution(self, topic: str, *, limit: int = 40) -> dict[str, Any]:
+        """ED-12b: evidence ordered by a real stored date; undated items are listed, never guessed."""
+        kept, excluded = self._governed_candidates(topic, None, limit)
+        dated: list[tuple[datetime, dict[str, Any]]] = []
+        undated: list[dict[str, Any]] = []
+        for ev in kept:
+            row = {
+                "evidence_id": ev.evidence_id,
+                "verbatim_text": ev.text,
+                "teacher_id": ev.teacher_id,
+                "source_title": ev.source_title,
+                "source_type": ev.source_type,
+            }
+            for field in self._DATE_FIELDS:
+                parsed = self._parse_date(ev.provenance.get(field))
+                if parsed is not None:
+                    dated.append(
+                        (parsed, {**row, "date": parsed.date().isoformat(), "date_field": field})
+                    )
+                    break
+            else:
+                undated.append(row)
+        dated.sort(key=lambda p: (p[0], p[1]["evidence_id"]))
+        return {
+            "topic": topic,
+            "dated": [r for _, r in dated],
+            "undated": undated,
+            "field_unavailable": None
+            if dated
+            else {
+                "fields": list(self._DATE_FIELDS),
+                "reason": "No returned evidence carries a publication/recording date in its stored "
+                "provenance. source_release_version is a corpus release, not a teaching date, "
+                "so it is not used.",
+            },
+            "excluded": excluded,
+        }
+
     def _build_opportunities(
         self, demand_rows: list[dict[str, Any]], *, limit: int = 10
     ) -> list[ContentOpportunity]:

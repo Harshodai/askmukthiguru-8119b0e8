@@ -7,6 +7,7 @@ import io
 import typing
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -130,12 +131,14 @@ def test_production_blocked_when_evidence_changed() -> None:
         svc.advance_stage(p.project_id, "production", actor_id="bob")
 
 
-def test_approve_route_requires_the_approve_permission_scope() -> None:
+def test_approve_route_stays_legacy_admin_only() -> None:
+    # Organization projects have no approver-role model yet, so approval keeps the legacy
+    # admin guard (an X-Organization-ID request gets 400; see test_research_workspace_api).
     route = next(
         r for r in editorial_api.router.routes if r.path.endswith("/projects/{project_id}/approve")
     )
     calls = [d.call for d in route.dependant.dependencies]
-    assert editorial_api._editorial_approve_scope in calls
+    assert editorial_api._editorial_admin in calls
 
 
 def test_dossier_exposes_repeated_concepts_and_real_per_source_confidence() -> None:
@@ -181,3 +184,57 @@ def test_teaching_sequence_recommendation_explains_each_step() -> None:
     assert p.status == "teaching_sequence"
     assert [s.evidence_id for s in p.teaching_sequence] == ["ev-1", "ev-2"]
     assert all(s.why for s in p.teaching_sequence)
+
+
+# --- route wiring: the features above must be reachable over HTTP -----------------------------
+
+
+class _StubSvc:
+    def discover_opportunities_report(self, *, limit: int) -> dict[str, Any]:
+        return {"opportunities": [], "demand_status": "unavailable", "demand_note": "x"}
+
+    def export_approved_script(self, project_id: str) -> dict[str, Any]:
+        return {
+            "script_id": "s", "title": "T", "approved_by": "bob",
+            "blocks": [{"block_id": "b1", "block_type": "editorial_narration", "text": "Hello",
+                        "teacher_attributed": None, "evidence_ids": []}],
+            "citations": [],
+        }  # fmt: skip
+
+
+def _with_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(editorial_api, "_EDITORIAL_SINGLETON", _StubSvc())
+
+
+def test_opportunities_route_returns_demand_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    _with_stub(monkeypatch)
+    out = asyncio.run(
+        editorial_api.discover_content_opportunities(limit=3, _admin={}, container=None)  # type: ignore[arg-type]
+    )
+    assert out["demand_status"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("fmt", "media", "needle"),
+    [("teleprompter", "text/plain", "Hello"), ("shotlist_csv", "text/csv", "block_id"),
+     ("shotlist_json", "application/json", "b1")],
+)  # fmt: skip
+def test_script_export_route_supports_production_formats(
+    monkeypatch: pytest.MonkeyPatch, fmt: str, media: str, needle: str
+) -> None:
+    import asyncio
+
+    _with_stub(monkeypatch)
+    resp = asyncio.run(
+        editorial_api.export_project_script("p", format=fmt, _admin={}, container=None)  # type: ignore[arg-type]
+    )
+    assert resp.media_type.startswith(media) and needle in resp.body.decode()
+    assert resp.headers["cache-control"] == "private, no-store"
+
+
+def test_stage_and_teaching_sequence_routes_exist() -> None:
+    paths = {getattr(r, "path", None) for r in editorial_api.router.routes}
+    assert "/api/editorial/projects/{project_id}/stage" in paths
+    assert "/api/editorial/projects/{project_id}/teaching-sequence" in paths

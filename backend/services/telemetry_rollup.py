@@ -11,7 +11,6 @@ from __future__ import annotations
 import gzip
 import json
 import logging
-import os
 import shutil
 import subprocess
 from collections import defaultdict
@@ -397,8 +396,12 @@ def rollup_and_archive_before_purge(
         merged, on_conflict="bucket_date,tenant_id"
     ).execute()
 
+    # Read through Settings (not os.environ) so the value is declared, validated and
+    # visible in .env.example (settings guard: test_no_direct_os_environ_in_owned_modules).
+    from app.config import settings
+
     target_archive = (
-        archive_dir if archive_dir is not None else os.environ.get("TELEMETRY_ARCHIVE_DIR", "")
+        archive_dir if archive_dir is not None else settings.telemetry_archive_dir
     ).strip()
     archive_path = (
         str(write_compressed_archive(stale_by_table, target_archive, cutoff=cutoff) or "") or None

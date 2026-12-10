@@ -234,7 +234,13 @@ class SemanticCacheAdapter(ICacheRepository):
         return None
 
     def put(
-        self, query: str, response: str, intent: str, citations: list[str], meditation_step: int = 0
+        self,
+        query: str,
+        response: str,
+        intent: str,
+        citations: list[str],
+        meditation_step: int = 0,
+        version_scope: str = "",
     ) -> None:
         """Store a response semantically."""
         scope = self._scope()
@@ -256,6 +262,9 @@ class SemanticCacheAdapter(ICacheRepository):
             "meditation_step": meditation_step,
             "cached_at": time.time(),
             "language": lang,
+            # Release/ontology/collection fingerprint: the reader compares it so
+            # an entry written under version N is a miss under N+1.
+            "version_scope": version_scope,
         }
 
         try:

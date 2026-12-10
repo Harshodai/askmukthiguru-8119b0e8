@@ -187,10 +187,11 @@ def _schema_plan_from_collection(col_info: Any) -> dict[str, Any]:
     if isinstance(raw_vectors, dict):
         vectors = {
             str(name): {
-                "size": int(getattr(cfg, "size", 0) or 0),
-                "distance": _enum_value(getattr(cfg, "distance", None)),
+                "size": int(getattr(vector_params, "size", 0) or 0),
+                "distance": _enum_value(getattr(vector_params, "distance", None)),
             }
-            for name, cfg in raw_vectors.items()
+            # Not `cfg`: config_lint treats that name as app Settings.
+            for name, vector_params in raw_vectors.items()
         }
     payload_schema = getattr(col_info, "payload_schema", None) or {}
     payload_indexes = {

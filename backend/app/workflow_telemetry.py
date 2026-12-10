@@ -30,6 +30,7 @@ from collections.abc import Iterator
 from contextvars import ContextVar
 from typing import Any
 
+import redis
 from celery.signals import before_task_publish, task_postrun, task_prerun
 from opentelemetry import context as otel_context
 from opentelemetry import propagate, trace
@@ -103,7 +104,8 @@ def record_event(workflow: str, event: str) -> None:
         from tasks.celery_metrics import _get_client
 
         _get_client().hincrby(EVENT_HASH, f"{workflow}|{event}", 1)
-    except Exception as exc:  # noqa: BLE001 - metrics must never fail the task
+    # Redis outage or the lazy-import cycle; metrics must never fail the task.
+    except (ImportError, OSError, redis.RedisError) as exc:
         logger.debug("workflow event not mirrored to redis: %s", type(exc).__name__)
 
 

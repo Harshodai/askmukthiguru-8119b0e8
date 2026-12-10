@@ -39,6 +39,14 @@ def _is_false_literal_or_field(node: ast.AST | None) -> bool:
     return False
 
 
+def _is_false(v: ast.AST | None) -> bool:
+    """Literal False, or pydantic Field(default=False, ...)."""
+    if isinstance(v, ast.Call) and getattr(v.func, "id", "") == "Field":
+        d = next((k.value for k in v.keywords if k.arg == "default"), None)
+        return _is_false(d)
+    return isinstance(v, ast.Constant) and v.value is False
+
+
 def _flag_true_sites(tree: ast.AST) -> list[str]:
     """Every place source could make a completeness flag truthy."""
     bad: list[str] = []
@@ -47,7 +55,7 @@ def _flag_true_sites(tree: ast.AST) -> list[str]:
             if not _is_false_literal_or_field(n.value):
                 bad.append(f"{n.target.id} default at line {n.lineno}")
         elif isinstance(n, ast.keyword) and n.arg in FLAGS:
-            if not (isinstance(n.value, ast.Constant) and n.value.value is False):
+            if not _is_false(n.value):
                 bad.append(f"{n.arg}= kwarg at line {n.value.lineno}")
         elif isinstance(n, ast.Assign):
             for t in n.targets:
@@ -70,7 +78,7 @@ def test_completeness_flags_are_never_made_truthy_in_source():
     bad = _flag_true_sites(ast.parse(SRC.read_text()))
     assert not bad, (
         f"{bad}: export flags may only become True after EVERY plane is reconciled; "
-        f"unreconciled now: {unreconciled_planes()}"
+        f"{len(unreconciled_planes())} planes unreconciled, e.g. {unreconciled_planes()[:5]}"
     )
 
 
@@ -83,6 +91,7 @@ def test_ast_guard_detects_a_flipped_flag():
         "R(snapshot_consistent=True)\n",
         "R(export_complete=len(x) > 0)\n",
         "r.export_complete = True\n",
+        "class R:\n    export_complete: bool = Field(default=True)\n",
     ):
         assert _flag_true_sites(ast.parse(src)), src
 

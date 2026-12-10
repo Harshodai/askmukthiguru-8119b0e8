@@ -95,3 +95,11 @@ The scoped suite passes on the supported interpreter path (`cd backend && .venv/
   - `cd backend && .venv/bin/python -m pytest -q tests/test_seeker_comprehension_consent_2026_11_26.py tests/test_memory_delete_all_completeness.py tests/test_incognito_isolation.py tests/test_cache_tenant_isolation.py` → `32 passed in 1.13s`.
   - Combined `*20261210*` + layout/editorial/video/queue batch → `424 passed, 1 deselected in 7.84s`.
 - **Still owner-gated (unchanged):** Applying migration `20261126000100` (and unapplied `20261210120000` / `20261210200000`), flipping `seeker_comprehension_recovery_enabled`, first-person rights/attribution sign-off, Section 13.3 governance workspace, and any live Supabase/Qdrant/Memgraph/Redis/Railway action.
+
+### Pass 3 addendum (2026-12-10 — Opus review of B1–B3 and corrections)
+
+- **Correction to Pass 2:** `seeker_comprehension_recovery_enabled` now defaults to `True` and a Section 13.3 archive workspace exists (commit `c47d428f0`, owner). Migration `20261126000100` is still not applied to any live project, so the consent-bound signals table the flag needs may be absent at runtime; applying it is owner-gated.
+- **B1 finding:** no cross-tenant leak (tenants share one `user_id`; the tenant filter is the only separator). Note: `chat_integration._canonical_context` relies on `TenantContext`; an unbound request reads `settings.default_tenant_id` (single-tenant model), not a fail-closed rejection.
+- **B2 finding:** the plane detector found `faculty_answer_labels` (migration 20261007000000: `user_id` + free-text note) with no purge and no export entry. Registered with expiry `None`; a retention decision is owner-gated.
+- **Verified counts (2026-12-10):** workstream B batch (brief's 4 files + the 3 new 20261210 files) → `48 passed`.
+- **Still owner-gated:** applying migrations `20261126000100`, `20261210120000`, `20261210200000`; cross-plane expiry policy; transactionally consistent export; first-person rights/attribution sign-off; any live store or Railway action.

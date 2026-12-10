@@ -185,6 +185,23 @@ export default defineRailway((ctx) => {
     FIRST_PERSON_HYDE_ENABLED: "true",
   };
 
+  // ---- Editorial artifact store (bucket) ---------------------------------------
+  // The API and the worker are separate services and a Railway volume attaches to one
+  // service only, so rendered editorial artifacts are shared through an S3-compatible
+  // Railway bucket. OWNER MUST PROVISION the bucket and set these values; nothing here
+  // invents them. Until EDITORIAL_ARTIFACT_STORE=s3 and EDITORIAL_S3_BUCKET are set,
+  // renders stay on the local store and cannot be served across services. Credentials are
+  // the standard AWS_* variables boto3 reads (never in code). Both services need them: the
+  // worker uploads, the API downloads and verifies.
+  const editorialArtifactStore = {
+    EDITORIAL_ARTIFACT_STORE: preserve(),
+    EDITORIAL_S3_BUCKET: preserve(),
+    EDITORIAL_S3_ENDPOINT_URL: preserve(),
+    EDITORIAL_S3_REGION: preserve(),
+    AWS_ACCESS_KEY_ID: preserve(),
+    AWS_SECRET_ACCESS_KEY: preserve(),
+  };
+
   // ---- Backend API ---------------------------------------------------------
   // Multi-stage Dockerfile (builder + runtime). QUANTIZED_ONLY=true: INT8 ONNX
   // models only at build time.
@@ -206,6 +223,7 @@ export default defineRailway((ctx) => {
       ...sharedEnv,
       ...postureEnv,
       ...livePosture,
+      ...editorialArtifactStore,
       RAILWAY_DEPLOYMENT_DRAINING_SECONDS: DRAIN_SECONDS_BACKEND,
       REDIS_URL: cache.env.REDIS_URL,
       METRICS_SCRAPE_TOKEN: preserve(),
@@ -232,6 +250,7 @@ export default defineRailway((ctx) => {
       ...sharedEnv,
       ...postureEnv,
       ...livePosture,
+      ...editorialArtifactStore,
       RAILWAY_DEPLOYMENT_DRAINING_SECONDS: DRAIN_SECONDS_WORKER,
       SERVICE_TYPE: "celery",
       // `editorial` is routed in celery_config.py and allowed by start_railway.py; without it here

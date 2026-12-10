@@ -2896,8 +2896,18 @@ class IngestionPipeline:
         # url -> exception class for members that failed via an exception; members
         # rejected by a gate (no transcript, quality gate, no chunks) get the default.
         error_classes: dict[str, str] = {}
+        # A1: ledger rows are flushed as soon as the next member starts (and once after the
+        # loop), so a crash later in the batch cannot lose an earlier member's failure.
+        # ponytail: the window between a member's failure and the next iteration is only a
+        # progress callback; a per-append write would need touching every error site.
+        flushed = 0
 
         for i, (video, transcript) in enumerate(zip(unprocessed_videos, transcript_results)):
+            if len(errors) > flushed:
+                self._record_failed_playlist_members(
+                    checkpoint, url, videos, errors[flushed:], error_classes
+                )
+                flushed = len(errors)
             progress = 0.5 + (i / len(videos)) * 0.4
             self._notify(
                 on_progress,
@@ -3113,7 +3123,9 @@ class IngestionPipeline:
                 error_classes[video["url"]] = type(e).__name__
                 logger.error(f"Failed to process {video['url']}: {e}")
 
-        self._record_failed_playlist_members(checkpoint, url, videos, errors, error_classes)
+        self._record_failed_playlist_members(
+            checkpoint, url, videos, errors[flushed:], error_classes
+        )
 
         self._notify(on_progress, "Complete!", 1.0)
         # §26.4.5: a batch only reports "success" when every member was indexed.

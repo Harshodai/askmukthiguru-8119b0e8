@@ -51,7 +51,8 @@ def record_graph_degraded(stage: str, reason: str, detail: str = "") -> None:
         from app.metrics import GRAPH_DEGRADED_TOTAL
 
         GRAPH_DEGRADED_TOTAL.labels(stage=stage, reason=reason).inc()
-    except Exception:  # noqa: BLE001 - metrics must never break serving
+    # Metric import or label errors are the whole failure surface of an .inc().
+    except (ImportError, AttributeError, ValueError):  # metrics must never break serving
         logger.debug("[FPGraph] degraded counter unavailable")
 
 

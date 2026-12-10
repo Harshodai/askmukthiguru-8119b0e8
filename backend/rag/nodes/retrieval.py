@@ -1875,7 +1875,8 @@ async def retrieve_documents(state: GraphState, config: Optional[RunnableConfig]
                 for entry in degraded_stores:
                     store_name = str(entry).split(":", 1)[0] or "unknown"
                     RETRIEVAL_DEGRADED_TOTAL.labels(store=store_name).inc()
-            except Exception as _metric_exc:
+            # Metric import or label errors only; anything else is a real bug.
+            except (ImportError, AttributeError, ValueError) as _metric_exc:
                 logger.debug("RETRIEVAL_DEGRADED_TOTAL inc suppressed: %s", _metric_exc)
         await emit_teaching_preview(cast(Any, config), docs)
         return {

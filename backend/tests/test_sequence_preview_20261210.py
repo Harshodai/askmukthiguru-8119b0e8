@@ -79,3 +79,10 @@ def test_preview_duration_budget_exclude_and_reorder_cannot_add():
     assert [d["reason"] for d in out["dropped"]] == ["over_duration_budget"]
     out = build_sequence_preview(cands, exclude=["o"], order_override=["p", "i", "zzz"])
     assert [i["evidence_id"] for i in out["sequence"]] == ["p", "i"]  # 'zzz' ignored
+
+
+def test_sequence_plan_route_is_wired():
+    from app.api.editorial import router
+
+    paths = {(m, r.path) for r in router.routes for m in getattr(r, "methods", [])}
+    assert ("POST", "/api/editorial/projects/{project_id}/sequence-plan") in paths

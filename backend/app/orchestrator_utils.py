@@ -382,7 +382,8 @@ async def select_graph_for_query(
                             )
                         )
                         _t.add_done_callback(_observe_background_task_error)
-                    except Exception as _e:
+                    # No running loop (RuntimeError) or a bad confidence value.
+                    except (RuntimeError, TypeError, ValueError) as _e:
                         logger.debug("[telemetry task] suppressed non-critical error: %s", _e)
                     return "deep"
         except Exception as exc:

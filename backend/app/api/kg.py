@@ -445,6 +445,14 @@ class SubgraphResponse(BaseModel):
     edges: list[KGEdge]
     query: str
     count: int
+    # Why a payload flag instead of a status code: an empty node list is a legitimate
+    # answer ("this seeker has no personal graph yet") and a backend failure used to
+    # return the exact same body, so the client rendered an infrastructure outage as
+    # "no concepts found". The status stays 200 — the graph is optional enrichment, not
+    # the request itself — and the degradation is carried beside the data it invalidates.
+    degraded: bool = False
+    # "timeout" | "upstream_error" | "unavailable" | "malformed"; None when not degraded.
+    degraded_reason: str | None = None
 
 
 # Structural/generic Neo4j labels every LightRAG-written node carries
@@ -501,6 +509,12 @@ async def kg_personal_subgraph(
     Uses ``memory_service_v2.build_personal_knowledge_graph(view="personal")``
     which combines user memories, ontology concepts, and their relationships.
     Anonymous users receive an empty graph (no personal data available).
+
+    A failure is not an empty answer: an unwired service, a timeout, a raised
+    exception, or a malformed result returns an empty graph with ``degraded=True``
+    and a ``degraded_reason``, so the client never presents an outage as "you have
+    no concepts yet". ``degraded=False`` on an empty list means the graph is genuinely
+    empty.
     """
     remote_addr = request.client.host if request.client else None
     uid = user.get("id") if isinstance(user, dict) else getattr(user, "id", "anon")
@@ -512,12 +526,20 @@ async def kg_personal_subgraph(
         user.get("is_anonymous") if isinstance(user, dict) else getattr(user, "is_anonymous", False)
     )
     if not uid or uid == "anonymous" or is_anonymous:
+        # A real answer, not a degradation: an anonymous caller genuinely has no personal graph.
         return SubgraphResponse(nodes=[], edges=[], query="", count=0)
 
     container = get_container()
     memory_svc = getattr(container, "memory_service", None)
     if memory_svc is None:
-        return SubgraphResponse(nodes=[], edges=[], query="", count=0)
+        return SubgraphResponse(
+            nodes=[],
+            edges=[],
+            query="",
+            count=0,
+            degraded=True,
+            degraded_reason="unavailable",
+        )
 
     try:
         import asyncio
@@ -535,15 +557,36 @@ async def kg_personal_subgraph(
             )
     except TimeoutError:
         logger.warning("kg/personal-subgraph timed out for user=%s", sanitize_log_input(str(uid)))
-        return SubgraphResponse(nodes=[], edges=[], query="", count=0)
+        return SubgraphResponse(
+            nodes=[],
+            edges=[],
+            query="",
+            count=0,
+            degraded=True,
+            degraded_reason="timeout",
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "kg/personal-subgraph failed for user=%s: %s", sanitize_log_input(str(uid)), exc
         )
-        return SubgraphResponse(nodes=[], edges=[], query="", count=0)
+        return SubgraphResponse(
+            nodes=[],
+            edges=[],
+            query="",
+            count=0,
+            degraded=True,
+            degraded_reason="upstream_error",
+        )
 
     if not isinstance(result, dict):
-        return SubgraphResponse(nodes=[], edges=[], query="", count=0)
+        return SubgraphResponse(
+            nodes=[],
+            edges=[],
+            query="",
+            count=0,
+            degraded=True,
+            degraded_reason="malformed",
+        )
 
     raw_nodes = result.get("nodes", [])
     raw_edges = result.get("edges", [])
@@ -998,6 +1041,9 @@ async def ontology_version(
 if __name__ == "__main__":
     # Self-check: import + model sanity + read-only guard bypass coverage.
     assert SubgraphResponse(nodes=[], edges=[], query="x", count=0).count == 0
+    # Backwards compatible: an existing caller that omits the fields still gets a
+    # non-degraded payload, so only explicitly reported failures read as degraded.
+    assert SubgraphResponse(nodes=[], edges=[], query="x", count=0).degraded is False
     assert _teacher_from_labels(["Ekam chunk"]) == "Ekam"
     assert _teacher_from_labels(["Misc"]) == "Misc"
     assert _teacher_from_labels(["J. Krishnamurti"]) == "Sri Krishnaji"

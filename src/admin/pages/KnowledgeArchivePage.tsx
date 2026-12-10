@@ -348,7 +348,7 @@ export default function KnowledgeArchivePage() {
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <KpiCard label="Total Sources" value={summary.total_sources} />
+        <KpiCard label="Total Sources" value={String(summary.total_sources)} />
         <KpiCard label="Safe to Serve / Quote" value={`${summary.safe_to_serve} / ${summary.safe_to_quote}`} />
         <KpiCard label="Safe to Render / Publish" value={`${summary.safe_to_render} / ${summary.safe_to_publish}`} />
         <KpiCard

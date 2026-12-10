@@ -33,13 +33,15 @@
   {
    "id": "FE-03",
    "spec_ref": "11.1/11.2 No fake progress; do not claim steps that did not occur",
-   "status": "PARTIAL",
+   "status": "DONE",
    "evidence": [
     "ThinkingPills.tsx:35-80 maps real backend node/status events (OK)",
-    "StreamingStatusPill.tsx:48-50 advances 4 canned stages on a 2.8s timer irrespective of backend; defaults modelUsed='GraphRAG Dual-Level', retrievedCount=3 (fabricated); component only imported by a test (dead but latent)"
+    "StreamingStatusPill.tsx:48-50 advances 4 canned stages on a 2.8s timer irrespective of backend; defaults modelUsed='GraphRAG Dual-Level', retrievedCount=3 (fabricated); component only imported by a test (dead but latent)",
+    "StreamingStatusPill.tsx: timer stages and fabricated defaults removed; src/components/chat/StreamingStatusPill.test.tsx RED 2 failed -> GREEN 3 passed"
    ],
-   "root_cause": "Timer-driven fake stages and fabricated inspector defaults in StreamingStatusPill",
-   "blocker_owner": "code"
+   "root_cause": "Timer-driven fake stages and fabricated inspector defaults in StreamingStatusPill (fixed)",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
   },
   {
    "id": "FE-04",
@@ -55,14 +57,16 @@
   {
    "id": "FE-05",
    "spec_ref": "11.1 Book chapter and page references",
-   "status": "NOT_DONE",
+   "status": "DONE",
    "evidence": [
     "backend/app/schemas/__init__.py:310-312 Citation has chapter + page_number",
     "src/lib/chat/types.ts normalizeCitations drops chapter/page_number; Citation type has no such fields",
-    "ChatMessage.tsx:353,583 SourcePlatformBadge never given chapter/pageNumber (component supports them, SourcePlatformBadge.tsx:11-12,90)"
+    "ChatMessage.tsx:353,583 SourcePlatformBadge never given chapter/pageNumber (component supports them, SourcePlatformBadge.tsx:11-12,90)",
+    "types.ts normalizer+Citation chapter/pageNumber, ChatMessage.tsx passes to SourcePlatformBadge; src/lib/chat/citationBookRef.test.ts RED -> GREEN"
    ],
-   "root_cause": "Frontend contract drops backend book fields so book references can never render",
-   "blocker_owner": "code"
+   "root_cause": "Frontend contract drops backend book fields so book references can never render (fixed)",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
   },
   {
    "id": "FE-06",
@@ -78,13 +82,15 @@
   {
    "id": "FE-07",
    "spec_ref": "11.1 Clear abstention/failure messages; grounding-state contract",
-   "status": "PARTIAL",
+   "status": "DONE",
    "evidence": [
     "backend ChatResponse.grounding_state has 9 values (schemas/__init__.py:464-477)",
-    "src/lib/chat/types.ts:6 GroundingState has only 4 values -> TS contract lies; 'unverified' general answers fall through to the 'Reflective guidance / no grounded teaching found' wording (ChatMessage.tsx:2052-2066) instead of saying the answer is not from the teachings"
+    "src/lib/chat/types.ts:6 GroundingState has only 4 values -> TS contract lies; 'unverified' general answers fall through to the 'Reflective guidance / no grounded teaching found' wording (ChatMessage.tsx:2052-2066) instead of saying the answer is not from the teachings",
+    "types.ts GroundingState now 9 values; ChatMessage.tsx 'General answer' label for unverified; ChatMessage.test.tsx RED -> GREEN (81 passed)"
    ],
-   "root_cause": "Type and label drift vs backend schema",
-   "blocker_owner": "code"
+   "root_cause": "Type and label drift vs backend schema (fixed)",
+   "blocker_owner": "code",
+   "fixed_in_this_pass": true
   },
   {
    "id": "FE-08",
@@ -249,11 +255,12 @@
   "npm run bundle:check -> OK",
   "node scripts/check_i18n_coverage.mjs -> OK",
   "node scripts/check_i18n_quality.mjs -> OK",
-  "node scripts/i18n_sync.mjs --check -> OK"
+  "node scripts/i18n_sync.mjs --check -> OK",
+  "npx vitest run (full): 1613 pass, 2 fail unrelated (kg.degraded i18n keys from another editor; crisisHelplines registry)"
  ],
  "summary": {
-  "DONE": 8,
-  "PARTIAL": 8,
-  "NOT_DONE": 5
+  "DONE": 11,
+  "PARTIAL": 6,
+  "NOT_DONE": 4
  }
 }

@@ -247,6 +247,10 @@ class Settings(BaseSettings):
     # 2026-11-17: ON by default to bridge situational seeker vocabulary into EKAM spiritual terminology.
     first_person_hyde_enabled: bool = True
     first_person_hyde_timeout_s: float = 2.5
+    # Personal-KG retrieval signal (owner decision 2026-12-10): consented seekers' ontology concept
+    # labels (never memory text) lightly blend into the retrieval embedding only; gates keep the
+    # original question. OFF until a graded comparison shows it helps (dormant-module rule).
+    personal_kg_retrieval_signal_enabled: bool = False
     # Startup retrieval canary (app/fp_startup_canary.py): right after the app reports ready, a
     # separate task runs the first-person retrieval path once (real embed, context-store
     # retrieval, candidate expansion, graph sizing; no LLM call) so lazy initialisation is paid
@@ -1396,6 +1400,9 @@ class Settings(BaseSettings):
     # Telemetry consumer idle wait (XREAD BLOCK, ms). Longer = fewer idle Redis round trips;
     # data still flows the instant it arrives. Must stay below the 10 s client socket timeout.
     telemetry_worker_block_ms: int = Field(default=8000, ge=1000, le=9000)
+    # Optional directory for compressed telemetry archives written by the daily rollup
+    # (services/telemetry_rollup.py); empty = no archive is written.
+    telemetry_archive_dir: str = ""
     # Seconds a "this user is not an admin" lookup is reused (an "is admin" result keeps the fixed
     # 90 s). Default equals the old behaviour; 600 cuts Supabase round trips for signed-in seekers.
     admin_role_negative_cache_ttl_s: int = Field(default=90, ge=0, le=3600)
@@ -3021,8 +3028,24 @@ class Settings(BaseSettings):
     # contexts, or abstains. Needs the judge active. It changes served answers,
     # so it may only be turned on through a registered graded run.
     first_person_comparative_judge_enabled: bool = False
+    # Editorial projects, audit log and research collections persist to Supabase (needs
+    # migration 20261126120000). Default on because the deployed API has always used the
+    # Supabase store and Railway IaC does not set this flag: a default of off would silently
+    # move production to memory. Set false only for a database-less dev/preview stack;
+    # off = process-local in-memory stores, lost on restart (the API logs which it chose).
+    editorial_persistence_enabled: bool = True
     # Directory root for editorial media source/artifact files (empty = disabled).
     editorial_media_root: str = ""
+    # V10 expiring download links: HMAC-SHA256 key for signed render/caption URLs. Empty =
+    # feature off (minting returns 503); a link is never issued unsigned.
+    editorial_media_link_secret: str = ""
+    editorial_media_link_ttl_s: int = 900
+    # Where rendered artifacts live: "local" (worker disk, default) or "s3" (Railway bucket,
+    # shared between API and worker). Credentials come from the AWS_* env vars, not settings.
+    editorial_artifact_store: Literal["local", "s3"] = "local"
+    editorial_s3_bucket: str = ""
+    editorial_s3_endpoint_url: str = ""
+    editorial_s3_region: str = ""
     # Editorial media artifact retention: disabled by default and completed/superseded
     # TTLs remain unsigned (None) until explicitly approved by the owner.
     editorial_media_retention_enabled: bool = False

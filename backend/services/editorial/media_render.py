@@ -9,6 +9,7 @@ import math
 import os
 import re
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +20,12 @@ from uuid import UUID
 from postgrest.exceptions import APIError
 
 from app.workflow_telemetry import record_event, workflow_span
+from services.editorial.artifact_store import (
+    ArtifactStoreError,
+    artifact_store_problem,
+    get_artifact_store,
+    release_fetched,
+)
 from services.editorial.media_captions import (
     build_caption_bundle,
     verify_caption_manifest,
@@ -64,6 +71,26 @@ def editorial_media_root() -> Path:
     if not configured or not root.is_absolute() or not root.is_dir():
         raise MediaRenderUnavailable("Editorial media storage is unavailable.")
     return root
+
+
+def editorial_serving_root() -> Path:
+    """Root the API passes to the store. Local needs the real media dir; with the s3 store the
+    API holds no media (artifacts are fetched by key), so only the bucket must be configured."""
+    from app.config import settings
+
+    if settings.editorial_artifact_store == "s3":
+        if artifact_store_problem(settings):
+            raise MediaRenderUnavailable("Editorial media storage is unavailable.")
+        return Path(tempfile.gettempdir())  # never read: S3 fetch ignores root
+    return editorial_media_root()
+
+
+def _fetch(root: Path, path: Path) -> Path:
+    """Local: the path itself. S3: a verified-by-caller temp download of the same relative key."""
+    try:
+        return get_artifact_store().fetch(root, path.relative_to(root).as_posix())
+    except ArtifactStoreError as exc:
+        raise MediaRenderUnavailable("The stored video could not be verified.") from exc
 
 
 def _sha256(path: Path) -> str:
@@ -333,12 +360,13 @@ class EditorialMediaStore:
         self, job: dict[str, Any], root: Path
     ) -> tuple[dict[str, Any], Path]:
         source = self.authorize_preview_policy(job)
-        path = _artifact_path(root, job, job["artifact_token"])
+        path = _fetch(root, _artifact_path(root, job, job["artifact_token"]))
         try:
             available = _sha256(path) == job["artifact_sha256"]
         except OSError:
             available = False
         if not available:
+            release_fetched(path)
             raise MediaRenderUnavailable("The stored video could not be verified.")
         return source, path
 
@@ -366,20 +394,29 @@ class EditorialMediaStore:
         return path
 
     def authorized_captions(self, job: dict[str, Any], root: Path) -> tuple[Path, dict[str, Any]]:
-        source, _ = self._authorize_preview(job, root)
-        vtt_path = _caption_vtt_path(root, job, job["artifact_token"])
-        manifest_path = _caption_manifest_path(root, job, job["artifact_token"])
+        source, video = self._authorize_preview(job, root)
+        release_fetched(video)  # only the grant check is needed here, not the video bytes
+        token = job["artifact_token"]
+        vtt_path = _fetch(root, _caption_vtt_path(root, job, token))
+        manifest_path: Path | None = None
         try:
+            manifest_path = _fetch(root, _caption_manifest_path(root, job, token))
             vtt_sha = _sha256(vtt_path)
             if job.get("caption_sha256") and vtt_sha != job["caption_sha256"]:
                 raise MediaRenderUnavailable("The stored captions could not be verified.")
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+            if not isinstance(manifest, dict) or not verify_caption_manifest(manifest, job, source):
+                raise MediaRenderUnavailable("The stored captions could not be verified.")
+            if manifest.get("vtt_sha256") != vtt_sha:
+                raise MediaRenderUnavailable("The stored captions could not be verified.")
+        except (OSError, ValueError, MediaRenderUnavailable) as exc:
+            release_fetched(vtt_path)
+            if isinstance(exc, MediaRenderUnavailable):
+                raise
             raise MediaRenderUnavailable("The stored captions could not be verified.") from exc
-        if not isinstance(manifest, dict) or not verify_caption_manifest(manifest, job, source):
-            raise MediaRenderUnavailable("The stored captions could not be verified.")
-        if manifest.get("vtt_sha256") != vtt_sha:
-            raise MediaRenderUnavailable("The stored captions could not be verified.")
+        finally:
+            if manifest_path is not None:
+                release_fetched(manifest_path)
         return vtt_path, manifest
 
     def retention_states(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -621,6 +658,9 @@ def run_one_render(store: EditorialMediaStore, root: Path) -> str:
         vtt_path = _caption_vtt_path(root, job, job["delivery_token"])
         manifest_path = _caption_manifest_path(root, job, job["delivery_token"])
 
+    keys = [p.relative_to(root).as_posix() for p in (artifact, vtt_path, manifest_path)]
+    artifacts = get_artifact_store()
+
     def checkpoint(stage: str) -> None:
         # False = lease cleared by cancel (or re-claimed): stop before spending more work.
         if not store.set_stage(job, stage):
@@ -636,18 +676,18 @@ def run_one_render(store: EditorialMediaStore, root: Path) -> str:
         with workflow_span("editorial_render.caption"):
             caption_bundle = build_caption_bundle(job, source)
             caption_digest = write_caption_artifacts(caption_bundle, vtt_path, manifest_path)
+        # local: no-op. s3: upload all three files, then drop the staging copies; an upload
+        # failure is an ArtifactStoreError (OSError) so the branch below fails the job.
+        # (No own span: the published span list is pinned by test_editorial_render_observability.)
+        artifacts.publish(root, keys)
     except RenderCancelled:
         # Reported as "invalidated" (the existing bounded telemetry outcome); the SQL state
         # is 'cancelled' and the history table records the real transition.
-        artifact.unlink(missing_ok=True)
-        vtt_path.unlink(missing_ok=True)
-        manifest_path.unlink(missing_ok=True)
+        artifacts.discard(root, keys)
         return "invalidated"
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         logger.warning("Editorial render %s failed: %s", job["id"], type(exc).__name__)
-        artifact.unlink(missing_ok=True)
-        vtt_path.unlink(missing_ok=True)
-        manifest_path.unlink(missing_ok=True)
+        artifacts.discard(root, keys)
         store.finish(job, failure="artifact_validation_failed")
         return "retry_or_failed"
 
@@ -663,7 +703,5 @@ def run_one_render(store: EditorialMediaStore, root: Path) -> str:
         )
     if finished:
         return "completed"
-    artifact.unlink(missing_ok=True)
-    vtt_path.unlink(missing_ok=True)
-    manifest_path.unlink(missing_ok=True)
+    artifacts.discard(root, keys)
     return "invalidated"
