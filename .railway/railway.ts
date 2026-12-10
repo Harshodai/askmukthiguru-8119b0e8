@@ -57,7 +57,8 @@ const INCLUDE_CELERY = true;
 // outbound deny, OPEN-HUM-02): until then the worker's own attestation
 // (backend/services/egress_attestation.py) fails closed and every fetch task refuses. Set false to
 // drop both services; the API then answers 503 for YouTube/image ingest again.
-const INCLUDE_UNTRUSTED_INGEST = true;
+// Default false (owner opts in): see the note above and test_railway_iac.py.
+const INCLUDE_UNTRUSTED_INGEST = false;
 
 // D-26 decided 2026-11-07: Qdrant is external. It is NOT a Railway service here.
 // The backend and worker read QDRANT_URL and the read-only key from the

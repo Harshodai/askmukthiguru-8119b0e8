@@ -198,7 +198,10 @@ def test_untrusted_worker_is_egress_restricted_through_the_gateway():
 
 
 def test_untrusted_services_are_registered_behind_one_switch():
-    assert "const INCLUDE_UNTRUSTED_INGEST = true;" in IAC
+    # Default off: applying the plan must not add two always-on services before the owner
+    # opts in (memory is ~98% of the Railway bill; the worker refuses every fetch until
+    # direct egress is blocked, OPEN-HUM-02).
+    assert "const INCLUDE_UNTRUSTED_INGEST = false;" in IAC
     assert "INCLUDE_CELERY && INCLUDE_UNTRUSTED_INGEST ? [egressGateway, untrustedWorker]" in IAC
 
 
