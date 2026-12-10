@@ -35,6 +35,9 @@ from services.video_composition import (
     CompositionManifest,
     MediaSegment,
     build_ffmpeg_concat_args,
+    effective_overlap_ms,
+    expected_output_ms,
+    output_starts_ms,
 )
 
 logger = logging.getLogger(__name__)
@@ -132,6 +135,25 @@ def _with_output_offsets(segments: list[dict[str, Any]]) -> list[dict[str, Any]]
     return enriched
 
 
+def _transition_arg() -> dict[str, str]:
+    from app.config import settings
+
+    return {"p_transition": "xfade"} if settings.editorial_media_crossfade_enabled else {}
+
+
+def _crossfade_preview(segs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    from app.config import settings
+
+    durs = [s["duration_ms"] for s in segs]
+    ov = effective_overlap_ms(durs, settings.editorial_media_crossfade_ms)
+    starts = output_starts_ms(durs, ov)
+    shifted = [
+        {**s, "output_start_ms": o, "output_end_ms": o + d}
+        for s, o, d in zip(segs, starts, durs)
+    ]
+    return shifted, expected_output_ms(durs, ov)
+
+
 def _public_job(
     job: dict[str, Any], segments: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
@@ -142,6 +164,10 @@ def _public_job(
         out["segments"] = _with_output_offsets(list(job["segments"]))
     else:
         out["segments"] = []
+    # Only a job that carries transition == "xfade" (set by the new enqueue RPC) is shifted;
+    # plain `.get` so rows from a DB without the column behave exactly as before.
+    if job.get("transition") == "xfade" and out["segments"]:
+        out["segments"], out["total_duration_ms"] = _crossfade_preview(out["segments"])
     return out
 
 
@@ -204,6 +230,8 @@ class EditorialMediaStore:
                     "p_script": script,
                     "p_segments": segments,
                     "p_actor": actor,
+                    # Only sent when crossfade is on, so the flag-off payload is unchanged.
+                    **_transition_arg(),
                 },
             )
         )
@@ -518,6 +546,12 @@ def _render_segments(
     title: str,
     checkpoint: Callable[[str], None] = _no_checkpoint,
 ) -> str:
+    from app.config import settings
+
+    overlap_ms = effective_overlap_ms(
+        [seg.duration_ms for seg in segments],
+        settings.editorial_media_crossfade_ms if settings.editorial_media_crossfade_enabled else 0,
+    )
     manifest = CompositionManifest(
         composition_id=job_id,
         query="",
@@ -525,6 +559,7 @@ def _render_segments(
         segments=segments,
         modality="stitched_mp4",
         video_resolution=(1280, 720),
+        transition_overlap_ms=overlap_ms,
     )
     output = build / "clip.mp4"
     cmd = build_ffmpeg_concat_args(manifest, str(output))
@@ -541,7 +576,7 @@ def _render_segments(
     checkpoint("rendering")
     subprocess.run(cmd, check=True, capture_output=True, timeout=175)
     checkpoint("quality_check")
-    expected_seconds = sum(seg.duration_ms for seg in segments) / 1000.0
+    expected_seconds = expected_output_ms([seg.duration_ms for seg in segments], overlap_ms) / 1000.0
     _validate_render(output, expected_seconds, sequence=len(segments) > 1)
     with output.open("rb") as handle:
         os.fsync(handle.fileno())

@@ -101,10 +101,12 @@
       "status": "PARTIAL",
       "evidence": [
         "video_composition.py: 50ms audio afade in/out at cuts then concat; no true acrossfade/xfade; video hard cuts",
-        "Pass2: not changed: a true xfade/acrossfade shortens the timeline by the overlap, which would break caption output offsets, _validate_render timing and sequence_digest manifests; deliberately left"
+        "Pass2: not changed: a true xfade/acrossfade shortens the timeline by the overlap, which would break caption output offsets, _validate_render timing and sequence_digest manifests; deliberately left",
+        "Pass4 (followup/v7-crossfade-20261210): default-off Settings.editorial_media_crossfade_enabled (+ _ms=500). When on: xfade+acrossfade chain, overlap clamped < shortest/2 (effective_overlap_ms), output starts = sum(prev)-k*overlap, expected duration = sum-(n-1)*overlap in _render_segments validation, caption bundle offsets/total shifted in build_caption_bundle (so verify_caption_manifest stays consistent), Python-side transition_digest in the caption manifest. Source timestamps and verbatim text unchanged. Flag off is byte-identical. Tests: backend/tests/test_v7_crossfade.py incl. real lavfi 3-clip render validated by ffprobe (5.0 s).",
+        "Migration supabase/migrations/20261210500000_editorial_media_transition_dedupe.sql adds jobs.transition, a transition-aware unique index and enqueue RPC; WRITTEN, NOT APPLIED (SQL-text test only)."
       ],
-      "root_cause": "Crossfade requires coordinated caption-offset + validation + manifest changes.",
-      "blocker_owner": "code"
+      "root_cause": "Implemented behind a default-off flag; remaining: owner applies the migration, then enables the flag after a visual review of real clips. _public_job API preview offsets still show hard-cut positions.",
+      "blocker_owner": "owner"
     },
     {
       "id": "V8",
