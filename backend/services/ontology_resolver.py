@@ -24,6 +24,15 @@ _REDIS_TTL_SECONDS = 86400  # 24h cache per query hash
 _MAIN_LOOP: Optional[asyncio.AbstractEventLoop] = None
 
 
+def _cache_key(clean_query: str) -> str:
+    # Scoped by release/ontology/collection so a 24h Redis entry written under
+    # version N is a miss under N+1 (INT-09).
+    from services.cache.version_scope import release_version_scope
+
+    raw = f"{release_version_scope()}|{clean_query.lower()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def _get_redis_client() -> Optional[Any]:
     """Return shared Redis client if available, failing open with None."""
     try:
@@ -113,7 +122,7 @@ async def resolve_query_concepts_llm_async(
     if not clean_query:
         return []
 
-    cache_key = hashlib.sha256(clean_query.lower().encode("utf-8")).hexdigest()[:16]
+    cache_key = _cache_key(clean_query)
     if cache_key in _RESOLVER_CACHE:
         return list(_RESOLVER_CACHE[cache_key])
     redis_cached = _redis_get_concepts(cache_key)
@@ -218,7 +227,7 @@ def resolve_query_concepts_llm(
     if not clean_query:
         return []
 
-    cache_key = hashlib.sha256(clean_query.lower().encode("utf-8")).hexdigest()[:16]
+    cache_key = _cache_key(clean_query)
     if cache_key in _RESOLVER_CACHE:
         return list(_RESOLVER_CACHE[cache_key])
     redis_cached = _redis_get_concepts(cache_key)

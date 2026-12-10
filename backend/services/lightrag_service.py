@@ -226,6 +226,15 @@ def _cache_token_candidates(value_lower: str) -> set[str]:
     return set(re.findall(r"[\w./-]+", value_lower))
 
 
+def _query_cache_key(query: str, mode: str, only_need_context: bool) -> str:
+    """Query-cache key scoped by release/ontology/collection and tenant (INT-09)."""
+    from services.cache.version_scope import release_version_scope
+    from services.tenant_context import TenantContext
+
+    raw = f"{release_version_scope()}|{TenantContext.get()}|{query}:{mode}:{only_need_context}"
+    return hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()
+
+
 class _IndexingTTLCache(TTLCache):
     """TTLCache that maintains a token -> cache_key reverse index, kept in
     sync with the cache's own lifecycle so it never outlives the entries it
@@ -916,9 +925,7 @@ class LightRAGService:
 
         # ponytail: 5min TTL cache for identical queries
         cache_disabled = getattr(settings, "latency_benchmark_cache_disabled", False)
-        cache_key = hashlib.md5(
-            f"{actual_query}:{actual_mode}:{only_need_context}".encode(), usedforsecurity=False
-        ).hexdigest()
+        cache_key = _query_cache_key(actual_query, actual_mode, only_need_context)
         if not cache_disabled:
             with self._cache_lock:
                 cached = self._query_cache.get(cache_key)

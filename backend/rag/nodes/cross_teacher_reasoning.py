@@ -25,6 +25,14 @@ _cache_ttl_seconds = 300
 _neo4j_query_cache: TTLCache = TTLCache(maxsize=500, ttl=_cache_ttl_seconds)
 
 
+def _graph_cache_key(tenant: str, corpus: str, teachers) -> str:
+    """Tenant + corpus + release/ontology scoped key (INT-09)."""
+    from services.cache.version_scope import release_version_scope
+
+    raw = f"{release_version_scope()}|{tenant}|{corpus}|{','.join(sorted(teachers))}"
+    return hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()
+
+
 def _approved_edge_confidence_floor() -> float:
     """Return the configured floor for traversable ontology relationships."""
     return float(getattr(settings, "ontology_confidence_threshold", 0.7))
@@ -178,8 +186,7 @@ async def cross_teacher_reasoning(
         ).strip()
 
     # ponytail: Check cache before Neo4j query (scoped by tenant + corpus)
-    cache_raw = f"{eff_tenant}|{eff_corpus}|{','.join(sorted(teachers))}"
-    cache_key = hashlib.md5(cache_raw.encode(), usedforsecurity=False).hexdigest()
+    cache_key = _graph_cache_key(eff_tenant, eff_corpus, teachers)
     cached_results = _neo4j_query_cache.get(cache_key)
     if cached_results is not None:
         logger.info("Neo4j cross-teacher cache hit")
