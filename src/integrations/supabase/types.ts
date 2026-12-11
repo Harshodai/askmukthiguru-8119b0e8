@@ -1385,6 +1385,54 @@ export type Database = {
           },
         ]
       }
+      editorial_media_job_events: {
+        Row: {
+          attempts: number
+          failure_code: string | null
+          from_state: string | null
+          id: number
+          job_id: string
+          occurred_at: string
+          project_id: string
+          stage: string | null
+          tenant_id: string
+          to_state: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempts: number
+          failure_code?: string | null
+          from_state?: string | null
+          id?: never
+          job_id: string
+          occurred_at?: string
+          project_id: string
+          stage?: string | null
+          tenant_id: string
+          to_state: string
+        }
+        Update: {
+          attempts?: number
+          failure_code?: string | null
+          from_state?: string | null
+          id?: never
+          job_id?: string
+          occurred_at?: string
+          project_id?: string
+          stage?: string | null
+          tenant_id?: string
+          to_state?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "editorial_media_job_events_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "editorial_media_jobs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       editorial_media_job_segments: {
         Row: {
           asset_sha256: string
@@ -1454,6 +1502,7 @@ export type Database = {
           script_id: string
           segment_count: number
           sequence_digest: string | null
+          stage: string
           state: string
           tenant_id: string
         }
@@ -1480,6 +1529,7 @@ export type Database = {
           script_id: string
           segment_count?: number
           sequence_digest?: string | null
+          stage?: string
           state?: string
           tenant_id: string
         }
@@ -1505,6 +1555,7 @@ export type Database = {
           script_id?: string
           segment_count?: number
           sequence_digest?: string | null
+          stage?: string
           state?: string
           tenant_id?: string
         }
@@ -3951,15 +4002,18 @@ export type Database = {
       source_releases: {
         Row: {
           activated_at: string | null
+          allowed_uses: NonNullable<Json>
           approved_at: string | null
           approved_by: string | null
           content_checksum: string
           corpus_id: string
           created_at: string
+          expires_at: string | null
           id: string
           licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          review_due_at: string | null
           rights_basis: Json | null
           rights_basis_ref: string | null
           rights_holder: string | null
@@ -3974,15 +4028,18 @@ export type Database = {
         ComputedFields: never
         Insert: {
           activated_at?: string | null
+          allowed_uses?: NonNullable<Json>
           approved_at?: string | null
           approved_by?: string | null
           content_checksum: string
           corpus_id: string
           created_at?: string
+          expires_at?: string | null
           id?: string
           licensed_teacher_ids?: string[] | null
           notes?: string | null
           release_version: number
+          review_due_at?: string | null
           rights_basis?: Json | null
           rights_basis_ref?: string | null
           rights_holder?: string | null
@@ -3996,15 +4053,18 @@ export type Database = {
         }
         Update: {
           activated_at?: string | null
+          allowed_uses?: NonNullable<Json>
           approved_at?: string | null
           approved_by?: string | null
           content_checksum?: string
           corpus_id?: string
           created_at?: string
+          expires_at?: string | null
           id?: string
           licensed_teacher_ids?: string[] | null
           notes?: string | null
           release_version?: number
+          review_due_at?: string | null
           rights_basis?: Json | null
           rights_basis_ref?: string | null
           rights_holder?: string | null
@@ -4157,6 +4217,82 @@ export type Database = {
           status?: string
           teacher_id?: string
           tenant_id?: string
+        }
+        Relationships: []
+      }
+      telemetry_daily_rollups: {
+        Row: {
+          bucket_date: string
+          distress_trigger_count: number
+          error_count: number
+          estimated_cost_usd: number
+          faithfulness_count: number
+          faithfulness_sum: number
+          hallucination_count: number
+          latency_count: number
+          latency_sum_ms: number
+          p50_latency_ms: number
+          p95_latency_ms: number
+          p99_latency_ms: number
+          query_count: number
+          refusal_count: number
+          retrieval_hit_count: number
+          tenant_id: string
+          thumbs_down_count: number
+          thumbs_up_count: number
+          total_tokens_in: number
+          total_tokens_out: number
+          unique_seekers_estimate: number
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          bucket_date: string
+          distress_trigger_count?: number
+          error_count?: number
+          estimated_cost_usd?: number
+          faithfulness_count?: number
+          faithfulness_sum?: number
+          hallucination_count?: number
+          latency_count?: number
+          latency_sum_ms?: number
+          p50_latency_ms?: number
+          p95_latency_ms?: number
+          p99_latency_ms?: number
+          query_count?: number
+          refusal_count?: number
+          retrieval_hit_count?: number
+          tenant_id?: string
+          thumbs_down_count?: number
+          thumbs_up_count?: number
+          total_tokens_in?: number
+          total_tokens_out?: number
+          unique_seekers_estimate?: number
+          updated_at?: string
+        }
+        Update: {
+          bucket_date?: string
+          distress_trigger_count?: number
+          error_count?: number
+          estimated_cost_usd?: number
+          faithfulness_count?: number
+          faithfulness_sum?: number
+          hallucination_count?: number
+          latency_count?: number
+          latency_sum_ms?: number
+          p50_latency_ms?: number
+          p95_latency_ms?: number
+          p99_latency_ms?: number
+          query_count?: number
+          refusal_count?: number
+          retrieval_hit_count?: number
+          tenant_id?: string
+          thumbs_down_count?: number
+          thumbs_up_count?: number
+          total_tokens_in?: number
+          total_tokens_out?: number
+          unique_seekers_estimate?: number
+          updated_at?: string
         }
         Relationships: []
       }
@@ -5141,15 +5277,18 @@ export type Database = {
         Args: { p_release_id: string }
         Returns: {
           activated_at: string | null
+          allowed_uses: NonNullable<Json>
           approved_at: string | null
           approved_by: string | null
           content_checksum: string
           corpus_id: string
           created_at: string
+          expires_at: string | null
           id: string
           licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          review_due_at: string | null
           rights_basis: Json | null
           rights_basis_ref: string | null
           rights_holder: string | null
@@ -5185,15 +5324,18 @@ export type Database = {
         Args: { p_approved_by: string; p_release_id: string }
         Returns: {
           activated_at: string | null
+          allowed_uses: NonNullable<Json>
           approved_at: string | null
           approved_by: string | null
           content_checksum: string
           corpus_id: string
           created_at: string
+          expires_at: string | null
           id: string
           licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          review_due_at: string | null
           rights_basis: Json | null
           rights_basis_ref: string | null
           rights_holder: string | null
@@ -5217,6 +5359,15 @@ export type Database = {
         Returns: number
       }
       brain_touch: { Args: { p_id: string }; Returns: undefined }
+      cancel_editorial_render: {
+        Args: {
+          p_actor: string
+          p_job: string
+          p_project: string
+          p_tenant: string
+        }
+        Returns: boolean
+      }
       claim_editorial_render: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -5241,6 +5392,7 @@ export type Database = {
           script_id: string
           segment_count: number
           sequence_digest: string | null
+          stage: string
           state: string
           tenant_id: string
         }[]
@@ -5396,6 +5548,7 @@ export type Database = {
           script_id: string
           segment_count: number
           sequence_digest: string | null
+          stage: string
           state: string
           tenant_id: string
         }
@@ -5675,15 +5828,18 @@ export type Database = {
         }
         Returns: {
           activated_at: string | null
+          allowed_uses: NonNullable<Json>
           approved_at: string | null
           approved_by: string | null
           content_checksum: string
           corpus_id: string
           created_at: string
+          expires_at: string | null
           id: string
           licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          review_due_at: string | null
           rights_basis: Json | null
           rights_basis_ref: string | null
           rights_holder: string | null
@@ -5706,15 +5862,18 @@ export type Database = {
         Args: { p_release_id: string }
         Returns: {
           activated_at: string | null
+          allowed_uses: NonNullable<Json>
           approved_at: string | null
           approved_by: string | null
           content_checksum: string
           corpus_id: string
           created_at: string
+          expires_at: string | null
           id: string
           licensed_teacher_ids: string[] | null
           notes: string | null
           release_version: number
+          review_due_at: string | null
           rights_basis: Json | null
           rights_basis_ref: string | null
           rights_holder: string | null
@@ -5805,6 +5964,10 @@ export type Database = {
         Returns: Json[]
       }
       seed_admin_demo: { Args: Record<PropertyKey, never>; Returns: Json }
+      set_editorial_render_stage: {
+        Args: { p_job: string; p_stage: string; p_token: string }
+        Returns: boolean
+      }
       stage_whatsapp_link: {
         Args: { p_token_hash: string; p_user_id: string }
         Returns: {
