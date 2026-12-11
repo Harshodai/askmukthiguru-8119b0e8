@@ -310,9 +310,10 @@ const ProfilePage = () => {
               <Button
                 variant="outline"
                 size="icon"
+                data-testid="profile-photo-button"
                 onClick={() => fileInputRef.current?.click()}
                 aria-label={t('profile.personalDetails.changePhoto', 'Change profile photo')}
-                className="absolute -bottom-1 -right-1 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-card border border-hairline text-ojas shadow-sm hover:bg-ojas/10 transition-colors no-tap-highlight"
+                className="absolute -bottom-1 -right-1 flex h-8 min-h-8 w-8 min-w-8 items-center justify-center rounded-full border border-hairline bg-card p-0 text-ojas shadow-sm transition-colors before:absolute before:-inset-1.5 hover:bg-ojas/10 no-tap-highlight sm:h-10 sm:min-h-10 sm:w-10 sm:min-w-10 sm:before:hidden"
               >
                 <Camera className="w-4 h-4" />
               </Button>

@@ -700,15 +700,27 @@ describe('ChatMessage guidance plan', () => {
       render(
         <ChatMessage
           message={makeGuruMessage({
-            teachingPreview: preview,
+            citations: [{
+              url: 'https://www.youtube.com/watch?v=vARTudIEq30&t=76s',
+              title: 'Recorded teaching',
+              quote: 'Notice the quiet space between two thoughts.',
+              speaker: 'Sri Krishnaji',
+              speakerVerified: true,
+              timestampSeconds: 76,
+              isVerbatim: true,
+              rightsCleared: true,
+            }],
             groundingState: 'grounded',
             citationsVerified: true,
+            epistemicCategory: 'verbatim_evidence',
             verification: { passed: true, method: 'first_person_verbatim_clip_gate', citations_verified: true, direct: false },
           })}
         />,
         { wrapper },
       );
-      expect(screen.getByText('Related, not a direct answer')).toBeInTheDocument();
+      expect(screen.getByText('Teacher’s words · Related, not a direct answer')).toBeInTheDocument();
+      expect(screen.getAllByTestId('guru-teaching-label')).toHaveLength(1);
+      expect(screen.queryByTestId('epistemic-category-badge')).not.toBeInTheDocument();
       expect(screen.queryByText('Verified Sacred Teaching')).not.toBeInTheDocument();
     });
 
@@ -805,7 +817,7 @@ describe('ChatMessage guidance plan', () => {
       expect(quoteCards[1]).toHaveTextContent(third);
       const firstSourceSegments = within(quoteCards[0]).getAllByTestId('guru-teaching-quote-span');
       expect(firstSourceSegments.map((segment) => segment.textContent)).toEqual([first, second]);
-      expect(screen.getAllByText('Related, not a direct answer')).toHaveLength(2);
+      expect(screen.getAllByText('Teacher’s words · Related, not a direct answer')).toHaveLength(2);
       expect(screen.queryByText('Verified Sacred Teaching')).not.toBeInTheDocument();
       expect((container.textContent?.match(/Love is not possession\./g) ?? [])).toHaveLength(1);
     });

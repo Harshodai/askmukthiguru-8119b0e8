@@ -1,5 +1,11 @@
 # Active UI and backend reliability roadmap
 
+## Current request — 2026-12-11: uncluttered teaching labels and phone Profile
+
+- [ ] Merge the separate epistemic, teaching and match-status badges into one truthful label per teaching card on phone and desktop.
+- [ ] Fix the mobile Profile photo control collision; verify the golden Journey layout at phone and desktop widths without changing account data or consent.
+- [ ] Run focused Chat/Profile regressions and browser checks. Real signed-in Profile remains unverified because this user-managed Supabase project cannot mint a preview session; use an explicitly simulated signed-in layout only.
+
 ## Current request — 2026-12-06: consent, notifications, migrations and publication
 
 - [x] Wire existing cookie banner to independent analytics permission and permanent settings; test save, reload and emitted signals.

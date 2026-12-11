@@ -39,7 +39,9 @@ class OutcomePromiseTests(unittest.TestCase):
             "Many people find a quiet moment helpful. It does not promise an outcome.",
         ):
             with self.subTest(answer=answer):
-                self.assertFalse(contains_outcome_promise(answer, existing_pattern=_CAUTION_PATTERN))
+                self.assertFalse(
+                    contains_outcome_promise(answer, existing_pattern=_CAUTION_PATTERN)
+                )
                 assessment = assess_content(answer, query="Can a spiritual practice help me?")
                 self.assertNotIn(OUTCOME_PROMISE_CODE, assessment.exclusion_codes)
 

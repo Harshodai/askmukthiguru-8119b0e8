@@ -98,7 +98,9 @@ describe('GuruTeachingCard', () => {
     // Byte-for-byte: the quote node holds exactly the served text, nothing added.
     expect(screen.getByTestId('guru-teaching-quote').textContent).toBe(QUOTE);
     expect(screen.getByText('Sri Preethaji')).toBeInTheDocument();
-    expect(screen.getByText('Verified')).toBeInTheDocument();
+    expect(screen.getByText('Teacher’s words · Verified')).toBeInTheDocument();
+    expect(screen.getAllByTestId('guru-teaching-label')).toHaveLength(1);
+    expect(screen.queryByText('Guru teaching · verbatim')).not.toBeInTheDocument();
   });
 
   it('opens timestamped playback with the served quote and position', () => {
@@ -123,7 +125,7 @@ describe('GuruTeachingCard', () => {
       />,
     );
     expect(screen.getByText('shared in Some Vlog')).toBeInTheDocument();
-    expect(screen.getByText('Unverified attribution')).toBeInTheDocument();
+    expect(screen.getByText('Teacher’s words · Unverified attribution')).toBeInTheDocument();
     expect(screen.queryByText('Sri Krishnaji')).not.toBeInTheDocument();
     // The quote itself is untouched by the attribution downgrade.
     expect(screen.getByTestId('guru-teaching-quote').textContent).toBe(QUOTE);
@@ -140,10 +142,11 @@ describe('GuruTeachingCard', () => {
     expect(screen.queryByText('Sri Krishnaji')).not.toBeInTheDocument();
   });
 
-  it('badges a related (not direct) teaching as related, never verified', () => {
+  it('uses one related (not direct) teaching label, never verified', () => {
     render(<GuruTeachingCard citation={verifiedCitation()} verified related />);
-    expect(screen.getByText('Related, not a direct answer')).toBeInTheDocument();
-    expect(screen.queryByText('Verified')).not.toBeInTheDocument();
+    expect(screen.getByText('Teacher’s words · Related, not a direct answer')).toBeInTheDocument();
+    expect(screen.getAllByTestId('guru-teaching-label')).toHaveLength(1);
+    expect(screen.queryByText('Teacher’s words · Verified')).not.toBeInTheDocument();
   });
 
   it('labels personalized servings as reflections in our own words, keeping the served text intact', () => {

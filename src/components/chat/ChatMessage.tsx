@@ -507,6 +507,14 @@ export const GuruTeachingCard = ({
       : related
         ? t(RELATED_NOT_DIRECT_KEY, RELATED_NOT_DIRECT_LABEL)
         : t('chat.guruTeaching.unverifiedBadge', 'Unverified attribution');
+  const teachingLabel = personalized || conflicted
+    ? badgeLabel
+    : `${t('chat.guruTeaching.teacherWords', 'Teacher’s words')} · ${badgeLabel}`;
+  const teachingLabelTitle = related
+    ? t('chat.teachingContext.relatedTooltip', 'Related teaching: addresses surrounding spiritual concepts, not a direct answer to your specific query.')
+    : !showVerified
+      ? t('chat.teachingContext.unverifiedTooltip', 'Unverified clip: recording from an uncertified channel or unconfirmed speaker.')
+      : t('chat.teachingContext.verifiedTooltip', 'Verified teaching: verbatim quotation from recorded teachings.');
 
   return (
     <aside
@@ -514,29 +522,19 @@ export const GuruTeachingCard = ({
       aria-label={t('chat.guruTeaching.ariaLabel', "Guru teaching in the teacher's own words")}
       className="w-full rounded-2xl border border-border/60 bg-card p-4 sm:p-5 relative overflow-hidden"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <BookOpen className="h-4 w-4 shrink-0 text-ojas" aria-hidden="true" />
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-ojas-ink dark:text-ojas">
-          {personalized
-            ? t('chat.guruTeaching.personalizedLabel', 'Personalized reflection')
-            : t('chat.guruTeaching.label', 'Guru teaching · verbatim')}
-        </span>
+      <div className="flex">
         <span
-          title={
-            related
-              ? t('chat.teachingContext.relatedTooltip', 'Related teaching: addresses surrounding spiritual concepts, not a direct answer to your specific query.')
-              : !showVerified
-                ? t('chat.teachingContext.unverifiedTooltip', 'Unverified clip: recording from an uncertified channel or unconfirmed speaker.')
-                : t('chat.teachingContext.verifiedTooltip', 'Verified teaching: verbatim quotation from recorded teachings.')
-          }
+          data-testid="guru-teaching-label"
+          title={teachingLabelTitle}
           className={cn(
-            'ms-auto inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium shadow-2xs',
+            'inline-flex max-w-full items-start gap-2 rounded-full border px-3 py-1.5 text-[11px] font-semibold leading-4 shadow-2xs',
             showVerified
               ? 'border-ojas/30 bg-ojas/15 text-ojas-ink dark:text-ojas'
               : 'border-amber-500/30 bg-amber-500/15 text-amber-ink'
           )}
         >
-          {badgeLabel}
+          <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0">{teachingLabel}</span>
         </span>
       </div>
       <blockquote
@@ -1419,7 +1417,7 @@ className={`relative ${isGuru ? 'w-full' : 'w-fit'} transition-all duration-200 
                     </div>
                   ) : (
                     <>
-                      {epistemicMeta && (
+                      {epistemicMeta && guruTeachingGroups.length === 0 && (
                         <div className="mb-2 flex flex-wrap items-center gap-2">
                           <span
                             data-testid="epistemic-category-badge"

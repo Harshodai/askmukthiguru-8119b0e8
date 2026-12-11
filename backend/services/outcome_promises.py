@@ -36,9 +36,7 @@ _NEGATED_PREFIX_RE = re.compile(
 )
 
 
-def contains_outcome_promise(
-    text: str, *, existing_pattern: re.Pattern[str] | None = None
-) -> bool:
+def contains_outcome_promise(text: str, *, existing_pattern: re.Pattern[str] | None = None) -> bool:
     """Check new scoped promises plus an optional lane's existing vocabulary."""
     normalized = normalize("NFKC", text).replace("\u2019", "'")
     for pattern in (_PERSONAL_FUTURE_OUTCOME_RE, existing_pattern):
