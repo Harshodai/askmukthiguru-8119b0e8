@@ -10,7 +10,6 @@ docs/attribution/label_UlOt31lBhLY_15min.csv
 docs/attribution/pilot/census.csv
 docs/attribution/pilot_audit_60_quotes.csv
 docs/evidence/first_person_speaker_edge_listening_sheet_2026-09-28.csv
-docs/media/askmukthiguru-official-launch-demo.mp4
 evals/gold_set_v1/LABELING_GUIDE.md
 evals/gold_set_v1/README.md
 evals/gold_set_v1/build_pairs.py
