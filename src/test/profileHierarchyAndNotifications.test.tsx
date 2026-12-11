@@ -354,6 +354,12 @@ describe('Profile Hierarchy, Narrow-Screen Layout & Transparency (Items 6 & 10)'
     expect(subtitle.className).not.toContain('truncate');
     expect(subtitle.className).toContain('break-words');
 
+    // The compact photo control preserves a 44px pseudo-element touch target
+    // without covering the avatar on narrow screens.
+    const photoButton = screen.getByTestId('profile-photo-button');
+    expect(photoButton.className).toContain('h-8');
+    expect(photoButton.className).toContain('before:-inset-1.5');
+
     // Personalise tab includes local vs cloud and verbatim-quote transparency
     const personaliseTab = screen.getByRole('tab', { name: /Personalise/i });
     fireEvent.pointerDown(personaliseTab, { button: 0, pointerId: 1 });
