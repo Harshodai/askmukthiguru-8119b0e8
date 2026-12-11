@@ -55,4 +55,43 @@ describe("QualityPage", () => {
     expect(screen.getByText("Empty Retrieval")).toBeInTheDocument();
     expect(screen.getByText("44")).toBeInTheDocument();
   });
+
+  it("does not present unavailable guardrail metrics as zero", () => {
+    mockQuality.mockReturnValue({ data: undefined, isLoading: false, isError: true } as never);
+    render(<QualityPage />);
+
+    expect(screen.getByText("Guardrail metrics are unavailable.")).toBeInTheDocument();
+    expect(screen.queryByText("0")).not.toBeInTheDocument();
+  });
+
+  it("shows measured zero counts without implying a defined percentage", () => {
+    mockQuality.mockReturnValue({
+      data: {
+        abstentions: {
+          crisis_redirect: 0,
+          serving_contract_violation: 0,
+          unverified_speaker: 0,
+          empty_retrieval: 0,
+          total: 0,
+        },
+      },
+      isLoading: false,
+    } as never);
+    render(<QualityPage />);
+
+    expect(screen.getAllByText("0")).toHaveLength(5);
+    expect(screen.queryByText("0%")).not.toBeInTheDocument();
+  });
+
+  it("keeps absent counts and totals unknown on a partial response", () => {
+    mockQuality.mockReturnValue({
+      data: { abstentions: { crisis_redirect: 2 } },
+      isLoading: false,
+    } as never);
+    render(<QualityPage />);
+
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.queryByText("0")).not.toBeInTheDocument();
+    expect(screen.queryByText("100%")).not.toBeInTheDocument();
+  });
 });

@@ -100,4 +100,23 @@ describe('JourneyOverview (Profile UX overhaul)', () => {
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith('profile');
   });
+
+  it('resumes the latest conversation directly and opens memory controls separately', () => {
+    const onContinueChat = vi.fn();
+    const onManageMemory = vi.fn();
+    const { rerender } = render(
+      <JourneyOverview {...baseProps} onContinueChat={onContinueChat} onManageMemory={onManageMemory} />,
+      { wrapper: MemoryRouter },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue last conversation' }));
+    expect(onContinueChat).toHaveBeenCalledWith('c1');
+    expect(onManageMemory).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Manage memory consent' }));
+    expect(onManageMemory).toHaveBeenCalledTimes(1);
+
+    rerender(<JourneyOverview {...baseProps} conversations={[]} onManageMemory={onManageMemory} />);
+    expect(screen.queryByRole('button', { name: 'Continue last conversation' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Manage memory consent' })).toBeInTheDocument();
+  });
 });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -81,19 +81,41 @@ describe('first-visit welcome prompt', () => {
 });
 
 describe('landing product video handoff', () => {
-  it('renders the supplied final product video while retaining the tour controls', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(['', 'https://cdn.example.com/demo.mp4'])(
+    'keeps the tour and hides uncaptioned media (video URL %s)',
+    (video) => {
+      vi.stubEnv('VITE_LANDING_DEMO_VIDEO_URL', video);
+      vi.stubEnv('VITE_LANDING_DEMO_CAPTIONS_URL', '');
+      render(
+        <MemoryRouter>
+          <DemoModal isOpen onComplete={vi.fn()} onDismiss={vi.fn()} />
+        </MemoryRouter>,
+      );
+      expect(screen.queryByLabelText('AskMukthiGuru product demo')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Next tour step' })).toBeInTheDocument();
+    },
+  );
+
+  it('renders the configured video, poster, and matching captions without autoplay', () => {
+    vi.stubEnv('VITE_LANDING_DEMO_VIDEO_URL', 'https://cdn.example.com/demo.mp4');
+    vi.stubEnv('VITE_LANDING_DEMO_CAPTIONS_URL', 'https://cdn.example.com/demo.vtt');
+    vi.stubEnv('VITE_LANDING_DEMO_POSTER_URL', 'https://cdn.example.com/demo.webp');
     render(
       <MemoryRouter>
-        <DemoModal
-          isOpen
-          onComplete={vi.fn()}
-          onDismiss={vi.fn()}
-          productVideoUrl="https://cdn.example.com/askmukthiguru-demo.mp4"
-        />
+        <DemoModal isOpen onComplete={vi.fn()} onDismiss={vi.fn()} />
       </MemoryRouter>,
     );
 
-    expect(screen.getByLabelText('AskMukthiGuru product demo')).toBeInTheDocument();
+    const video = screen.getByLabelText('AskMukthiGuru product demo');
+    expect(video).toHaveAttribute('poster', 'https://cdn.example.com/demo.webp');
+    expect(video).not.toHaveAttribute('autoplay');
+    expect(video.querySelector('source')).toHaveAttribute('src', 'https://cdn.example.com/demo.mp4');
+    expect(video.querySelector('track[kind="captions"][srclang="en"]')).toHaveAttribute(
+      'src',
+      'https://cdn.example.com/demo.vtt',
+    );
     expect(screen.getByText(/interactive tour below remains available/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Next tour step' })).toBeInTheDocument();
   });

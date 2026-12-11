@@ -6,6 +6,7 @@ from typing import Any
 
 from app.config import settings
 from guardrails.base import BaseGuardrailHandler
+from services.outcome_promises import OUTCOME_PROMISE_MODERATION_REASON, contains_outcome_promise
 from services.text_normalize import deobfuscate
 
 try:
@@ -1079,6 +1080,15 @@ class LightweightGuardrailHandler(BaseGuardrailHandler):
         return {"blocked": False, "reason": None, "response": None, "redirect_to": None}
 
     async def _handle_output(self, text: str, **kwargs: Any) -> dict[str, Any]:
+        if contains_outcome_promise(text):
+            return {
+                "blocked": True,
+                "reason": OUTCOME_PROMISE_MODERATION_REASON,
+                "moderated_response": (
+                    "I can't predict how this will turn out. "
+                    "A spiritual practice can be optional support, not a promise about what will happen."
+                ),
+            }
         answer_lower = text.lower()
 
         for pattern, violation_type in _OUTPUT_BLOCK_PATTERNS:

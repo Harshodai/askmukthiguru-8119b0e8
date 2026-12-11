@@ -1,6 +1,6 @@
 # AskMukthiGuru Product Demo Video Handoff
 
-**Status:** The landing-page integration is ready. Add the approved, captioned MP4 URL as `VITE_LANDING_DEMO_VIDEO_URL` at build time. Until a final video is supplied, the existing accessible three-step interactive tour remains the main landing-page demo action.
+**Status:** The landing-page integration is ready. Supply the approved MP4 and its matching English WebVTT captions at build time. Until both assets are configured, the existing accessible three-step interactive tour remains the main landing-page demo action.
 
 ## Objective
 
@@ -38,11 +38,15 @@ Narration should be warm Indian-English in cultural reference but globally clear
 
 The main hero’s existing **“See how this works”** action now opens the three-step interactive tour and, when configured, the completed video at the top of that same dialog. This preserves a useful user experience if the video cannot load and avoids an autoplay or external-embed privacy cost.
 
-Set the final build variable in the deployment environment:
+Set these final build variables in the deployment environment, using HTTPS or same-origin assets:
 
 ```bash
 VITE_LANDING_DEMO_VIDEO_URL=https://cdn.example.com/askmukthiguru-product-demo.mp4
+VITE_LANDING_DEMO_CAPTIONS_URL=https://cdn.example.com/askmukthiguru-product-demo.vtt
+VITE_LANDING_DEMO_POSTER_URL=https://cdn.example.com/askmukthiguru-product-demo-poster.webp
 ```
+
+The poster is optional. If the video or captions are served cross-origin, both servers must allow anonymous CORS from the site origin; serve the captions as `text/vtt`. The video player does not render unless the video and captions URLs are both set.
 
 Before release, verify keyboard access to the dialog, visible controls, caption availability, reduced-motion behavior, mobile layout, MP4 cache headers, poster loading, and the fallback tour with the variable intentionally absent.
 

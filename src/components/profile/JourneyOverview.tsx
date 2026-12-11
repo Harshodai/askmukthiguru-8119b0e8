@@ -1,4 +1,4 @@
-import { ArrowRight, BookOpen, Flame, MessageCircle, Sprout, Network, ExternalLink } from 'lucide-react';
+import { ArrowRight, BookOpen, Flame, MessageCircle, Sprout, Network, ExternalLink, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -37,6 +37,7 @@ interface JourneyOverviewProps {
   onContinueChat: (conversationId?: string) => void;
   onPractice: () => void;
   onKnowledgeGraph?: () => void;
+  onManageMemory?: () => void;
 }
 
 export const JourneyOverview = ({
@@ -50,6 +51,7 @@ export const JourneyOverview = ({
   onContinueChat,
   onPractice,
   onKnowledgeGraph,
+  onManageMemory,
 }: JourneyOverviewProps) => {
   const { t } = useTranslation();
   const handleOpenKnowledgeGraph = () => {
@@ -63,6 +65,7 @@ export const JourneyOverview = ({
   const recentConversations = conversations.slice(0, 3);
   const insights = personalInsights.slice(0, 2);
   const hasActivity = recentConversations.length > 0 || insights.length > 0;
+  const latestConversation = recentConversations[0];
   const normalizedLevel: FamiliarityLevel =
     familiarityLevel === 'advanced' || familiarityLevel === 'advanced_meditator'
       ? 'advanced_meditator'
@@ -72,7 +75,33 @@ export const JourneyOverview = ({
 
   return (
     <div className="space-y-6">
-      {/* Today's teaching: the first thing a seeker sees. */}
+      {(latestConversation || onManageMemory) && (
+        <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-start">
+          {latestConversation && (
+            <Button
+              type="button"
+              className="min-h-[44px] h-auto justify-start gap-2 whitespace-normal py-2 text-start sm:justify-center"
+              onClick={() => onContinueChat(latestConversation.id)}
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              {t('chat.continueConversation', 'Continue last conversation')}
+            </Button>
+          )}
+          {onManageMemory && (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-[44px] h-auto justify-start gap-2 whitespace-normal py-2 text-start sm:justify-center"
+              onClick={onManageMemory}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+              {t('learningPaths.manageConsent', 'Manage memory consent')}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* Today's teaching */}
       <section
         aria-labelledby="todays-teaching"
         className="relative overflow-hidden rounded-3xl border border-ojas/30 bg-gradient-to-br from-ojas/15 via-card to-ojas-light/10 p-5 sm:p-7 shadow-[0_10px_40px_-15px_hsl(var(--ojas-gold)/0.45)]"
@@ -161,11 +190,7 @@ export const JourneyOverview = ({
               </CardTitle>
               <CardDescription>{t('profile.journey.pickUp', 'Pick up where you left off.')}</CardDescription>
             </div>
-            {recentConversations.length > 0 && (
-              <Button variant="ghost" size="sm" onClick={() => onContinueChat()} className="text-xs gap-1 shrink-0">
-                {t('profile.journey.openChat', 'Open chat')} <ArrowRight className="w-3 h-3" aria-hidden="true" />
-              </Button>
-            )}
+
           </div>
         </CardHeader>
         <CardContent className="px-0">

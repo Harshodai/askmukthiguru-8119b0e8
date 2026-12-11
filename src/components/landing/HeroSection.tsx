@@ -40,8 +40,6 @@ export const HeroSection = () => {
   const [demoOpen, setDemoOpen] = useState(false);
   const [moodsOpen, setMoodsOpen] = useState(false);
   const [selectedMood, setSelectedMood] = useState('anxious');
-  const configuredDemoVideoUrl = import.meta.env.VITE_LANDING_DEMO_VIDEO_URL?.trim();
-  const productDemoVideoUrl = configuredDemoVideoUrl || '/media/askmukthiguru-logo-reveal.mp4';
 
   const startTour = () => {
     setDemoOpen(true);
@@ -324,12 +322,6 @@ export const HeroSection = () => {
         isOpen={demoOpen}
         onComplete={completeTour}
         onDismiss={skipTour}
-        productVideoUrl={productDemoVideoUrl}
-        videoCaption={
-          configuredDemoVideoUrl
-            ? undefined
-            : 'A short cinematic AskMukthiGuru brand reveal. The interactive tour below remains available if you prefer to explore at your own pace.'
-        }
       />
     </MotionConfig>
   );

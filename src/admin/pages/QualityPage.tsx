@@ -14,7 +14,7 @@ import { ThumbsUp, ThumbsDown, AlertTriangle, Info, ShieldAlert, Scale, MicOff, 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 export default function QualityPage() {
-  const { data: quality, isLoading: qualityLoading } = useQuality();
+  const { data: quality, isLoading: qualityLoading, isError: qualityError } = useQuality();
   const { data: safety, isLoading: safetyLoading } = useSafetyEvents();
   const { data: annos, isLoading: annosLoading } = useAnnotations();
 
@@ -54,12 +54,20 @@ export default function QualityPage() {
 
       {/* Abstentions & Guardrails Failure Taxonomy Card */}
       {(() => {
-        const crisisCount = quality?.abstentions?.crisis_redirect ?? 0;
-        const scvCount = quality?.abstentions?.serving_contract_violation ?? 0;
-        const speakerCount = quality?.abstentions?.unverified_speaker ?? 0;
-        const emptyCount = quality?.abstentions?.empty_retrieval ?? 0;
-        const totalAbstentions = quality?.abstentions?.total ?? (crisisCount + scvCount + speakerCount + emptyCount);
-        const safePct = (count: number) => totalAbstentions > 0 ? ((count / totalAbstentions) * 100).toFixed(0) : "0";
+        const abstentions = quality?.abstentions;
+        const validCount = (count?: number) =>
+          typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+        const crisisCount = validCount(abstentions?.crisis_redirect);
+        const scvCount = validCount(abstentions?.serving_contract_violation);
+        const speakerCount = validCount(abstentions?.unverified_speaker);
+        const emptyCount = validCount(abstentions?.empty_retrieval);
+        // The endpoint may include reasons that are not shown in these four cards.
+        const totalAbstentions = validCount(abstentions?.total);
+        const displayCount = (count?: number) => count === undefined ? "—" : fmtInt(count);
+        const displayPct = (count?: number) =>
+          count !== undefined && totalAbstentions !== undefined && totalAbstentions > 0
+            ? `${((count / totalAbstentions) * 100).toFixed(0)}%`
+            : "—";
 
         return (
           <Card>
@@ -77,13 +85,22 @@ export default function QualityPage() {
                   <div className="rounded-lg bg-muted/50 border px-3 py-1.5 text-right">
                     <span className="text-[11px] text-muted-foreground block font-medium">Total Refusals</span>
                     <span className="text-lg font-bold font-mono tabular-nums leading-none">
-                      {fmtInt(totalAbstentions)}
+                      {displayCount(totalAbstentions)}
                     </span>
                   </div>
                 </div>
               </div>
             </CardHeader>
             <CardContent>
+              {qualityLoading ? (
+                <p role="status" className="text-sm text-muted-foreground mb-3">Loading guardrail metrics…</p>
+              ) : qualityError ? (
+                <p role="status" className="text-sm text-muted-foreground mb-3">
+                  {abstentions ? "Refresh failed; showing the last available guardrail metrics." : "Guardrail metrics are unavailable."}
+                </p>
+              ) : !abstentions ? (
+                <p className="text-sm text-muted-foreground mb-3">Guardrail metrics are unavailable.</p>
+              ) : null}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {/* Crisis Redirect */}
                 <div className="rounded-lg border border-border bg-card p-3 space-y-2">
@@ -92,11 +109,11 @@ export default function QualityPage() {
                       <LifeBuoy className="h-3.5 w-3.5" /> Crisis Redirect
                     </div>
                     <Badge variant="destructive" className="text-[10px] h-5">
-                      {safePct(crisisCount)}%
+                      {displayPct(crisisCount)}
                     </Badge>
                   </div>
                   <div className="text-2xl font-bold font-mono tabular-nums">
-                    {fmtInt(crisisCount)}
+                    {displayCount(crisisCount)}
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-snug">
                     Acute distress & self-harm inputs redirected to helpline immediately.
@@ -110,11 +127,11 @@ export default function QualityPage() {
                       <Scale className="h-3.5 w-3.5" /> Contract Violation
                     </div>
                     <Badge variant="secondary" className="text-[10px] h-5">
-                      {safePct(scvCount)}%
+                      {displayPct(scvCount)}
                     </Badge>
                   </div>
                   <div className="text-2xl font-bold font-mono tabular-nums">
-                    {fmtInt(scvCount)}
+                    {displayCount(scvCount)}
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-snug">
                     B4 gate: legacy vs. context corpus collision; fail-closed protection.
@@ -128,11 +145,11 @@ export default function QualityPage() {
                       <MicOff className="h-3.5 w-3.5" /> Unverified Speaker
                     </div>
                     <Badge variant="outline" className="text-[10px] h-5">
-                      {safePct(speakerCount)}%
+                      {displayPct(speakerCount)}
                     </Badge>
                   </div>
                   <div className="text-2xl font-bold font-mono tabular-nums">
-                    {fmtInt(speakerCount)}
+                    {displayCount(speakerCount)}
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-snug">
                     Voice attribution below cosine gate or quarantined in speaker conflict review.
@@ -146,11 +163,11 @@ export default function QualityPage() {
                       <SearchX className="h-3.5 w-3.5" /> Empty Retrieval
                     </div>
                     <Badge variant="outline" className="text-[10px] h-5">
-                      {safePct(emptyCount)}%
+                      {displayPct(emptyCount)}
                     </Badge>
                   </div>
                   <div className="text-2xl font-bold font-mono tabular-nums">
-                    {fmtInt(emptyCount)}
+                    {displayCount(emptyCount)}
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-snug">
                     Zero corpus candidates met semantic relevance and boundary cutoffs.
