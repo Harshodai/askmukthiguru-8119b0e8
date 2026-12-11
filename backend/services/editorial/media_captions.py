@@ -12,6 +12,27 @@ from typing import Any
 _GAP_THRESHOLD_MS = 250
 
 
+def _crossfade_overlap_ms(segments: list[dict[str, Any]]) -> int:
+    from app.config import settings
+    from services.video_composition import effective_overlap_ms
+
+    if not settings.editorial_media_crossfade_enabled:
+        return 0
+    durs = [int(s["output_end_ms"]) - int(s["output_start_ms"]) for s in segments]
+    return effective_overlap_ms(durs, settings.editorial_media_crossfade_ms)
+
+
+def _shift_for_crossfade(segments: list[dict[str, Any]], overlap_ms: int) -> list[dict[str, Any]]:
+    """Move output positions onto the shortened xfade timeline; source timestamps untouched."""
+    from services.video_composition import output_starts_ms
+
+    durs = [int(s["output_end_ms"]) - int(s["output_start_ms"]) for s in segments]
+    return [
+        {**s, "output_start_ms": o, "output_end_ms": o + d}
+        for s, o, d in zip(segments, output_starts_ms(durs, overlap_ms), durs)
+    ]
+
+
 def normalize_caption_ws(text: str) -> str:
     return " ".join((text or "").split())
 
@@ -107,6 +128,15 @@ def _normalize_segment_inputs(
     ]
 
 
+def _manifest_digest(job: dict[str, Any], is_sequence: bool, overlap_ms: int) -> str | None:
+    if not is_sequence:
+        return None
+    from services.video_composition import transition_digest
+
+    base = job.get("sequence_digest")
+    return transition_digest(base, overlap_ms) if base else base
+
+
 def build_caption_bundle(job: dict[str, Any], resolved: dict[str, Any]) -> dict[str, Any]:
     """Build a strictly source-backed caption manifest from resolved canonical evidence.
 
@@ -116,6 +146,9 @@ def build_caption_bundle(job: dict[str, Any], resolved: dict[str, Any]) -> dict[
     """
     raw_segments = _normalize_segment_inputs(job, resolved)
     is_sequence = job.get("job_kind") == "sequence"
+    overlap_ms = _crossfade_overlap_ms(raw_segments) if is_sequence else 0
+    if overlap_ms:
+        raw_segments = _shift_for_crossfade(raw_segments, overlap_ms)
     cues: list[dict[str, Any]] = []
     segments_out: list[dict[str, Any]] = []
     missing_segments: list[dict[str, Any]] = []
@@ -297,11 +330,13 @@ def build_caption_bundle(job: dict[str, Any], resolved: dict[str, Any]) -> dict[
         caption_status = "partial"
 
     total_duration_ms = sum(seg["output_end_ms"] - seg["output_start_ms"] for seg in segments_out)
+    if overlap_ms:
+        total_duration_ms -= (len(segments_out) - 1) * overlap_ms
     return {
         "job_id": str(job["id"]),
         "script_id": str(job["script_id"]),
         "job_kind": "sequence" if is_sequence else "single",
-        "sequence_digest": job.get("sequence_digest") if is_sequence else None,
+        "sequence_digest": _manifest_digest(job, is_sequence, overlap_ms),
         "format": "vtt",
         "total_duration_ms": total_duration_ms,
         "caption_status": caption_status,

@@ -515,7 +515,7 @@ export const GuruTeachingCard = ({
     : !showVerified
       ? t('chat.teachingContext.unverifiedTooltip', 'Unverified clip: recording from an uncertified channel or unconfirmed speaker.')
       : t('chat.teachingContext.verifiedTooltip', 'Verified teaching: verbatim quotation from recorded teachings.');
- 
+
   return (
     <aside
       data-testid="guru-teaching-card"

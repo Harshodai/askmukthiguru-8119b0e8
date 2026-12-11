@@ -19,6 +19,7 @@ from app.pipeline.result import PipelineResult
 from app.pipeline.stages.base import Stage
 from app.release_manifest import get_release_manifest
 from app.route_taxonomy import RoutingProvenance, record_routing_decision
+from services.outcome_promises import OUTCOME_PROMISE_MODERATION_REASON
 
 if TYPE_CHECKING:
     from app.pipeline.stages.context import PipelineContext
@@ -429,7 +430,7 @@ class InputGuardrailStage(Stage):
 
 
 class OutputGuardrailStage(Stage):
-    """Moderate the final answer post-graph. Never short-circuits."""
+    """Moderate post-graph; a blocked outcome promise is a separate response."""
 
     name = "output_guardrails"
 
@@ -470,6 +471,35 @@ class OutputGuardrailStage(Stage):
             await _append_relational_anchor(ctx)
         await _append_abuse_support(ctx)
         await _append_distress_support_line(ctx)
+        if is_blocked and output_check.get("reason") == OUTCOME_PROMISE_MODERATION_REASON:
+            # This is platform copy, not the graph answer the cited evidence
+            # and verification describe. Do not replay its metadata or cache it.
+            record_routing_decision(
+                ctx,
+                RoutingProvenance(
+                    layer="OUTPUT_GUARDRAILS",
+                    decision="blocked",
+                    method="outcome_promise",
+                    confidence=1.0,
+                    reason=OUTCOME_PROMISE_MODERATION_REASON,
+                ),
+            )
+            return PipelineResult(
+                final_answer=ctx.final_answer,
+                intent=ctx.intent or "SAFETY_VIOLATION",
+                blocked=True,
+                block_reason=OUTCOME_PROMISE_MODERATION_REASON,
+                latency_ms=int((time.time() - ctx.start_time) * 1000),
+                trace_id=ctx.trace_id,
+                route_decision="blocked",
+                citations_verified=False,
+                verification={"passed": False, "method": "outcome_promise_guardrail"},
+                release_manifest=get_release_manifest().to_dict(),
+                route_metadata={
+                    **dict(ctx.route_metadata),
+                    "routing_chain": list(getattr(ctx, "routing_chain", [])),
+                },
+            )
         return None
 
 

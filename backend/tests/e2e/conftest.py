@@ -155,7 +155,24 @@ def ask():
     if not BACKEND_URL:
         pytest.skip("BACKEND_URL not set — live-stack smoke tests require a running backend")
 
+    # why: BACKEND_URL can be exported while no backend is running (stale shell env); that used to
+    # fail every test with "Connection refused". Only a transport failure skips: an HTTP error
+    # status still means a backend answered, and real chat failures still raise LiveStackError.
+    _validate_backend_url(BACKEND_URL)
+    try:
+        urllib.request.urlopen(BACKEND_URL + "/api/healthz", timeout=3)  # noqa: S310
+    except urllib.error.HTTPError:
+        pass
+    except (urllib.error.URLError, OSError) as exc:
+        pytest.skip(f"BACKEND_URL={BACKEND_URL} is not reachable ({exc}); start the live stack")
+
     def _do(question: str) -> dict:
-        return _ask(question)
+        body = _ask(question)
+        # why: the backend answered but its own stores (Qdrant/Memgraph) are down, so it can only
+        # abstain with system_unavailable. That is the environment, not first-person behaviour.
+        # Any other abstain still reaches the test's assertions unchanged.
+        if (body.get("verification") or {}).get("abstain_cause") == "system_unavailable":
+            pytest.skip("live backend is up but its stores are unavailable (system_unavailable)")
+        return body
 
     return _do

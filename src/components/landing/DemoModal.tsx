@@ -45,8 +45,6 @@ interface DemoModalProps {
   isOpen: boolean;
   onComplete: () => void;
   onDismiss: () => void;
-  productVideoUrl?: string;
-  videoCaption?: string;
 }
 
 const STEPS = [
@@ -79,7 +77,12 @@ const STEPS = [
   },
 ] as const;
 
-export const DemoModal = ({ isOpen, onComplete, onDismiss, productVideoUrl, videoCaption }: DemoModalProps) => {
+export const DemoModal = ({ isOpen, onComplete, onDismiss }: DemoModalProps) => {
+  // Publish the reviewed walkthrough only with its matching caption track.
+  // A brand reveal is not a substitute for the interactive product tour.
+  const productVideoUrl = import.meta.env.VITE_LANDING_DEMO_VIDEO_URL?.trim();
+  const captionsUrl = import.meta.env.VITE_LANDING_DEMO_CAPTIONS_URL?.trim();
+  const posterUrl = import.meta.env.VITE_LANDING_DEMO_POSTER_URL?.trim() || undefined;
   const { t } = useTranslation();
   const [stepIndex, setStepIndex] = useState(0);
   const completionRef = useRef(false);
@@ -131,7 +134,7 @@ export const DemoModal = ({ isOpen, onComplete, onDismiss, productVideoUrl, vide
         <DialogDescription className="mt-3 max-w-2xl text-base leading-relaxed text-muted-foreground">
           {t(`landing.demo.step_${step.key}_description`, step.description)}
         </DialogDescription>
-        {productVideoUrl && (
+        {productVideoUrl && captionsUrl && (
           <section
             aria-label={t('landing.demo.videoSectionAria', 'AskMukthiGuru product demo video')}
             className="mt-5 overflow-hidden rounded-xl border border-ojas/25 bg-black"
@@ -140,15 +143,17 @@ export const DemoModal = ({ isOpen, onComplete, onDismiss, productVideoUrl, vide
               controls
               playsInline
               preload="metadata"
-              poster="/images/askmukthiguru-logo-reveal-poster.webp"
+              poster={posterUrl}
+              crossOrigin="anonymous"
               className="aspect-video w-full"
               aria-label={t('landing.demo.videoAria', 'AskMukthiGuru product demo')}
             >
-              <source src={productVideoUrl} />
+              <source src={productVideoUrl} type="video/mp4" />
+              <track kind="captions" src={captionsUrl} srcLang="en" label="English" default />
               {t('landing.demo.videoUnsupported', 'Your browser does not support the product demo video.')}
             </video>
             <p className="bg-background px-4 py-2.5 text-xs leading-relaxed text-muted-foreground">
-              {videoCaption || t('landing.demo.videoCaption', 'A short product walkthrough. The interactive tour below remains available if you prefer to explore at your own pace.')}
+              {t('landing.demo.videoCaption', 'A short product walkthrough. The interactive tour below remains available if you prefer to explore at your own pace.')}
             </p>
           </section>
         )}

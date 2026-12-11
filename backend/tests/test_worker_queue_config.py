@@ -77,3 +77,40 @@ def test_railway_worker_consumes_every_allowed_queue_but_never_untrusted() -> No
     listed = set(re.search(r'CELERY_QUEUES: "([^"]+)"', iac).group(1).split(","))
     assert listed == set(start_railway._CELERY_ALLOWED_QUEUES)
     assert "ingest_untrusted" not in iac.split("CELERY_QUEUES")[1].split("\n")[0]
+
+
+def test_untrusted_service_type_pins_the_queue(monkeypatch) -> None:
+    # SERVICE_TYPE=celery-ingest-untrusted consumes ingest_untrusted whatever CELERY_QUEUES says.
+    import subprocess
+
+    import start_railway
+
+    captured: dict = {}
+
+    def fake_supervise(cmd, **_kw):
+        captured["cmd"] = cmd
+        return 0
+
+    class _Srv:
+        def __init__(self, *_a, **_k):
+            self.daemon_threads = False
+
+        def shutdown(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    monkeypatch.setenv("SERVICE_TYPE", "celery-ingest-untrusted")
+    monkeypatch.setenv("CELERY_QUEUES", "ingestion,memory")
+    monkeypatch.setenv("PORT", "8081")
+    monkeypatch.setattr(start_railway, "run_preflight_startup_hygiene", lambda: None)
+    monkeypatch.setattr(start_railway, "_supervise_celery_child", fake_supervise)
+    monkeypatch.setattr("http.server.ThreadingHTTPServer", _Srv)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: None)
+    try:
+        start_railway.main()
+    except SystemExit as exc:
+        assert exc.code == 0
+    cmd = captured["cmd"]
+    assert cmd[cmd.index("-Q") + 1] == "ingest_untrusted"

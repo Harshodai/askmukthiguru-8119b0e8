@@ -63,6 +63,7 @@ from services.metadata_extractor import extract_video_metadata
 from services.ocr_service import OCRService
 from services.pii_scanner import redact_pii
 from services.qdrant_service import QdrantService
+from services.source_dates import normalize_published_at
 from services.text_quality_filter import select_clean
 from services.whisper_local_service import (
     clear_cached_whisperx_result,
@@ -3995,7 +3996,8 @@ class IngestionPipeline:
                 # YouTube-specific fields (populated when available)
                 "video_id": video_id,
                 "channel_name": channel_name,
-                "published_at": published_at,
+                # ED-12: source-provided only (yt-dlp upload_date / ISO); None when absent.
+                "published_at": normalize_published_at(published_at),
                 "duration": duration,
                 "thumbnail_url": thumbnail_url,
                 "view_count": None,

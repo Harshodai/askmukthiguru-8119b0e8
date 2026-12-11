@@ -586,3 +586,31 @@ def test_source_duration_is_carried_only_when_the_source_has_one(tmp_path):
     assert child(duration_ms=0)["duration_ms"] is None
     assert child(duration_ms=30000)["duration_ms"] is None  # shorter than end_ms=59520
     assert child(duration_ms="600000")["duration_ms"] is None
+
+
+_CLIP = "When you observe the mind, the division between the observer and the observed dissolves."
+
+
+def _children(manifest):
+    return [row for row in manifest if row["record_type"] == "retrieval_child"]
+
+
+def test_build_carries_the_source_chunker_stamp_and_never_invents_one(tmp_path):
+    """X40: the source payload's chunker_version is carried, never guessed or whitelisted."""
+    stamped, _, _ = build(
+        [_point(_CLIP, chunker_version="boundary_v1:hierarchical")],
+        transcripts_dir=_transcripts_dir(tmp_path),
+        corpus_version=DEFAULT_CORPUS_VERSION,
+        min_alignment=0.90,
+    )
+    assert _children(stamped)[0]["chunker_version"] == "boundary_v1:hierarchical"
+    parent = [r for r in stamped if r["record_type"] == "parent_unit"][0]
+    assert parent["chunker_version"] == "boundary_v1:hierarchical"
+
+    legacy, _, _ = build(
+        [_point(_CLIP)],
+        transcripts_dir=_transcripts_dir(tmp_path),
+        corpus_version=DEFAULT_CORPUS_VERSION,
+        min_alignment=0.90,
+    )
+    assert _children(legacy)[0]["chunker_version"] == "unknown_legacy"

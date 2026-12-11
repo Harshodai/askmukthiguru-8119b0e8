@@ -17,6 +17,54 @@ from domain.speaker_provenance import (
 )
 from services.tenant_context import TenantScopeError, resolve_corpus_scope
 
+# X40: the only chunker stamps register_source accepts for first_person_span provenance.
+FIRST_PERSON_CHUNKER_RE = re.compile(r"(?:boundary_v1:.+|recursive_v1:.+|adaptive_v1|semantic_v1)")
+SPEAKER_PROVENANCE_PREFIX = "speaker_provenance:"
+
+
+def first_person_span_gate_reasons(span: CanonicalEvidenceRecord, fp: SourceSpan) -> list[str]:
+    """Every reason register_source would refuse this first_person_span (empty = accepted).
+
+    The single definition of that gate: register_source raises from it and the dry-run
+    registration tool (scripts/ops/register_serving_corpus_evidence.py) reports from it, so the
+    dry-run count cannot drift from what apply accepts.
+    """
+    out: list[str] = []
+    parsed = urlsplit(span.canonical_uri)
+    video_ids = parse_qs(parsed.query).get("v", [])
+    checks = {
+        "not_video_source": span.source_type.value != "video",
+        "teacher_missing": not span.teacher_id,
+        "timing_missing": span.start_time_ms is None or span.end_time_ms is None,
+        "content_hash_mismatch": not span.content_hash
+        or span.content_hash != hashlib.sha256(span.original_text.encode("utf-8")).hexdigest(),
+        "source_url_not_single_youtube_watch": len(video_ids) != 1
+        or parsed.scheme != "https"
+        or parsed.hostname not in {"youtube.com", "www.youtube.com"}
+        or parsed.path != "/watch",
+        "evidence_id_mismatch": fp.evidence_id != span.evidence_id,
+        "source_version_mismatch": fp.source_version != span.source_version,
+        "video_id_mismatch": len(video_ids) != 1 or fp.video_id != video_ids[0],
+        "source_url_mismatch": fp.source_url != span.canonical_uri,
+        "text_mismatch": fp.verbatim_text != span.original_text,
+        "source_text_hash_mismatch": fp.source_text_hash != clip_text_hash(span.original_text),
+        "timing_mismatch": fp.start_ms != span.start_time_ms or fp.end_ms != span.end_time_ms,
+        "teacher_mismatch": fp.guru_id != span.teacher_id,
+        "language_mismatch": fp.language != span.language,
+        "chunker_version_unverified": fp.chunker_version != span.chunker_version
+        or span.chunker_version == "unknown_legacy"
+        or not FIRST_PERSON_CHUNKER_RE.fullmatch(span.chunker_version),
+        "source_artifact_sha256_missing": not isinstance(fp.source_artifact_sha256, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", fp.source_artifact_sha256)
+        or fp.source_artifact_sha256 != span.provenance.get("source_artifact_sha256"),
+    }
+    out.extend(name for name, failed in checks.items() if failed)
+    try:
+        EvidenceGovernanceStore._validate_first_person_speaker_provenance(span.teacher_id, fp)
+    except ValueError as exc:
+        out.append(f"{SPEAKER_PROVENANCE_PREFIX}{exc}")
+    return out
+
 
 class EvidenceGovernanceUnavailable(RuntimeError):
     """A current canonical decision could not be read."""
@@ -140,44 +188,15 @@ class EvidenceGovernanceStore:
                 except Exception as exc:
                     raise ValueError("first_person_span provenance is invalid") from exc
 
-                parsed = urlsplit(span.canonical_uri)
-                video_ids = parse_qs(parsed.query).get("v", [])
-                if (
-                    span.source_type.value != "video"
-                    or not span.teacher_id
-                    or span.start_time_ms is None
-                    or span.end_time_ms is None
-                    or not span.content_hash
-                    or span.content_hash
-                    != hashlib.sha256(span.original_text.encode("utf-8")).hexdigest()
-                    or len(video_ids) != 1
-                    or parsed.scheme != "https"
-                    or parsed.hostname not in {"youtube.com", "www.youtube.com"}
-                    or parsed.path != "/watch"
-                    or fp.evidence_id != span.evidence_id
-                    or fp.source_version != span.source_version
-                    or fp.video_id != video_ids[0]
-                    or fp.source_url != span.canonical_uri
-                    or fp.verbatim_text != span.original_text
-                    or fp.source_text_hash != clip_text_hash(span.original_text)
-                    or fp.start_ms != span.start_time_ms
-                    or fp.end_ms != span.end_time_ms
-                    or fp.guru_id != span.teacher_id
-                    or fp.language != span.language
-                    or fp.chunker_version != span.chunker_version
-                    or span.chunker_version == "unknown_legacy"
-                    or not re.fullmatch(
-                        r"(?:boundary_v1:.+|recursive_v1:.+|adaptive_v1|semantic_v1)",
-                        span.chunker_version,
-                    )
-                    or not isinstance(fp.source_artifact_sha256, str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", fp.source_artifact_sha256)
-                    or fp.source_artifact_sha256 != span.provenance.get("source_artifact_sha256")
-                ):
+                reasons = first_person_span_gate_reasons(span, fp)
+                if reasons:
+                    # Speaker-provenance failures keep their specific message; every other
+                    # mismatch keeps the original generic one (callers/tests match on it).
+                    if all(r.startswith(SPEAKER_PROVENANCE_PREFIX) for r in reasons):
+                        raise ValueError(reasons[0][len(SPEAKER_PROVENANCE_PREFIX) :])
                     raise ValueError(
                         "first_person_span provenance does not match canonical evidence fields"
                     )
-                self._validate_first_person_speaker_provenance(span.teacher_id, fp)
                 # Preserve only after the typed span agrees with every canonical
                 # identity/source field. Approval still comes from active resolution.
                 row["first_person_span"] = fp.model_dump(mode="json")

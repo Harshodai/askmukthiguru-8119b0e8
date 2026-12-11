@@ -13,10 +13,10 @@ def synthetic_playlist_without_network(monkeypatch):
     monkeypatch.setattr("ingest.youtube_loader._require_youtube_egress", lambda: None)
     # Unit tests call Celery task bodies directly with no request id; do not let
     # the real Redis result backend turn a synthetic invocation into a network test.
-    from tasks import ingest_tasks
-
-    monkeypatch.setattr(ingest_tasks.orchestrate_ingestion, "update_state", Mock())
-    monkeypatch.setattr(ingest_tasks.ingest_playlist, "update_state", Mock())
+    # Patch the Task class method rather than PromiseProxy instances; monkeypatching
+    # a Celery PromiseProxy leaks a bound method into task.__dict__ on teardown
+    # and shadows later class-level patch("celery.app.task.Task.update_state").
+    monkeypatch.setattr("celery.app.task.Task.update_state", Mock())
 
 
 def test_playlist_task_refuses_worker_flag_mismatch_before_fetch(monkeypatch):

@@ -138,4 +138,20 @@ describe('ProfilePage Draft Preservation & Sticky Save Action', () => {
     expect(recheckedBio.value).toBe('Seeking inner stillness and the beautiful state.');
     expect(screen.getByText('Unsaved changes...')).toBeInTheDocument();
   });
+
+  it('opens the memory consent panel from Journey and transfers keyboard focus', async () => {
+    render(
+      <MemoryRouter initialEntries={['/profile?subtab=notes']}>
+        <Routes>
+          <Route path="/profile" element={<ProfilePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Manage memory consent' }));
+    expect(await screen.findByTestId('memory-manager')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Memory' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /living memory/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('notes-panel')).not.toBeInTheDocument();
+  });
 });

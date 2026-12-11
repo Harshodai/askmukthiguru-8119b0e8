@@ -122,6 +122,8 @@ class CompositionManifest:
     modality: str = "youtube_cards"  # "youtube_cards" or "stitched_mp4"
     total_duration_ms: int = 0
     audio_crossfade_ms: int = 50
+    # V7: >0 switches the join from concat+afade to xfade/acrossfade with this overlap (ms).
+    transition_overlap_ms: int = 0
     video_resolution: tuple[int, int] = (1920, 1080)
     video_fps: int = 30
     visual_overlays: list[VisualOverlay] = field(default_factory=list)
@@ -140,6 +142,11 @@ class CompositionManifest:
             "segments": [s.to_dict() for s in self.segments],
             "total_duration_ms": self.total_duration_ms,
             "audio_crossfade_ms": self.audio_crossfade_ms,
+            **(
+                {"transition_overlap_ms": self.transition_overlap_ms}
+                if self.transition_overlap_ms
+                else {}
+            ),
             "video_resolution": list(self.video_resolution),
             "video_fps": self.video_fps,
             "visual_overlays": [o.to_dict() for o in self.visual_overlays],
@@ -480,9 +487,43 @@ def build_composition_manifest(
 # ---------------------------------------------------------------------------
 
 
-def compute_output_timeline(segments: Sequence[MediaSegment]) -> list[dict[str, Any]]:
+def effective_overlap_ms(durations_ms: Sequence[int], requested_ms: int) -> int:
+    """Crossfade overlap clamped so it stays strictly below half the shortest clip.
+
+    Single source for the filter graph, caption offsets and duration validation, so the
+    three can never disagree. 0 means hard cuts (also for a single clip).
+    """
+    if requested_ms <= 0 or len(durations_ms) < 2:
+        return 0
+    return max(0, min(int(requested_ms), (min(durations_ms) - 1) // 2))
+
+
+def expected_output_ms(durations_ms: Sequence[int], overlap_ms: int) -> int:
+    """xfade/acrossfade shorten the timeline by one overlap per join."""
+    return sum(durations_ms) - max(0, len(durations_ms) - 1) * overlap_ms
+
+
+def output_starts_ms(durations_ms: Sequence[int], overlap_ms: int) -> list[int]:
+    """Segment k starts at sum(previous durations) - k*overlap on the shortened timeline."""
+    starts, acc = [], 0
+    for k, d in enumerate(durations_ms):
+        starts.append(acc - k * overlap_ms)
+        acc += d
+    return starts
+
+
+def transition_digest(base_digest: str, overlap_ms: int) -> str:
+    """Mode-aware digest; unchanged for hard cuts so cached renders keep their identity."""
+    if overlap_ms <= 0:
+        return base_digest
+    return hashlib.sha256(f"{base_digest}|xfade|{overlap_ms}".encode()).hexdigest()
+
+
+def compute_output_timeline(
+    segments: Sequence[MediaSegment], overlap_ms: int = 0
+) -> list[dict[str, Any]]:
     """Compute cumulative output-relative timelines for an ordered segment list."""
-    cursor = 0
+    starts = output_starts_ms([s.duration_ms for s in segments], overlap_ms)
     timeline: list[dict[str, Any]] = []
     for pos, seg in enumerate(segments):
         dur_ms = seg.duration_ms
@@ -495,11 +536,10 @@ def compute_output_timeline(segments: Sequence[MediaSegment]) -> list[dict[str, 
                 "start_ms": seg.start_ms,
                 "end_ms": seg.end_ms,
                 "duration_ms": dur_ms,
-                "output_start_ms": cursor,
-                "output_end_ms": cursor + dur_ms,
+                "output_start_ms": starts[pos],
+                "output_end_ms": starts[pos] + dur_ms,
             }
         )
-        cursor += dur_ms
     return timeline
 
 
@@ -508,6 +548,25 @@ def generate_ffmpeg_concat_filter(
     output_path: str = "output.mp4",
 ) -> str:
     return shlex.join(build_ffmpeg_concat_args(manifest, output_path))
+
+
+def _xfade_chain(segments: Sequence[MediaSegment], v_labels: list[str], ov_ms: int) -> str:
+    """Chain xfade (video) + acrossfade (audio); join k begins at sum(d[:k]) - k*overlap."""
+    ov = ov_ms / 1000
+    out, acc, v_prev, a_prev = "", 0, v_labels[0], "[a0]"
+    for k in range(1, len(segments)):
+        acc += segments[k - 1].duration_ms
+        last = k == len(segments) - 1
+        v_next = "[outv]" if last else f"[xv{k}]"
+        a_next = "[outa]" if last else f"[xa{k}]"
+        out += (
+            f"{v_prev}{v_labels[k]}xfade=transition=fade:duration={ov}:"
+            f"offset={(acc - k * ov_ms) / 1000}{v_next};"
+            f"{a_prev}[a{k}]acrossfade=d={ov}:c1=tri:c2=tri{a_next}"
+        )
+        out += "" if last else ";"
+        v_prev, a_prev = v_next, a_next
+    return out
 
 
 def build_ffmpeg_concat_args(
@@ -540,6 +599,9 @@ def build_ffmpeg_concat_args(
     inputs: list[str] = []
     v_filters: list[str] = []
     a_filters: list[str] = []
+    xfade_ms = effective_overlap_ms(
+        [s.duration_ms for s in manifest.segments], manifest.transition_overlap_ms
+    )
 
     # Map inputs
     for idx, seg in enumerate(manifest.segments):
@@ -576,7 +638,7 @@ def build_ffmpeg_concat_args(
         if len(manifest.segments) > 1:
             audio += ",aresample=48000,aformat=channel_layouts=stereo"
             fade_ms = min(manifest.audio_crossfade_ms, seg.duration_ms // 2)
-            if fade_ms > 0:
+            if fade_ms > 0 and not xfade_ms:
                 fade_s = fade_ms / 1000
                 if idx > 0:
                     audio += f",afade=t=in:d={fade_s}"
@@ -602,8 +664,11 @@ def build_ffmpeg_concat_args(
     full_filter = "".join(v_filters) + "".join(a_filters)
     video, audio = v_labels[0], "[a0]"
     if len(manifest.segments) > 1:
-        segments = "".join(f"{label}[a{idx}]" for idx, label in enumerate(v_labels))
-        full_filter += f"{segments}concat=n={len(manifest.segments)}:v=1:a=1[outv][outa]"
+        if xfade_ms:
+            full_filter += _xfade_chain(manifest.segments, v_labels, xfade_ms)
+        else:
+            segments = "".join(f"{label}[a{idx}]" for idx, label in enumerate(v_labels))
+            full_filter += f"{segments}concat=n={len(manifest.segments)}:v=1:a=1[outv][outa]"
         video, audio = "[outv]", "[outa]"
 
     cmd_parts = [

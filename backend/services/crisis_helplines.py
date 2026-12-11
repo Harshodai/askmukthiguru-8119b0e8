@@ -293,10 +293,17 @@ def _only_call_verified(
 OUTSIDE_INDIA_LINE = "If you are outside India, call your local emergency number now."
 
 
-def _with_outside_india_line(block: str) -> str:
-    if not block or OUTSIDE_INDIA_LINE in block:
+def _with_outside_india_line(block: str, home_region: str = "India") -> str:
+    # 2026-12-10: a US/UK region block names its own region; India/default keeps the
+    # owner's 2026-11-07 wording verbatim. No phone number either way (T4-07).
+    line = (
+        OUTSIDE_INDIA_LINE
+        if home_region.lower() == "india"
+        else f"If you are outside {home_region}, call your local emergency number now."
+    )
+    if not block or line in block:
         return block
-    return f"{block}\n{OUTSIDE_INDIA_LINE}"
+    return f"{block}\n{line}"
 
 
 def format_helplines_block(
@@ -333,7 +340,11 @@ def format_helplines_block(
     if verified_only:
         pool = _crisis_pool(pool, region)
     block = _render_helplines(pool, style, intro, verified_only, max_age_days)
-    return _with_outside_india_line(block) if verified_only else block
+    if not verified_only:
+        return block
+    regions = {h.region for h in pool}
+    home = next(iter(regions)) if len(regions) == 1 else "India"
+    return _with_outside_india_line(block, home)
 
 
 def _answers_now(helpline: Helpline) -> bool:

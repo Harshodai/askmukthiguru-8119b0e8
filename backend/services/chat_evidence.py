@@ -328,10 +328,15 @@ def _fence_legacy_clips(
         raise CanonicalRegistryUnavailable("malformed legacy source fence response")
     registered: set[str] = set()
     live: set[str] = set()
+    other_tenant: set[str] = set()  # URLs seen only through another tenant's rows
+    non_live_only: set[str] = set()  # URLs seen only as pending/approved/rejected
     for row in rows:
         if not isinstance(row, dict) or row.get("tenant_id") not in (None, tenant):
+            if isinstance(row, dict):
+                other_tenant.add(row.get("source_url"))
             continue  # another tenant's release never decides this tenant's serving (I7)
         if row.get("status") not in ("active", "superseded") and not row.get("withdrawn_at"):
+            non_live_only.add(row.get("source_url"))
             continue  # pending/approved/rejected: not yet (or never) a serving decision
         registered.add(row["source_url"])
         if (
@@ -341,12 +346,47 @@ def _fence_legacy_clips(
         ):
             live.add(row["source_url"])
     blocked = registered - live
-    return [c for c in in_scope if _bare_watch_url(c) not in blocked]
+    served = [c for c in in_scope if _bare_watch_url(c) not in blocked]
+    # Observability only (owner decision 2026-12-10: served answers unchanged): say WHY
+    # each clip passed without a registered release, so the permissive default is visible.
+    for clip in served:
+        url = _bare_watch_url(clip)
+        if not url or url in registered:
+            continue
+        reason = (
+            "non_live_only"
+            if url in non_live_only
+            else "other_tenant"
+            if url in other_tenant
+            else "unregistered"
+        )
+        _count_legacy_fence_pass(reason)
+    return served
 
 
 CURRENT = "current"
 STALE_OR_WITHDRAWN = "stale_or_withdrawn"
 REGISTRY_UNAVAILABLE = "registry_unavailable"
+
+
+_FENCE_LOG_INTERVAL_S = 60.0
+_fence_last_log: dict[str, float] = {}
+
+
+def _count_legacy_fence_pass(reason: str) -> None:
+    """Count a legacy clip served without a live registered release; total, never raises."""
+    import time
+
+    try:
+        from app.metrics import LEGACY_FENCE_PASS_TOTAL
+
+        LEGACY_FENCE_PASS_TOTAL.labels(reason=reason).inc()
+    except (ImportError, ValueError):  # missing metrics module / bad label: log-only
+        logger.debug("legacy-fence counter unavailable")
+    now = time.monotonic()
+    if now - _fence_last_log.get(reason, -_FENCE_LOG_INTERVAL_S) >= _FENCE_LOG_INTERVAL_S:
+        _fence_last_log[reason] = now  # one line per reason per minute, never per clip
+        logger.info("Legacy fence pass without live release: reason=%s", reason)
 
 
 def _count_registry_unavailable(site: str) -> None:

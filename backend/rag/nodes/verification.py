@@ -24,6 +24,7 @@ from services.confidence_scorer import (
     confidence_calibration_status,
 )
 from services.lettuce_detect_service import LettuceDetectService
+from services.outcome_promises import contains_outcome_promise
 
 from . import _services
 from .utils import emit_status, log_metrics, settings
@@ -363,7 +364,7 @@ def check_constitutional_compliance(answer: str) -> str | None:
         return "Answer leaks chain-of-thought scaffolding (e.g. 'Step 1:', 'Let me analyze')"
     if _FOUND_IN_TEACHINGS_RE.search(answer):
         return "Answer uses the forbidden 'Based on what I found in the teachings' disclaimer"
-    if _GUARANTEED_OUTCOME_RE.search(answer):
+    if contains_outcome_promise(answer, existing_pattern=_GUARANTEED_OUTCOME_RE):
         return "Answer promises a guaranteed outcome the teachings do not promise"
     if _SPIRITUAL_AUTHORITY_CLAIM_RE.search(answer):
         return "Answer claims to grant blessing/absolution/diksha/spiritual authority (brief N2)"

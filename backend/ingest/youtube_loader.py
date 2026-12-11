@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 from app.config import settings
 from services.egress_policy import is_allowed_ip, parse_host
+from services.source_dates import normalize_published_at
 
 logger = logging.getLogger(__name__)
 
@@ -626,9 +627,14 @@ def fetch_timed_youtube_captions(video_id: str, *, allow_auto: bool) -> tuple[st
     return selected.language_code, cues
 
 
-def _tier3_ytdlp_subtitles(video_id: str, languages: list[str]) -> Optional[str]:
+def _tier3_ytdlp_subtitles(
+    video_id: str, languages: list[str], meta: Optional[dict] = None
+) -> Optional[str]:
     """
     Download subtitles via yt-dlp routed through the egress gateway proxy and parse VTT/SRT format.
+
+    ``meta`` (optional out-param): receives the yt-dlp info dict's raw ``upload_date`` when present
+    (ED-12), so the caller can stamp a source-provided publication date.
     """
     gateway_url = _require_youtube_egress()
     import glob
@@ -683,6 +689,8 @@ def _tier3_ytdlp_subtitles(video_id: str, languages: list[str]) -> Optional[str]
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
                 if isinstance(info, dict):
+                    if meta is not None and info.get("upload_date"):
+                        meta["upload_date"] = info["upload_date"]
                     claimed = str(info.get("webpage_url") or info.get("original_url") or url)
                     verify_job_final_url(job_id, claimed, gateway_url=gateway_url)
 
@@ -802,7 +810,10 @@ def _parse_subtitle_file(filepath: str) -> Optional[str]:
 
 
 def _fetch_youtube_captions(
-    video_id: str, languages: list[str], allow_auto: bool = True
+    video_id: str,
+    languages: list[str],
+    allow_auto: bool = True,
+    meta: Optional[dict] = None,
 ) -> Optional[str]:
     """
     Fetch captions via multi-backend cascade.
@@ -816,7 +827,7 @@ def _fetch_youtube_captions(
     if text:
         return text
 
-    text = _tier3_ytdlp_subtitles(video_id, languages)
+    text = _tier3_ytdlp_subtitles(video_id, languages, meta)
     if text:
         return text
 
@@ -988,12 +999,15 @@ def fetch_transcript_hybrid(
     # No process-wide proxy env: each remote client below carries its own gateway proxy.
     # ── Step 1: YouTube Captions (Tier 1 + Tier 2) ──
     youtube_text = None
+    yt_meta: dict = {}  # ED-12: filled by Tier 3 with yt-dlp upload_date when it ran
 
     if os.environ.get("WHISPER_ONLY", "false").lower() == "true":
         logger.info(f"[{video_id}] WHISPER_ONLY mode: skipping YouTube captions")
     else:
         logger.info(f"[{video_id}] Fetching YouTube captions...")
-        youtube_text = _fetch_youtube_captions(video_id, languages, allow_auto=(not max_accuracy))
+        youtube_text = _fetch_youtube_captions(
+            video_id, languages, allow_auto=(not max_accuracy), meta=yt_meta
+        )
 
     # ── Step 2: Council / Whisper Fallback ──
     if (
@@ -1010,7 +1024,9 @@ def fetch_transcript_hybrid(
                 f"[{video_id}] ⚠️ Local Whisper STT failed/blocked. "
                 f"Falling back to YouTube captions API..."
             )
-            youtube_text = _fetch_youtube_captions(video_id, languages, allow_auto=True)
+            youtube_text = _fetch_youtube_captions(
+                video_id, languages, allow_auto=True, meta=yt_meta
+            )
 
         from services.whisper_local_service import council_pick_best
 
@@ -1059,7 +1075,7 @@ def fetch_transcript_hybrid(
             "council": council_info,
             "video_id": video_id,
             "channel_name": None,
-            "published_at": None,
+            "published_at": normalize_published_at(yt_meta.get("upload_date")),
             "duration": None,
             "thumbnail_url": f"https://img.youtube.com/vi/{video_id}/maxresdefault.jpg",
             "view_count": None,
@@ -1077,7 +1093,7 @@ def fetch_transcript_hybrid(
             "method": "youtube_captions",
             "video_id": video_id,
             "channel_name": None,
-            "published_at": None,
+            "published_at": normalize_published_at(yt_meta.get("upload_date")),
             "duration": None,
             "thumbnail_url": f"https://img.youtube.com/vi/{video_id}/maxresdefault.jpg",
             "view_count": None,

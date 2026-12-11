@@ -24,6 +24,7 @@ from services.evidence_adapters.qdrant_projection import (
     _collection_dense_dimension,
 )
 from services.first_person_rights import source_is_authoritatively_licensed
+from services.source_dates import date_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -362,6 +363,8 @@ class QdrantEvidenceAdapter:
                         "parent_unit_id": pl.get("parent_unit_id") or pl.get("parent_id"),
                         "corpus_version": pl.get("corpus_version"),
                         "chunker_version": pl.get("chunker_version"),
+                        # ED-12: source-provided date only; omitted when absent/unparseable.
+                        **date_provenance(pl),
                     },
                 )
             )

@@ -305,7 +305,13 @@ class SpiritualConceptExpansion:
         if not cleaned_query:
             return []
 
-        cache_key = hashlib.sha256(cleaned_query.lower().encode("utf-8")).hexdigest()
+        from services.cache.version_scope import release_version_scope
+
+        # Version-scoped (INT-09): LLM/OKF-derived phrases must not outlive the
+        # release/ontology/collection that produced them (24h Redis TTL).
+        cache_key = hashlib.sha256(
+            f"{release_version_scope()}|{cleaned_query.lower()}".encode()
+        ).hexdigest()
 
         # 1. In-memory LRU Cache Check (< 0.01ms)
         cached_result = self._get_from_cache(cache_key)

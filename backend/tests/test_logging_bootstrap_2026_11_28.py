@@ -172,13 +172,18 @@ def test_no_posture_warning_when_the_documented_posture_holds(caplog):
 
 
 @pytest.mark.asyncio
-async def test_enqueue_line_carries_no_user_id(caplog):
+async def test_enqueue_line_carries_no_user_id(caplog, monkeypatch):
     import redis.exceptions
 
     class _Dead:
         def pipeline(self):
             raise redis.exceptions.ConnectionError("down")
 
+    # Pin the generated job id so a random 10-digit hex run cannot trip PIIScanner.PHONE_REGEX.
+    monkeypatch.setattr(
+        "app.services.job_queue.uuid.uuid4",
+        lambda: SimpleNamespace(hex="deadbeefcafe0000"),
+    )
     service = JobQueueService("redis://unused")
     service._redis = _Dead()
     with caplog.at_level(logging.INFO, logger="app.services.job_queue"):

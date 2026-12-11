@@ -31,8 +31,9 @@ from domain.first_person_decision import (
     ContentFinding,
     FindingSeverity,
 )
+from services.outcome_promises import contains_outcome_promise
 
-CONTENT_ASSESSMENT_VERSION = f"first_person_content_v1+{DECISION_CONTRACT_VERSION}"
+CONTENT_ASSESSMENT_VERSION = f"first_person_content_v2+{DECISION_CONTRACT_VERSION}"
 
 # ---------------------------------------------------------------------------
 # Clinical / medical vocabulary
@@ -463,7 +464,9 @@ def _collect_findings(
                 "wellbeing_framing_detector",
             )
         )
-    if OUTCOME_PROMISE_RE.search(body) or content_safety == "clinical_promise":
+    if contains_outcome_promise(body, existing_pattern=OUTCOME_PROMISE_RE) or (
+        content_safety == "clinical_promise"
+    ):
         findings.append(
             _finding(
                 OUTCOME_PROMISE_CODE,

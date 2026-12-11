@@ -101,10 +101,12 @@
       "status": "PARTIAL",
       "evidence": [
         "video_composition.py: 50ms audio afade in/out at cuts then concat; no true acrossfade/xfade; video hard cuts",
-        "Pass2: not changed: a true xfade/acrossfade shortens the timeline by the overlap, which would break caption output offsets, _validate_render timing and sequence_digest manifests; deliberately left"
+        "Pass2: not changed: a true xfade/acrossfade shortens the timeline by the overlap, which would break caption output offsets, _validate_render timing and sequence_digest manifests; deliberately left",
+        "Pass4 (followup/v7-crossfade-20261210): default-off Settings.editorial_media_crossfade_enabled (+ _ms=500). When on: xfade+acrossfade chain, overlap clamped < shortest/2 (effective_overlap_ms), output starts = sum(prev)-k*overlap, expected duration = sum-(n-1)*overlap in _render_segments validation, caption bundle offsets/total shifted in build_caption_bundle (so verify_caption_manifest stays consistent), Python-side transition_digest in the caption manifest. Source timestamps and verbatim text unchanged. Flag off is byte-identical. Tests: backend/tests/test_v7_crossfade.py incl. real lavfi 3-clip render validated by ffprobe (5.0 s).",
+        "Migration supabase/migrations/20261210500000_editorial_media_transition_dedupe.sql adds jobs.transition, a transition-aware unique index and enqueue RPC; WRITTEN, NOT APPLIED (SQL-text test only)."
       ],
-      "root_cause": "Crossfade requires coordinated caption-offset + validation + manifest changes.",
-      "blocker_owner": "code"
+      "root_cause": "Implemented behind a default-off flag; remaining: owner applies the migration, then enables the flag after a visual review of real clips. _public_job API preview offsets still show hard-cut positions.",
+      "blocker_owner": "owner"
     },
     {
       "id": "V8",
@@ -137,7 +139,8 @@
         "Routes use Depends(_editorial_admin), re-check current grant each download (authorize_preview_policy), sha256 verify, Cache-Control private,no-store",
         "No expiring/signed links: grep 'expir' in editorial.py/media_render.py empty; auth is session-bound",
         "Pass2: no storage signed-URL API exists (artifacts are local files under editorial_media_root); HMAC expiring link needs a new secret setting in app/config.py (forbidden file)",
-        "Signed expiring links: POST /api/editorial/projects/{pid}/renders/{jid}/signed-link and GET /api/editorial/renders/{jid}/signed (HMAC-SHA256 over project/tenant/job/kind/exp, hmac.compare_digest, 410 expired, 403 tampered, 503 when editorial_media_link_secret is empty). Tests: backend/tests/test_editorial_signed_links_20261210.py (commit 32e63bf2d). Live use needs EDITORIAL_MEDIA_LINK_SECRET set in Railway."
+        "Signed expiring links: POST /api/editorial/projects/{pid}/renders/{jid}/signed-link and GET /api/editorial/renders/{jid}/signed (HMAC-SHA256 over project/tenant/job/kind/exp, hmac.compare_digest, 410 expired, 403 tampered, 503 when editorial_media_link_secret is empty). Tests: backend/tests/test_editorial_signed_links_20261210.py (commit 32e63bf2d). Live use needs EDITORIAL_MEDIA_LINK_SECRET set in Railway.",
+        "S3 store follow-up 2026-12-10: with EDITORIAL_ARTIFACT_STORE=s3 the sources/<sha>.mp4 reads go through the store (sha+size verified, temp download released); the captions route verifies the vtt/manifest on their own sha without fetching the mp4; route tests (fake bucket, no network) show another tenant/project gets 404, a withdrawn grant gets 422 before any bucket read, and the signed link re-checks tenant MAC, expiry and grant on the s3 path. Tests: backend/tests/test_editorial_artifact_store_20261210.py. Real bucket, sources upload and credentials remain an owner step."
       ],
       "root_cause": "Needs config field editorial_media_link_secret in app/config.py, then HMAC-signed expiring token route.",
       "blocker_owner": null,
@@ -150,7 +153,8 @@
       "evidence": [
         "services/editorial/media_retention.py policy; tasks.cleanup_editorial_media_artifacts (dry_run default True)",
         "Retention default enabled=False; cleanup task not in beat_schedule (grep celery_config)",
-        "Pass2: cleanup task added to celery beat (hourly, kwargs dry_run=False) and start_railway cron list; retention stays disabled by editorial_media_retention_enabled=False (policy returns 'disabled'); cancelled jobs classified like failed"
+        "Pass2: cleanup task added to celery beat (hourly, kwargs dry_run=False) and start_railway cron list; retention stays disabled by editorial_media_retention_enabled=False (policy returns 'disabled'); cancelled jobs classified like failed",
+        "S3 store follow-up 2026-12-10: with s3 selected the cleanup task also runs run_editorial_media_retention_s3, which lists artifacts/<job>/<token>.* bucket objects, classifies them with the same rules (age = LastModified), re-checks job state, and deletes only when editorial_media_retention_enabled is true and dry_run is false; sources/ and unrecognised keys are never deleted; dry-run default and disabled-by-default behaviour unchanged (tests in test_editorial_artifact_store_20261210.py)"
       ],
       "root_cause": "",
       "blocker_owner": null,
